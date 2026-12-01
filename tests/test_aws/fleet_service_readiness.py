@@ -35,7 +35,10 @@ def _fixture(required=None, physical="node-a"):
         calls.append(("revision", revision))
         return copy.deepcopy(checked)
     readers["diagnostics"] = diagnostics
-    readers["diagnostics_batch"] = lambda roster, end: copy.deepcopy(checked)
+    def diagnostics_batch(roster, end):
+        calls.append("diagnostics_batch")
+        return copy.deepcopy(checked)
+    readers["diagnostics_batch"] = diagnostics_batch
     readers["recent"] = lambda *args: {"nodes": {}}
     return readers, receipt, checked, calls, host
 
@@ -126,10 +129,11 @@ def test_jobs_only_cannot_project_platform_activation_or_readiness(opts):
         assert services["request_service"]["status"] == "unknown", f"{path}: jobs permission alone must not expose root-bound request readiness"
         assert "activation" not in services, f"{path}: an overbroad checked payload must not expose denied activation evidence"
     assert ("revision", None) in calls, "jobs-only node dispatch must omit the platform revision"
+    assert "diagnostics_batch" in calls, "jobs permission must permit checked batch diagnostic dispatch"
     readers, receipt, checked, calls, host = _fixture(True)
     for path, row, services in _services(readers, host, Actor("view_platform")):
         assert services["request_service"]["status"] == "unknown", f"{path}: platform permission alone cannot gather checked request readiness"
-    assert not calls, "denied jobs permission must prevent checked diagnostic dispatch"
+    assert calls == ["aws"], "platform health must retain bounded AWS inventory without node or batch diagnostic dispatch"
 
 
 @th.django_unit_test()

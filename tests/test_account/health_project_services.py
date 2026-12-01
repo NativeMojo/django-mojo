@@ -62,7 +62,8 @@ def test_default_off_retains_existing_revision_input_and_limits(opts):
     assert ph.freeze(10, get_static=lambda key, default=None: default) is None, "absent static setting enabled project checks"
     config = _configuration()
     original = {"roster_scope": fleet_health.roster_scope(config["expected"]), "services": config["services"],
-                "channels": config["channels"], "bindings": config["bindings"]}
+                "channels": config["channels"], "bindings": config["bindings"],
+                "region": config["region"], "source_policy": config["source_policy"]}
     assert "project_services" not in config and config["config_revision"] == hs.configuration_revision(config, original), "default-off changed existing configuration hashes"
     assert hs.MAX_COMPONENTS == 37 and hs.MAX_BYTES == 512 * 1024 and hs.MAX_SLOTS == 2048 and he.MAX_CONDITIONS == 1024, "project support widened unrelated publication caps"
     assert he.CycleBudget(10, clock=lambda: 0).limits["project_services"] == 8, "project callback accounting has no closed eight-check ceiling"
@@ -309,7 +310,8 @@ def test_default_off_keeps_fleet_ahead_of_queued_http_probes(opts):
         "service_id": "probe-%d" % index} for index in range(4)]
     config["config_revision"] = hs.configuration_revision(config, {
         "roster_scope": fleet_health.roster_scope(config["expected"]), "services": config["services"],
-        "channels": config["channels"], "bindings": config["bindings"]})
+        "channels": config["channels"], "bindings": config["bindings"],
+        "region": config["region"], "source_policy": config["source_policy"]})
     def source(value):
         waits.append(fleet_entered.wait(2))
         return value
