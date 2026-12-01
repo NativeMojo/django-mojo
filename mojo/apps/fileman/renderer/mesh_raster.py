@@ -1,4 +1,4 @@
-"""STL / 3MF -> PNG rasterization, isolated in a subprocess (maestro #12347).
+"""STL / 3MF / OBJ -> PNG rasterization, isolated in a subprocess (maestro #12347).
 
 A 3D print file is a binary or XML document written by whoever uploaded it.
 This module turns one into a still thumbnail without a GPU or OpenGL, behind
@@ -42,6 +42,7 @@ See docs/django_developer/fileman/renditions.md.
 """
 
 import os
+import re
 import struct
 import sys
 
@@ -59,8 +60,12 @@ THREEMF_CONTENT_TYPES = (
     "model/3mf",
     "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
 )
-MESH_CONTENT_TYPES = STL_CONTENT_TYPES + THREEMF_CONTENT_TYPES
-MESH_EXTENSIONS = (".stl", ".3mf")
+OBJ_CONTENT_TYPES = (
+    "model/obj",
+    "application/x-tgif",   # what Python's mimetypes guesses for .obj
+)
+MESH_CONTENT_TYPES = STL_CONTENT_TYPES + THREEMF_CONTENT_TYPES + OBJ_CONTENT_TYPES
+MESH_EXTENSIONS = (".stl", ".3mf", ".obj")
 
 # Defaults for the caps. Each is overridable by the matching setting, and by a
 # keyword argument to `rasterize()`.
@@ -74,11 +79,18 @@ DEFAULT_MEMORY_MB = 2048             # RLIMIT_AS ceiling inside the child
 STL_BINARY = "stl-binary"
 STL_ASCII = "stl-ascii"
 THREEMF = "3mf"
+OBJ = "obj"
+
+# How much of a text file is read to recognise Wavefront OBJ.
+OBJ_SNIFF_BYTES = 65536
 
 # 3MF nesting limit for <component> references.
 _MAX_COMPONENT_DEPTH = 8
 # Total object instances a 3MF build may expand to (self-referencing fan-out).
 _MAX_COMPONENT_EXPANSIONS = 100000
+
+
+_OBJ_VERTEX_RE = re.compile(rb"(?m)^[ \t]*v[ \t]+[-+.\d]")
 
 
 class MeshRasterError(Exception):
@@ -122,7 +134,13 @@ def sniff_format(path):
             return STL_BINARY, count
     if head.lstrip()[:5].lower() == b"solid":
         return STL_ASCII, None
-    raise MeshRasterError("not a recognised STL or 3MF file")
+    # Wavefront OBJ has no magic: accept text whose head holds a geometric
+    # vertex line and nothing binary. A compiled `.obj` object file fails here.
+    with open(path, "rb") as fh:
+        text_head = fh.read(OBJ_SNIFF_BYTES)
+    if b"\x00" not in text_head and _OBJ_VERTEX_RE.search(text_head):
+        return OBJ, None
+    raise MeshRasterError("not a recognised STL, 3MF or OBJ file")
 
 
 def rasterize(path, max_bytes=None, max_triangles=None, max_xml_bytes=None,
@@ -238,6 +256,56 @@ def _parse_stl_ascii(path, max_triangles):
     if not coords or len(coords) % 3:
         raise _ChildError("ascii stl has no complete facets")
     return np.array(coords, dtype=np.float64).reshape(-1, 3, 3)
+
+
+def _parse_obj(path, max_triangles):
+    """Wavefront OBJ: `v` and `f` lines only; materials, normals, UVs ignored.
+
+    Faces may be polygons (fan-triangulated), use `v`, `v/vt`, `v//vn` or
+    `v/vt/vn` references, and negative (relative) indices.
+    """
+    import numpy as np
+
+    vertices = []
+    faces = []
+    with open(path, "rb") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if line.startswith(b"v ") or line.startswith(b"v\t"):
+                parts = line.split()
+                if len(parts) < 4:
+                    raise _ChildError("obj vertex has fewer than 3 coordinates")
+                vertices.append(parts[1:4])
+            elif line.startswith(b"f ") or line.startswith(b"f\t"):
+                refs = line.split()[1:]
+                if len(refs) < 3:
+                    raise _ChildError("obj face has fewer than 3 vertices")
+                count = len(vertices)
+                indices = []
+                for ref in refs:
+                    try:
+                        index = int(ref.split(b"/", 1)[0])
+                    except ValueError:
+                        raise _ChildError("obj face has a non-numeric vertex reference")
+                    if index < 0:
+                        index += count       # -1 is the latest vertex
+                    else:
+                        index -= 1           # OBJ is 1-based
+                    if index < 0 or index >= count:
+                        raise _ChildError("obj face references a missing vertex")
+                    indices.append(index)
+                if len(faces) + len(indices) - 2 > max_triangles:
+                    raise _ChildError("obj has more than %d triangles" % max_triangles)
+                first = indices[0]
+                for i in range(1, len(indices) - 1):
+                    faces.append((first, indices[i], indices[i + 1]))
+    if not faces:
+        raise _ChildError("obj has no faces")
+    try:
+        v = np.array(vertices, dtype=np.float64)
+    except ValueError:
+        raise _ChildError("obj vertex has non-numeric coordinates")
+    return v[np.array(faces, dtype=np.int64)]
 
 
 def _matrix(text):
@@ -408,7 +476,7 @@ def _render(tris, box):
     light = np.array([-0.4, 0.5, 0.75])
     light = light / np.linalg.norm(light)
     # abs(): winding in uploaded files is unreliable, so light both sides.
-    shade = 0.25 + 0.75 * np.abs(normals @ light)
+    shade = 0.35 + 0.65 * np.abs(normals @ light)
 
     xy = pts[:, :, :2]
     lo = xy.reshape(-1, 2).min(axis=0)
@@ -472,6 +540,8 @@ def _child_main():
             tris = _parse_stl_binary(path, max_triangles)
         elif fmt == STL_ASCII:
             tris = _parse_stl_ascii(path, max_triangles)
+        elif fmt == OBJ:
+            tris = _parse_obj(path, max_triangles)
         elif fmt == THREEMF:
             tris = _parse_3mf(path, max_triangles, max_xml_bytes)
         else:

@@ -1,7 +1,7 @@
-"""STL / 3MF thumbnails through the isolated mesh rasterizer (maestro #12347).
+"""STL / 3MF / OBJ thumbnails through the isolated mesh rasterizer (maestro #12347).
 
 Covers:
-  - Binary STL, ASCII STL and 3MF each produce a PNG thumbnail; the stored
+  - Binary STL, ASCII STL, 3MF and OBJ each produce a PNG thumbnail; the stored
     original is untouched.
   - A malformed file produces no rendition and raises nothing.
   - Oversized input is refused by the byte and triangle caps.
@@ -55,6 +55,31 @@ def ascii_stl():
         lines.append(" endfacet")
     lines.append("endsolid tet")
     return ("\n".join(lines) + "\n").encode()
+
+
+# A cube: quad faces (fan-triangulated), every face-reference syntax, negative
+# indices, and material/normal/UV lines the parser must ignore.
+OBJ_CUBE = b"""mtllib cube.mtl
+# cube
+o cube
+v -1 -1 -1
+v 1 -1 -1
+v 1 1 -1
+v -1 1 -1
+v -1 -1 1
+v 1 -1 1
+v 1 1 1
+v -1 1 1
+vt 0 0
+vn 0 0 1
+usemtl grey
+f 1/1/1 4/1/1 3/1/1 2/1/1
+f 5//1 6//1 7//1 8//1
+f 1/1 2/1 6/1 5/1
+f -7 -6 -2 -3
+f 3 4 8 7
+f 4 1 5 8
+"""
 
 
 def threemf(model_xml=None):
@@ -198,6 +223,13 @@ def test_3mf_thumbnail(opts):
     _assert_thumbnail(opts, f, data)
 
 
+@th.django_unit_test("mesh: OBJ with quads, v/vt/vn and negative indices produces a PNG thumbnail")
+def test_obj_thumbnail(opts):
+    f = _make_file(opts, "cube.obj", OBJ_CUBE, "application/octet-stream")
+    _run_renditions(f)
+    _assert_thumbnail(opts, f, OBJ_CUBE)
+
+
 @th.django_unit_test("mesh: a malformed file gets no rendition and raises nothing")
 def test_malformed_file_no_rendition(opts):
     from mojo.apps.fileman.models import FileRendition
@@ -207,6 +239,9 @@ def test_malformed_file_no_rendition(opts):
         ("truncated.stl", binary_stl()[:-30], "model/stl"),
         ("broken.3mf", b"PK\x03\x04 not really a zip", "model/3mf"),
         ("empty_model.3mf", threemf("<model><resources></resources></model>"), "model/3mf"),
+        ("compiled.obj", b"\x7fELF\x02\x01\x01\x00 not a wavefront file", "application/octet-stream"),
+        ("bad_index.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n", "text/plain"),
+        ("no_faces.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\n", "model/obj"),
     ):
         f = _make_file(opts, name, data, content_type)
         result = _run_renditions(f)
@@ -226,6 +261,19 @@ def test_oversized_is_refused(opts):
         error = _refusal(path, max_bytes=1000)
         assert_true(error is not None and "byte" in str(error),
                     f"a file over the byte cap is refused, got {error}")
+    finally:
+        os.unlink(path)
+
+    # 6 quads = 12 triangles once fan-triangulated.
+    path = _write_temp(OBJ_CUBE, ".obj")
+    try:
+        assert_true(_refusal(path) is None, "the OBJ cube renders under default caps")
+        error = _refusal(path, max_triangles=11)
+        assert_true(error is not None and "triangle" in str(error),
+                    f"an OBJ over the triangle cap (counted after triangulation) is refused, got {error}")
+        error = _refusal(path, max_bytes=100)
+        assert_true(error is not None and "byte" in str(error),
+                    f"an OBJ over the byte cap is refused, got {error}")
     finally:
         os.unlink(path)
 
@@ -269,6 +317,9 @@ def test_renderer_selection(opts):
     assert_true(claims("plate.3mf", "model/3mf"), "model/3mf routes to the mesh renderer")
     assert_true(claims("part.STL", "application/octet-stream"), "a generic type with a .stl name routes")
     assert_true(claims("plate.3mf", "application/zip"), "a zip-sniffed .3mf routes")
+    assert_true(claims("cube.obj", "model/obj"), "model/obj routes to the mesh renderer")
+    assert_true(claims("cube.obj", "text/plain"), "a text-sniffed .obj routes")
+    assert_true(not claims("cube.obj", "image/png"), "an image named .obj is never claimed")
     assert_true(not claims("clip.stl", "video/mp4"), "a video named .stl is never claimed")
     assert_true(not claims("doc.3mf", "application/pdf"), "a pdf named .3mf is never claimed")
     assert_true(not claims("notes.txt", "text/plain"), "plain text without a mesh name is not claimed")

@@ -93,13 +93,13 @@ POST /api/fileman/file/123
 
 - `image.py` — Pillow-based thumbnails and resizes.
 - `vector.py` — SVG rasterized to PNG, then handed to the image path. See [SVG rasterization](#svg-rasterization) below.
-- `mesh.py` — STL and 3MF 3D models drawn to PNG, then handed to the image path. See [3D model thumbnails](#3d-model-thumbnails-stl-3mf) below.
+- `mesh.py` — STL, 3MF and OBJ 3D models drawn to PNG, then handed to the image path. See [3D model thumbnails](#3d-model-thumbnails-stl-3mf) below.
 - `video.py` — ffmpeg-based thumbnails and transcodes. The mp4 (H.265) runs
   on upload; WebM is an opt-in role.
 - `audio.py` — ffmpeg-based waveform/transcode.
 - `document.py` — PDF page previews via poppler/ImageMagick.
 
-Dispatch: `renderer.get_renderer_for_file(file)` returns the first renderer that claims the file. Most renderers claim on `supported_categories` containing `file.category`; `VectorRenderer` overrides `supports_file` to match on **content type** instead and is registered first, so SVG is routed before `ImageRenderer` can pick it up on `category == "image"`. `MeshRenderer` is registered second and also matches on content type (or a `.stl`/`.3mf` name with a generic type).
+Dispatch: `renderer.get_renderer_for_file(file)` returns the first renderer that claims the file. Most renderers claim on `supported_categories` containing `file.category`; `VectorRenderer` overrides `supports_file` to match on **content type** instead and is registered first, so SVG is routed before `ImageRenderer` can pick it up on `category == "image"`. `MeshRenderer` is registered second and also matches on content type (or a `.stl`/`.3mf`/`.obj` name with a generic type).
 
 ### Process deadline and failures
 
@@ -209,9 +209,9 @@ POST /api/fileman/file/123
 {"regenerate_renditions": true}
 ```
 
-## 3D model thumbnails (STL, 3MF)
+## 3D model thumbnails (STL, 3MF, OBJ)
 
-STL (binary and ASCII) and 3MF files get the same thumbnail roles as an image:
+STL (binary and ASCII), 3MF and Wavefront OBJ files get the same thumbnail roles as an image:
 a flat-shaded view of the model from a fixed three-quarter angle (Z up), fitted
 to the frame, PNG on a transparent background. Rendering uses no GPU or OpenGL:
 numpy parses the mesh, the model is projected orthographically, each triangle is
@@ -231,8 +231,9 @@ completes, with a warning naming `django-mojo[mesh]`).
 `MeshRenderer` claims a file when its content type is one of `model/stl`,
 `model/x.stl-binary`, `model/x.stl-ascii`, `application/sla`,
 `application/vnd.ms-pki.stl`, `model/3mf` or
-`application/vnd.ms-package.3dmanufacturing-3dmodel+xml` — or when the name ends
-in `.stl`/`.3mf` and the type is generic (`application/octet-stream`,
+`application/vnd.ms-package.3dmanufacturing-3dmodel+xml`, `model/obj` or
+`application/x-tgif` (Python's guess for `.obj`) — or when the name ends in
+`.stl`/`.3mf`/`.obj` and the type is generic (`application/octet-stream`,
 `text/plain`, `application/zip`, none). Browsers rarely send a mesh type and the
 upload sniffer reports binary STL as octet-stream, ASCII STL as text and 3MF as
 zip. A video or document that merely carries the suffix is never claimed.
@@ -257,6 +258,13 @@ only ever read.
 3MF XML that declares a DOCTYPE or any entity is refused the moment expat sees
 it; no external entity is ever resolved. `<build>` item and `<component>`
 transforms are applied (nesting depth 8, 100,000 object instances at most).
+
+OBJ is recognised by a `v x y z` line in its first 64 KB of NUL-free text (a
+compiled `.obj` object file is refused). Only `v` and `f` lines are read:
+polygon faces are fan-triangulated, `v`, `v/vt`, `v//vn` and `v/vt/vn`
+references and negative (relative) indices are accepted, and `.mtl` materials,
+normals and UVs are ignored. The triangle cap counts triangles after
+triangulation.
 
 Any refusal — unrecognised format, truncated file, a cap — degrades like a file
 with no renderer: no rendition row, no exception out of the job, a logged
@@ -435,8 +443,8 @@ Existing files can be backfilled via the `regenerate_renditions` action (per-fil
 |---|---|
 | ffmpeg missing on worker | The dependency check logs a warning. Each attempted ffmpeg role is recorded as failed and the rendition job fails. |
 | `resvg-py` missing on worker | SVG renditions are skipped with a warning naming `django-mojo[svg]`. The job still completes; other files are unaffected. |
-| numpy missing on worker | STL/3MF renditions are skipped with a warning naming `django-mojo[mesh]`. The job still completes. |
-| Malformed, truncated or oversized STL/3MF | Refused in the parent or the child. No rendition row, no exception out of the job. |
+| numpy missing on worker | STL/3MF/OBJ renditions are skipped with a warning naming `django-mojo[mesh]`. The job still completes. |
+| Malformed, truncated or oversized STL/3MF/OBJ | Refused in the parent or the child. No rendition row, no exception out of the job. |
 | Malicious or malformed SVG | Refused by one of the five caps. No rendition row, no exception out of the job — identical to a file with no renderer. |
 | File deleted before job runs | Handler catches `DoesNotExist`, returns `"completed:skipped=file-missing"`. |
 | Client reads file before renditions ready | `renditions` map is empty `{}`. Client should poll or re-fetch. |

@@ -66,7 +66,7 @@ kb = [
 svg = [
     "resvg-py>=0.3.3,<0.4.0",
 ]
-# STL / 3MF thumbnails for fileman renditions (mojo.apps.fileman.renderer.mesh,
+# STL / 3MF / OBJ thumbnails for fileman renditions (mojo.apps.fileman.renderer.mesh,
 # maestro #12347). numpy parses the mesh; Pillow (already required) draws it —
 # no GPU or OpenGL. Without it, 3D model files simply get no renditions.
 # See docs/django_developer/fileman/renditions.md.

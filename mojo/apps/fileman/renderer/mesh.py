@@ -7,7 +7,7 @@ from mojo.helpers import logit
 logger = logit.get_logger(__name__, "fileman.log")
 
 # Declared types a browser or the upload sniffer commonly gives a mesh file.
-# A .stl/.3mf name only routes here with one of these (or none), so a video or
+# A .stl/.3mf/.obj name only routes here with one of these (or none), so a video or
 # document that merely carries the suffix is never pulled down this path.
 GENERIC_CONTENT_TYPES = (
     "",
@@ -20,7 +20,7 @@ GENERIC_CONTENT_TYPES = (
 
 
 class MeshRenderer(ImageRenderer):
-    """Renderer for 3D print files (STL, 3MF) — maestro #12347.
+    """Renderer for 3D print files (STL, 3MF, OBJ) — maestro #12347.
 
     The mesh is rasterized once to a bounded PNG, and everything after that is
     the ordinary image path, exactly as VectorRenderer does for SVG: same
