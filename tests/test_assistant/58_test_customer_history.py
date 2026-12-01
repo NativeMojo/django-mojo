@@ -11,9 +11,9 @@ def setup_customer_history(opts):
     from mojo.apps.account.models import User, Group, GroupMember
     User.objects.filter(username__startswith=PREFIX).delete()
     Group.objects.filter(name__startswith=PREFIX).delete()
-    opts.ch_user = User.objects.create_user(username=PREFIX + "-owner", password="history-9719")
-    opts.ch_other = User.objects.create_user(username=PREFIX + "-other", password="history-9719")
-    opts.ch_admin = User.objects.create_user(username=PREFIX + "-admin", password="history-9719")
+    opts.ch_user = User.objects.create_user(username=PREFIX + "-owner", email=PREFIX + "-owner@example.com", password="history-9719")
+    opts.ch_other = User.objects.create_user(username=PREFIX + "-other", email=PREFIX + "-other@example.com", password="history-9719")
+    opts.ch_admin = User.objects.create_user(username=PREFIX + "-admin", email=PREFIX + "-admin@example.com", password="history-9719")
     opts.ch_group = Group.objects.create(name=PREFIX + "-one")
     opts.ch_foreign = Group.objects.create(name=PREFIX + "-two")
     opts.ch_member = GroupMember.objects.create(user=opts.ch_user, group=opts.ch_group,
