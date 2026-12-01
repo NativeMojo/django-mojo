@@ -223,8 +223,13 @@ class S3StorageBackend(StorageBackend):
                         's3', endpoint_url=self.endpoint_url)
         return self._resource
 
-    def save(self, file_obj, file_path: str, content_type: Optional[str] = None, metadata: Optional[dict] = None) -> str:
-        """Save a file to S3"""
+    def save(self, file_obj, file_path: str, content_type: Optional[str] = None, metadata: Optional[dict] = None,
+             content_disposition=None) -> str:
+        """Save a file to S3.
+
+        `content_disposition` (maestro #12345) is stored on the object, so
+        every link that reaches it serves that header.
+        """
         # Prepare upload parameters
         upload_params = {
             'Bucket': self.bucket_name,
@@ -232,6 +237,8 @@ class S3StorageBackend(StorageBackend):
             'ContentType': content_type,
             'Body': file_obj
         }
+        if content_disposition:
+            upload_params['ContentDisposition'] = content_disposition
 
         # Add server-side encryption if configured
         if self.server_side_encryption:
@@ -303,13 +310,20 @@ class S3StorageBackend(StorageBackend):
         except ClientError:
             return None
 
-    def get_url(self, file_path: str, expires_in: Optional[int] = None) -> str:
+    def get_url(self, file_path: str, expires_in: Optional[int] = None,
+                response_content_disposition=None, response_content_type=None) -> str:
         """Get a URL to access the file, either public or pre-signed based on expiration.
 
         In CDN mode (the bucket has an enabled CdnDistribution, maestro #8250)
         the link points at the CDN instead: unsigned when `expires_in` is
         None, a CloudFront signed URL for min(expires_in, cap) otherwise. A
         manager without a CDN takes exactly the path it always did.
+
+        `response_content_disposition` / `response_content_type` (maestro
+        #12345) override the served headers on a PRESIGNED S3 link only. S3
+        refuses `response-*` overrides on anonymous requests and CDN links do
+        not carry them, so they are ignored there — store the header on the
+        object (`content_disposition` at upload) to cover every link.
         """
         manager = getattr(self, "file_manager", None)
         distribution = manager.cdn_distribution if manager is not None else None
@@ -321,12 +335,17 @@ class S3StorageBackend(StorageBackend):
             url = self.get_public_url(file_path)
         else:
             # Generate a pre-signed URL
+            params = {
+                'Bucket': self.bucket_name,
+                'Key': file_path
+            }
+            if response_content_disposition:
+                params['ResponseContentDisposition'] = response_content_disposition
+            if response_content_type:
+                params['ResponseContentType'] = response_content_type
             url = self.client.generate_presigned_url(
                 'get_object',
-                Params={
-                    'Bucket': self.bucket_name,
-                    'Key': file_path
-                },
+                Params=params,
                 ExpiresIn=self._clamp_expires_in(expires_in)
             )
         return url
@@ -394,8 +413,15 @@ class S3StorageBackend(StorageBackend):
 
     def generate_upload_url(self, file_path: str, content_type: str,
                            file_size: Optional[int] = None,
-                           expires_in: int = 3600) -> Dict[str, Any]:
-        """Generate a pre-signed URL for direct upload to S3"""
+                           expires_in: int = 3600,
+                           content_disposition=None) -> Dict[str, Any]:
+        """Generate a pre-signed URL for direct upload to S3.
+
+        `content_disposition` (maestro #12345) is signed into the upload: the
+        PUT signs the `Content-Disposition` header and the POST adds an
+        exact-match policy condition, so the stored object always carries it
+        and every link serves it. The client must send it as given.
+        """
         try:
             expires_in = self._clamp_expires_in(expires_in)
 
@@ -405,6 +431,8 @@ class S3StorageBackend(StorageBackend):
             # Content type condition
             if content_type:
                 conditions.append({"Content-Type": content_type})
+            if content_disposition:
+                conditions.append({"Content-Disposition": content_disposition})
 
             # File size conditions
             if file_size:
@@ -418,17 +446,31 @@ class S3StorageBackend(StorageBackend):
                     conditions.append({"x-amz-server-side-encryption-aws-kms-key-id": self.kms_key_id})
             else:
                 params = dict(Bucket=self.bucket_name, Key=file_path, ContentType=content_type)
+                if content_disposition:
+                    params['ContentDisposition'] = content_disposition
+                    url = self.client.generate_presigned_url(
+                        'put_object', ExpiresIn=expires_in, Params=params)
+                    return {
+                        'upload_url': url,
+                        'method': 'PUT',
+                        'fields': {},
+                        'headers': {
+                            'Content-Type': content_type,
+                            'Content-Disposition': content_disposition,
+                        },
+                    }
                 return self.client.generate_presigned_url(
                     'put_object',
                     ExpiresIn=expires_in,
                     Params=params)
             # Generate the presigned POST
+            fields = {'Content-Type': content_type}
+            if content_disposition:
+                fields['Content-Disposition'] = content_disposition
             response = self.client.generate_presigned_post(
                 Bucket=self.bucket_name,
                 Key=file_path,
-                Fields={
-                    'Content-Type': content_type,
-                },
+                Fields=fields,
                 Conditions=conditions,
                 ExpiresIn=expires_in
             )

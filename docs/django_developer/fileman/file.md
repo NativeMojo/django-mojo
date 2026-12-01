@@ -148,6 +148,47 @@ url = file_instance.get_direct_download_url()
 
 `get_direct_download_url()` never produces a short URL and never recurses into the shortlink system. Use it when you need the actual fetch URL, not the stable surface URL.
 
+### Forcing a download (Content-Disposition)
+
+A store that accepts every file type should make anything a browser could
+execute (HTML, SVG, scripts) download instead of render. The content type is
+client-declared, so the control is the `Content-Disposition` header stored on
+the object itself — then every link serves it, whether presigned, CDN or
+leaked.
+
+```python
+from mojo.apps.fileman.utils.disposition import content_disposition, is_inline_safe
+
+# RFC 6266 value with an RFC 5987 filename* for non-ASCII names; always ASCII,
+# CR/LF and paths stripped.
+value = content_disposition("résumé.html")
+# 'attachment; filename="r_sum_.html"; filename*=UTF-8\'\'r%C3%A9sum%C3%A9.html'
+
+# Signed into a direct upload: the PUT signs the header, the POST pins it in
+# the policy. The returned target's `headers` (PUT) or `fields` (POST) carry it.
+target = file.request_upload_target(content_disposition=value)
+
+# Or let the manager decide (see file_manager.md, force_download_unless_inline_safe):
+target = file.request_upload_target()
+file.upload_content_disposition()  # the value that will be stored, or None
+```
+
+The two server-side upload paths (`File` direct save and the local upload
+endpoint) store the same header through `backend.save(..., content_disposition=)`.
+
+Per-link overrides for a private presigned S3 link:
+
+```python
+url = file.get_direct_download_url(
+    response_content_disposition=content_disposition(file.filename),
+    response_content_type="application/octet-stream",
+)
+```
+
+These apply **only** to a private, non-CDN presigned link. S3 refuses
+`response-*` overrides on anonymous requests and CDN links do not carry them,
+so public and CDN links ignore them — use the stored header for those.
+
 Shortlink redirects call this direct method at resolution time, so a repaired
 private manager produces a fresh presign behind its existing stable short URL.
 

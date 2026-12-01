@@ -55,7 +55,8 @@ class FileSystemStorageBackend(StorageBackend):
         if directory and not os.path.exists(directory):
             os.makedirs(directory, mode=self.directory_permissions, exist_ok=True)
 
-    def save(self, file_obj, file_path: str, content_type: Optional[str] = None, metadata: Optional[dict] = None) -> str:
+    def save(self, file_obj, file_path: str, content_type: Optional[str] = None, metadata: Optional[dict] = None,
+             content_disposition=None) -> str:
         """Save a file to the local file system"""
         try:
             # Generate file path
@@ -144,7 +145,8 @@ class FileSystemStorageBackend(StorageBackend):
         except Exception:
             return None
 
-    def get_url(self, file_path: str, expires_in: Optional[int] = None) -> str:
+    def get_url(self, file_path: str, expires_in: Optional[int] = None,
+                response_content_disposition=None, response_content_type=None) -> str:
         """Get a URL to access the file"""
         # For file system, we just return a static URL
         # In a real implementation, you might want to generate signed URLs
@@ -153,7 +155,8 @@ class FileSystemStorageBackend(StorageBackend):
 
     def generate_upload_url(self, file_path: str, content_type: str,
                            file_size: Optional[int] = None,
-                           expires_in: int = 3600) -> Dict[str, Any]:
+                           expires_in: int = 3600,
+                           content_disposition=None) -> Dict[str, Any]:
         """
         Generate an upload URL for file system backend
         Note: File system doesn't natively support pre-signed URLs like S3,

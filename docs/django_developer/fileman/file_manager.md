@@ -252,6 +252,29 @@ fm.save()
 
 See [shortlinks.md](shortlinks.md) for the full shortlink pipeline and opt-out behavior.
 
+### Download policy setting
+
+| Key | Default | Description |
+|---|---|---|
+| `force_download_unless_inline_safe` | `False` | When `True`, every upload whose type is not inline-safe is stored with `Content-Disposition: attachment; filename=...`, so it downloads from every link instead of rendering. Inherited from the top parent manager like other settings. |
+
+Inline-safe types (`mojo.apps.fileman.utils.disposition.INLINE_SAFE_TYPES`) are
+raster images (not SVG), common audio and video, `application/pdf` and
+`text/plain`. Anything else — including an empty or unknown type — gets the
+attachment header. An explicit `content_disposition` passed to
+`File.request_upload_target()` always wins.
+
+The header is signed into presigned uploads, so the client must send it as
+returned in the upload target. A custom storage backend must accept the
+`content_disposition=` keyword on `generate_upload_url()` and `save()` before
+this setting is turned on; nothing is passed to a backend when the value is
+unset, so existing backends are unaffected otherwise.
+
+```python
+fm.set_setting("force_download_unless_inline_safe", True)
+fm.save()
+```
+
 ## Storage Backends
 
 ### Local Backend

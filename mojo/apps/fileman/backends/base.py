@@ -23,14 +23,16 @@ class StorageBackend(ABC):
         self.config = kwargs
 
     @abstractmethod
-    def save(self, file_obj, file_path: str, content_type: Optional[str] = None, metadata: Optional[dict] = None) -> str:
+    def save(self, file_obj, file_path: str, content_type: Optional[str] = None, metadata: Optional[dict] = None,
+             content_disposition=None) -> str:
         """
         Save a file to the storage backend
 
         Args:
             file_obj: File-like object to save
             filename: Name to save the file as
-            **kwargs: Additional save options
+            content_disposition: Optional header value stored with the object
+                (backends without object headers ignore it)
 
         Returns:
             str: Full path to the saved file
@@ -81,13 +83,17 @@ class StorageBackend(ABC):
         return None
 
     @abstractmethod
-    def get_url(self, file_path: str, expires_in: Optional[int] = None) -> str:
+    def get_url(self, file_path: str, expires_in: Optional[int] = None,
+                response_content_disposition=None, response_content_type=None) -> str:
         """
         Get a URL to access the file
 
         Args:
             file_path: Path to the file
             expires_in: Optional expiration time in seconds
+            response_content_disposition / response_content_type: Optional
+                per-link header overrides; only signed links that support them
+                apply them, other backends ignore them
 
         Returns:
             str: URL to access the file
@@ -97,7 +103,8 @@ class StorageBackend(ABC):
     @abstractmethod
     def generate_upload_url(self, file_path: str, content_type: str,
                            file_size: Optional[int] = None,
-                           expires_in: int = 3600) -> Dict[str, Any]:
+                           expires_in: int = 3600,
+                           content_disposition=None) -> Dict[str, Any]:
         """
         Generate a pre-signed URL for direct upload
 
@@ -106,6 +113,9 @@ class StorageBackend(ABC):
             content_type: MIME type of the file
             file_size: Expected file size in bytes
             expires_in: URL expiration time in seconds
+            content_disposition: Optional Content-Disposition signed into the
+                upload so the stored object carries it (backends without
+                object headers ignore it)
 
         Returns:
             Dict containing:

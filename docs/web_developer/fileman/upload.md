@@ -93,6 +93,24 @@ The AWS hostname reflects the S3 region configured for the selected
 FileManager. Treat the entire URL as opaque; custom S3-compatible storage may
 return a different host and path.
 
+**Send every returned header.** When the store forces downloads (or the
+server asked for it), the target's `headers` include a signed
+`Content-Disposition` (for example `attachment; filename="page.html"`).
+The presigned URL is only valid with that exact header, so send `headers`
+verbatim:
+
+```bash
+curl -X PUT \
+  -H "Content-Type: text/html" \
+  -H 'Content-Disposition: attachment; filename="page.html"' \
+  --data-binary @page.html \
+  "https://bucket.s3.us-west-2.amazonaws.com/file_xyz?X-Amz-Signature=..."
+```
+
+A POST target carries it in `fields` instead; include every field in the form.
+The stored file then downloads from every link rather than opening in the
+browser.
+
 ### Step 2b: Upload to Direct Token URL (local/other backends)
 
 When `upload_url` starts with `/api/fileman/upload/`, POST the file directly:

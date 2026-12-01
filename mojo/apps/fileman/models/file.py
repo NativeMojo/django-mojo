@@ -536,10 +536,34 @@ class File(models.Model, MojoModel):
         self.storage_filename = f"{name}_{unique_id}{ext}"
         self.storage_file_path = os.path.join(self.file_manager.root_path, self.storage_filename)
 
-    def request_upload_target(self):
-        """Return a normalized upload target, rotating local bearer tokens."""
+    def upload_content_disposition(self, content_disposition=None):
+        """The Content-Disposition to store with this file's object, or None.
+
+        An explicit value wins. Otherwise a manager with the
+        `force_download_unless_inline_safe` setting (maestro #12345) gets
+        `attachment; filename=...` for every type that is not inline-safe, so
+        an uploaded HTML or SVG downloads from every link instead of rendering.
+        """
+        if content_disposition:
+            return content_disposition
+        manager = self.file_manager
+        if manager is None or not manager.get_setting("force_download_unless_inline_safe", False):
+            return None
+        from mojo.apps.fileman.utils import disposition
+        if disposition.is_inline_safe(self.content_type):
+            return None
+        return disposition.content_disposition(self.filename)
+
+    def request_upload_target(self, content_disposition=None):
+        """Return a normalized upload target, rotating local bearer tokens.
+
+        `content_disposition` (maestro #12345) is signed into a direct upload
+        and returned in `headers`; the client sends it as given. Without it,
+        the manager's `force_download_unless_inline_safe` policy decides.
+        """
         if self.upload_status not in (self.PENDING, self.UPLOADING):
             return None
+        content_disposition = self.upload_content_disposition(content_disposition)
         # Filesystem uploads always converge on File.upload_token. The backend's
         # former metadata-token flow was disconnected from the live endpoint.
         if self.file_manager.is_file_system or not self.file_manager.backend.supports_direct_upload():
@@ -551,8 +575,11 @@ class File(models.Model, MojoModel):
                 "fields": {},
                 "headers": {"Content-Type": self.content_type},
             }
+        # Passed only when set, so a custom backend with the old signature
+        # keeps working for every manager that does not use it.
+        extra = {"content_disposition": content_disposition} if content_disposition else {}
         data = self.file_manager.backend.generate_upload_url(
-            self.storage_file_path, self.content_type, self.file_size)
+            self.storage_file_path, self.content_type, self.file_size, **extra)
         if isinstance(data, str):
             target = {"upload_url": data, "method": "PUT", "fields": {},
                       "headers": {"Content-Type": self.content_type}}
@@ -563,6 +590,8 @@ class File(models.Model, MojoModel):
                 "fields": data.get("fields") or {},
                 "headers": data.get("headers") or {"Content-Type": self.content_type},
             }
+        if content_disposition and target["method"] == "PUT":
+            target["headers"].setdefault("Content-Disposition", content_disposition)
         self.upload_url = target["upload_url"]
         return target
 
@@ -695,10 +724,15 @@ class File(models.Model, MojoModel):
             return min(matches, key=lambda rendition: rendition.pk, default=None)
         return self.file_renditions.filter(role=role).first()
 
-    def get_direct_download_url(self):
+    def get_direct_download_url(self, response_content_disposition=None, response_content_type=None):
         """Return the raw backend URL (presigned for private, public for public),
         bypassing any shortlink wrapping. Used by the shortlink resolver and
         as the fallback when shortlinks are disabled.
+
+        `response_content_disposition` / `response_content_type` (maestro
+        #12345) override the served headers on a private, non-CDN presigned
+        link only. Public and CDN links ignore them — the header stored on the
+        object at upload is what covers those.
         """
         manager = self.file_manager
         if manager.uses_cdn:
@@ -718,9 +752,15 @@ class File(models.Model, MojoModel):
                 self.download_url = manager.backend.get_url(self.storage_file_path)
             return self.download_url
         # Private — regenerate a fresh presigned URL every call.
+        overrides = {}
+        if response_content_disposition:
+            overrides["response_content_disposition"] = response_content_disposition
+        if response_content_type:
+            overrides["response_content_type"] = response_content_type
         return manager.backend.get_url(
             self.storage_file_path,
             manager.get_setting("urls_expire_in", 3600),
+            **overrides,
         )
 
     def generate_download_url(self):
@@ -996,7 +1036,9 @@ class File(models.Model, MojoModel):
                 self.file_manager = FileManager.get_for_user_group(self.user, self.group)
         self.generate_storage_filename()
         self.mark_as_uploading(True)
-        self.file_manager.backend.save(file, self.storage_file_path, self.content_type)
+        disposition = self.upload_content_disposition()
+        extra = {"content_disposition": disposition} if disposition else {}
+        self.file_manager.backend.save(file, self.storage_file_path, self.content_type, **extra)
         self.mark_as_completed(commit=True)
 
     @classmethod

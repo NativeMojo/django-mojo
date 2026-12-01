@@ -115,7 +115,9 @@ def direct_upload(request, upload_token, file_data):
         if file_obj.file_manager.max_file_size > 0:
             max_size = min(max_size, file_obj.file_manager.max_file_size)
         bounded = BoundedUpload(file_data, max_size, transfer_type)
-        backend.save(bounded, file_obj.storage_file_path, file_obj.content_type)
+        disposition = file_obj.upload_content_disposition()
+        extra = {"content_disposition": disposition} if disposition else {}
+        backend.save(bounded, file_obj.storage_file_path, file_obj.content_type, **extra)
         if bounded.size != file_obj.file_size:
             raise ValueError("Upload size does not match initiation")
         if bounded.size:
