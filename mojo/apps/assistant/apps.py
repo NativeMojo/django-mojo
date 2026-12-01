@@ -13,6 +13,7 @@ class AppConfig(BaseAppConfig):
         from mojo.apps.assistant.services import tools as _  # noqa: F401
         # Then discover assistant_tools.py in all installed apps
         autodiscover_modules("assistant_tools")
+        autodiscover_modules("assistant_profiles")
         self.register_settings_descriptors()
         self.register_oauth_resource()
 

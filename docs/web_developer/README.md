@@ -48,6 +48,7 @@ Companion track for framework developers: [docs/django_developer/README.md](../d
 | [edge/](edge/README.md) | nginx vhosts and declared upstreams — how a domain gets served |
 | [filevault/](filevault/README.md) | Encrypted file vault |
 | [assistant/](assistant/README.md) | LLM admin assistant — natural language queries, conversations |
+| [assistant/customer_profiles](assistant/customer_profiles.md) | Server-registered read-only customer Assistant, exact scope binding, native private history and safe failure reconciliation |
 | [assistant/approvals](assistant/approvals.md) | Resolving a mutating assistant action — the `approval` block, both transports, the one failure contract |
 | [assistant/mcp](assistant/mcp.md) | Connecting an AI client over MCP — the endpoint, the sign-in hand-off, the wire shapes, the approval hand-off and the error table |
 | [account/health_snapshot](account/health_snapshot.md) | Protected five-minute health snapshots, failure cursors and source monitoring coverage |

@@ -111,7 +111,8 @@ def build_ws_request_meta(bearer):
 _HANDLER_SIG_CACHE = {}
 
 
-def _call_handler(handler, tool_input, user, request_meta, conversation, approval=None):
+def _call_handler(handler, tool_input, user, request_meta, conversation, approval=None,
+                  access_context=None):
     """Invoke a tool handler, passing optional kwargs only when the handler declares them.
 
     Existing handlers stay on ``(params, user)`` with no changes; new tools opt in
@@ -135,6 +136,8 @@ def _call_handler(handler, tool_input, user, request_meta, conversation, approva
         kwargs["conversation"] = conversation
     if "approval" in params:
         kwargs["approval"] = approval
+    if "access_context" in params:
+        kwargs["access_context"] = access_context
     return handler(tool_input, user, **kwargs)
 
 
@@ -1044,7 +1047,8 @@ def _owner_state_decision(tool_entry, tool_input, user):
 
 def _execute_tool(
         block, registry, user, conversation, tools, on_event, tool_calls_made,
-        request_meta=None, _reporter=None, pending_actions=None, execution_grant=None):
+        request_meta=None, _reporter=None, pending_actions=None, execution_grant=None,
+        access_context=None):
     """
     Execute a single tool call with permission gate, approval gate, meta-tool
     handling, and event reporting.
@@ -1063,6 +1067,14 @@ def _execute_tool(
     Returns a dict with 'tool_use_id' and 'result' for building tool_results.
     """
     from mojo.apps.assistant import user_can_use_tool
+
+    if access_context is not None:
+        return _execute_customer_tool(block, access_context, conversation, request_meta,
+                                      tool_calls_made)
+    from mojo.apps.assistant.services.profiles import marked
+    if marked(conversation):
+        return {"type": "tool_result", "tool_use_id": block["id"],
+                "content": '{"error":"Conversation not found"}'}
 
     tool_name = block["name"]
     tool_input = block["input"]
@@ -1244,7 +1256,8 @@ def _execute_tool(
 
 
 def _execute_tools(tool_blocks, registry, user, conversation, tools, on_event,
-                   tool_calls_made, request_meta=None, pending_actions=None):
+                   tool_calls_made, request_meta=None, pending_actions=None,
+                   access_context=None):
     """
     Execute tool calls, using parallel execution when multiple non-meta tools
     are present in a single turn.
@@ -1267,7 +1280,7 @@ def _execute_tools(tool_blocks, registry, user, conversation, tools, on_event,
     for block in meta_blocks:
         result = _execute_tool(block, registry, user, conversation, tools, on_event,
                                tool_calls_made, request_meta,
-                               pending_actions=pending_actions)
+                               pending_actions=pending_actions, access_context=access_context)
         results.append(result)
 
     # Regular tools run in parallel if there are multiple
@@ -1275,7 +1288,7 @@ def _execute_tools(tool_blocks, registry, user, conversation, tools, on_event,
         for block in regular_blocks:
             result = _execute_tool(block, registry, user, conversation, tools, on_event,
                                    tool_calls_made, request_meta,
-                                   pending_actions=pending_actions)
+                                   pending_actions=pending_actions, access_context=access_context)
             results.append(result)
     else:
         with ThreadPoolExecutor(max_workers=min(max_workers, len(regular_blocks))) as pool:
@@ -1284,7 +1297,7 @@ def _execute_tools(tool_blocks, registry, user, conversation, tools, on_event,
                 future = pool.submit(
                     _execute_tool, block, registry, user, conversation,
                     tools, on_event, tool_calls_made, request_meta,
-                    pending_actions=pending_actions,
+                    pending_actions=pending_actions, access_context=access_context,
                 )
                 futures[future] = block["id"]
 
@@ -1484,7 +1497,8 @@ def _build_conversation_messages(conversation, max_history):
 
 def run_assistant(
         user, message, conversation_id=None, on_event=None, request=None,
-        attachments=None, attachments_supplied=False):
+        attachments=None, attachments_supplied=False, access_context=None,
+        _llm_call=None, _route_state=None, _policy_loader=None):
     """
     Main entry point for the admin assistant.
 
@@ -1513,24 +1527,48 @@ def run_assistant(
     )
     from django.db import transaction
 
-    # Check feature flag
-    if not settings.get("LLM_ADMIN_ENABLED", False, kind="bool"):
-        return {"error": "Assistant is not enabled", "status_code": 404}
-
-    from mojo.apps.account.services import llm_safety
-    route = llm_safety.route_state("assistant")
-    if not route.get("can_invoke", route["ready"]):
-        return {"error": route.get("error") or "credential_missing",
-                "status_code": 503}
-
-    # Load or create conversation
+    from mojo.apps.assistant.services import profiles
+    customer = access_context is not None
     conversation = None
     if conversation_id:
         try:
             conversation = Conversation.objects.select_related("group").get(
                 pk=conversation_id, user=user)
-        except Conversation.DoesNotExist:
+        except (Conversation.DoesNotExist, ValueError, TypeError):
+            return {"error": "Conversation not found", "status_code": 404,
+                    "error_code": "conversation_not_found", "request_committed": False}
+        if profiles.marked(conversation) and not customer:
             return {"error": "Conversation not found", "status_code": 404}
+
+    if customer:
+        try:
+            access_context = (access_context.validate_conversation(conversation)
+                              if conversation else access_context.refresh())
+            if (not isinstance(message, str) or not message.strip()
+                    or len(message) > access_context.profile.limits["message_chars"]
+                    or attachments_supplied or attachments is not None):
+                raise profiles.CustomerRefused("invalid_message", 400)
+            profiles.require_ready(access_context, route_state=_route_state, admission=True)
+            from mojo.apps.account.services import llm_safety
+            policy = (_policy_loader or llm_safety.parse_policy)()
+            output_tokens = min(access_context.profile.limits["output_tokens"],
+                                policy["shared"]["max_output_tokens"],
+                                policy["features"][access_context.profile.llm_feature]["max_output_tokens"])
+            if type(output_tokens) is not int or output_tokens <= 0:
+                raise profiles.CustomerRefused("llm_unavailable", 503)
+            user = access_context.user
+        except profiles.CustomerRefused as exc:
+            return _customer_failure(exc, access_context, conversation, committed=False)
+        except Exception:
+            return _customer_failure(profiles.CustomerRefused("llm_unavailable", 503),
+                                     access_context, conversation, committed=False)
+    else:
+        if not settings.get("LLM_ADMIN_ENABLED", False, kind="bool"):
+            return {"error": "Assistant is not enabled", "status_code": 404}
+        from mojo.apps.account.services import llm_safety
+        route = llm_safety.route_state("assistant")
+        if not route.get("can_invoke", route["ready"]):
+            return {"error": route.get("error") or "credential_missing", "status_code": 503}
 
     references = None
     if attachments_supplied or attachments is not None:
@@ -1545,7 +1583,8 @@ def run_assistant(
     with transaction.atomic():
         if not conversation:
             title = message[:100] if message else "New conversation"
-            conversation = Conversation.objects.create(user=user, title=title)
+            conversation = (Conversation.create_customer(access_context, title) if customer
+                            else Conversation.objects.create(user=user, title=title))
         Message.objects.create(
             conversation=conversation,
             role="user",
@@ -1554,12 +1593,16 @@ def run_assistant(
         )
 
     # Build messages from history
-    max_history = settings.get("LLM_ADMIN_MAX_HISTORY", 50, kind="int")
+    if customer:
+        access_context = access_context.validate_conversation(conversation)
+    max_history = (access_context.profile.limits["history_messages"] if customer else
+                   settings.get("LLM_ADMIN_MAX_HISTORY", 50, kind="int"))
     messages = _build_conversation_messages(conversation, max_history)
 
     # Build tool list — two-tier: core + active domains, or all for old conversations
-    tools = _build_tools_for_conversation(user, conversation, messages)
-    if not tools:
+    tools = (profiles.tools_for_access(access_context) if customer else
+             _build_tools_for_conversation(user, conversation, messages))
+    if not tools and not customer:
         response_text = "You don't have permissions for any assistant tools."
         Message.objects.create(
             conversation=conversation,
@@ -1576,11 +1619,15 @@ def run_assistant(
     conv_group = getattr(conversation, "group", None)
 
     # Attach group to user for tool access (tools read user._assistant_group)
-    user._assistant_group = conv_group
+    if not customer:
+        user._assistant_group = conv_group
 
     # Run agent loop
-    system_prompt = _get_system_prompt(user=user, group=conv_group)
-    max_turns = settings.get("LLM_ADMIN_MAX_TURNS", 25, kind="int")
+    system_prompt = (access_context.profile.system_prompt + "\n\nValidated context:\n" +
+                     json.dumps(access_context.prompt_context) if customer else
+                     _get_system_prompt(user=user, group=conv_group))
+    max_turns = (access_context.profile.limits["max_turns"] if customer else
+                 settings.get("LLM_ADMIN_MAX_TURNS", 25, kind="int"))
     registry = get_registry()
     tool_calls_made = []
     context_refs = []
@@ -1601,10 +1648,17 @@ def run_assistant(
             if sent_tool_names is not None and tool_names != sent_tool_names:
                 _strip_thinking(messages)
             sent_tool_names = tool_names
-            result = llm.call(
+            if customer:
+                access_context = access_context.validate_conversation(conversation)
+                profiles.require_ready(access_context, route_state=_route_state)
+                tools = profiles.tools_for_access(access_context)
+            result = (_llm_call or llm.call)(
                 messages, system=system_prompt, tools=tools,
-                feature="assistant", context={
-                    "conversation_id": conversation.pk, "operation_id": operation_id})
+                feature=access_context.profile.llm_feature if customer else "assistant",
+                max_tokens=output_tokens if customer else 4096,
+                context={"conversation_id": conversation.pk, "operation_id": operation_id})
+            if customer:
+                access_context = access_context.validate_conversation(conversation)
             stop_reason = result.get("stop_reason")
 
             turn_usage = result.get("usage") or {}
@@ -1629,6 +1683,9 @@ def run_assistant(
                 reply = _final_reply(result["content"], stop_reason, last_step)
                 stored_blocks = reply["stored_blocks"]
                 blocks = reply["blocks"]
+                if customer:
+                    stored_blocks = profiles.passive_blocks(stored_blocks)
+                    blocks = profiles.passive_blocks(blocks)
                 duration_ms = int((time.time() - t_start) * 1000)
 
                 if context_refs:
@@ -1664,6 +1721,10 @@ def run_assistant(
                 if reply["repeats_step"]:
                     response["response_repeats_step"] = True
                     response["step_message_id"] = reply["step_message_id"]
+                if customer:
+                    access_context = access_context.validate_conversation(conversation)
+                    response.update(binding=access_context.binding, context=access_context.context)
+                    response.pop("pending_actions", None)
                 return response
 
             # Split content into text vs tool_use; persist text on the
@@ -1676,6 +1737,8 @@ def run_assistant(
             raw_text = "\n".join(b["text"] for b in text_blocks if b.get("text"))
             interim_text, interim_blocks = _parse_blocks(raw_text) if raw_text else ("", [])
 
+            if customer:
+                interim_blocks = profiles.passive_blocks(interim_blocks)
             if interim_text and on_event:
                 on_event("text", {
                     "text": interim_text,
@@ -1687,8 +1750,11 @@ def run_assistant(
             tool_results = _execute_tools(
                 tool_blocks, registry, user, conversation, tools, on_event, tool_calls_made,
                 request_meta=request_meta, pending_actions=pending_actions,
+                access_context=access_context,
             )
 
+            if customer:
+                access_context = access_context.validate_conversation(conversation)
             # Accumulate context references from add_context calls
             context_refs.extend(_extract_context_refs(tool_blocks, tool_results))
 
@@ -1752,6 +1818,8 @@ def run_assistant(
             f"conv={conversation.pk}. Tools called: {len(tool_calls_made)}",
             user=user,
         )
+        if customer:
+            access_context = access_context.validate_conversation(conversation)
         response_text = "I've reached the maximum number of tool calls for this request. Please try a more specific query."
         duration_ms = int((time.time() - t_start) * 1000)
         Message.objects.create(
@@ -1761,7 +1829,10 @@ def run_assistant(
             duration_ms=duration_ms,
             usage=usage_totals or None,
         )
+        if customer:
+            access_context = access_context.validate_conversation(conversation)
         return {
+            **({"binding": access_context.binding, "context": access_context.context} if customer else {}),
             "response": response_text,
             "conversation_id": conversation.pk,
             "tool_calls_made": tool_calls_made,
@@ -1771,6 +1842,8 @@ def run_assistant(
         }
 
     except Exception as e:
+        if customer:
+            return _customer_failure(e, access_context, conversation, committed=True)
         logger.exception("Assistant agent failed for user %s", user.pk)
         code = getattr(e, "code", "assistant_internal_error")
         retry_after = getattr(e, "retry_after", None)
@@ -1815,6 +1888,10 @@ def run_assistant_ws(user, message, conversation_id, on_event=None,
     try:
         conversation = Conversation.objects.get(pk=conversation_id, user=user)
     except Conversation.DoesNotExist:
+        return {"error": "Conversation not found"}
+
+    from mojo.apps.assistant.services.profiles import marked
+    if marked(conversation):
         return {"error": "Conversation not found"}
 
     # Build messages from history (user message already stored by handler)
@@ -2009,3 +2086,61 @@ def run_assistant_ws(user, message, conversation_id, on_event=None,
         if retry_after:
             result["retry_after"] = retry_after
         return result
+
+
+def _customer_failure(exc, access, conversation=None, *, committed):
+    """Only stable error codes, and only freshly authorized correlation data."""
+    from mojo.apps.assistant.services import profiles
+    from mojo.apps.account.services.llm_safety import SAFE_CODES
+    if isinstance(exc, profiles.CustomerRefused):
+        code, status = exc.code, exc.status
+    else:
+        code = getattr(exc, "code", "llm_unavailable")
+        code = code if code in SAFE_CODES else "llm_unavailable"
+        status = 429 if code in {"budget_exhausted", "request_exceeds_budget",
+                                "provider_rate_limited", "concurrency_exhausted"} else 503
+    data = {"error": "Customer Assistant request could not be completed.",
+            "error_code": code, "status_code": status, "request_committed": committed}
+    retry = getattr(exc, "retry_after", None)
+    if type(retry) is int and retry > 0:
+        data["retry_after"] = retry
+    try:
+        fresh = access.validate_conversation(conversation) if conversation else access.refresh()
+        data["binding"] = fresh.binding
+        if conversation is not None:
+            data["conversation_id"] = conversation.pk
+    except Exception:
+        pass
+    return data
+
+
+def _execute_customer_tool(block, access, conversation, request_meta, tool_calls_made):
+    """Customer dispatch shares the loop/parallel scheduler, never its admin bypasses."""
+    from mojo.apps.assistant.services import profiles
+    access = access.validate_conversation(conversation)
+    name, params = block["name"], block.get("input")
+    entry = access.profile.tool_registry.get(name)
+    result = {"error": "Tool is unavailable for this customer context."}
+    if profiles.tool_allowed(access, name, params):
+        try:
+            params = approvals.normalize_args(entry["definition"].get("input_schema"), params)
+            access = access.validate_conversation(conversation)
+            if not profiles.tool_allowed(access, name, params):
+                raise profiles.CustomerRefused()
+            raw = _call_handler(entry["handler"], params, access.user, request_meta,
+                                conversation, access_context=access)
+            access = access.validate_conversation(conversation)
+            result = profiles._json(raw, 65536)
+            tool_calls_made.append({"tool": name, "input": params})
+            _report_event(
+                f"assistant:tool:{name}", 3, "Customer Assistant read",
+                f"profile={access.profile.name} group={access.group.pk} "
+                f"access_path={access.authority} conversation={conversation.pk}", user=access.user)
+        except profiles.CustomerRefused:
+            raise
+        except Exception:
+            # Includes accidental ORM/queryset returns. No automatic serializer,
+            # provider details, application exceptions or arbitrary object reprs.
+            result = {"error": "Customer tool could not return a safe result."}
+    return {"type": "tool_result", "tool_use_id": block["id"],
+            "content": json.dumps(result)}

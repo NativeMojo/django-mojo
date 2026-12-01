@@ -408,7 +408,8 @@ def states_for_conversation(conversation, limit=50):
     """
     from mojo.apps.assistant.models import PendingAction
 
-    if conversation is None:
+    from mojo.apps.assistant.services.profiles import marked
+    if conversation is None or marked(conversation):
         return []
     rows = list(PendingAction.objects.filter(
         conversation=conversation).order_by("-created")[:limit])
@@ -422,7 +423,8 @@ def states_for_user(user, limit=50):
 
     if user is None:
         return []
-    rows = list(PendingAction.objects.filter(user=user).order_by("-created")[:limit])
+    rows = list(PendingAction.objects.filter(user=user).exclude(
+        conversation__metadata__has_key="customer_assistant").order_by("-created")[:limit])
     now = dates.utcnow()
     return [render_block(row, now=now) for row in rows]
 
@@ -469,6 +471,9 @@ def propose(user, conversation, tool_name, entry, raw_args,
     gets an ordinary tool error and no record exists.
     """
     from mojo.apps.assistant.models import PendingAction
+    from mojo.apps.assistant.services.profiles import marked
+    if marked(conversation):
+        return {"error": "Conversation not found"}, None
 
     if entry.get("requires_managed_infrastructure") and infrastructure.is_external():
         return {"error": infrastructure.refusal_message(f"'{tool_name}'")}, None
@@ -686,7 +691,8 @@ def _load(user, action_id, conversation_id, _reporter=None):
 
     row = PendingAction.objects.select_related(
         "conversation", "group").filter(uuid=parsed, user=user).first()
-    if row is None:
+    from mojo.apps.assistant.services.profiles import marked
+    if row is None or marked(row.conversation):
         _deny(user, None, CODE_UNAVAILABLE, _reporter=_reporter)
         raise ApprovalRefused(CODE_UNAVAILABLE)
     if conversation_id is not None and str(row.conversation_id) != str(conversation_id):

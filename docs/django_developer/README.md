@@ -51,6 +51,7 @@ Companion track for REST integrators: [docs/web_developer/README.md](../web_deve
 | [filevault/](filevault/README.md) | Encrypted file vault |
 | [docit/](docit/README.md) | Documentation system |
 | [assistant/](assistant/README.md) | LLM admin assistant — architecture, tools, extensibility, custom tool registration |
+| [assistant/customer_profiles](assistant/customer_profiles.md) | Server-registered read-only customer Assistant, exact scope binding, native private history and safe failure reconciliation |
 | [assistant/approvals](assistant/approvals.md) | Per-action assistant confirmations — `PendingAction`, protected tools, explicit MCP delegation, the transports and audit trail |
 | [assistant/mcp](assistant/mcp.md) | The Assistant's MCP transport — the stateless resource server at `/api/assistant/mcp`, the enabled gate, the token-kind checks, the tool projection and the per-grant conversation |
 | [account/health_snapshot](account/health_snapshot.md) | Protected five-minute health snapshots, failure cursors and source monitoring coverage |

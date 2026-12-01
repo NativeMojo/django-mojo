@@ -161,7 +161,8 @@ def on_assistant_action_list(request):
     if conversation_id:
         conversation = Conversation.objects.filter(
             pk=conversation_id, user=request.user).first()
-        if conversation is None:
+        from mojo.apps.assistant.services.profiles import marked
+        if conversation is None or marked(conversation):
             return JsonResponse({"status": False, "error": "Conversation not found"},
                                 status=404)
         actions = approvals.states_for_conversation(conversation)

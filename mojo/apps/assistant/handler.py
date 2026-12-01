@@ -220,7 +220,8 @@ def _handle_message(user, data, request_id=None, _reporter=None):
         conversation = Conversation.objects.filter(
             pk=conversation_id, user=user
         ).first()
-        if not conversation:
+        from mojo.apps.assistant.services.profiles import marked
+        if not conversation or marked(conversation):
             return _response_with_request_id(
                 {"type": "assistant_error", "error": "Conversation not found"},
                 request_id,

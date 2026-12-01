@@ -52,7 +52,7 @@ def register_tool(name, description, input_schema, handler,
                   fresh_auth_seconds=None, requires_superuser=False,
                   requires_managed_infrastructure=False, summarize=None,
                   preview=None, owner_state=None, authorize=None,
-                  requires_operator_approval=False):
+                  requires_operator_approval=False, customer_authorize=None):
     """
     Register a tool that the LLM assistant can call.
 
@@ -111,6 +111,11 @@ def register_tool(name, description, input_schema, handler,
                       Fresh-auth, preview and approval-argument handlers already
                       retain that requirement automatically.
 
+    customer_authorize: ``(access_context, params=None) -> bool``. Read-only tools
+                      opt in to explicit customer profile allowlists. Literal
+                      True is required at discovery and fresh dispatch; this
+                      never grants a legacy global permission.
+
     authorize:        ``(user) -> bool``, allowed on ANY tool (mutating or not).
                       Evaluated in ADDITION to ``user.has_permission(permission)``
                       everywhere that check runs — listing, dispatch, proposal and
@@ -168,6 +173,9 @@ def register_tool(name, description, input_schema, handler,
     if authorize is not None and not callable(authorize):
         raise ValueError(f"Assistant tool '{name}': authorize must be callable or None")
 
+    if customer_authorize is not None and (mutates or not callable(customer_authorize)):
+        raise ValueError("customer_authorize requires a read-only tool and callable")
+
     _REGISTRY[name] = {
         "definition": {
             "name": name,
@@ -186,6 +194,7 @@ def register_tool(name, description, input_schema, handler,
         "preview": preview,
         "owner_state": owner_state,
         "authorize": authorize,
+        "customer_authorize": customer_authorize,
         "requires_operator_approval": bool(requires_operator_approval),
     }
 
@@ -200,7 +209,7 @@ def tool(name, domain, permission, input_schema, description,
          mutates=False, core=False, fresh_auth_seconds=None,
          requires_superuser=False, requires_managed_infrastructure=False,
          summarize=None, preview=None, owner_state=None, authorize=None,
-         requires_operator_approval=False):
+         requires_operator_approval=False, customer_authorize=None):
     """
     Decorator that registers a function as an assistant tool.
 
@@ -241,6 +250,7 @@ def tool(name, domain, permission, input_schema, description,
             owner_state=owner_state,
             authorize=authorize,
             requires_operator_approval=requires_operator_approval,
+            customer_authorize=customer_authorize,
         )
         return func
     return decorator
@@ -381,3 +391,7 @@ def get_available_domains(user):
             "tools": info["tools"],
         }
     return result
+
+
+# Public extension API; declarations live in installed apps/assistant_profiles.py.
+from mojo.apps.assistant.services.profiles import register_customer_profile  # noqa: E402,F401

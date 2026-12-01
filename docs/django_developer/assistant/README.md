@@ -1,5 +1,7 @@
 # Admin Assistant — Django Developer Reference
 
+
+Customer-facing read-only profiles have a separate [registration and REST contract](customer_profiles.md). Their immutable private history never aliases the admin transports.
 LLM-powered admin assistant that lets administrators query and manage the system through natural language. Uses Claude with tool-calling to access security incidents, events, jobs, users, groups, and metrics — all gated by the requesting user's permissions.
 
 ## Architecture

@@ -159,6 +159,9 @@ def output_fields(model, name):
 
 def serialize_instance(instance, request=None, graph_override=None):
     """Serialize one MojoModel row through the server-selected graph."""
+    from mojo.apps.assistant.services.profiles import marked
+    if instance._meta.label_lower == "assistant.conversation" and marked(instance):
+        raise AssistantGraphError("Customer conversation is unavailable")
     name = resolve_graph(
         instance.__class__, request=request, graph_override=graph_override,
         instance=instance)
@@ -173,6 +176,9 @@ def serialize_queryset(queryset, request=None, graph_override=None):
     it is refused rather than passed through.
     """
     model = queryset.model
+    if model._meta.label_lower == "assistant.conversation":
+        from mojo.apps.assistant.services.profiles import exclude_customer
+        queryset = exclude_customer(queryset)
     if getattr(queryset, "_iterable_class", None) is not ModelIterable:
         raise AssistantGraphError(
             f"{model_label(model)} rows were selected as raw values and "

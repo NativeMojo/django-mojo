@@ -257,11 +257,12 @@ def open_context(request):
     # number and as text find the same conversation.
     source_model = instance._meta.label_lower
     source_pk = instance.pk if isinstance(instance.pk, int) else str(instance.pk)
-    existing = Conversation.objects.filter(
+    from mojo.apps.assistant.services.profiles import exclude_customer
+    existing = exclude_customer(Conversation.objects.filter(
         user=request.user, metadata__source_model=source_model,
     ).filter(
         Q(metadata__source_pk=source_pk) | Q(metadata__source_pk=str(source_pk)),
-    ).first()
+    )).first()
     if existing:
         return {"conversation_id": existing.pk, "existing": True}, None, 200
 

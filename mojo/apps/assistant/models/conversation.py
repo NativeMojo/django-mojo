@@ -24,10 +24,21 @@ class Conversation(models.Model, MojoModel):
 
     class RestMeta:
         NO_REST_SAVE = True
+        CAN_CREATE = False
+        CAN_UPDATE = False
         VIEW_PERMS = ["view_admin", "owner"]
         OWNER_FIELD = "user"
         CAN_DELETE = True
         GRAPHS = {
+            "customer": {
+                "fields": ["id", "title", "created", "modified"],
+                "extra": [("get_customer_binding", "binding")],
+            },
+            "customer_detail": {
+                "fields": ["id", "title", "created", "modified"],
+                "extra": [("get_customer_binding", "binding"),
+                          ("get_customer_messages", "messages")],
+            },
             "default": {
                 "fields": ["id", "title", "created", "modified"],
                 "graphs": {"user": "basic"},
@@ -45,8 +56,72 @@ class Conversation(models.Model, MojoModel):
                 and not is_key_backed_session(request))
 
     def check_view_permission(self, perms, request):
+        from mojo.apps.assistant.services import profiles
+        access = getattr(request, "_customer_access", None)
+        if profiles.marked(self) or access is not None:
+            if access is None:
+                return False
+            try:
+                access.validate_conversation(self)
+                return True
+            except profiles.CustomerRefused:
+                return False
         return self._can_read_history(request) and (
             self.user_id == request.user.pk or request.user.has_permission("view_admin"))
+
+    def check_edit_permission(self, perms, request):
+        # DELETE selects the edit hook; customer scope is identical for both.
+        return self.check_view_permission(perms, request)
+
+    def on_rest_save(self, request, data_dict):
+        # NO_REST_SAVE is not a framework gate. Conversations are created only
+        # by the supported chat/context paths, never generic model writes.
+        raise me.PermissionDeniedException("Conversation saves are not supported")
+
+    def save(self, *args, **kwargs):
+        from mojo.apps.assistant.services import profiles
+        prior = type(self).objects.filter(pk=self.pk).values(
+            "user_id", "group_id", "metadata").first() if self.pk else None
+        old_marked = prior is not None and isinstance(prior["metadata"], dict) and profiles.MARKER in prior["metadata"]
+        new_marked = profiles.marked(self)
+        if old_marked or new_marked:
+            if prior is None:
+                if not getattr(self, "_customer_create", False):
+                    raise me.PermissionDeniedException("Customer binding is server-owned")
+            elif (old_marked != new_marked or prior["user_id"] != self.user_id
+                  or prior["group_id"] != self.group_id
+                  or prior["metadata"].get(profiles.MARKER) != self.metadata.get(profiles.MARKER)):
+                raise me.PermissionDeniedException("Customer binding is immutable")
+        return super().save(*args, **kwargs)
+
+    @classmethod
+    def create_customer(cls, access, title):
+        access = access.refresh()
+        instance = cls(user=access.user, group=access.group, title=title,
+                       metadata={"customer_assistant": access.marker})
+        instance._customer_create = True
+        instance.save()
+        del instance._customer_create
+        return instance
+
+    @classmethod
+    def rest_resolve_request_graph(cls, request, default_graph="default", instance=None):
+        if str(request.DATA.get("graph", default_graph)).startswith("customer") and not getattr(request, "_customer_access", None):
+            raise me.PermissionDeniedException("Customer graph requires customer scope")
+        return super().rest_resolve_request_graph(request, default_graph, instance=instance)
+
+    def get_customer_binding(self):
+        from mojo.apps.assistant.services.profiles import MARKER
+        return {"profile": self.metadata[MARKER]["profile"], "group": self.group_id,
+                "user": self.user_id, "context_key": self.metadata[MARKER]["context_key"]}
+
+    def get_customer_messages(self):
+        from mojo.apps.assistant.services.profiles import passive_blocks
+        limit = getattr(self, "_customer_history_limit", 40)
+        rows = self.messages.filter(role__in=["user", "assistant"]).order_by("-created", "-pk")[:limit]
+        return [{"id": row.pk, "role": row.role, "content": row.content,
+                 "blocks": passive_blocks(row.blocks), "duration_ms": row.duration_ms,
+                 "created": row.created.isoformat()} for row in reversed(list(rows))]
 
     @classmethod
     def _audit_history_read(cls, request, operation, instance=None):
@@ -63,6 +138,14 @@ class Conversation(models.Model, MojoModel):
     def on_rest_list_filter(cls, request, queryset):
         if not cls._can_read_history(request):
             raise me.PermissionDeniedException("Conversation history requires a user session")
+        from mojo.apps.assistant.services import profiles
+        access = getattr(request, "_customer_access", None)
+        if access is not None:
+            access = access.refresh()
+            return super().on_rest_list_filter(request, queryset.filter(
+                user=access.user, group=access.group,
+                metadata__customer_assistant=access.marker))
+        queryset = profiles.exclude_customer(queryset)
         oversight = request.user.has_permission("view_admin")
         if not oversight:
             queryset = queryset.filter(user=request.user)
@@ -74,6 +157,15 @@ class Conversation(models.Model, MojoModel):
         return queryset
 
     def on_rest_get(self, request, graph="default"):
+        from mojo.apps.assistant.services import profiles
+        access = getattr(request, "_customer_access", None)
+        if profiles.marked(self) or access is not None:
+            if access is None:
+                raise me.PermissionDeniedException("Conversation not found")
+            access.validate_conversation(self)
+            self._customer_history_limit = access.profile.limits["history_messages"]
+            request.DATA["graph"] = "customer_detail"
+            return super().on_rest_get(request, graph="customer_detail")
         response = super().on_rest_get(request, graph=graph)
         if self.user_id != request.user.pk:
             self._audit_history_read(request, "detail", instance=self)
@@ -130,7 +222,9 @@ class Message(models.Model, MojoModel):
 
     def get_rest_blocks(self):
         from mojo.apps.assistant.services.attachments import rest_message_blocks
-
+        from mojo.apps.assistant.services.profiles import marked, passive_blocks
+        if marked(self.conversation):
+            return passive_blocks(self.blocks)
         return rest_message_blocks(self.role, self.blocks)
 
     def __str__(self):

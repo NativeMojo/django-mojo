@@ -536,6 +536,11 @@ def _list_group_refusal(model, request, model_label):
 
 def _apply_owner_group_filter(model, request, queryset):
     """Apply owner/group filtering based on VIEW_PERMS, same as on_rest_handle_list."""
+    # Generic queries/count/aggregate/export must never alias private customer history.
+    # This precedes every global/owner/no-permissions early return.
+    if model._meta.label_lower == "assistant.conversation":
+        from mojo.apps.assistant.services.profiles import exclude_customer
+        queryset = exclude_customer(queryset)
     perms = model.get_rest_meta_prop("VIEW_PERMS", [])
     if not perms:
         return queryset
