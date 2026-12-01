@@ -177,6 +177,8 @@ Deletes the database record and the underlying file from storage (including all 
 
 Renditions (thumbnails, previews, resized images, transcoded video/audio) are created **asynchronously** after a file is marked completed. The server enqueues a background job on the `renditions` channel; the file's `upload_status` flips to `completed` immediately while rendition work runs in the background.
 
+3D model files (`.stl` binary or ASCII, `.3mf`) get the same image thumbnail roles as a picture — a shaded PNG of the model on a transparent background — when the server installs the `django-mojo[mesh]` extra. A file that can't be read (malformed or over the size limits) simply has no renditions.
+
 This means: **immediately after completion the `renditions` map may be empty `{}`**. Poll the file or re-fetch after a short delay until the map is populated.
 
 **SVG files get thumbnails too.** An uploaded `image/svg+xml` file produces the same rendition roles as any raster image, as PNG; the original SVG is what `url` still serves. Two caveats for clients:

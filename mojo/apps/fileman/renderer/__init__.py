@@ -5,6 +5,7 @@ from mojo.apps.fileman.models import File, FileRendition
 from mojo.apps.fileman.renderer.base import BaseRenderer, RenditionRole
 from mojo.apps.fileman.renderer.image import ImageRenderer
 from mojo.apps.fileman.renderer.vector import VectorRenderer
+from mojo.apps.fileman.renderer.mesh import MeshRenderer
 from mojo.apps.fileman.renderer.video import VideoRenderer
 from mojo.apps.fileman.renderer.document import DocumentRenderer
 from mojo.apps.fileman.renderer.audio import AudioRenderer
@@ -16,8 +17,12 @@ logger = logit.get_logger(__name__, "fileman.log")
 # VectorRenderer comes first: it matches on content type rather than the coarse
 # category, so it must get the chance to claim an SVG before ImageRenderer picks
 # it up on category == "image" and hands it to PIL, which cannot read SVG.
+# MeshRenderer (STL/3MF, #12347) also matches on content type and file name,
+# so it goes ahead of DocumentRenderer, which would otherwise see an ASCII STL
+# sniffed as text/plain.
 RENDERERS = [
     VectorRenderer,
+    MeshRenderer,
     ImageRenderer,
     VideoRenderer,
     DocumentRenderer,
@@ -25,7 +30,7 @@ RENDERERS = [
 ]
 
 __all__ = [
-    'BaseRenderer', 'RenditionRole', 'ImageRenderer', 'VectorRenderer', 'VideoRenderer',
+    'BaseRenderer', 'RenditionRole', 'ImageRenderer', 'VectorRenderer', 'MeshRenderer', 'VideoRenderer',
     'DocumentRenderer', 'AudioRenderer',
     'get_renderer_for_file', 'create_rendition', 'create_all_renditions',
     'get_rendition', 'get_or_create_rendition'
