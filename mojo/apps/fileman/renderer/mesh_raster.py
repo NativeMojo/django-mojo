@@ -25,7 +25,9 @@ Caps, each covering what the others miss:
 
   1. max input bytes           - checked on disk before anything is read
   2. max triangles             - checked from the binary STL header before
-                                 spawning, and again while parsing every format
+                                 spawning, and again while parsing every format;
+                                 vertices are capped at 3x the triangle cap and
+                                 3MF components/build items at 100,000
   3. 3MF uncompressed XML cap  - a zip entry's declared size is checked, and
                                  the read itself is bounded (zip bomb)
   4. XML refusals              - expat stops on any DOCTYPE or ENTITY
@@ -243,7 +245,10 @@ def _parse_stl_ascii(path, max_triangles):
     import re
     import numpy as np
 
-    number = r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"
+    # Bounded, unnested token pattern: a nested `\d+\.?\d*` backtracks
+    # catastrophically on long digit runs (an 8 KB file held a worker for the
+    # whole timeout). float conversion below validates the token.
+    number = r"([-+]?[0-9.]{1,40}(?:[eE][-+]?[0-9]{1,4})?)"
     vertex_re = re.compile((r"vertex\s+%s\s+%s\s+%s" % (number, number, number)).encode(), re.IGNORECASE)
     with open(path, "rb") as fh:
         data = fh.read()
@@ -255,7 +260,10 @@ def _parse_stl_ascii(path, max_triangles):
             raise _ChildError("stl has more than %d triangles" % max_triangles)
     if not coords or len(coords) % 3:
         raise _ChildError("ascii stl has no complete facets")
-    return np.array(coords, dtype=np.float64).reshape(-1, 3, 3)
+    try:
+        return np.array(coords, dtype=np.float64).reshape(-1, 3, 3)
+    except ValueError:
+        raise _ChildError("ascii stl has a non-numeric vertex")
 
 
 def _parse_obj(path, max_triangles):
@@ -276,10 +284,16 @@ def _parse_obj(path, max_triangles):
                 if len(parts) < 4:
                     raise _ChildError("obj vertex has fewer than 3 coordinates")
                 vertices.append(parts[1:4])
+                if len(vertices) > 3 * max_triangles:
+                    raise _ChildError("obj has too many vertices")
             elif line.startswith(b"f ") or line.startswith(b"f\t"):
                 refs = line.split()[1:]
                 if len(refs) < 3:
                     raise _ChildError("obj face has fewer than 3 vertices")
+                # Budget the face before building it: one huge `f` line must
+                # not allocate its whole index list first.
+                if len(faces) + len(refs) - 2 > max_triangles:
+                    raise _ChildError("obj has more than %d triangles" % max_triangles)
                 count = len(vertices)
                 indices = []
                 for ref in refs:
@@ -312,7 +326,10 @@ def _matrix(text):
     """A 3MF transform: 12 numbers, row-major 4x3 -> a 4x4 affine matrix."""
     import numpy as np
 
-    values = [float(v) for v in (text or "").split()]
+    try:
+        values = [float(v) for v in (text or "").split()]
+    except ValueError:
+        raise _ChildError("3mf transform is not numeric")
     if len(values) != 12:
         return np.eye(4)
     m = np.eye(4)
@@ -349,7 +366,15 @@ def _parse_3mf(path, max_triangles, max_xml_bytes):
 
     objects = {}
     build = []
-    state = {"id": None, "vertices": [], "triangles": [], "components": [], "total": 0}
+    state = {"id": None, "vertices": [], "triangles": [], "components": [], "total": 0,
+             "vertex_total": 0, "references": 0}
+
+    def reference():
+        # Components and build items are the fan-out inputs; cap them as
+        # they are parsed so neither the lists nor their matrices can grow.
+        state["references"] += 1
+        if state["references"] > _MAX_COMPONENT_EXPANSIONS:
+            raise _ChildError("3mf has too many components or build items")
 
     def refuse(*_args):
         raise _ChildError("3mf model declares a DTD or entity")
@@ -359,6 +384,9 @@ def _parse_3mf(path, max_triangles, max_xml_bytes):
         if name == "vertex":
             if state["id"] is not None:
                 state["vertices"].append((attrs.get("x"), attrs.get("y"), attrs.get("z")))
+                state["vertex_total"] += 1
+                if state["vertex_total"] > 3 * max_triangles:
+                    raise _ChildError("3mf has too many vertices")
         elif name == "triangle":
             if state["id"] is not None:
                 state["triangles"].append((attrs.get("v1"), attrs.get("v2"), attrs.get("v3")))
@@ -369,8 +397,10 @@ def _parse_3mf(path, max_triangles, max_xml_bytes):
             state.update(id=attrs.get("id"), vertices=[], triangles=[], components=[])
         elif name == "component":
             if state["id"] is not None:
+                reference()
                 state["components"].append((attrs.get("objectid"), _matrix(attrs.get("transform"))))
         elif name == "item":
+            reference()
             build.append((attrs.get("objectid"), _matrix(attrs.get("transform"))))
 
     def end(tag):
@@ -418,11 +448,13 @@ def _parse_3mf(path, max_triangles, max_xml_bytes):
     def expand(object_id, transform, depth):
         # Components can reference one object many times at every level, so
         # the triangle cap is enforced as instances are produced, not after.
-        if depth > _MAX_COMPONENT_DEPTH or object_id not in objects:
-            return []
+        # Every visit counts, including ones that resolve to nothing: the
+        # caller already paid a matrix multiply to make it.
         calls[0] += 1
         if calls[0] > _MAX_COMPONENT_EXPANSIONS:
             raise _ChildError("3mf component graph is too large")
+        if depth > _MAX_COMPONENT_DEPTH or object_id not in objects:
+            return []
         mesh, comps = objects[object_id]
         parts = []
         if mesh is not None:
@@ -563,6 +595,8 @@ if __name__ == "__main__":
     try:
         sys.exit(_child_main())
     except Exception as e:
-        # Message only — never file content or a traceback.
-        sys.stderr.write("%s: %s\n" % (type(e).__name__, str(e)[:200]))
+        # Exception type only: an unexpected exception's message can quote
+        # uploaded text, and stderr reaches the worker's log. Expected
+        # refusals are _ChildError, whose messages are ours.
+        sys.stderr.write("%s\n" % type(e).__name__)
         sys.exit(1)

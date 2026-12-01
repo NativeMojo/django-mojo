@@ -304,6 +304,88 @@ def test_3mf_entities_refused(opts):
         os.unlink(path)
 
 
+@th.django_unit_test("mesh: crafted CPU/memory bombs are refused fast and echo no upload text")
+def test_crafted_bombs_refused(opts):
+    import time
+
+    ns = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+    tet = threemf()  # a valid object id="1" to hang references off
+    cases = {
+        # A long digit run with a missing third number backtracked the old
+        # vertex regex for the whole timeout.
+        "regex.stl": b"solid x\nvertex " + b"1" * 4000 + b" " + b"2" * 4000 + b" x\n",
+        # Components pointing at a missing object, used by many build items:
+        # matrix multiplies used to happen without counting toward the cap.
+        "fanout.3mf": threemf(
+            '<model xmlns="%s"><resources><object id="1">%s</object></resources><build>%s</build></model>'
+            % (ns, "<components>" + '<component objectid="999"/>' * 2000 + "</components>",
+               '<item objectid="1"/>' * 200)),
+        # A non-numeric transform used to raise a ValueError quoting it.
+        "echo.3mf": threemf(
+            '<model xmlns="%s"><resources><object id="1"><mesh><vertices>'
+            '<vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/>'
+            '</vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>'
+            '</resources><build><item objectid="1" transform="LEAKED-UPLOAD-TEXT 1 2 3 4 5 6 7 8 9 10 11"/>'
+            '</build></model>' % ns),
+    }
+    for name, data in cases.items():
+        path = _write_temp(data, os.path.splitext(name)[1])
+        try:
+            started = time.monotonic()
+            error = _refusal(path, timeout=20)
+            elapsed = time.monotonic() - started
+        finally:
+            os.unlink(path)
+        assert_true(error is not None, f"{name} must be refused")
+        assert_true(elapsed < 10, f"{name} must be refused quickly, took {elapsed:.1f}s ({error})")
+        assert_true("LEAKED-UPLOAD-TEXT" not in str(error),
+                    f"{name}: a refusal must never quote uploaded content, got {error}")
+    assert_true(tet, "fixture builder ran")
+
+    # OBJ: one huge face line is budgeted before it is built, and a vertex
+    # flood is capped at 3x the triangle cap.
+    for name, data, word in (
+        ("face.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf " + b"1 2 3 " * 50 + b"\n", "triangles"),
+        ("vflood.obj", b"v 1 1 1\n" * 40 + b"f 1 2 3\n", "vertices"),
+    ):
+        path = _write_temp(data, ".obj")
+        try:
+            error = _refusal(path, max_triangles=10)
+            assert_true(error is not None and word in str(error),
+                        f"{name} must be refused on {word}, got {error}")
+        finally:
+            os.unlink(path)
+
+    # Vertex flood: many vertices and one triangle is capped on vertices.
+    verts = '<vertex x="0" y="0" z="0"/>' * 40
+    flood = threemf('<model xmlns="%s"><resources><object id="1"><mesh><vertices>%s</vertices>'
+                    '<triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>'
+                    '</resources><build><item objectid="1"/></build></model>' % (ns, verts))
+    path = _write_temp(flood, ".3mf")
+    try:
+        error = _refusal(path, max_triangles=10)
+        assert_true(error is not None and "vertices" in str(error),
+                    f"vertices beyond 3x the triangle cap are refused, got {error}")
+    finally:
+        os.unlink(path)
+
+
+@th.django_unit_test("mesh: a file recorded over the byte cap is never downloaded")
+def test_recorded_size_checked_before_download(opts):
+    from mojo.apps.fileman.models import File, FileManager
+    from mojo.apps.fileman.renderer import mesh_raster
+    from mojo.apps.fileman.renderer.mesh import MeshRenderer
+
+    fm = FileManager.objects.get(pk=opts.fm_id)
+    f = File(filename="huge.stl", content_type="model/stl", file_manager=fm, user=opts.user,
+             file_size=mesh_raster.max_input_bytes() + 1,
+             storage_file_path="does/not/exist/huge.stl")
+    f.save()
+    renderer = MeshRenderer(f)
+    assert_eq(renderer._download_original(), None, "an over-cap file yields no rendition")
+    assert_eq(renderer._raster_state, "failed", "the refusal is memoized as terminal")
+
+
 @th.django_unit_test("mesh: renderer selection never lets a .stl suffix claim a non-mesh type")
 def test_renderer_selection(opts):
     from mojo.apps.fileman.models import File

@@ -54,6 +54,13 @@ class MeshRenderer(ImageRenderer):
             return
         mesh_path = None
         try:
+            # Refuse on the recorded size before copying anything: a multi-GB
+            # object labelled model/stl must not be downloaded only to be
+            # refused by the on-disk check in rasterize().
+            max_bytes = mesh_raster.max_input_bytes()
+            if (self.file.file_size or 0) > max_bytes:
+                raise mesh_raster.MeshRasterError(
+                    "mesh is %d bytes, over the %d byte limit" % (self.file.file_size, max_bytes))
             backend = self.file.file_manager.backend
             _, ext = os.path.splitext(self.file.filename or "")
             mesh_path = self.get_temp_path(ext.lower() if ext.lower() in mesh_raster.MESH_EXTENSIONS else ".mesh")

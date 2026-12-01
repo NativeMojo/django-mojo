@@ -244,12 +244,14 @@ zip. A video or document that merely carries the suffix is never claimed.
 launched by absolute path with a minimal environment (no Django, no
 credentials, one BLAS thread), its own session, a wall-clock timeout, and
 `RLIMIT_AS`/`RLIMIT_CPU` set before numpy is imported. The stored original is
-only ever read.
+only ever read, and a file whose recorded size is over the byte cap is never
+downloaded. The child reports only its own refusal messages or an exception
+type name — never text from the upload.
 
 | Setting | Default | Bounds |
 |---|---|---|
 | `FILEMAN_MESH_MAX_BYTES` | `134217728` (128 MB) | file size on disk, checked before anything is read |
-| `FILEMAN_MESH_MAX_TRIANGLES` | `2000000` | triangles — from the binary STL header before spawning, and while parsing every format (3MF components counted as instanced) |
+| `FILEMAN_MESH_MAX_TRIANGLES` | `2000000` | triangles — from the binary STL header before spawning, and while parsing every format (3MF components counted as instanced, OBJ after triangulation, each face budgeted before it is built). Vertices are capped at 3x this, 3MF components + build items at 100,000 |
 | `FILEMAN_MESH_MAX_XML_BYTES` | `268435456` (256 MB) | the uncompressed 3MF model part — declared size and the actual read (zip bomb) |
 | `FILEMAN_MESH_RASTER_BOX` | `512` | output canvas, both axes |
 | `FILEMAN_MESH_TIMEOUT` | `60` | seconds of wall clock for the child (4M triangles render in about 5 s) |
