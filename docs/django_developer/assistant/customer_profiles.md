@@ -18,7 +18,8 @@ from mojo.apps.assistant import register_tool
 
 def can_read_saved_status(access_context, params=None):
     # Check the exact selected group and the canonical reference. Discovery
-    # supplies params=None; execution supplies normalized call arguments.
+    # supplies params=None; execution checks raw call arguments first, then
+    # rechecks normalized arguments before invoking the handler.
     return host_can_read_saved_status(access_context, params) is True
 
 
