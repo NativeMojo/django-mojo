@@ -51,6 +51,13 @@ class Conversation(models.Model, MojoModel):
         }
 
     @classmethod
+    def rest_viewer_can_list_all(cls, request):
+        # Even a platform operator cannot list every private customer partition.
+        # Native/generic filters and aggregations consult this public relation
+        # policy before joining through User/Group.assistant_conversations.
+        return False
+
+    @classmethod
     def _can_read_history(cls, request):
         return (request.user.is_authenticated and is_request_user(request)
                 and not is_key_backed_session(request))

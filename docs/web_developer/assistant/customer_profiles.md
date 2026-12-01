@@ -4,6 +4,11 @@ Customer Assistant requires an application-registered profile and a real-user
 JWT. It supplies read-only help and saved diagnostics in the original selected
 group and optional kiosk context. It grants no administrator permissions.
 Existing admin REST/WS/MCP endpoints do not accept customer conversations.
+User/Group reverse lookups through `assistant_conversations` cannot globally
+enumerate private titles, message text or IDs: native filter/count/distinct/
+aggregation requests are refused, including for global operators. Generic
+Assistant model queries and exports enforce the same relation restriction.
+Direct ordinary admin conversation history keeps its existing access policy.
 
 | Method and path | Purpose |
 |---|---|

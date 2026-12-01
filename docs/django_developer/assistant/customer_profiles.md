@@ -155,7 +155,11 @@ Marked rows are excluded from legacy list/count/stats/export, detail/delete,
 context reuse, chat, WS, approval paths and generic Assistant model-query/
 count/aggregate/export before their global/owner early returns. Automatic model
 serialization also refuses marked conversations. No global admin override
-aliases a customer's transcript. The customer transport accepts only real-user
+aliases a customer's transcript. `Conversation.rest_viewer_can_list_all` is
+always false: native User/Group reverse title/message filters, counts, distincts
+and aggregations, plus generic Assistant model-tool filter/export equivalents,
+cannot enumerate the private conversation relation. Direct legacy conversation
+history retains its existing owner/operator policy. The customer transport accepts only real-user
 JWT sessions; API keys, group tokens, per-user API keys and OAuth/MCP are refused.
 
 Only `table`, `chart`, `stat`, `list` and `alert` blocks survive the same positive
