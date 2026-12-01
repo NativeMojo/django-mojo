@@ -74,9 +74,10 @@ def content_disposition(filename=None, disposition="attachment"):
     if not name:
         return disposition
 
-    ascii_name = "".join(ch if 32 <= ord(ch) < 127 else "_" for ch in name)
-    quoted = ascii_name.replace('"', '\\"')
-    value = '%s; filename="%s"' % (disposition, quoted)
-    if ascii_name != name:
+    # The quoted fallback carries no quote at all: some parsers ignore
+    # backslash escapes, and a crafted name could then end the value early.
+    fallback = "".join(ch if 32 <= ord(ch) < 127 and ch != '"' else "_" for ch in name)
+    value = '%s; filename="%s"' % (disposition, fallback)
+    if fallback != name:
         value += "; filename*=UTF-8''%s" % quote(name, safe="")
     return value

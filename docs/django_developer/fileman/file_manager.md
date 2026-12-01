@@ -275,6 +275,18 @@ fm.set_setting("force_download_unless_inline_safe", True)
 fm.save()
 ```
 
+Limits of the setting:
+
+- **S3 only.** The local filesystem backend accepts the value and discards it;
+  whatever serves its files picks the headers. Do not rely on this setting for
+  a filesystem manager.
+- **SigV4 only.** A presigned PUT pins the header only under the default
+  `signature_version: "s3v4"`. SigV2 (`"s3"`) does not sign
+  `Content-Disposition`, so a client could upload without it. The POST policy
+  pins it either way. Completion does not re-check the stored header.
+- **Files stored before the setting is turned on** keep whatever headers they
+  were stored with.
+
 ## Storage Backends
 
 ### Local Backend

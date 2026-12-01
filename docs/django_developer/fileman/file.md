@@ -188,6 +188,9 @@ url = file.get_direct_download_url(
 These apply **only** to a private, non-CDN presigned link. S3 refuses
 `response-*` overrides on anonymous requests and CDN links do not carry them,
 so public and CDN links ignore them — use the stored header for those.
+They are not validated and can loosen a stored `attachment` (for example
+`response_content_type="text/html"`), so never pass request input to them;
+build the disposition with `content_disposition()`.
 
 Shortlink redirects call this direct method at resolution time, so a repaired
 private manager produces a fresh presign behind its existing stable short URL.

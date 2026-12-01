@@ -90,7 +90,10 @@ def test_encoder(opts):
     value = content_disposition('a"b\r\nSet-Cookie: x.html')
     assert_true("\r" not in value and "\n" not in value,
                 f"CR/LF can never reach the header, got {value!r}")
-    assert_true('a\\"b' in value, f"quotes are escaped, got {value!r}")
+    assert_true('filename="a_bSet-Cookie: x.html"' in value,
+                f"a quote never reaches the quoted fallback, got {value!r}")
+    assert_true("filename*=UTF-8''a%22bSet-Cookie%3A%20x.html" in value,
+                f"the exact name survives in the encoded form, got {value!r}")
     assert_eq(content_disposition("../../etc/x.svg"), 'attachment; filename="x.svg"',
               "a path never survives into the download name")
     assert_eq(content_disposition(""), "attachment", "no name is a bare attachment")
