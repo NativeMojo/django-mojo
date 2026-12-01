@@ -13,14 +13,15 @@ def setup_customer_history(opts):
     Group.objects.filter(name__startswith=PREFIX).delete()
     opts.ch_user = User.objects.create_user(username=PREFIX + "-owner", password="history-9719")
     opts.ch_other = User.objects.create_user(username=PREFIX + "-other", password="history-9719")
+    opts.ch_admin = User.objects.create_user(username=PREFIX + "-admin", password="history-9719")
     opts.ch_group = Group.objects.create(name=PREFIX + "-one")
     opts.ch_foreign = Group.objects.create(name=PREFIX + "-two")
     opts.ch_member = GroupMember.objects.create(user=opts.ch_user, group=opts.ch_group,
                                                permissions={"assistant": True})
-    opts.ch_user.is_email_verified = True
-    opts.ch_user.requires_mfa = False
-    opts.ch_user.permissions = {"view_admin": True}
-    opts.ch_user.save()
+    opts.ch_admin.is_email_verified = True
+    opts.ch_admin.requires_mfa = False
+    opts.ch_admin.permissions = {"view_admin": True}
+    opts.ch_admin.save()
 
 
 def _profile(opts, revision=None):
@@ -65,6 +66,7 @@ def test_native_collection_partitions_before_count_and_paging(opts):
     other_context = Conversation.create_customer(_access(opts, reference={"type": "kiosk", "kiosk": 99}), "other context")
     foreign = Conversation.objects.create(user=opts.ch_other, group=opts.ch_foreign, title="foreign")
     target = {row.pk for row in own}
+    assert not opts.ch_user.has_permission(["view_admin", "assistant"]) and not opts.ch_user.is_superuser, "native customer history must work for an ordinary explicitly admitted member"
     response = Conversation.on_rest_request(_request(opts, access, params={"size": 1, "start": 1, "sort": "id"}))
     body = json.loads(response.content)
     assert isinstance(body["data"], list) and body["count"] == 3, "count must include only exact user/profile/group/context before slicing"
@@ -133,10 +135,10 @@ def test_marker_presence_deleted_group_and_legacy_query_choke_point(opts):
         row.refresh_from_db()
         malformed.append(row)
         assert profiles.marked(row), "marker presence includes null/malformed marker values"
-        assert row.check_view_permission([], _request(opts)) is False, "global admin cannot read customer markers through legacy detail"
-        assert row.check_edit_permission([], _request(opts)) is False, "global admin cannot delete through legacy aliases"
+        assert row.check_view_permission([], _request(opts, user=opts.ch_admin)) is False, "global admin cannot read customer markers through legacy detail"
+        assert row.check_edit_permission([], _request(opts, user=opts.ch_admin)) is False, "global admin cannot delete through legacy aliases"
     legacy = Conversation.objects.create(user=opts.ch_user, title="ordinary admin history")
-    request = _build_request(opts.ch_user)
+    request = _build_request(opts.ch_admin)
     visible = set(_apply_owner_group_filter(Conversation, request, Conversation.objects.filter(user=opts.ch_user)).values_list("pk", flat=True))
     assert legacy.pk in visible and {own.pk, *(r.pk for r in malformed)}.isdisjoint(visible), "shared query/count/aggregate/export filter must exclude customer markers before global early return"
     original_group = own.group_id
@@ -157,10 +159,10 @@ def test_generic_model_rows_counts_aggregates_exports_exclude_customer(opts):
     from mojo.apps.assistant.services.tools import models
     row = Conversation.create_customer(_access(opts), "do not export customer")
     params = {"app_name": "assistant", "model_name": "Conversation", "filters": {"id": row.pk}}
-    queried = models._tool_query_model(params, opts.ch_user)
-    counted = models._tool_query_model({**params, "count_only": True}, opts.ch_user)
-    aggregate = models._tool_aggregate_model({**params, "aggregations": [{"field": "id", "func": "count", "alias": "total"}]}, opts.ch_user)
-    exported = models._tool_export_data(params, opts.ch_user)
+    queried = models._tool_query_model(params, opts.ch_admin)
+    counted = models._tool_query_model({**params, "count_only": True}, opts.ch_admin)
+    aggregate = models._tool_aggregate_model({**params, "aggregations": [{"field": "id", "func": "count", "alias": "total"}]}, opts.ch_admin)
+    exported = models._tool_export_data(params, opts.ch_admin)
     assert queried.get("total") == 0 and queried.get("results") == [], "generic model rows cannot alias a private transcript"
     assert counted.get("count") == 0, "generic count cannot reveal marked conversation existence"
     assert aggregate.get("result", aggregate.get("results", {})).get("total") == 0, "generic aggregation applies the same customer exclusion"
@@ -191,7 +193,7 @@ def test_external_saves_cannot_mint_remove_or_rebind_customer_metadata(opts):
             continue
         raise AssertionError("model save must preserve immutable customer binding: " + field)
     denied = _tool_save_model_instance({"app_name": "assistant", "model_name": "Conversation", "pk": legacy.pk,
-                                       "data": {"metadata": {"customer_assistant": access.marker}}}, opts.ch_user)
+                                       "data": {"metadata": {"customer_assistant": access.marker}}}, opts.ch_admin)
     assert "error" in denied, "generic admin save tool must honor the hard update gate"
 
 
@@ -220,7 +222,7 @@ def test_legacy_rest_keeps_ordinary_history_and_hides_customer(opts):
     from mojo.apps.assistant.models import Conversation
     row = Conversation.create_customer(_access(opts), "private customer legacy exclusion")
     legacy = Conversation.objects.create(user=opts.ch_user, title="retained admin conversation")
-    assert opts.client.login(opts.ch_user.username, "history-9719"), "native user session must authenticate"
+    assert opts.client.login(opts.ch_admin.username, "history-9719"), "native user session must authenticate"
     response = opts.client.get("/api/assistant/conversation", params={"id__in": f"{row.pk},{legacy.pk}"})
     assert response.status_code == 200, "legacy admin history remains available"
     assert [item["id"] for item in response.json["data"]] == [legacy.pk], "legacy native list must filter customer markers without hiding ordinary rows"
