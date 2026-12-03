@@ -31,6 +31,13 @@ POST /api/auth/oauth/<provider>/complete ->  OAuthProvider.consume_state()    (C
                                              OAuthProvider.get_profile()      (uid + email)
                                              _find_or_create_user()           (auto-link)
                                              jwt_login(request, user)         (issue JWT)
+                                             -- or, for a new account on an unconfirmed
+                                                email: oauth_pending.start() + emailed code
+
+POST /api/auth/oauth/<provider>/verify_email        -> oauth_pending.verify()   (code check)
+                                                       _create_oauth_user()     (create)
+                                                       jwt_login(request, user)
+POST /api/auth/oauth/<provider>/verify_email/resend -> oauth_pending.resend()   (fresh code)
 ```
 
 Key files:
@@ -45,6 +52,7 @@ Key files:
 | `mojo/apps/account/services/oauth/github.py` | GitHub implementation |
 | `mojo/apps/account/services/oauth/microsoft.py` | Microsoft (Entra ID) implementation |
 | `mojo/apps/account/services/oauth/__init__.py` | Provider registry |
+| `mojo/apps/account/services/oauth_pending.py` | Sign-ups held for an emailed code (unconfirmed provider email) |
 
 ---
 
@@ -111,7 +119,11 @@ MICROSOFT_TENANT        = "common"                                # see below
 | `MICROSOFT_TENANT` | `"common"` | Who may sign in: `common` (personal and work or school accounts), `organizations` (work or school only), `consumers` (personal only), or one tenant's GUID |
 | `MICROSOFT_SCOPES` | `"openid profile email"` | Scopes; no `offline_access` and no Graph scope are needed |
 | `MICROSOFT_CLIENT_SECRET_EXPIRES` | — | `YYYY-MM-DD`; only feeds the Sign-in card's expiry notices |
-| `MICROSOFT_REQUIRE_EMAIL` | `True` | Refuse a first Microsoft sign-in that carries no email at all, instead of creating an email-less account (see [Email trust for Microsoft](#email-trust-for-microsoft)). Global only: a group or tenant setting row cannot turn it off. Not on the Sign-in card |
+
+A first Microsoft sign-in with no email at all is always refused (see
+[Email trust for Microsoft](#email-trust-for-microsoft)). The old
+`MICROSOFT_REQUIRE_EMAIL` setting was removed in #12255: a leftover value,
+`False` included, is ignored.
 
 Register the app in the [Microsoft Entra admin center](https://entra.microsoft.com/)
 (App registrations):
@@ -572,7 +584,7 @@ give us an email address, so we can't sign you in with it. Sign in another
 way." (`OAUTH_NO_EMAIL_MESSAGE`). Google, Apple and GitHub also refuse in
 `get_profile` itself, which `complete` turns into the same `401` status with the
 provider's own message. A person already linked (path 1) is not affected.
-Microsoft's no-email case is governed by `MICROSOFT_REQUIRE_EMAIL` (see
+Microsoft's no-email case is refused in path 3 with its own message (see
 [Email trust for Microsoft](#email-trust-for-microsoft)).
 
 How far the email is trusted depends on the provider. A provider whose profile
@@ -605,17 +617,17 @@ token says `xms_edov: true`. The profile's `email_verified` is `True` only then;
 | Verified email matches a user | Links to it and sets `is_email_verified=True` |
 | Verified email, no match | New user with that email, `is_email_verified=True` |
 | Unverified email matches a user | **Refused** (`403`, "An account already uses this email. Sign in with your existing method.") — nothing is created |
-| Unverified email, no match | New user with `email=None`, `is_email_verified=False`; the reported address is kept only on `OAuthConnection.email` |
-| No email, no match | `MICROSOFT_REQUIRE_EMAIL` on (default): **refused** (`403`, "Your Microsoft account has no email address, so we can't sign you in with it. Ask your administrator to add an email address to your Microsoft account, then try again, or sign in another way.") — nothing is created. Off: new user with `email=None`, `is_email_verified=False` |
+| Unverified email, no match | **Held for our own email code** — nothing is created; `complete` answers `email_verification_required` and emails a 6-digit code (see [Held sign-up](#held-sign-up-unconfirmed-email)) |
+| No email, no match | **Refused** (`403`, "Your Microsoft account has no email address, so we can't sign you in with it. Ask your administrator to add an email address to your Microsoft account, then try again, or sign in another way.", `MICROSOFT_NO_EMAIL_MESSAGE`) — nothing is created |
 
-Why an unverified address is withheld: magic login and forgot-password find
-users by email. If the new account held an unverified `victim@example.com`, the
-real owner could later reach an account whose Microsoft connection belongs to
-someone else. An email-less user (an unverified address, or no email with
-`MICROSOFT_REQUIRE_EMAIL` off) signs in by `tid:oid` and can add an email
-through the normal change-email and verify flow.
+Why an unverified address is never written to a user before proof: magic login
+and forgot-password find users by email. If a new account held an unverified
+`victim@example.com`, the real owner could later reach an account whose
+Microsoft connection belongs to someone else. So the sign-up is held until a
+code sent to that address comes back, and only then is the account created,
+with the address marked verified.
 
-Why no email is refused by default: a profile with no email can never match an
+Why no email is always refused: a profile with no email can never match an
 existing account, so a person whose Entra user has an empty **Email** property
 would land in a brand-new, empty account with none of their groups, and that
 account would hold the Microsoft link for every later sign-in. The registration
@@ -624,18 +636,89 @@ refusals (`OAUTH_ALLOW_REGISTRATION`, the group's `registration.enabled` and
 checked first. A returning user with an existing connection is never refused.
 **Admin fix:** set the user's **Email** property in the Microsoft Entra admin
 center (Users → the user → Properties → Contact information), then sign in
-again; a verified email then links to the existing account. A deployment that
-wants email-less (for example phone-only) accounts sets
-`MICROSOFT_REQUIRE_EMAIL = False`. The post-credential geofence check
-(`_lookup_known_user`) also ignores an unverified email, so it cannot borrow
-another account's `bypass_geofence`.
-
-An email-less account gets a username from the token's given and family names,
-falling back to `ms-<first 12 characters of the oid>`.
+again; a verified email then links to the existing account. There is no
+setting for email-less accounts: Ian's decision on #12255 removed
+`MICROSOFT_REQUIRE_EMAIL`, and a leftover value (in the settings file or as a
+global `Setting` row) is ignored. A deployment that had set it to `False` now
+refuses those sign-ups. Existing email-less Microsoft accounts made before
+#12255 still sign in by `tid:oid` (path 1) until #12569 decides them. The
+post-credential geofence check (`_lookup_known_user`) also ignores an
+unverified email, so it cannot borrow another account's `bypass_geofence`.
 
 Whether personal Microsoft accounts carry `xms_edov` is not documented by
-Microsoft. If they do not, personal users still sign up and sign in, but cannot
-link to an existing local account by email.
+Microsoft. If they do not, a personal user's first sign-in goes through the
+held sign-up below, and they cannot link to an existing local account by email.
+
+### Held sign-up (unconfirmed email)
+
+`_find_or_create_user` raises the module-private `_EmailProofRequired` in path 3
+when the email is present but unverified, after the registration gates and the
+no-email refusal. `on_oauth_complete` catches it and calls `_start_email_proof`:
+
+1. `oauth_pending.start(provider, profile, state_data, ip)` holds the sign-up
+   in Redis as `oauth:pending:<token>` (`provider`, `uid`, `email`, the names,
+   `group_uuid`, `frontend_uri`, `ip`, `ts`, `code`), with the lifetime
+   `EMAIL_VERIFY_CODE_TTL` (600 s). An index key
+   `oauth:pending:uid:<provider>:<uid>` keeps one live sign-up per identity: a
+   new start deletes the older record. Provider access and refresh tokens are
+   not held; the next sign-in stores them.
+2. The code goes to the address with the `oauth_email_verify_code` template,
+   from the system default mailbox with `allow_unverified=True` (no user exists
+   yet). The email says someone is creating an account with Microsoft using
+   this address, and never to share the code.
+3. `complete` answers without tokens:
+
+```json
+{"status": true, "data": {"email_verification_required": true,
+  "pending_token": "<32 hex>", "email": "j***@example.com",
+  "expires_in": 600, "provider": "microsoft"}}
+```
+
+No user, connection, membership or session exists yet, and no provider token
+is stored. If the mail provider does not accept the message, the record is
+discarded and `complete` answers the send-unavailable `503`
+(`email_delivery.send_unavailable_response()`).
+
+`POST /api/auth/oauth/<provider>/verify_email` (`pending_token`, `code`) is
+public, rate-limited per IP (`oauth_email_verify`, 10 per 60 s), geofenced
+(`scope="auth"`) and runs the same gated-destination refusal as `complete`
+(the caller's origin, then the held `frontend_uri`). Then:
+
+- `oauth_pending.verify` counts the try with
+  `check_code_attempt("oauth_email", email)` before the compare (5 per 15
+  minutes across every held sign-up for that address, then `429`), compares
+  with `crypto.codes_match`, and on a match consumes the record with `GETDEL`.
+  A wrong code (`400`) leaves the record for a retry; an unknown, expired,
+  superseded or used token is a `400`.
+- The record's provider must match the path (`400` otherwise).
+- Inside `transaction.atomic()`: the registration gates run again
+  (`_assert_oauth_registration_allowed`, `403`); a connection that now exists
+  for the identity answers `409`; an email that now belongs to a user answers
+  the collision `403` ("An account already uses this email…"). Then
+  `_create_oauth_user` creates the user with the email marked verified, the
+  connection, any group membership, and fires `USER_REGISTERED_HANDLER`
+  (a raising handler rolls the account back).
+- The answer is the normal `jwt_login` with `is_new_user=True`.
+
+`POST /api/auth/oauth/<provider>/verify_email/resend` (`pending_token`) issues
+a fresh code and lifetime for the same record and emails it; the old code stops
+working. It is capped per address with `allow_code_send("oauth_email", email)`
+(5 per 15 minutes, none while the address's tries are locked) and per IP
+(`oauth_email_resend`, 10 per 300 s). The answer is the same generic success
+for a live token, an unknown or expired one, another provider's path, or a
+capped address. Only a live sign-up whose new code the mail provider refused
+gets the `503`.
+
+Why a code and not a link: finishing needs both the pending token (only in the
+browser or app that started) and the code (only in the mailbox). With a link, a
+victim clicking an unexpected email would finish an attacker's sign-up on the
+victim's address.
+
+The hosted sign-in pages handle the answer: `MojoAuth.completeOAuthLogin`
+returns it unsaved, and `auth_base.html` shows a code view (Verify, Resend,
+"Use a different sign-in method") that calls `MojoAuth.verifyOAuthEmail` and
+`MojoAuth.resendOAuthEmail`, keeping the pending token in memory only. Any
+other client that calls `complete` itself must handle the new answer.
 
 ---
 

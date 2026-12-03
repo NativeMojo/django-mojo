@@ -127,7 +127,7 @@
     </div>
 
     {{ login_methods|json_script:"mat-login-methods" }}
-    <script nonce="{{ csp_nonce }}" src="{{ api_base }}/api/account/static/mojo-auth.js?v=ca8ec18b05"></script>
+    <script nonce="{{ csp_nonce }}" src="{{ api_base }}/api/account/static/mojo-auth.js?v=c2cd5df135"></script>
     {% if hosted_bouncer %}
     {{ hosted_bouncer|json_script:"mat-hosted-bouncer" }}
     <script nonce="{{ csp_nonce }}" src="/api/account/static/mojo-hosted-bouncer.js?v=8555b72122"></script>
@@ -174,7 +174,7 @@
         SKIP_SESSION_CHECK = true;
         ['login', 'register', 'verifyPhoneRegister', 'resetWithCode', 'resetWithToken',
          'completeForcedPassword', 'loginWithMagicToken', 'loginWithPasskeyDiscoverable',
-         'loginWithPasskey', 'verifySmsLogin', 'completeOAuthLogin'].forEach(function(name) {
+         'loginWithPasskey', 'verifySmsLogin', 'completeOAuthLogin', 'verifyOAuthEmail'].forEach(function(name) {
             var original = MojoAuth[name];
             if (typeof original !== 'function') return;
             MojoAuth[name] = function() {
@@ -323,6 +323,12 @@
                     });
             },
             onAuthSuccess: function (data) {
+                // Back from a provider that did not confirm the email of a
+                // new account (#12255): no session yet, a code was emailed.
+                if (data && data.email_verification_required) {
+                    showOAuthEmailCode(data);
+                    return;
+                }
                 // Successful authentication can still require a permanent
                 // password before the server will issue a session. Delegate
                 // to the login page's in-memory tp: handler when present;
@@ -473,6 +479,127 @@
                     "Try again with " + PROVIDER_LABELS[pending.retryProvider];
             }
             (canRetry ? retry : $("mat-pending-other")).focus();
+        }
+
+        // ---- OAuth sign-up waiting for an email code (#12255) ----
+        // The provider did not confirm the new account's email, so nothing
+        // was created: a code went to the address, and the account is made
+        // when it comes back with the pending token. The token is held in
+        // this closure only, never in storage or the URL. Built in script so
+        // every page extending this base gets it; all text via textContent.
+        function showOAuthEmailCode(data) {
+            endPending();
+            var main = document.querySelector(".mat-main") || $("mat-page");
+            if (!main) return;
+            var token = data.pending_token;
+            var provider = data.provider;
+            var label = PROVIDER_LABELS[provider] || "your sign-in provider";
+            var masked = data.email || "your email";
+
+            // Hide the page's own views; the header and messages stay.
+            var hidden = [];
+            Array.prototype.forEach.call(main.children, function (el) {
+                if (el.id === "mat-message" || el.classList.contains("mat-header")) return;
+                hidden.push([el, el.style.display]);
+                el.style.display = "none";
+            });
+
+            function make(tag, cls, text) {
+                var el = document.createElement(tag);
+                if (cls) el.className = cls;
+                if (text) el.textContent = text;
+                return el;
+            }
+            var view = make("div", "mat-view is-active");
+            view.setAttribute("id", "view-oauth-email");
+            view.appendChild(make("p", "mat-view-title", "Check your email"));
+            var sub = make("p", "mat-view-sub",
+                "To finish signing up with " + label + ", enter the code we emailed to ");
+            sub.appendChild(make("strong", "", masked));
+            view.appendChild(sub);
+
+            var form = make("form");
+            form.setAttribute("novalidate", "");
+            var field = make("div", "mat-field");
+            var lbl = make("label", "mat-label", "Code");
+            lbl.setAttribute("for", "oauth-email-code");
+            var input = make("input", "mat-input");
+            input.setAttribute("id", "oauth-email-code");
+            input.setAttribute("type", "text");
+            input.setAttribute("inputmode", "numeric");
+            input.setAttribute("autocomplete", "one-time-code");
+            input.setAttribute("maxlength", "6");
+            input.setAttribute("placeholder", "Code from the email");
+            field.appendChild(lbl);
+            field.appendChild(input);
+            form.appendChild(field);
+            var verifyBtn = make("button", "mat-btn mat-btn-primary");
+            verifyBtn.setAttribute("type", "submit");
+            verifyBtn.setAttribute("id", "btn-oauth-email-verify");
+            verifyBtn.appendChild(make("span", "mat-btn-text", "Verify"));
+            verifyBtn.appendChild(make("span", "mat-spinner"));
+            form.appendChild(verifyBtn);
+            view.appendChild(form);
+
+            var links = make("div", "mat-footer-links");
+            var resendBtn = make("button", "", "Resend code");
+            resendBtn.setAttribute("type", "button");
+            resendBtn.setAttribute("id", "btn-oauth-email-resend");
+            var otherBtn = make("button", "", "Use a different sign-in method");
+            otherBtn.setAttribute("type", "button");
+            otherBtn.setAttribute("id", "btn-oauth-email-other");
+            [resendBtn, otherBtn].forEach(function (btn) {
+                var wrap = make("span", "mat-footer-link");
+                wrap.appendChild(btn);
+                links.appendChild(wrap);
+            });
+            view.appendChild(links);
+            main.appendChild(view);
+            window._mat.hideMessage();
+
+            form.addEventListener("submit", function (e) {
+                e.preventDefault();
+                if (!token || verifyBtn.disabled) return;
+                var code = (input.value || "").trim();
+                if (!code) {
+                    window._mat.showMessage("Enter the code from the email.", "error");
+                    input.focus();
+                    return;
+                }
+                window._mat.setLoading(verifyBtn, true);
+                MojoAuth.verifyOAuthEmail(provider, token, code).then(function (result) {
+                    token = null;
+                    window._mat.onAuthSuccess(result);
+                }, function (err) {
+                    window._mat.setLoading(verifyBtn, false);
+                    window._mat.showMessage(
+                        MojoAuth.getError(err) || "That code didn't work. Please try again.", "error");
+                    input.focus();
+                });
+            });
+            resendBtn.addEventListener("click", function () {
+                if (!token || resendBtn.disabled) return;
+                resendBtn.disabled = true;
+                MojoAuth.resendOAuthEmail(provider, token).then(function () {
+                    resendBtn.disabled = false;
+                    window._mat.showMessage("If your sign-up is still waiting, we sent a new code to " + masked + ".", "info");
+                }, function (err) {
+                    resendBtn.disabled = false;
+                    window._mat.showMessage(
+                        MojoAuth.getError(err) || "We couldn't send a new code. Please try again in a few minutes.",
+                        "error");
+                });
+            });
+            otherBtn.addEventListener("click", function () {
+                token = null;
+                if (view.parentNode) view.parentNode.removeChild(view);
+                hidden.forEach(function (pair) { pair[0].style.display = pair[1]; });
+                window._mat.hideMessage();
+                var active = main.querySelector(".mat-view.is-active") || main;
+                var first = active.querySelector("input, select, textarea, button");
+                if (first) first.focus();
+            });
+            input.focus();
         }
 
         // Override "Back to website" link when ?back= param is present.

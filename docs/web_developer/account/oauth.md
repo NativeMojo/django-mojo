@@ -13,7 +13,7 @@ pages render a button for each enabled provider. See
 [Auth Config](auth_config.md). Google, Apple and GitHub are on by default;
 **Microsoft is off until an admin switches it on** on the Sign-in page.
 
-> **Trusted second factor.** OAuth is treated as a strong, trusted authentication event. Completing an OAuth login bypasses any local MFA requirement. Google, Apple and GitHub logins also confirm the user's email address. A Microsoft login confirms it only when Microsoft has verified that email; a missing or unverified Microsoft email stays unconfirmed. See [Security Behaviour](#security-behaviour) below.
+> **Trusted second factor.** OAuth is treated as a strong, trusted authentication event. Completing an OAuth login bypasses any local MFA requirement. Google, Apple and GitHub logins also confirm the user's email address. A Microsoft login confirms it only when Microsoft has verified that email. A new Microsoft account on an unverified email is created only after the person enters a code we email to that address ([Microsoft: confirm the email first](#microsoft-confirm-the-email-first)). See [Security Behaviour](#security-behaviour) below.
 
 ---
 
@@ -136,6 +136,33 @@ When a brand-new account is created (auto-link path 3), the response includes an
 
 `is_new_user` is only present in the response when a new account was just created — it is absent (not `false`) for existing users logging in. Use it to redirect new users to an onboarding flow.
 
+### Email Code Required (Microsoft)
+
+`complete` can answer **without tokens**. This happens for a new Microsoft
+account whose email Microsoft has not verified (common for personal Microsoft
+accounts):
+
+```json
+{
+  "status": true,
+  "data": {
+    "email_verification_required": true,
+    "pending_token": "3f1c9a0e5b7d4c2a8e6f1b9d0c7a5e3f",
+    "email": "j***@example.com",
+    "expires_in": 600,
+    "provider": "microsoft"
+  }
+}
+```
+
+Nothing has been created yet, and there is no session. A 6-digit code was
+emailed to the address. **Any client that calls `complete` itself must check
+`email_verification_required` before looking for `access_token`.** See
+[Microsoft: confirm the email first](#microsoft-confirm-the-email-first) for
+the two endpoints that finish it. If the email could not be sent, `complete`
+answers `503` with "Unable to send the email right now. Please try again in a
+few minutes." and nothing is held; start the sign-in again.
+
 ---
 
 ## Auto-Link Behaviour
@@ -170,9 +197,9 @@ account, `complete` refuses with `403`:
 ```
 
 Show that message and offer the person's usual sign-in method. If the address
-is unverified and unknown, the account is created **without an email**
-(`email: null`, not verified); the person can add one later through the
-normal change-email flow.
+is unverified and unknown, nothing is created yet: `complete` answers
+`email_verification_required` and emails a code (see
+[Microsoft: confirm the email first](#microsoft-confirm-the-email-first)).
 
 If Microsoft sends **no email at all** (the organization left the person's
 Email property empty) and the Microsoft account is not yet linked to any user,
@@ -184,9 +211,71 @@ Email property empty) and the Microsoft account is not yet linked to any user,
 
 Show the message as given. The hosted pages already show it under "We couldn't
 finish signing in". A Microsoft account that is already linked still signs in.
-A deployment can turn this off with `MICROSOFT_REQUIRE_EMAIL = False`, which
-creates the account without an email instead. Microsoft sign-ins that fail token validation
+This refusal is always on: the old `MICROSOFT_REQUIRE_EMAIL` setting was
+removed, and setting it to `False` changes nothing. Microsoft sign-ins that fail token validation
 return `401` "Microsoft sign-in could not be verified".
+
+### Microsoft: confirm the email first
+
+When `complete` answers `email_verification_required`, show a code field (and
+the masked `email`) and keep `pending_token` in memory only, never in storage
+or a URL. The code and the token expire together after `expires_in` seconds
+(10 minutes by default).
+
+**POST** `/api/auth/oauth/<provider>/verify_email`
+
+```json
+{"pending_token": "3f1c9a0e5b7d4c2a8e6f1b9d0c7a5e3f", "code": "123456"}
+```
+
+The right code creates the account with that email marked verified, links the
+Microsoft account, adds any group from the original sign-in, and answers with
+the normal login response (tokens and `"is_new_user": true`). The token works
+once.
+
+| Status | Meaning |
+|---|---|
+| `200` | Signed up; store the tokens |
+| `400` | Wrong code (try again), or the token is expired, replaced by a newer sign-in, already used, or posted to another provider's path (start the sign-in again) |
+| `403` | Sign-up closed while the code was out, or the email now belongs to an account ("An account already uses this email. Sign in with your existing method.") |
+| `409` | This Microsoft account was linked to an account meanwhile; sign in again |
+| `429` | Too many wrong codes for this address (5 per 15 minutes); `retry_after` says how long to wait |
+
+**POST** `/api/auth/oauth/<provider>/verify_email/resend`
+
+```json
+{"pending_token": "3f1c9a0e5b7d4c2a8e6f1b9d0c7a5e3f"}
+```
+
+Sends a fresh code and restarts the lifetime; the old code stops working. The
+answer is always the same `200`:
+
+```json
+{"status": true, "message": "If this sign-up is still waiting, a new code is on its way."}
+```
+
+It is the same for an expired or unknown token and when the address has had
+its five codes in 15 minutes (nothing is sent then). The only other answer is
+`503` when the mail provider would not take the new code.
+
+With `mojo-auth.js`, `MojoAuth.completeOAuthLogin()` returns this answer
+unsaved (like `login()` returns an MFA challenge), then:
+
+```javascript
+const result = await MojoAuth.completeOAuthLogin(provider);
+if (result.email_verification_required) {
+  // show a code field for result.email; keep result.pending_token in memory
+  await MojoAuth.verifyOAuthEmail(result.provider, result.pending_token, code); // stores tokens
+  // MojoAuth.resendOAuthEmail(result.provider, result.pending_token) for "Resend"
+}
+```
+
+The hosted sign-in pages already show this code step with Verify and Resend.
+
+**Native apps** get the same answer from their own `POST` to `complete`. Show
+the code step in the app and call `verify_email` with the pending token; the
+person reads the code from their email. The email warns never to share the
+code: only the app that started the sign-up holds the pending token.
 
 ### Email Verification on Auto-Link
 
@@ -204,9 +293,9 @@ This means a user who signed up via password but never clicked their verificatio
 
 ### Email Verification
 
-A Google, Apple or GitHub login is treated as equivalent to clicking an email verification link. The provider vouches for ownership of the address, so no separate verification step is needed. A Microsoft login counts as verification only when Microsoft has verified the address; otherwise the email stays unverified (see [Email Verification on Auto-Link](#email-verification-on-auto-link)).
+A Google, Apple or GitHub login is treated as equivalent to clicking an email verification link. The provider vouches for ownership of the address, so no separate verification step is needed. A Microsoft login counts as verification only when Microsoft has verified the address. When it has not, a new account is created only after the person enters the code we email to the address, and the address is then verified by that code (see [Microsoft: confirm the email first](#microsoft-confirm-the-email-first)).
 
-If your project has `REQUIRE_VERIFIED_EMAIL` enabled, users who log in via OAuth are not blocked by it: the gate applies only to email-based password login. Skipping the gate is not verification: a Microsoft user whose email Microsoft has not verified keeps an unverified email, and the gate still applies to them if they later log in by email and password.
+If your project has `REQUIRE_VERIFIED_EMAIL` enabled, users who log in via OAuth are not blocked by it: the gate applies only to email-based password login. Skipping the gate is not verification: an account whose email is unverified keeps it unverified after an OAuth login, and the gate still applies to it if it later logs in by email and password.
 
 ### MFA Bypass
 
@@ -247,6 +336,11 @@ async function completeOAuthLogin(provider) {
     }),
   });
   const { data } = await resp.json();
+  if (data.email_verification_required) {
+    // Microsoft, unverified email: ask for the emailed code, then POST
+    // /api/auth/oauth/${provider}/verify_email (see above)
+    return data;
+  }
   // data.access_token, data.refresh_token, data.user
 }
 ```
@@ -377,7 +471,8 @@ and no leading `/` (`myapp:callback`, `mailto:a@b`), a bare `myapp:` or
 `/callback` responds with a **302** whose `Location` is your deep link with the
 code and state appended — `Location: myapp://callback?code=…&state=…`. The OS
 hands that URL to your app, which then reads `code` + `state` from the query and
-`POST`s them to `/complete` exactly as a web page would. If the scheme was not
+`POST`s them to `/complete` exactly as a web page would (and handles an
+`email_verification_required` answer the same way too). If the scheme was not
 vetted at `/begin` (for example a state minted before this behavior shipped, or a
 landing derived from the `Origin` header rather than an allowlisted
 `redirect_uri`), the callback returns **400 `Cannot return to the redirect_uri in
@@ -451,7 +546,7 @@ server; the frontend sees only `auth_url` and `state`. With the hosted pages or
 | `OAUTH_STATE_TTL` | `600` | Seconds a CSRF state token is valid before it expires |
 | `ALLOWED_REDIRECT_URLS` | `[]` | URLs permitted as `redirect_uri` on the `begin` endpoint, matched by scheme + host + port + segment-bounded path prefix (not by string prefix). Combined at request time with the `allowed_redirect_urls` list in the metadata of the group you pass as `group_uuid` / `group` (inherited up its parent chain), so a tenant can register its own landing origin without a server deploy — that group value is coerced by the same list rules (a JSON array, or a plain / comma-separated string), and a non-list value is ignored. |
 | `OAUTH_ALLOW_REGISTRATION` | `True` | Allow new accounts to be created via OAuth. Set to `False` for invite-only or closed deployments — the complete endpoint returns `403` if no existing account matches. |
-| `MICROSOFT_REQUIRE_EMAIL` | `True` | Refuse a first Microsoft sign-in that carries no email, with `403`, instead of creating an account without an email. Global setting only. |
+| `EMAIL_VERIFY_CODE_TTL` | `600` | Seconds a Microsoft sign-up waiting for its email code stays open (the code's lifetime). |
 
 ---
 
@@ -535,6 +630,7 @@ Admins with `manage_users` (or the combined `users` permission) bypass the locko
 | `403` | Account is disabled |
 | `403` | `begin`: the provider is switched off — for the named group, or, for a provider that is off by default (Microsoft), system-wide even with no group |
 | `403` | Microsoft: an account already uses this (unverified) email |
-| `403` | Microsoft: the Microsoft account has no email and is not yet linked (`MICROSOFT_REQUIRE_EMAIL`, on by default) |
+| `403` | Microsoft: the Microsoft account has no email and is not yet linked (always refused) |
+| `503` | Microsoft: the sign-up code email could not be sent (`complete` or `verify_email/resend`) |
 | `401` | Microsoft: the ID token could not be verified |
 | `401` | Any other provider: it gave no email address and the provider account is not yet linked |

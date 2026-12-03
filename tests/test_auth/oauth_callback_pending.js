@@ -66,6 +66,7 @@ class El {
   set textContent(value) { this._text = String(value); this.children = []; }
   set innerHTML(value) { this._text = ''; this.children = []; }
   appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
+  removeChild(child) { this.children = this.children.filter(c => c !== child); child.parentNode = null; return child; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
   dispatch(type, extra) {
     const event = Object.assign({ type, target: this, defaultPrevented: false,
@@ -161,8 +162,8 @@ function boot(options) {
   };
 
   // MojoAuth stub: the completion is held until the test settles it.
-  const completions = [], begins = [];
-  let held = null;
+  const completions = [], begins = [], verifies = [], resends = [];
+  let held = null, heldVerify = null;
   const MojoAuth = {
     init() {}, getTokenType: () => 'bearer', getRefreshToken: () => null,
     isPasskeySupported: () => false, isAuthenticated: () => false, logout() {},
@@ -181,6 +182,14 @@ function boot(options) {
     startOAuthLogin(provider) {
       begins.push(provider);
       return new Promise(() => {});
+    },
+    verifyOAuthEmail(provider, token, code) {
+      verifies.push({ provider, token, code });
+      return new Promise((resolve, reject) => { heldVerify = { resolve, reject }; });
+    },
+    resendOAuthEmail(provider, token) {
+      resends.push({ provider, token });
+      return Promise.resolve({ status: true });
     },
     requestHandoffCode: () => new Promise(() => {}),
     loginWithMagicToken: () => new Promise(() => {}),
@@ -201,7 +210,9 @@ function boot(options) {
 
   const $ = id => doc.getElementById(id);
   return {
-    $, doc, advance, navigations, reloads, replaced, completions, begins, store,
+    $, doc, advance, navigations, reloads, replaced, completions, begins, store, verifies, resends,
+    resolveVerify(data) { heldVerify.resolve(data); return flush(); },
+    rejectVerify(err) { heldVerify.reject(err); return flush(); },
     get url() { return current.pathname + current.search; },
     resolve(data) { held.resolve(data); return flush(); },
     reject(err) { held.reject(err); return flush(); },
@@ -355,6 +366,57 @@ const formHidden = page => page.doc.body.classList.contains('mat-oauth-pending')
   p = boot({ storage: { oauth_provider: 'google' } });
   p.pageshow(false);
   assert.equal(p.reloads.length, 0, '(l) a normal pageshow does not');
+
+  // (m) an unconfirmed provider email (#12255): the code view replaces the
+  // pending view, Verify sends one code, Resend asks for another, and the
+  // pending token stays in memory only.
+  const TOKEN = 'a'.repeat(32);
+  const PENDING = { email_verification_required: true, pending_token: TOKEN,
+                    email: 'j***@example.com', expires_in: 600, provider: 'microsoft' };
+  p = boot({ storage: { oauth_provider: 'microsoft' } });
+  await p.resolve(PENDING);
+  const codeView = p.$('view-oauth-email');
+  assert.ok(codeView && codeView.classList.contains('is-active'), '(m) the code view is shown');
+  assert.equal(p.doc.body.classList.contains('mat-oauth-pending'), false, '(m) the pending view ends');
+  assert.equal(p.$('mat-page').hasAttribute('inert'), false, '(m) the page is usable');
+  assert.ok(codeView.textContent.includes('Microsoft'), '(m) names the provider: ' + codeView.textContent);
+  assert.ok(codeView.textContent.includes('j***@example.com'), '(m) shows the masked email');
+  assert.equal(p.$('view-signin').style.display, 'none', '(m) the sign-in form is hidden behind the code view');
+  assert.equal(p.doc.activeElement, p.$('oauth-email-code'), '(m) focus goes to the code field');
+  assert.ok(![...p.store.values()].some(v => String(v).includes(TOKEN)), '(m) the pending token is never stored');
+  assert.ok(!p.url.includes(TOKEN), '(m) the pending token never reaches the URL');
+  assert.deepEqual(p.navigations, [], '(m) no redirect without a session');
+  const form = codeView.querySelector('form');
+  form.dispatch('submit');
+  assert.equal(p.verifies.length, 0, '(m) an empty code is not sent');
+  assert.ok(p.$('mat-message').classList.contains('is-error'), '(m) an empty code asks for the code');
+  p.$('oauth-email-code').value = ' 123456 ';
+  form.dispatch('submit');
+  form.dispatch('submit');
+  assert.deepEqual(p.verifies, [{ provider: 'microsoft', token: TOKEN, code: '123456' }],
+                   '(m) Verify sends the code once, with the token and provider');
+  await p.rejectVerify({ error: 'Invalid code', code: 400 });
+  assert.equal(p.$('mat-message').textContent, 'Invalid code', '(m) a wrong code shows the server message');
+  assert.equal(p.$('btn-oauth-email-verify').disabled, false, '(m) Verify is usable again after a wrong code');
+  p.$('btn-oauth-email-resend').click();
+  await flush();
+  assert.deepEqual(p.resends, [{ provider: 'microsoft', token: TOKEN }], '(m) Resend asks once for a new code');
+  assert.ok(p.$('mat-message').textContent.includes('j***@example.com'), '(m) Resend confirms where it went');
+  p.$('oauth-email-code').value = '654321';
+  form.dispatch('submit');
+  await p.resolveVerify({ access_token: 'jwt', user: { display_name: 'Jo Doe' }, is_new_user: true });
+  assert.ok(p.$('mat-overlay').classList.contains('is-visible'), '(m) a verified code signs in');
+  p.advance(800);
+  assert.deepEqual(p.navigations, ['https://auth.example.test/dashboard'], '(m) and goes to the destination');
+  assert.equal(p.completions.length, 1, '(m) the OAuth code is never posted again');
+
+  // (n) the code view's "different method" restores the form
+  p = boot({ storage: { oauth_provider: 'microsoft' } });
+  await p.resolve(PENDING);
+  p.$('btn-oauth-email-other').click();
+  assert.equal(p.$('view-oauth-email'), null, '(n) the code view is removed');
+  assert.notEqual(p.$('view-signin').style.display, 'none', '(n) the sign-in form is back');
+  assert.equal(p.verifies.length + p.resends.length, 0, '(n) nothing is sent');
 
   console.log('oauth callback pending state machine passed');
 })().catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });

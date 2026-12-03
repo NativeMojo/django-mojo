@@ -71,6 +71,8 @@
         smsVerify:          '/api/auth/sms/verify',
         oauthBegin:         '/api/auth/oauth/{provider}/begin',
         oauthComplete:      '/api/auth/oauth/{provider}/complete',
+        oauthVerifyEmail:   '/api/auth/oauth/{provider}/verify_email',
+        oauthResendEmail:   '/api/auth/oauth/{provider}/verify_email/resend',
         register:           '/api/auth/register',
         phoneRegisterStart: '/api/auth/phone/register/start',
         phoneRegisterVerify:'/api/auth/phone/register/verify',
@@ -913,6 +915,12 @@
          * Complete OAuth login for any provider — call this on your OAuth callback page.
          * Reads ?code and ?state from the current URL automatically.
          * Stores tokens on success.
+         *
+         * NOTE: a new account whose email the provider did not confirm
+         * (Microsoft) gets no tokens yet. The answer is returned unsaved:
+         * { email_verification_required: true, pending_token, email,
+         *   expires_in, provider }. A 6-digit code was emailed; pass it to
+         * verifyOAuthEmail() with the pending_token. Keep the token in memory.
          * @param {string} provider  - e.g. 'google'
          * @returns {Promise<object>}
          */
@@ -924,7 +932,39 @@
             return post(ep('oauthComplete', { provider: provider }), _withDevice({
                 code: code,
                 state: state
+            })).then(function (resp) {
+                var d = resp.data || resp;
+                // Email proof pending — tokens not issued yet, return raw for caller to handle
+                if (d.email_verification_required) return d;
+                return saveTokens(resp);
+            });
+        },
+
+        /**
+         * Finish an OAuth sign-up held for email proof. Stores tokens on success.
+         * @param {string} provider     - The provider from the pending answer.
+         * @param {string} pendingToken - pending_token from completeOAuthLogin.
+         * @param {string} code         - 6-digit code from the email.
+         * @returns {Promise<object>}
+         */
+        verifyOAuthEmail: function (provider, pendingToken, code) {
+            return post(ep('oauthVerifyEmail', { provider: provider }), _withDevice({
+                pending_token: pendingToken,
+                code: code
             })).then(saveTokens);
+        },
+
+        /**
+         * Ask for a fresh code for a held OAuth sign-up. The answer is the same
+         * whether or not the sign-up is still waiting.
+         * @param {string} provider
+         * @param {string} pendingToken
+         * @returns {Promise<object>}
+         */
+        resendOAuthEmail: function (provider, pendingToken) {
+            return post(ep('oauthResendEmail', { provider: provider }), _withDevice({
+                pending_token: pendingToken
+            }));
         },
 
         /** @deprecated use completeOAuthLogin('google') */

@@ -1574,6 +1574,7 @@ The per-IP limits on the code endpoints do nothing against a guesser who rotates
 | Email verification | `POST /api/auth/verify/email/confirm` | `code:email_verify` |
 | Email change (code method) | `POST /api/auth/email/change/confirm` | `code:email_change` |
 | Phone sign-up | `POST /api/auth/phone/register/verify` | `code:phone_register`, keyed on the normalised phone number — no account exists yet |
+| Held OAuth sign-up (unconfirmed provider email) | `POST /api/auth/oauth/<provider>/verify_email` | `code:oauth_email`, keyed on the email address — no account exists yet |
 | Authenticator second factor | `POST /api/auth/totp/verify` | `code:totp` |
 | Authenticator passwordless sign-in | `POST /api/auth/totp/login` | `code:totp_login` |
 | Authenticator set-up checks (confirm, regenerate recovery codes) | `POST /api/account/totp/confirm`, `POST /api/account/totp/recovery-codes/regenerate` and the matching `User` actions (`confirm_totp`, `regenerate_totp_codes`) | `code:totp_manage` |

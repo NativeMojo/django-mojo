@@ -5,6 +5,9 @@ Flow:
   GET  /api/auth/oauth/<provider>/begin    -> returns authorization URL
   GET|POST /api/auth/oauth/<provider>/callback -> provider redirects here, bounces to frontend
   POST /api/auth/oauth/<provider>/complete -> exchange code, auto-link user, issue JWT
+  POST /api/auth/oauth/<provider>/verify_email -> finish a sign-up held for an
+       unconfirmed email (#12255): the emailed code creates the account, issue JWT
+  POST /api/auth/oauth/<provider>/verify_email/resend -> a fresh code for it
 
 All providers redirect to a backend callback endpoint. The authorization code
 never appears in the frontend URL bar. The callback bounces the browser to the
@@ -15,6 +18,7 @@ Supported providers: google, apple (more can be added to services/oauth/__init__
 from urllib.parse import urlencode, quote, urlsplit, urlunsplit, parse_qsl
 
 from django.core.exceptions import DisallowedRedirect
+from django.db import transaction
 from django.http import HttpResponseRedirect
 
 from mojo import decorators as md
@@ -24,6 +28,8 @@ from mojo.apps.account.models.oauth import OAuthConnection
 from mojo.apps.account.rest.user import jwt_login
 from mojo.apps.account.services import extensions as account_extensions
 from mojo.apps.account.services import auth_config
+from mojo.apps.account.services import email_delivery
+from mojo.apps.account.services import oauth_pending
 from mojo.apps.account.services import redirect_allowlist
 from mojo.apps.account.services.oauth import get_provider
 from mojo.helpers import logit
@@ -280,24 +286,10 @@ def _lookup_known_user(provider_name, profile):
     return User.lookup(email=profile["email"])
 
 
-def _fallback_username(provider_name, uid):
-    """A free username from the provider identity, e.g. ``ms-<first 12 of oid>``.
-
-    Used when an account is created without an email. Grows the oid slice on
-    collision and finally uses the whole identity.
-    """
-    prefix = {"microsoft": "ms"}.get(provider_name, provider_name)
-    ident = "".join(ch for ch in uid.split(":")[-1].lower() if ch.isalnum())
-    for size in (12, 16, 24, len(ident)):
-        candidate = f"{prefix}-{ident[:size]}"
-        if not User.objects.filter(username=candidate).exists():
-            return candidate
-    return f"{prefix}-{uid}".lower()
-
-
-# Shown when a first Microsoft sign-in carries no email (#10926). When
-# link-while-signed-in exists (#10925) it gains "...and link Microsoft from
-# your account settings".
+# Shown when a first Microsoft sign-in carries no email (#10926). Always
+# refused (#12255, Ian's D1): there is no setting that creates an email-less
+# account. When link-while-signed-in exists (#10925) it gains "...and link
+# Microsoft from your account settings".
 MICROSOFT_NO_EMAIL_MESSAGE = (
     "Your Microsoft account has no email address, so we can't sign you in with it. "
     "Ask your administrator to add an email address to your Microsoft account, "
@@ -308,6 +300,79 @@ MICROSOFT_NO_EMAIL_MESSAGE = (
 OAUTH_NO_EMAIL_MESSAGE = (
     "Your sign-in provider did not give us an email address, so we can't sign "
     "you in with it. Sign in another way.")
+
+# Shown when an unconfirmed provider email already belongs to an account, at
+# /complete and again at verify_email.
+EMAIL_IN_USE_MESSAGE = "An account already uses this email. Sign in with your existing method."
+
+
+class _EmailProofRequired(Exception):
+    """A new account's provider email is not confirmed (#12255).
+
+    Raised by _find_or_create_user before any side effect. on_oauth_complete
+    holds the sign-up in oauth_pending and emails a code instead of creating
+    the account.
+    """
+
+
+def _assert_oauth_registration_allowed(provider_name, state_data):
+    """Refuse a new OAuth account when registration is closed.
+
+    OAUTH_ALLOW_REGISTRATION off closes it everywhere. A group named in
+    state_data closes it when its auth config turns registration off
+    (registration.enabled, as password signup honours) or leaves this provider
+    out of registration.methods. The group gate only applies to the toggleable
+    providers (auth_config.REGISTRATION_METHODS) and when a group is resolved.
+    """
+    if not settings.get("OAUTH_ALLOW_REGISTRATION", True):
+        raise merrors.PermissionDeniedException("Account registration via OAuth is not permitted")
+    if provider_name in auth_config.REGISTRATION_METHODS:
+        reg_group = _resolve_state_group(state_data)
+        if reg_group is not None:
+            reg_cfg = auth_config.resolve_auth_config(group=reg_group)
+            if (not reg_cfg.registration.enabled
+                    or provider_name not in (reg_cfg.registration.methods or [])):
+                raise merrors.PermissionDeniedException(
+                    "Account registration via this provider is not permitted")
+
+
+def _create_oauth_user(provider_name, profile, *, email, verified, state_data, request):
+    """Create the User and OAuthConnection for a new OAuth sign-up.
+
+    Returns (user, conn). Every new account carries an email. When
+    state_data carries an active group_uuid the user joins that group, and
+    USER_REGISTERED_HANDLER fires with source="oauth".
+    """
+    user = User(email=email)
+    user.username = user.generate_username_from_email()
+    display_name = profile.get("display_name")
+    if display_name:
+        user.display_name = display_name
+    user.is_email_verified = bool(verified)
+    user.set_unusable_password()
+    user.save()
+    logit.info("oauth", f"Created new user {user.username} via {provider_name}")
+    conn = OAuthConnection.objects.create(
+        user=user,
+        provider=provider_name,
+        provider_uid=profile["uid"],
+        email=email,
+    )
+
+    # GroupMember from state.group_uuid (if present + active)
+    resolved_group = _resolve_state_group(state_data)
+    if resolved_group is not None:
+        from mojo.apps.account.models.member import GroupMember
+        GroupMember.objects.get_or_create(user=user, group=resolved_group)
+
+    # USER_REGISTERED_HANDLER — runtime errors propagate. On /complete there
+    # is no atomic here (the user + conn are already committed, so the
+    # consumer is expected to handle its own partial-state cleanup if it
+    # raises); verify_email runs this inside its transaction.
+    account_extensions.fire_user_registered(
+        user=user, request=request, group=resolved_group,
+        source="oauth", extra={"provider": provider_name})
+    return user, conn
 
 
 def _find_or_create_user(provider_name, profile, state_data=None, request=None):
@@ -324,16 +389,19 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
 
     A profile carrying ``email_verified`` (Microsoft) trusts the email only
     when it is True. An unverified email that matches a User is refused before
-    any side effect; an unverified or missing email with no match creates the
-    user WITHOUT claiming the address (email=None, kept on the connection),
-    so magic link or a password reset to that address can never reach an
-    account whose provider identity belongs to someone else. Profiles without
-    the key (Google, Apple, GitHub) keep the rule above unchanged.
+    any side effect. An unverified email with no match creates nothing here:
+    path 3 raises _EmailProofRequired, and on_oauth_complete holds the sign-up
+    until a code sent to that address comes back (#12255). The address is
+    never written to a User before that proof, so magic link or a password
+    reset to it can never reach an account whose provider identity belongs to
+    someone else. Profiles without the key (Google, Apple, GitHub) keep the
+    rule above unchanged.
 
     A profile with no email, from any provider except Microsoft, is refused
     with 401 after path 1 and before paths 2 and 3, so nothing is looked up,
-    linked or created (#12570). Microsoft's no-email case is decided in path 3
-    by MICROSOFT_REQUIRE_EMAIL (#10926).
+    linked or created (#12570). A Microsoft profile with no email is always
+    refused in path 3, after the registration gates (#10926, #12255). Path 3
+    therefore never creates an account without an email.
 
     When path 3 runs and state_data carries an active group_uuid, the new user
     is also added to that group as a GroupMember and USER_REGISTERED_HANDLER
@@ -345,7 +413,6 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     """
     uid = profile["uid"]
     email = profile["email"]
-    display_name = profile.get("display_name")
     email_trusted = profile.get("email_verified", True)
 
     # 1. Existing connection
@@ -363,8 +430,7 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     # 2. Existing user by email — OAuth has confirmed ownership of this address
     user = User.lookup(email=email)
     if user and not email_trusted:
-        raise merrors.PermissionDeniedException(
-            "An account already uses this email. Sign in with your existing method.", 403, 403)
+        raise merrors.PermissionDeniedException(EMAIL_IN_USE_MESSAGE, 403, 403)
     if user and not user.is_email_verified:
         user.is_email_verified = True
         user.save(update_fields=["is_email_verified", "modified"])
@@ -372,61 +438,20 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
 
     # 3. Create new user
     if not user:
-        if not settings.get("OAUTH_ALLOW_REGISTRATION", True):
-            raise merrors.PermissionDeniedException("Account registration via OAuth is not permitted")
-        # Per-group registration gate — a group can close signup altogether
-        # (registration.enabled, as password signup honours) or disable signup
-        # via a given OAuth provider (registration.methods) in its auth config.
-        # Only applies to the toggleable providers
-        # (auth_config.REGISTRATION_METHODS) and when a group is resolved.
-        if provider_name in auth_config.REGISTRATION_METHODS:
-            _reg_group = _resolve_state_group(state_data)
-            if _reg_group is not None:
-                _reg_cfg = auth_config.resolve_auth_config(group=_reg_group)
-                if (not _reg_cfg.registration.enabled
-                        or provider_name not in (_reg_cfg.registration.methods or [])):
-                    raise merrors.PermissionDeniedException(
-                        "Account registration via this provider is not permitted")
+        _assert_oauth_registration_allowed(provider_name, state_data)
         # A Microsoft profile with no email can never match an existing
         # account (step 2), so creating one here would silently give the
-        # person a second, empty account. Refuse by default (#10926).
-        if (provider_name == "microsoft" and not email
-                and settings.get("MICROSOFT_REQUIRE_EMAIL", True, kind="bool")):
+        # person a second, empty account. Always refused (#10926; Ian's D1 on
+        # #12255 removed the MICROSOFT_REQUIRE_EMAIL switch).
+        if provider_name == "microsoft" and not email:
             raise merrors.PermissionDeniedException(MICROSOFT_NO_EMAIL_MESSAGE)
-        if email_trusted:
-            user = User(email=email)
-            user.username = user.generate_username_from_email()
-        else:
-            user = User(email=None)
-            user.username = user.generate_username_from_names(
-                profile.get("given_name") or "", profile.get("family_name") or "",
-                fallback=_fallback_username(provider_name, uid))
-        if display_name:
-            user.display_name = display_name
-        user.is_email_verified = bool(email_trusted)
-        user.set_unusable_password()
-        user.save()
-        logit.info("oauth", f"Created new user {user.username} via {provider_name}")
-        conn = OAuthConnection.objects.create(
-            user=user,
-            provider=provider_name,
-            provider_uid=uid,
-            email=email,
-        )
-
-        # GroupMember from state.group_uuid (if present + active)
-        resolved_group = _resolve_state_group(state_data)
-        if resolved_group is not None:
-            from mojo.apps.account.models.member import GroupMember
-            GroupMember.objects.get_or_create(user=user, group=resolved_group)
-
-        # USER_REGISTERED_HANDLER — runtime errors propagate (no atomic here;
-        # the user + conn are already committed, so the consumer is expected
-        # to handle its own partial-state cleanup if it raises).
-        account_extensions.fire_user_registered(
-            user=user, request=request, group=resolved_group,
-            source="oauth", extra={"provider": provider_name})
-
+        # An email the provider did not confirm is proven by our own code
+        # before the account exists (#12255).
+        if email and not email_trusted:
+            raise _EmailProofRequired()
+        user, conn = _create_oauth_user(
+            provider_name, profile, email=email, verified=True,
+            state_data=state_data, request=request)
         return user, conn, True
 
     conn = OAuthConnection.objects.create(
@@ -754,8 +779,15 @@ def _same_site_bounce(location):
 @md.requires_params("code", "state")
 @md.public_endpoint()
 @md.requires_geofence(scope="auth", after_auth=True)
-def on_oauth_complete(request, provider):
-    """Exchange authorization code for tokens, resolve user, issue JWT."""
+def on_oauth_complete(request, provider, *, send=None):
+    """Exchange authorization code for tokens, resolve user, issue JWT.
+
+    A new account on an email the provider did not confirm answers
+    {"email_verification_required": true, "pending_token", ...} instead of
+    tokens and emails a code (#12255); verify_email finishes it.
+
+    `send` is a test seam, not part of the wire contract.
+    """
     try:
         svc = get_provider(provider)
     except ValueError:
@@ -801,7 +833,13 @@ def on_oauth_complete(request, provider):
     if blocked is not None:
         return blocked
 
-    user, conn, created = _find_or_create_user(provider, profile, state_data, request)
+    try:
+        user, conn, created = _find_or_create_user(provider, profile, state_data, request)
+    except _EmailProofRequired:
+        # A new account on an email the provider did not confirm: nothing is
+        # created, no provider token is stored and no session is issued. The
+        # sign-up is held until the emailed code comes back (#12255).
+        return _start_email_proof(request, provider, profile, state_data, send=send)
 
     if not user.is_active:
         raise merrors.PermissionDeniedException("Account is disabled")
@@ -815,6 +853,174 @@ def on_oauth_complete(request, provider):
     logit.info("oauth", f"User {user.username} logged in via {provider}")
     extra = {"is_new_user": True} if created else None
     return jwt_login(request, user, source="oauth", extra=extra, is_new_user=created)
+
+
+# -----------------------------------------------------------------
+# Unconfirmed email: hold the sign-up until an emailed code proves it (#12255)
+# -----------------------------------------------------------------
+
+_PROVIDER_LABELS = {"google": "Google", "apple": "Apple", "github": "GitHub", "microsoft": "Microsoft"}
+
+
+def _send_oauth_email_code(email, code, provider, ttl, *, send=None):
+    """Send the held sign-up's code to `email`.
+
+    No account exists yet, so this sends the way the email-change flow sends
+    to an address with no user: the system default mailbox, with
+    allow_unverified. RETURNS the transport result (a SentMessage, or None
+    when nothing could be sent); the caller judges it with
+    email_delivery.was_accepted(). A raising transport is logged and becomes
+    None.
+
+    `send` is a test seam, not part of any wire contract: it stands in for the
+    mailbox's sender, because the test project ships no mailbox.
+    """
+    sender = send
+    if sender is None:
+        from mojo.apps.aws.models import Mailbox
+        mailbox = Mailbox.get_system_default()
+        if mailbox is None:
+            logit.error("oauth", "No system default mailbox to send an OAuth sign-up code")
+            return None
+        sender = mailbox.send_template_email
+    context = {
+        "code": code,
+        "email": email,
+        "provider": _PROVIDER_LABELS.get(provider, provider),
+        "expires_minutes": max(1, int(ttl) // 60),
+    }
+    try:
+        return sender(
+            to=email,
+            template_name="oauth_email_verify_code",
+            context=context,
+            allow_unverified=True,
+        )
+    except Exception as e:
+        logit.error("oauth", f"sign-up code send failed: {e}")
+        return None
+
+
+def _email_proof_response(token, email, ttl, provider):
+    """The pending answer: no tokens yet, a code is on its way.
+
+    Shaped like mfa_required_response so a client branches on one flag.
+    """
+    return JsonResponse({
+        "status": True,
+        "data": {
+            "email_verification_required": True,
+            "pending_token": token,
+            "email": oauth_pending.mask_email(email),
+            "expires_in": ttl,
+            "provider": provider,
+        },
+    })
+
+
+def _start_email_proof(request, provider, profile, state_data, *, send=None):
+    """Hold the sign-up, email its code and return the pending answer.
+
+    A send the provider did not accept discards the held sign-up and answers
+    send-unavailable (503): the person is never told to check an email that
+    was not sent.
+    """
+    token, code, ttl = oauth_pending.start(
+        provider, profile, state_data, ip=getattr(request, "ip", None))
+    sent = _send_oauth_email_code(profile["email"], code, provider, ttl, send=send)
+    if not email_delivery.was_accepted(sent):
+        oauth_pending.discard(token)
+        return email_delivery.send_unavailable_response()
+    logit.info("oauth", f"Held a {provider} sign-up for email proof")
+    return _email_proof_response(token, profile["email"], ttl, provider)
+
+
+@md.POST("auth/oauth/<str:provider>/verify_email")
+@md.public_endpoint()
+@md.strict_rate_limit("oauth_email_verify", ip_limit=10, ip_window=60)
+@md.requires_geofence(scope="auth")
+@md.requires_params("pending_token", "code")
+def on_oauth_verify_email(request, provider):
+    """Finish a held OAuth sign-up with the code emailed to its address.
+
+    Body: { pending_token, code }. On the right code the account is created
+    with that email marked verified, plus the provider connection and any
+    group membership from the original sign-in, and the answer is the normal
+    JWT login. The held sign-up is single use.
+
+    Refusals: 400 for a wrong, expired, superseded or used code (or a token
+    from another provider's path); 429 once the address's tries are used up;
+    403 when registration closed or the email gained an account while the code
+    was out; 409 when the provider identity was linked meanwhile.
+    """
+    # Same tokens as /complete, so the same gated-destination refusal first.
+    _refuse_gated_destination(request, _get_origin(request))
+
+    record = oauth_pending.verify(
+        request.DATA.get("pending_token", ""), request.DATA.get("code", ""), request=request)
+    if record.get("provider") != provider:
+        raise merrors.ValueException("This sign-up code belongs to another sign-in method.")
+    _refuse_gated_destination(request, record.get("frontend_uri"))
+
+    email = record["email"]
+    state_data = {"group_uuid": record.get("group_uuid")} if record.get("group_uuid") else {}
+    profile = {
+        "uid": record["uid"],
+        "email": email,
+        "display_name": record.get("display_name"),
+        "given_name": record.get("given_name"),
+        "family_name": record.get("family_name"),
+    }
+    with transaction.atomic():
+        # The world may have moved while the code was out: re-run every gate
+        # /complete ran, and refuse rather than link.
+        _assert_oauth_registration_allowed(provider, state_data)
+        if OAuthConnection.objects.filter(provider=provider, provider_uid=record["uid"]).exists():
+            raise merrors.PermissionDeniedException(
+                "This sign-in is already linked to an account. Sign in again.", 409, 409)
+        if User.lookup(email=email):
+            raise merrors.PermissionDeniedException(EMAIL_IN_USE_MESSAGE, 403, 403)
+        user, _conn = _create_oauth_user(
+            provider, profile, email=email, verified=True,
+            state_data=state_data, request=request)
+
+    logit.info("oauth", f"User {user.username} signed up via {provider} after email proof")
+    return jwt_login(request, user, source="oauth", extra={"is_new_user": True}, is_new_user=True)
+
+
+@md.POST("auth/oauth/<str:provider>/verify_email/resend")
+@md.public_endpoint()
+@md.strict_rate_limit("oauth_email_resend", ip_limit=10, ip_window=300)
+@md.requires_geofence(scope="auth")
+@md.requires_params("pending_token")
+def on_oauth_verify_email_resend(request, provider, *, send=None):
+    """Send a fresh code for a held OAuth sign-up.
+
+    Body: { pending_token }. The answer is the same generic success whether or
+    not the token is live, belongs to this provider, or the address has had
+    its CODE_SEND_LIMIT sends: nothing is sent then. The old code stops
+    working once a new one is sent. Answers 503 only when a live sign-up's new
+    code was not accepted by the mail provider.
+
+    `send` is a test seam, not part of the wire contract.
+    """
+    from mojo.decorators.limits import allow_code_send
+
+    token = request.DATA.get("pending_token", "")
+    record = oauth_pending.peek(token)
+    if (record is not None and record.get("provider") == provider
+            and allow_code_send(oauth_pending.CODE_KIND, record["email"], request,
+                                ttl=oauth_pending.code_ttl())):
+        refreshed = oauth_pending.resend(token)
+        if refreshed is not None:
+            email, code, ttl = refreshed
+            sent = _send_oauth_email_code(email, code, provider, ttl, send=send)
+            if not email_delivery.was_accepted(sent):
+                return email_delivery.send_unavailable_response()
+    return JsonResponse({
+        "status": True,
+        "message": "If this sign-up is still waiting, a new code is on its way.",
+    })
 
 
 # -----------------------------------------------------------------

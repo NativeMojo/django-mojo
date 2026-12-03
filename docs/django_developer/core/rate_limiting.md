@@ -419,7 +419,7 @@ def check_code_attempt(kind, account_id, request=None, ttl=None, *, also=(), ...
 
 | Param | Description |
 |---|---|
-| `kind` | One of `limits.CODE_KINDS`: `sms`, `reset`, `phone_verify`, `email_verify`, `email_change`, `phone_register`, `totp`, `totp_login`, `totp_manage`. The counter is `code:<kind>` |
+| `kind` | One of `limits.CODE_KINDS`: `sms`, `reset`, `phone_verify`, `email_verify`, `email_change`, `phone_register`, `oauth_email`, `totp`, `totp_login`, `totp_manage`. The counter is `code:<kind>` |
 | `account_id` | The account the code belongs to (`user.pk`), or for a code with no account yet, what it was sent to |
 | `request` | Used for the once-a-minute metric and incident on a refusal. Optional |
 | `ttl` | That code's lifetime in seconds. The window is never shorter, or a long-lived code would get more than the limit |
@@ -441,7 +441,7 @@ Related helpers in the same module:
 
 | Helper | Purpose |
 |---|---|
-| `allow_code_send(kind, account_id, request=None, ttl=None)` | `False` when a code must not be sent now: the account's code entry is locked, or it has had `CODE_SEND_LIMIT` (5) sends in `CODE_SEND_WINDOW` (900 s). Send nothing and answer as if it had been sent. Kinds: `sms`, `reset`, `phone_register` |
+| `allow_code_send(kind, account_id, request=None, ttl=None)` | `False` when a code must not be sent now: the account's code entry is locked, or it has had `CODE_SEND_LIMIT` (5) sends in `CODE_SEND_WINDOW` (900 s). Send nothing and answer as if it had been sent. Kinds: `sms`, `reset`, `phone_register`, `oauth_email` |
 | `clear_code_sends(kind, account_id)` | Clear one send counter |
 | `check_password_attempt(account_id, request=None)` / `clear_password_attempts(account_id)` | The same refuse-or-count for a signed-in caller's `current_password`, counter `password_check`, with the `LOGIN_USERNAME_LIMIT` / `LOGIN_USERNAME_WINDOW` numbers |
 | `clear_account_limits(account_id)` | The admin release: clears every counter in `ACCOUNT_BUCKETS` for one user |

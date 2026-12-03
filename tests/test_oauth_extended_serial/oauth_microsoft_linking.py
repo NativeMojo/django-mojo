@@ -4,7 +4,9 @@ Microsoft account linking (maestro #9105, plan #8967 B3 and "Settled first").
 Calls ``_find_or_create_user`` and ``_lookup_known_user`` directly with
 Microsoft-shaped profiles. Email links accounts only when Microsoft verified
 it (``email_verified`` True, from ``xms_edov``); an unverified email never
-links and is never claimed by a new account.
+links, and a new account on it waits for our own email code (#12255, the
+held sign-up is covered in oauth_microsoft_pending.py). No email at all is
+always refused (#12255 D1).
 """
 from testit import helpers as th
 
@@ -97,21 +99,28 @@ def test_ms_link_unverified_refused(opts):
         _clean([email], ["oid-refused-false", "oid-refused-absent"], ["ms_link_refused"])
 
 
-@th.django_unit_test("microsoft linking: an unverified new email creates an account that does not claim the address")
-def test_ms_create_unverified_withholds_email(opts):
+@th.django_unit_test("microsoft linking: an unverified new email creates nothing and starts a pending sign-up")
+def test_ms_create_unverified_starts_pending(opts):
     from mojo.apps.account.models import User
-    from mojo.apps.account.rest.oauth import _find_or_create_user
+    from mojo.apps.account.models.oauth import OAuthConnection
+    from mojo.apps.account.rest.oauth import _EmailProofRequired, _find_or_create_user
     email, oid = "ms_unverified_new@example.com", "oid-unverified-new"
     _clean([email], [oid])
     try:
-        user, conn, created = _find_or_create_user(
-            PROVIDER, _profile(oid, email, False, given_name="Grace", family_name="Hopper"))
-        assert created is True, "an unknown identity must create an account"
-        assert user.email is None, f"the unverified address must not be claimed, got {user.email}"
-        assert user.is_email_verified is False, "the new account must not be email-verified"
-        assert conn.email == email, f"the connection keeps the reported address, got {conn.email}"
-        assert user.username, "the new account must have a username"
+        users_before = User.objects.count()
+        raised = None
+        try:
+            _find_or_create_user(
+                PROVIDER, _profile(oid, email, False, given_name="Grace", family_name="Hopper"))
+        except _EmailProofRequired as exc:
+            raised = exc
+        assert raised is not None, \
+            "an unverified new email must ask for email proof (on_oauth_complete then holds the sign-up)"
+        assert User.objects.count() == users_before, "no user may be created before the email is proven"
         assert not User.objects.filter(email=email).exists(), "no account may hold the unverified address"
+        assert not OAuthConnection.objects.filter(
+            provider=PROVIDER, provider_uid=f"{TID}:{oid}").exists(), \
+            "no connection may be created before the email is proven"
     finally:
         _clean([email], [oid])
 
@@ -130,19 +139,12 @@ def test_ms_create_verified(opts):
         _clean([email], [oid])
 
 
-def _no_global_require_email_row():
-    from mojo.apps.account.models.setting import Setting
-    assert not Setting.objects.filter(key="MICROSOFT_REQUIRE_EMAIL", group__isnull=True).exists(), \
-        "a global MICROSOFT_REQUIRE_EMAIL Setting row would override the file toggle these tests use"
-
-
-@th.django_unit_test("microsoft linking: no email at all is refused by default, creating nothing (#10926)")
+@th.django_unit_test("microsoft linking: no email at all is refused, creating nothing (#10926)")
 def test_ms_no_email_refused(opts):
     from mojo import errors as merrors
     from mojo.apps.account.models import User
     from mojo.apps.account.models.oauth import OAuthConnection
     from mojo.apps.account.rest.oauth import MICROSOFT_NO_EMAIL_MESSAGE, _find_or_create_user
-    _no_global_require_email_row()
     oid = "0f0e0d0c-0b0a-0908-0706-050403020101"
     _clean([], [oid])
     try:
@@ -152,7 +154,7 @@ def test_ms_no_email_refused(opts):
             _find_or_create_user(PROVIDER, _profile(oid, None, False, display_name=None))
         except merrors.PermissionDeniedException as exc:
             raised = exc
-        assert raised is not None, "a first Microsoft sign-in with no email must be refused by default"
+        assert raised is not None, "a first Microsoft sign-in with no email must be refused"
         assert MICROSOFT_NO_EMAIL_MESSAGE in str(raised), f"refusal must carry the no-email message, got {raised}"
         assert User.objects.count() == users_before, "no user may be created when the sign-in is refused"
         assert not OAuthConnection.objects.filter(
@@ -162,25 +164,32 @@ def test_ms_no_email_refused(opts):
         _clean([], [oid])
 
 
-@th.django_unit_test("microsoft linking: MICROSOFT_REQUIRE_EMAIL=False lets no email create an email-less account")
-def test_ms_create_no_email_setting_off(opts):
+@th.django_unit_test("microsoft linking: no email is refused even with MICROSOFT_REQUIRE_EMAIL=False set, creating nothing (D1)")
+def test_ms_no_email_refused_setting_ignored(opts):
     from django.conf import settings as django_settings
-    from mojo.apps.account.rest.oauth import _find_or_create_user
-    _no_global_require_email_row()
+    from mojo import errors as merrors
+    from mojo.apps.account.models import User
+    from mojo.apps.account.models.oauth import OAuthConnection
+    from mojo.apps.account.rest.oauth import MICROSOFT_NO_EMAIL_MESSAGE, _find_or_create_user
     oid = "0f0e0d0c-0b0a-0908-0706-050403020100"
     _clean([], [oid])
     original = getattr(django_settings, "MICROSOFT_REQUIRE_EMAIL", None)
+    # A leftover setting from before #12255 must change nothing.
     django_settings.MICROSOFT_REQUIRE_EMAIL = False
     try:
-        user, conn, created = _find_or_create_user(
-            PROVIDER, _profile(oid, None, False, display_name=None))
-        assert created is True, "with the setting off a phone-only Microsoft account must still sign up"
-        assert user.email is None, f"no email expected, got {user.email}"
-        assert conn.email is None, f"no connection email expected, got {conn.email}"
-        assert user.username.startswith("ms-"), \
-            f"with no names the username falls back to ms-<oid>, got {user.username}"
-        again, _, created_again = _find_or_create_user(PROVIDER, _profile(oid, None, False))
-        assert again.pk == user.pk and created_again is False, "the second sign-in lands in the same account"
+        users_before = User.objects.count()
+        raised = None
+        try:
+            _find_or_create_user(PROVIDER, _profile(oid, None, False, display_name=None))
+        except merrors.PermissionDeniedException as exc:
+            raised = exc
+        assert raised is not None, "a leftover MICROSOFT_REQUIRE_EMAIL=False must not let no email sign up"
+        assert getattr(raised, "status", None) == 403, f"the refusal must be a 403, got {getattr(raised, 'status', None)}"
+        assert MICROSOFT_NO_EMAIL_MESSAGE in str(raised), f"refusal must carry the no-email message, got {raised}"
+        assert User.objects.count() == users_before, "no user may be created when the sign-in is refused"
+        assert not OAuthConnection.objects.filter(
+            provider=PROVIDER, provider_uid=f"{TID}:{oid}").exists(), \
+            "no connection may be created when the sign-in is refused"
     finally:
         if original is None:
             delattr(django_settings, "MICROSOFT_REQUIRE_EMAIL")
@@ -189,12 +198,11 @@ def test_ms_create_no_email_setting_off(opts):
         _clean([], [oid])
 
 
-@th.django_unit_test("microsoft linking: an existing connection with no email still signs in with the setting on")
+@th.django_unit_test("microsoft linking: an existing connection with no email still signs in (until #12569)")
 def test_ms_existing_connection_no_email(opts):
     from mojo.apps.account.models import User
     from mojo.apps.account.models.oauth import OAuthConnection
     from mojo.apps.account.rest.oauth import _find_or_create_user
-    _no_global_require_email_row()
     oid = "oid-existing-no-email"
     _clean([], [oid], ["ms_existing_no_email"])
     user = User(username="ms_existing_no_email", email=None)
@@ -214,7 +222,6 @@ def test_ms_no_email_registration_closed_first(opts):
     from django.conf import settings as django_settings
     from mojo import errors as merrors
     from mojo.apps.account.rest.oauth import MICROSOFT_NO_EMAIL_MESSAGE, _find_or_create_user
-    _no_global_require_email_row()
     oid = "oid-no-email-reg-closed"
     _clean([], [oid])
     original = getattr(django_settings, "OAUTH_ALLOW_REGISTRATION", True)
@@ -292,17 +299,49 @@ def test_ms_lookup_known_user_ignores_unverified(opts):
         _clean([email], [], ["ms_geofence_lookup"])
 
 
-@th.django_unit_test("microsoft linking: after an email-less create, a magic-link lookup for that address finds no account")
+@th.django_unit_test("microsoft linking: an unverified sign-up, a wrong code or another sign-up's token leaves the address unclaimed")
 def test_ms_pre_hijack_regression(opts):
+    from mojo import errors as merrors
     from mojo.apps.account.models import User
-    from mojo.apps.account.rest.oauth import _find_or_create_user
+    from mojo.apps.account.rest.oauth import _EmailProofRequired, _find_or_create_user
+    from mojo.apps.account.services import oauth_pending
+    from mojo.decorators.limits import clear_code_attempts
     email, oid = "ms_prehijack_victim@example.com", "oid-prehijack"
-    _clean([email], [oid])
+    other_email, other_oid = "ms_prehijack_other@example.com", "oid-prehijack-other"
+    _clean([email, other_email], [oid, other_oid])
+    clear_code_attempts(oauth_pending.CODE_KIND, email)
+    clear_code_attempts(oauth_pending.CODE_KIND, other_email)
+    tokens = []
     try:
-        _find_or_create_user(PROVIDER, _profile(oid, email, False))
+        profile = _profile(oid, email, False)
+        try:
+            _find_or_create_user(PROVIDER, profile)
+        except _EmailProofRequired:
+            pass
         # Magic login and forgot-password resolve the account through
         # User.lookup_from_request -> User.lookup(email=...).
         assert User.lookup(email=email) is None, \
             "the attacker's Microsoft account must not be reachable by the victim's address"
+        token, code, _ttl = oauth_pending.start(PROVIDER, profile, {})
+        other_token, other_code, _ttl = oauth_pending.start(PROVIDER, _profile(other_oid, other_email, False), {})
+        tokens += [token, other_token]
+        wrong = "000000" if code != "000000" else "111111"
+        for label, attempt_token, attempt_code in (
+                ("a wrong code", token, wrong),
+                ("another pending token with this sign-up's code", other_token, code)):
+            if attempt_token == other_token and other_code == code:
+                continue  # one-in-a-million collision: the two codes are the same
+            refused = False
+            try:
+                oauth_pending.verify(attempt_token, attempt_code)
+            except merrors.ValueException:
+                refused = True
+            assert refused, f"{label} must be refused"
+            assert User.lookup(email=email) is None, f"{label} must leave the victim's address unclaimed"
+            assert User.lookup(email=other_email) is None, f"{label} must not create the other sign-up's account"
     finally:
-        _clean([email], [oid])
+        for token in tokens:
+            oauth_pending.discard(token)
+        clear_code_attempts(oauth_pending.CODE_KIND, email)
+        clear_code_attempts(oauth_pending.CODE_KIND, other_email)
+        _clean([email, other_email], [oid, other_oid])

@@ -620,7 +620,7 @@ def read_account_attempt(key, account_id, limit=None, window=None):
 # typos can't lock sign-in, and `totp_login` is separate from the password
 # `login` bucket so wrong authenticator codes can't lock password sign-in.
 CODE_KINDS = ("sms", "reset", "phone_verify", "email_verify", "email_change",
-              "phone_register", "totp", "totp_login", "totp_manage")
+              "phone_register", "oauth_email", "totp", "totp_login", "totp_manage")
 
 # Three authenticator codes are valid at any moment and the secret never
 # expires, so the two authenticator sign-in checks also share a daily cap.
@@ -630,20 +630,26 @@ TOTP_DAILY_WINDOW = 86400
 
 # Kinds of code a caller who is not signed in can ask to be sent. Each has a
 # send counter `code_send:<kind>` beside its try counter.
-CODE_SEND_KINDS = ("sms", "reset", "phone_register")
+CODE_SEND_KINDS = ("sms", "reset", "phone_register", "oauth_email")
 
 # A signed-in caller asked for the account's current password (the password
 # change, the email-change and phone-change requests). Its own bucket, so
 # these tries can't lock password sign-in, with the sign-in numbers.
 PASSWORD_CHECK_BUCKET = "password_check"
 
+# Kinds of code sent before any account exists, keyed on what the code was
+# sent to: the phone sign-up code (a phone number) and the held OAuth sign-up
+# code (an email address, #12255).
+PRE_ACCOUNT_KINDS = ("phone_register", "oauth_email")
+
 # Every counter keyed on a user account: what an admin release clears and the
-# throttle read reports. The phone sign-up counter is not here — it is keyed on
-# a phone number, no account exists yet, and it ends on its own.
+# throttle read reports. The pre-account counters are not here — they are keyed
+# on a phone number or an email, no account exists yet, and they end on their own.
 ACCOUNT_BUCKETS = (("login", PASSWORD_CHECK_BUCKET)
-                   + tuple(f"code:{kind}" for kind in CODE_KINDS if kind != "phone_register")
+                   + tuple(f"code:{kind}" for kind in CODE_KINDS if kind not in PRE_ACCOUNT_KINDS)
                    + (TOTP_DAILY_BUCKET,)
-                   + tuple(f"code_send:{kind}" for kind in CODE_SEND_KINDS if kind != "phone_register"))
+                   + tuple(f"code_send:{kind}" for kind in CODE_SEND_KINDS
+                           if kind not in PRE_ACCOUNT_KINDS))
 
 # The setting holding each code's lifetime, for reporting a counter's window.
 # The check itself is handed the lifetime by its caller.
@@ -788,15 +794,16 @@ def allow_code_send(kind, account_id, request=None, ttl=None, *, limit=None,
     endpoints that call this answer the same for every caller. It is False:
       - while the account's code entry is locked: a code sent then could
         expire before the lock ends;
-      - when the account (or, for sign-up, the phone number) has already been
-        sent CODE_SEND_LIMIT (5) codes in CODE_SEND_WINDOW (900 s).
+      - when the account (or, for sign-up, the phone number or email) has
+        already been sent CODE_SEND_LIMIT (5) codes in CODE_SEND_WINDOW (900 s).
     A refused send is not counted.
 
     Fail-open on Redis errors, like the try counter.
 
     Args:
         kind:        One of CODE_SEND_KINDS.
-        account_id:  The account, or for sign-up the phone number.
+        account_id:  The account, or for sign-up the phone number (or, for a
+                     held OAuth sign-up, the email).
         request:     Request, for the once-a-minute metric and incident when
                      the cap refuses a send. Optional.
         ttl:         The code's lifetime, as handed to check_code_attempt, so
