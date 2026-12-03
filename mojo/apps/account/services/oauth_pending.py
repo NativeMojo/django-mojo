@@ -203,4 +203,8 @@ def verify(token, code, request=None):
     except (TypeError, ValueError):
         raise merrors.ValueException(_EXPIRED)
     _clear_uid_index(r, consumed, token)
+    # A resend between the read and the GETDEL replaced the code: the one
+    # just matched is no longer the record's, so it proves nothing.
+    if not crypto.codes_match(str(code).strip(), consumed.get("code")):
+        raise merrors.ValueException(_EXPIRED)
     return consumed
