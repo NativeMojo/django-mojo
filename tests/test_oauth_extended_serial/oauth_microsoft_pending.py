@@ -9,8 +9,9 @@ driven at the closest seam: ``_find_or_create_user`` raises
 seam (the test project ships no mailbox, so a real send is never accepted).
 The held sign-up is then made with ``oauth_pending.start`` and finished over
 HTTP through the real ``verify_email`` endpoint. Resend is driven in-process
-through its ``send=`` seam for the same mailbox reason. No production code is
-patched.
+through its ``send=`` seam for the same mailbox reason. The race cases at the
+end wrap ``oauth_pending._load`` / ``_store_start`` only to pause one request
+while a competing one runs; the real functions still do all the work.
 """
 import json
 import time
@@ -514,4 +515,225 @@ def test_resend(opts):
     finally:
         if token:
             oauth_pending.discard(token)
+        _clean([email], [oid])
+
+
+# -----------------------------------------------------------------
+# Races on the held record (Brenda's review 237541): each case pauses one
+# request at the point where it has read the record, lets a competing request
+# finish, then resumes it. Only test-owned identities and keys are touched.
+# -----------------------------------------------------------------
+
+def _live(tokens):
+    from mojo.apps.account.services import oauth_pending
+    return [token for token in tokens if oauth_pending.peek(token) is not None]
+
+
+@th.django_unit_test("microsoft pending race: a resend paused by a newer start cannot revive the old sign-up")
+def test_race_resend_vs_start(opts):
+    from unittest import mock
+    from mojo.apps.account.services import oauth_pending
+    email, oid = _identity()
+    _clean([email], [oid])
+    newer = []
+    try:
+        old_token, _code, _ttl = oauth_pending.start(PROVIDER, _profile(oid, email), {})
+        real_load = oauth_pending._load
+
+        def load_then_start(token):
+            loaded = real_load(token)
+            newer.append(oauth_pending.start(PROVIDER, _profile(oid, email), {}))
+            return loaded
+
+        with mock.patch.object(oauth_pending, "_load", side_effect=load_then_start):
+            resent = oauth_pending.resend(old_token)
+        assert resent is None, "a resend that lost to a newer start must send nothing"
+        assert _live([old_token, newer[0][0]]) == [newer[0][0]], \
+            "only the newer sign-up may be live after the race"
+        try:
+            oauth_pending.verify(old_token, newer[0][1])
+        except Exception:
+            pass
+        else:
+            assert False, "the superseded token must not verify, even with the live code"
+        record = oauth_pending.verify(newer[0][0], newer[0][1])
+        assert record["uid"] == f"{TID}:{oid}", "the newer sign-up still verifies"
+    finally:
+        _clean([email], [oid])
+
+
+@th.django_unit_test("microsoft pending race: a resend paused by a verify cannot revive the used sign-up")
+def test_race_resend_vs_verify(opts):
+    from unittest import mock
+    from mojo.apps.account.services import oauth_pending
+    email, oid = _identity()
+    _clean([email], [oid])
+    try:
+        token, code, _ttl = oauth_pending.start(PROVIDER, _profile(oid, email), {})
+        real_load = oauth_pending._load
+        verified = []
+
+        def load_then_verify(token_arg):
+            loaded = real_load(token_arg)
+            with mock.patch.object(oauth_pending, "_load", side_effect=real_load):
+                verified.append(oauth_pending.verify(token_arg, code))
+            return loaded
+
+        with mock.patch.object(oauth_pending, "_load", side_effect=load_then_verify):
+            resent = oauth_pending.resend(token)
+        assert verified, "the competing verify must have finished"
+        assert resent is None, "a resend that lost to a verify must send nothing"
+        assert oauth_pending.peek(token) is None, "the used sign-up must stay used"
+        try:
+            oauth_pending.verify(token, code)
+        except Exception:
+            pass
+        else:
+            assert False, "a used sign-up must not verify a second time"
+    finally:
+        _clean([email], [oid])
+
+
+@th.django_unit_test("microsoft pending race: two overlapping starts leave exactly one live sign-up")
+def test_race_start_vs_start(opts):
+    from unittest import mock
+    from mojo.apps.account.services import oauth_pending
+    email, oid = _identity()
+    _clean([email], [oid])
+    tokens = []
+    try:
+        real_store = oauth_pending._store_start
+        fired = []
+
+        def store_after_other_start(r, token, record, ttl):
+            if not fired:
+                fired.append(True)
+                with mock.patch.object(oauth_pending, "_store_start", side_effect=real_store):
+                    tokens.append(oauth_pending.start(PROVIDER, _profile(oid, email), {})[0])
+            return real_store(r, token, record, ttl)
+
+        with mock.patch.object(oauth_pending, "_store_start", side_effect=store_after_other_start):
+            tokens.append(oauth_pending.start(PROVIDER, _profile(oid, email), {})[0])
+        assert len(tokens) == 2, "both starts must have run"
+        assert _live(tokens) == [tokens[1]], \
+            f"only the start that wrote last may be live, got {len(_live(tokens))} live"
+    finally:
+        _clean([email], [oid])
+
+
+@th.django_unit_test("microsoft pending race: a verify that read an old code loses to a resend")
+def test_race_verify_vs_resend(opts):
+    from unittest import mock
+    from mojo.apps.account.services import oauth_pending
+    email, oid = _identity()
+    _clean([email], [oid])
+    try:
+        token, code, _ttl = oauth_pending.start(PROVIDER, _profile(oid, email), {})
+        real_load = oauth_pending._load
+        resent = []
+
+        def load_then_resend(token_arg):
+            loaded = real_load(token_arg)
+            with mock.patch.object(oauth_pending, "_load", side_effect=real_load):
+                resent.append(oauth_pending.resend(token_arg))
+            return loaded
+
+        with mock.patch.object(oauth_pending, "_load", side_effect=load_then_resend):
+            try:
+                oauth_pending.verify(token, code)
+            except Exception:
+                pass
+            else:
+                assert False, "a code replaced by a resend meanwhile must prove nothing"
+        assert resent and resent[0] is not None, "the competing resend must have succeeded"
+        record = oauth_pending.verify(token, resent[0][1])
+        assert record["email"] == email, "the resent code still finishes the sign-up"
+    finally:
+        _clean([email], [oid])
+
+
+# -----------------------------------------------------------------
+# /complete itself, with a synthetic provider (Brenda's review 237541)
+# -----------------------------------------------------------------
+
+def _synthetic_provider(profile):
+    """A Microsoft-named provider whose exchange and profile need no network.
+
+    State is stored and consumed by the real base class in Redis, so
+    /complete's state check runs for real.
+    """
+    from mojo.apps.account.services.oauth.base import OAuthProvider
+
+    class _Synthetic(OAuthProvider):
+        name = PROVIDER
+
+        def get_auth_url(self, state, redirect_uri):
+            return "https://login.example.test/authorize"
+
+        def exchange_code(self, code, redirect_uri):
+            return {"access_token": "synthetic-access", "refresh_token": "synthetic-refresh"}
+
+        def get_profile(self, tokens):
+            return dict(profile)
+
+    return _Synthetic()
+
+
+@th.django_unit_test("microsoft pending: the /complete view answers pending, sends one code and creates nothing")
+def test_complete_view_answers_pending(opts):
+    from unittest import mock
+    from mojo.apps.account.models import User
+    from mojo.apps.account.rest import oauth as oauth_rest
+    from mojo.apps.account.services import oauth_pending
+    email, oid = _identity()
+    _clean([email], [oid])
+    profile = _profile(oid, email)
+    svc = _synthetic_provider(profile)
+    token = None
+    try:
+        users_before = User.objects.count()
+        state = svc.create_state({})
+        sender = _Sender()
+        request = _request(f"/api/auth/oauth/{PROVIDER}/complete", {"code": "synthetic-code", "state": state})
+        with mock.patch.object(oauth_rest, "get_provider", return_value=svc):
+            response = oauth_rest.on_oauth_complete(request, PROVIDER, send=sender)
+        assert response.status_code == 200, f"the pending answer is a 200, got {response.status_code}"
+        data = _body(response).get("data") or {}
+        token = data.get("pending_token")
+        assert data.get("email_verification_required") is True, f"/complete must answer pending, got {data}"
+        assert "access_token" not in data and "refresh_token" not in data, "no session may be issued"
+        assert len(sender.calls) == 1 and sender.calls[0].get("to") == email, \
+            f"exactly one code goes to the reported address, got {sender.calls}"
+        record = oauth_pending.peek(token)
+        assert record is not None and record["code"] == sender.calls[0]["context"]["code"], \
+            "the held sign-up must carry the code that was sent"
+        assert "synthetic-access" not in json.dumps(record), "no provider token may be held"
+        assert User.objects.count() == users_before, "no user may be created by /complete"
+        _nothing_created(email, oid, "complete view")
+        assert svc.peek_state(state) is None, "the OAuth state must be spent"
+    finally:
+        if token:
+            oauth_pending.discard(token)
+        _clean([email], [oid])
+
+
+@th.django_unit_test("microsoft pending: a failing USER_REGISTERED_HANDLER rolls the account back and spends the code")
+def test_handler_failure_rolls_back(opts):
+    from mojo.apps.account.models import User
+    from mojo.apps.account.models.oauth import OAuthConnection
+    from mojo.apps.account.services import oauth_pending
+    email, oid = _identity()
+    _clean([email], [oid])
+    try:
+        token, code, _ttl = oauth_pending.start(PROVIDER, _profile(oid, email), {})
+        resp = _verify(opts, token, code, headers={
+            "X-Mojo-Test-User-Registered-Handler": "tests.test_register._capture.raise_register",
+        })
+        assert resp.status_code != 200, f"a failing handler must not sign anyone in, got {resp.status_code}"
+        assert not (resp.response.data or {}).get("access_token"), "no session may be issued"
+        assert not User.objects.filter(email=email).exists(), "the account must be rolled back"
+        assert not OAuthConnection.objects.filter(provider=PROVIDER, provider_uid=f"{TID}:{oid}").exists(), \
+            "the connection must be rolled back"
+        assert oauth_pending.peek(token) is None, "the code is spent: the person signs in again"
+    finally:
         _clean([email], [oid])

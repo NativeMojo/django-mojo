@@ -124,3 +124,8 @@ def raising_register(*, user, request, group, source, extra, **rest):
 
 def raising_login(*, user, request, source, is_new_user, **rest):
     raise RuntimeError("test login handler raised")
+
+
+def raise_register(*, user, request, group, source, extra, **rest):
+    """A USER_REGISTERED_HANDLER that fails, for rollback tests (#12255)."""
+    raise merrors.ValueException("raised by test register handler")
