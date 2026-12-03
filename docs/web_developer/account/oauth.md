@@ -522,7 +522,7 @@ GITHUB_CLIENT_SECRET = "your-github-oauth-app-client-secret"
 
 GitHub Sign In uses the standard redirect flow — identical to Google. Replace `google` with `github` in all endpoint URLs.
 
-> **Note:** The server always uses the GitHub account's primary, verified address from the GitHub emails API, never the public profile email. This needs the `user:email` scope, which the default `GITHUB_SCOPES` (`read:user user:email`) includes. If a site overrides `GITHUB_SCOPES` without `user:email`, or the account has no primary verified address, every GitHub sign-in is refused. No frontend changes are needed.
+> **Note:** The server always uses the GitHub account's primary, verified address from the GitHub emails API, never the public profile email. This needs the `user:email` scope (or the broader `user` scope), which the default `GITHUB_SCOPES` (`read:user user:email`) includes. If a site overrides `GITHUB_SCOPES` with neither, or the account has no primary verified address, every GitHub sign-in is refused. No frontend changes are needed.
 
 ### Microsoft Settings
 

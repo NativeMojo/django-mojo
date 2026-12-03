@@ -9,7 +9,7 @@ Optional:
     GITHUB_SCOPES  (default: read:user user:email)
 
 The email is always the primary, verified address from GET /user/emails
-(it needs the ``user:email`` scope). The /user ``email`` is the public profile
+(it needs the ``user:email`` or ``user`` scope; the list is paginated). The /user ``email`` is the public profile
 address, which GitHub does not mark as verified, so it is never used (#12571).
 With no primary verified address, or when /user/emails fails, the sign-in is
 refused.
@@ -27,6 +27,12 @@ GITHUB_AUTH_URL = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_USER_URL = "https://api.github.com/user"
 GITHUB_EMAILS_URL = "https://api.github.com/user/emails"
+# /user/emails is paginated (default 30 per page, at most 100) with no promise
+# that the primary address comes first. Follow its Link "next" pages, only on
+# the API host, up to this many pages.
+GITHUB_API_PREFIX = "https://api.github.com/"
+GITHUB_EMAILS_PER_PAGE = 100
+GITHUB_EMAILS_MAX_PAGES = 10
 
 
 class GitHubOAuthProvider(OAuthProvider):
@@ -98,9 +104,27 @@ class GitHubOAuthProvider(OAuthProvider):
         }
 
     def _fetch_emails(self, headers):
-        """GET /user/emails, or None when it fails (needs ``user:email``)."""
-        resp = requests.get(GITHUB_EMAILS_URL, headers=headers, timeout=10)
-        if not resp.ok:
-            logit.error("oauth.github", f"Email fetch failed: {resp.status_code}")
-            return None
-        return resp.json()
+        """GET /user/emails across its pages, or None when a page fails.
+
+        Needs the ``user:email`` (or ``user``) scope. Stops at the first page
+        that holds the primary, verified address; otherwise follows the Link
+        ``next`` page while it stays on the API host, up to
+        GITHUB_EMAILS_MAX_PAGES. Any failed page refuses the whole lookup.
+        """
+        entries = []
+        url = f"{GITHUB_EMAILS_URL}?per_page={GITHUB_EMAILS_PER_PAGE}"
+        for _page in range(GITHUB_EMAILS_MAX_PAGES):
+            resp = requests.get(url, headers=headers, timeout=10)
+            if not resp.ok:
+                logit.error("oauth.github", f"Email fetch failed: {resp.status_code}")
+                return None
+            page = resp.json()
+            if not isinstance(page, list):
+                return None
+            entries.extend(page)
+            if any(isinstance(e, dict) and e.get("primary") and e.get("verified") for e in page):
+                break
+            url = ((getattr(resp, "links", None) or {}).get("next") or {}).get("url")
+            if not url or not url.startswith(GITHUB_API_PREFIX):
+                break
+        return entries

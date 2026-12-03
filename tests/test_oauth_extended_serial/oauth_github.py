@@ -33,10 +33,12 @@ def test_github_get_auth_url(opts):
 
 
 class _Resp:
-    def __init__(self, ok, payload=None, status_code=200):
+    def __init__(self, ok, payload=None, status_code=200, next_url=None):
         self.ok = ok
         self._payload = payload
         self.status_code = status_code if ok else (status_code if status_code != 200 else 403)
+        # requests.Response.links: the parsed Link header
+        self.links = {"next": {"url": next_url, "rel": "next"}} if next_url else {}
 
     def json(self):
         return self._payload
@@ -48,7 +50,7 @@ def _github_get(user_payload, emails_resp):
     def fake_get(url, headers=None, timeout=None):
         if url == gh.GITHUB_USER_URL:
             return _Resp(True, user_payload)
-        if url == gh.GITHUB_EMAILS_URL:
+        if url.startswith(gh.GITHUB_EMAILS_URL):
             return emails_resp
         raise AssertionError(f"unexpected GitHub call {url}")
     return fake_get
@@ -86,3 +88,95 @@ def test_github_get_profile_refuses_without_primary_verified(opts):
                 pass
             else:
                 assert False, "GitHub sign-in without a primary verified address must be refused"
+
+
+def _paged_get(user_payload, pages, calls):
+    """/user/emails served as `pages`: {url: _Resp}. Records every URL asked."""
+    from mojo.apps.account.services.oauth import github as gh
+
+    def fake_get(url, headers=None, timeout=None):
+        calls.append(url)
+        if url == gh.GITHUB_USER_URL:
+            return _Resp(True, user_payload)
+        if url in pages:
+            return pages[url]
+        raise AssertionError(f"unexpected GitHub call {url}")
+    return fake_get
+
+
+_PAGE1 = "https://api.github.com/user/emails?per_page=100"
+_PAGE2 = "https://api.github.com/user/emails?per_page=100&page=2"
+
+
+def _secondaries(n):
+    return [{"email": f"secondary{i}@example.com", "primary": False, "verified": True}
+            for i in range(n)]
+
+
+@th.django_unit_test("github oauth: get_profile follows /user/emails pages to the primary verified address")
+def test_github_get_profile_follows_pages(opts):
+    from unittest import mock
+    from mojo.apps.account.services.oauth import github as gh
+
+    user_payload = {"id": 779, "login": "octo", "email": "secondary0@example.com"}
+    calls = []
+    pages = {
+        _PAGE1: _Resp(True, _secondaries(100), next_url=_PAGE2),
+        _PAGE2: _Resp(True, [{"email": "Primary@Example.com", "primary": True, "verified": True}]),
+    }
+    with mock.patch.object(gh.requests, "get", side_effect=_paged_get(user_payload, pages, calls)):
+        profile = gh.GitHubOAuthProvider().get_profile({"access_token": "t"})
+    assert profile["email"] == "primary@example.com", f"page 2's primary should win, got {profile!r}"
+    assert profile["email_verified"] is True
+    assert calls == [gh.GITHUB_USER_URL, _PAGE1, _PAGE2], f"unexpected calls {calls!r}"
+
+
+@th.django_unit_test("github oauth: a later page that fails, or a next link off the API host, refuses")
+def test_github_get_profile_pages_fail_closed(opts):
+    from unittest import mock
+    from mojo.apps.account.services.oauth import github as gh
+
+    user_payload = {"id": 780, "login": "octo", "email": "secondary0@example.com"}
+    cases = (
+        # page 2 fails: never fall back to page 1's addresses or the public email
+        {_PAGE1: _Resp(True, _secondaries(100), next_url=_PAGE2),
+         _PAGE2: _Resp(False, status_code=502)},
+        # a next link to another host is not followed
+        {_PAGE1: _Resp(True, _secondaries(100),
+                       next_url="https://evil.example.com/user/emails?page=2")},
+    )
+    for pages in cases:
+        calls = []
+        with mock.patch.object(gh.requests, "get", side_effect=_paged_get(user_payload, pages, calls)):
+            try:
+                gh.GitHubOAuthProvider().get_profile({"access_token": "t"})
+            except ValueError:
+                pass
+            else:
+                assert False, f"GitHub sign-in must be refused for pages {list(pages)!r}"
+        assert not any("evil.example.com" in c for c in calls), f"followed an off-host link: {calls!r}"
+
+
+@th.django_unit_test("github oauth: /user/emails paging stops at the page cap")
+def test_github_get_profile_page_cap(opts):
+    from unittest import mock
+    from mojo.apps.account.services.oauth import github as gh
+
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None):
+        calls.append(url)
+        if url == gh.GITHUB_USER_URL:
+            return _Resp(True, {"id": 781, "login": "octo"})
+        n = len(calls)
+        return _Resp(True, _secondaries(1),
+                     next_url=f"https://api.github.com/user/emails?per_page=100&page={n + 1}")
+
+    with mock.patch.object(gh.requests, "get", side_effect=fake_get):
+        try:
+            gh.GitHubOAuthProvider().get_profile({"access_token": "t"})
+        except ValueError:
+            pass
+        else:
+            assert False, "no primary verified address anywhere must refuse"
+    assert len(calls) == 1 + gh.GITHUB_EMAILS_MAX_PAGES, f"expected the page cap, got {len(calls)} calls"

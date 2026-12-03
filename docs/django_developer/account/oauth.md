@@ -96,13 +96,13 @@ GITHUB_CLIENT_ID     = "your-github-oauth-app-client-id"
 GITHUB_CLIENT_SECRET = "your-github-oauth-app-client-secret"
 ```
 
-The email always comes from `GET /user/emails`: the provider takes the primary, verified address. The `email` on `/user` is the public profile address, which GitHub does not mark verified, so it is never used (#12571). This needs the `user:email` scope, which the default `read:user user:email` includes. **A site that sets `GITHUB_SCOPES` without `user:email` has every GitHub sign-in refused**, as is a GitHub account with no primary verified address.
+The email always comes from `GET /user/emails`: the provider takes the primary, verified address. The `email` on `/user` is the public profile address, which GitHub does not mark verified, so it is never used (#12571). The list is paginated, so the provider asks for 100 per page and follows GitHub's `Link` "next" pages on `api.github.com` (up to 10) until it finds that address; a failed page refuses the sign-in. Reading the list needs the `user:email` scope (or the broader `user` scope), and the default `read:user user:email` includes it. **A site that sets `GITHUB_SCOPES` with neither `user:email` nor `user` has every GitHub sign-in refused**, as is a GitHub account with no primary verified address.
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `GITHUB_CLIENT_ID` | — | OAuth App client ID from GitHub Developer Settings |
 | `GITHUB_CLIENT_SECRET` | — | OAuth App client secret |
-| `GITHUB_SCOPES` | `"read:user user:email"` | OAuth scopes requested from GitHub; must keep `user:email` |
+| `GITHUB_SCOPES` | `"read:user user:email"` | OAuth scopes requested from GitHub; must keep `user:email` (or `user`) |
 
 ### Microsoft Settings
 
