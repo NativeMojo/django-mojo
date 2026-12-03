@@ -665,12 +665,18 @@ when the email is present but unverified, after the registration gates and the
 no-email refusal. `on_oauth_complete` catches it and calls `_start_email_proof`:
 
 1. `oauth_pending.start(provider, profile, state_data, ip)` holds the sign-up
-   in Redis as `oauth:pending:<token>` (`provider`, `uid`, `email`, the names,
-   `group_uuid`, `frontend_uri`, `ip`, `ts`, `code`), with the lifetime
-   `EMAIL_VERIFY_CODE_TTL` (600 s). An index key
-   `oauth:pending:uid:<provider>:<uid>` keeps one live sign-up per identity: a
-   new start deletes the older record. Provider access and refresh tokens are
-   not held; the next sign-in stores them.
+   in Redis under the identity key `oauth:pending:uid:<provider>:<uid>`
+   (`token`, `provider`, `uid`, `email`, the names, `group_uuid`,
+   `frontend_uri`, `ip`, `ts`, `code`), with the lifetime
+   `EMAIL_VERIFY_CODE_TTL` (600 s). `oauth:pending:<token>` only points to the
+   identity. A token is live only while the identity's record still names it,
+   so there is one live sign-up per identity: a new start overwrites the record
+   and the older token stops resolving. Every change to the record is one
+   atomic step on that single key (a `SET`, or a compare-and-set or
+   compare-and-delete script on the exact value the request read), so a
+   request that lost a race changes nothing, and it works on Redis Cluster.
+   Provider access and refresh tokens are not held; the next sign-in stores
+   them.
 2. The code goes to the address with the `oauth_email_verify_code` template,
    from the system default mailbox with `allow_unverified=True` (no user exists
    yet). The email says someone is creating an account with Microsoft using
@@ -696,7 +702,10 @@ public, rate-limited per IP (`oauth_email_verify`, 10 per 60 s), geofenced
 - `oauth_pending.verify` counts the try with
   `check_code_attempt("oauth_email", email)` before the compare (5 per 15
   minutes across every held sign-up for that address, then `429`), compares
-  with `crypto.codes_match`, and on a match consumes the record with `GETDEL`.
+  with `crypto.codes_match`, and on a match consumes the record with a
+  compare-and-delete on the value it checked. If a resend or a newer start
+  replaced the record in between, nothing is consumed and the answer is the
+  expired `400`.
   A wrong code (`400`) leaves the record for a retry; an unknown, expired,
   superseded or used token is a `400`.
 - The record's provider must match the path (`400` otherwise).
@@ -711,7 +720,9 @@ public, rate-limited per IP (`oauth_email_verify`, 10 per 60 s), geofenced
 
 `POST /api/auth/oauth/<provider>/verify_email/resend` (`pending_token`) issues
 a fresh code and lifetime for the same record and emails it; the old code stops
-working. It is capped per address with `allow_code_send("oauth_email", email)`
+working. The new code is written with a compare-and-set, so a resend that
+raced a newer start or a successful verify restores nothing and sends nothing.
+It is capped per address with `allow_code_send("oauth_email", email)`
 (5 per 15 minutes, none while the address's tries are locked) and per IP
 (`oauth_email_resend`, 10 per 300 s). The answer is the same generic success
 for a live token, an unknown or expired one, another provider's path, or a
