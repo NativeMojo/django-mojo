@@ -169,7 +169,7 @@ few minutes." and nothing is held; start the sign-in again.
 
 The server automatically resolves which account to log in to:
 
-1. **Existing OAuth connection** — a previous login with this provider/account is found → log in that user, as long as the provider's email matches the account's email (see below)
+1. **Existing OAuth connection** — a previous login with this provider/account is found → log in that user, as long as an administrator hasn't switched the connection off and the provider's email matches the account's email (see below)
 2. **Matching email** — no connection but an existing account has the same email, and the provider verified it → create a connection, mark email as verified, and log in
 3. **New user** — no match → create a new account and connection, mark email as verified (when the provider did not verify the email, a code check comes first)
 
@@ -189,6 +189,17 @@ sign-in method. This happens when someone changed their email at the provider
 or here: once they sign in another way and make the two emails match, the
 provider sign-in works again. An older account with no email takes the
 provider's confirmed email on its next sign-in, if no other account uses it.
+
+**A switched-off sign-in method is refused.** When an administrator has
+switched the connection off (`is_active: false`), `complete` refuses with `403`
+before any email check:
+
+```json
+{"status": false, "error": "This sign-in method has been turned off for your account. Sign in another way, or ask your administrator for help.", "code": 403}
+```
+
+Nothing is changed and no tokens are issued. It is never linked again as a new
+connection; only an administrator switches it back on.
 
 **A sign-in with no email is refused.** If Google, Apple or GitHub gives the
 server no email address, `complete` answers `401` with that provider's message
@@ -578,6 +589,11 @@ Once a user has linked one or more OAuth providers, they can list and unlink con
 
 Returns the authenticated user's OAuth connections. Admins with `manage_users` permission see all connections.
 
+`is_active: false` means an administrator switched the connection off: it can't
+be used to sign in and its owner can't unlink it. Show it as turned off, not as a
+sign-in option. Only an admin can change `is_active` (a `POST` to
+`/api/account/oauth_connection/<id>` with `{"is_active": true}` or `false`).
+
 **Response:**
 
 ```json
@@ -600,7 +616,14 @@ Returns the authenticated user's OAuth connections. Admins with `manage_users` p
 
 **DELETE** `/api/account/oauth_connection/<id>`
 
-Removes an OAuth connection. Admins with `manage_users` (or the combined `users` admin permission, which includes it) can delete any connection. Regular users can only delete their own.
+Removes an OAuth connection. Admins with `manage_users` (or the combined `users` admin permission, which includes it) can delete any connection. Regular users can only delete their own, and not one an administrator switched off (`is_active: false`), which returns `403`:
+
+```json
+{
+  "status": false,
+  "error": "This sign-in method was turned off by an administrator. Ask your administrator to remove it."
+}
+```
 
 **Response (success):**
 
@@ -635,6 +658,7 @@ Admins with `manage_users` (or the combined `users` permission) bypass the locko
 | `200` | Connection deleted successfully |
 | `400` | Lockout guard — only login method |
 | `403` | Not authenticated or not permitted |
+| `403` | The connection was switched off by an administrator (owner only) |
 | `404` | Connection not found or not owned by user |
 
 ---
@@ -650,6 +674,7 @@ Admins with `manage_users` (or the combined `users` permission) bypass the locko
 | `403` | An account already uses this email, and the provider did not verify it |
 | `403` | Microsoft: the Microsoft account has no email and is not yet linked (always refused) |
 | `403` | A linked sign-in whose provider email is missing, different from the account's, or unconfirmed |
+| `403` | A linked sign-in through a connection an administrator switched off |
 | `503` | The sign-up code email could not be sent (`complete` or `verify_email/resend`) |
 | `401` | Microsoft: the ID token could not be verified |
 | `401` | Google, Apple or GitHub gave no email address (linked or not); or any other provider except Microsoft gave none for an account not yet linked |

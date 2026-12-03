@@ -549,12 +549,23 @@ Access/refresh tokens from the provider are stored encrypted in `mojo_secrets` (
 
 **One connection per (user, provider) pair.** A user who has connected Google once will always reuse that connection on subsequent logins.
 
+**`is_active=False` means an administrator switched the connection off**
+(#12573). Only a `manage_users` / `users` admin can set it, through the REST
+save; no framework code writes it. A switched-off connection never signs anyone
+in (path 1 below), and its owner cannot unlink it: the owner's `DELETE` gets
+`403` with "This sign-in method was turned off by an administrator. Ask your
+administrator to remove it." (`OAUTH_CONNECTION_INACTIVE_UNLINK_MESSAGE`).
+Otherwise the owner could delete it and the next sign-in would re-link the
+identity through path 2 as a fresh, active row. An admin switches it back on or
+deletes it. Unlink and account anonymisation delete
+the row rather than switching it off.
+
 ### REST Permissions
 
 `OAuthConnection` exposes a REST endpoint via `MojoModel`:
 
 - **View:** `owner` (the connected user), `manage_users`, or the combined `users` term
-- **Save/Delete:** `manage_users` or the combined `users` term (it includes `manage_users` by definition)
+- **Save/Delete:** `manage_users` or the combined `users` term (it includes `manage_users` by definition). `is_active` is the one field an admin may save; the identity fields and tokens are `NO_SAVE_FIELDS`.
 - `mojo_secrets` is always excluded from REST output (`NO_SHOW_FIELDS`)
 
 ---
@@ -563,7 +574,7 @@ Access/refresh tokens from the provider are stored encrypted in `mojo_secrets` (
 
 `_find_or_create_user(provider_name, profile)` resolves which account to use, in priority order:
 
-1. **Existing `OAuthConnection`** for this `(provider, provider_uid)` → return that user, **if the email matches** (see [Linked sign-in: the email must match](#linked-sign-in-the-email-must-match))
+1. **Existing `OAuthConnection`** for this `(provider, provider_uid)` → return that user, **if the connection is switched on and the email matches** (see [Linked sign-in: the email must match](#linked-sign-in-the-email-must-match)). A switched-off connection (`is_active=False`) is refused here and never falls through to paths 2 and 3, so no second connection is made for the same identity.
 2. **Existing `User` with matching email** → create a new `OAuthConnection` linking this provider to that user
 3. **No match** → create a new `User` + `OAuthConnection`
 
@@ -603,6 +614,7 @@ connection.
 
 | Case | Result |
 |---|---|
+| The connection is switched off (`is_active=False`), whatever the email | **Refused** first, with its own message (below), before any email check, so nothing is adopted or refreshed |
 | Provider email equals `User.email` (trimmed, lowercased), confirmed by the provider (`email_verified` True or absent) **or** by us (`User.is_email_verified`) | Signs in; `OAuthConnection.email` is refreshed to the provider email |
 | Provider sends no email | **Refused** |
 | Provider email differs from `User.email` | **Refused** |
@@ -616,7 +628,13 @@ Adoption locks the account row and re-reads it before saving
 the connection was loaded, nothing is written and the sign-in is checked
 against that email like any other.
 
-Every refusal is `403` with one message that names neither email
+A switched-off connection gets `403` with "This sign-in method has been turned
+off for your account. Sign in another way, or ask your administrator for help."
+(`OAUTH_CONNECTION_INACTIVE_MESSAGE`) and one `oauth:connection_inactive`
+incident (level 5). It runs before `/complete`'s disabled-account check, so a
+switched-off connection on a disabled account gets this message (#12573).
+
+Every email refusal is `403` with one message that names neither email
 (`LINKED_EMAIL_MISMATCH_MESSAGE`): "The email on your sign-in provider account
 doesn't match the email on your account here, so we can't sign you in with it.
 Sign in another way, or ask your administrator for help." It also records one
@@ -963,7 +981,10 @@ All OAuth events are logged via `logit` under the `"oauth"` category:
 
 A refused linked sign-in (the email does not match) also records an
 `oauth:email_mismatch` incident, level 5, on the user (see
-[Linked sign-in](#linked-sign-in-the-email-must-match)).
+[Linked sign-in](#linked-sign-in-the-email-must-match)). A sign-in through a
+connection an admin switched off records `oauth:connection_inactive`, level 5,
+naming the account by id and the provider, but no address (#12573). Neither is
+in `AUTH_FAILURE_CATEGORIES`.
 
 These appear in your standard Mojo log output. Failed logins (invalid state, disabled account) raise `PermissionDeniedException` which is surfaced to the client as `401`/`403` and also recorded automatically by the framework's incident system.
 

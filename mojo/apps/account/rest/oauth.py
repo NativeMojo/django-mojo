@@ -272,8 +272,8 @@ def _lookup_known_user(provider_name, profile):
     connection/user creation, no email-verified flip. Used by the
     post-credential geofence check (DM-043) so an existing user's
     bypass_geofence is honored while an unknown identity is enforced
-    anonymously BEFORE any account provisioning happens. Step 1's email check
-    (#12569) is not repeated here: it only feeds the geofence decision, and a
+    anonymously BEFORE any account provisioning happens. Step 1's inactive
+    connection refusal (#12573) and email check (#12569) are not repeated here: it only feeds the geofence decision, and a
     refused sign-in is stopped inside _find_or_create_user before any write.
     """
     conn = OAuthConnection.objects.filter(
@@ -314,6 +314,16 @@ LINKED_EMAIL_MISMATCH_MESSAGE = (
     "The email on your sign-in provider account doesn't match the email on your "
     "account here, so we can't sign you in with it. Sign in another way, or ask "
     "your administrator for help.")
+
+
+# Shown when an administrator switched off the connection used to sign in
+# (#12573), and to an owner who tries to unlink such a connection.
+OAUTH_CONNECTION_INACTIVE_MESSAGE = (
+    "This sign-in method has been turned off for your account. Sign in "
+    "another way, or ask your administrator for help.")
+OAUTH_CONNECTION_INACTIVE_UNLINK_MESSAGE = (
+    "This sign-in method was turned off by an administrator. Ask your "
+    "administrator to remove it.")
 
 
 def _normal_email(value):
@@ -482,7 +492,10 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     2. Matching email on User    -> create OAuthConnection, return (user, conn, False)
     3. Neither                   -> create User + OAuthConnection, return (user, conn, True)
 
-    Path 1 checks the email first (#12569, _assert_linked_email): the provider
+    Path 1 first refuses a connection an administrator switched off
+    (is_active False) with 403 and an oauth:connection_inactive incident,
+    without falling through to paths 2 and 3 (#12573). It then checks the
+    email (#12569, _assert_linked_email): the provider
     email must equal the account's and be confirmed by the provider or by us,
     or the sign-in is refused with 403 and an oauth:email_mismatch incident.
     An account with no email adopts a provider-confirmed email nobody else
@@ -528,6 +541,17 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
         provider=provider_name, provider_uid=uid
     ).select_related("user").first()
     if conn:
+        if not conn.is_active:
+            # An administrator switched this connection off (#12573). Refuse
+            # before the email check, so nothing is adopted or refreshed, and
+            # never fall through to steps 2 and 3.
+            conn.user.report_incident(
+                f"User {conn.user.pk} OAuth sign-in refused: the {provider_name} "
+                f"connection is switched off",
+                "oauth:connection_inactive",
+                level=5,
+                request=request)
+            raise merrors.PermissionDeniedException(OAUTH_CONNECTION_INACTIVE_MESSAGE, 403, 403)
         _assert_linked_email(provider_name, conn, profile, request)
         return conn.user, conn, False
 
@@ -1162,6 +1186,12 @@ def on_oauth_connection_delete(request, pk):
     conn = OAuthConnection.objects.filter(pk=pk, user=request.user).first()
     if not conn:
         raise merrors.PermissionDeniedException("Not found", 404, 404)
+
+    # A connection an administrator switched off stays off (#12573): deleting
+    # it would let the next sign-in re-link the identity as a fresh, active
+    # row. Only an administrator removes it.
+    if not conn.is_active:
+        raise merrors.PermissionDeniedException(OAUTH_CONNECTION_INACTIVE_UNLINK_MESSAGE, 403, 403)
 
     # Lockout guard: if no usable password and this is the last active connection, block
     try:

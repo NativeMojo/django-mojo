@@ -989,6 +989,53 @@ def test_oauth_connection_admin_delete(opts):
     assert not OAuthConnection.objects.filter(pk=conn.id).exists(), "Connection should be deleted by admin"
 
 
+@th.django_unit_test("oauth: owner cannot unlink a connection an admin switched off (#12573)")
+def test_oauth_connection_delete_inactive_refused(opts):
+    from mojo.apps.account.models.oauth import OAuthConnection
+    from mojo.apps.account.rest.oauth import OAUTH_CONNECTION_INACTIVE_UNLINK_MESSAGE
+
+    OAuthConnection.objects.filter(user=opts.user).delete()
+    conn = OAuthConnection.objects.create(
+        user=opts.user,
+        provider=PROVIDER,
+        provider_uid="google_uid_del_inactive",
+        email=TEST_EMAIL,
+        is_active=False,
+    )
+
+    # A usable password, so the lockout guard alone would allow the delete.
+    resp = opts.client.login(TEST_USER, TEST_PWORD)
+    assert opts.client.is_authenticated, "authentication failed"
+
+    resp = opts.client.delete(f"/api/account/oauth_connection/{conn.id}")
+    assert resp.status_code == 403, f"Should refuse, got {resp.status_code}: {resp.response}"
+    assert OAUTH_CONNECTION_INACTIVE_UNLINK_MESSAGE in str(resp.response), \
+        f"expected the switched-off message, got {resp.response}"
+    assert OAuthConnection.objects.filter(pk=conn.id, is_active=False).exists(), "Connection should NOT be deleted"
+    OAuthConnection.objects.filter(pk=conn.id).delete()
+
+
+@th.django_unit_test("oauth: admin can delete a switched-off connection (#12573)")
+def test_oauth_connection_admin_delete_inactive(opts):
+    from mojo.apps.account.models.oauth import OAuthConnection
+
+    OAuthConnection.objects.filter(user=opts.other_user).delete()
+    conn = OAuthConnection.objects.create(
+        user=opts.other_user,
+        provider=PROVIDER,
+        provider_uid="google_uid_admin_del_inactive",
+        email=OTHER_EMAIL,
+        is_active=False,
+    )
+
+    resp = opts.client.login(ADMIN_USER, ADMIN_PWORD)
+    assert opts.client.is_authenticated, "admin authentication failed"
+
+    resp = opts.client.delete(f"/api/account/oauth_connection/{conn.id}")
+    assert resp.status_code == 200, f"Admin delete failed: {resp.status_code}: {resp.response}"
+    assert not OAuthConnection.objects.filter(pk=conn.id).exists(), "Connection should be deleted by admin"
+
+
 @th.django_unit_test("oauth: bare 'users' admin can delete any connection (ITEM-035)")
 def test_oauth_connection_bare_users_admin_delete(opts):
     """Bare "users" is view_users+manage_users combined — the admin-bypass
