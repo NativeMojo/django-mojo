@@ -321,13 +321,47 @@ def _normal_email(value):
 
 
 def _refuse_linked(user, provider_name, reason, request):
+    # Names the account by id: a username may itself be an email address.
     user.report_incident(
-        f"{user.username} OAuth sign-in refused: {provider_name} email does not "
+        f"User {user.pk} OAuth sign-in refused: {provider_name} email does not "
         f"match the account ({reason})",
         "oauth:email_mismatch",
         level=5,
         request=request)
     raise merrors.PermissionDeniedException(LINKED_EMAIL_MISMATCH_MESSAGE, 403, 403)
+
+
+def _adopt_linked_email(user, provider_name, provided, request):
+    """Save `provided` on an email-less account, decided on a locked, fresh row.
+
+    ``conn.user`` was read before this sign-in started, so another request may
+    have given the account an email since. The row is locked and re-read: if it
+    now has an email, nothing is written and that email is returned for the
+    usual comparison. If another account holds `provided`, the sign-in is
+    refused. The incident is written after the transaction, so a refusal
+    keeps it.
+    """
+    taken = False
+    try:
+        with transaction.atomic():
+            locked = User.objects.select_for_update().get(pk=user.pk)
+            current = _normal_email(locked.email)
+            if not current:
+                if User.objects.filter(email__iexact=provided).exclude(pk=user.pk).exists():
+                    taken = True
+                else:
+                    locked.email = provided
+                    locked.is_email_verified = True
+                    locked.save(update_fields=["email", "is_email_verified", "modified"])
+    except IntegrityError:
+        taken = True
+    if taken:
+        _refuse_linked(user, provider_name, "account has no email; provider email belongs to another account", request)
+    user.email = locked.email
+    user.is_email_verified = locked.is_email_verified
+    if not current:
+        logit.info("oauth", f"User {user.pk} adopted the {provider_name} email on linked sign-in")
+    return _normal_email(user.email)
 
 
 def _assert_linked_email(provider_name, conn, profile, request=None):
@@ -339,9 +373,10 @@ def _assert_linked_email(provider_name, conn, profile, request=None):
     ``oauth:email_mismatch`` incident and raises 403 before any write.
 
     An account with no email adopts a provider-confirmed email that no other
-    account uses, marked verified (Ian's D1, the plan default "Adopt");
-    anything else is refused. An allowed sign-in refreshes ``conn.email``,
-    which the caller's ``conn.save()`` persists.
+    account uses, marked verified (Ian's D1, the plan default "Adopt"), under a
+    row lock (_adopt_linked_email); anything else is refused. A disabled
+    account adopts nothing: the caller refuses it next. An allowed sign-in
+    refreshes ``conn.email``, which the caller's ``conn.save()`` persists.
     """
     user = conn.user
     provided = _normal_email(profile.get("email"))
@@ -355,19 +390,12 @@ def _assert_linked_email(provider_name, conn, profile, request=None):
             # Adopting an unconfirmed address would reopen the pre-hijack that
             # step 3 guards (#12255).
             _refuse_linked(user, provider_name, "account has no email; provider email unconfirmed", request)
-        if User.objects.filter(email__iexact=provided).exclude(pk=user.pk).exists():
-            _refuse_linked(user, provider_name, "account has no email; provider email belongs to another account", request)
-        user.email = provided
-        user.is_email_verified = True
-        try:
-            with transaction.atomic():
-                user.save(update_fields=["email", "is_email_verified", "modified"])
-        except IntegrityError:
-            user.email = None
-            user.is_email_verified = False
-            _refuse_linked(user, provider_name, "account has no email; provider email belongs to another account", request)
-        logit.info("oauth", f"{user.username} adopted the {provider_name} email on linked sign-in")
-    elif not provided:
+        if not user.is_active:
+            # on_oauth_complete refuses a disabled account; write nothing for it.
+            return
+        account = _adopt_linked_email(user, provider_name, provided, request)
+
+    if not provided:
         _refuse_linked(user, provider_name, "provider sent no email", request)
     elif provided != account:
         _refuse_linked(user, provider_name, "different email", request)

@@ -609,13 +609,19 @@ connection.
 | Same email, the provider says unverified, and `is_email_verified` is False | **Refused** |
 | The account has no email; the provider email is confirmed by the provider and no other account uses it | **Adopted**: saved on the account as verified, then signs in (Ian's D1, "Adopt") |
 | The account has no email; the provider email is missing, unconfirmed, or another account's | **Refused** |
+| The account has no email and is disabled | Nothing is adopted; `/complete` then refuses it as disabled |
+
+Adoption locks the account row and re-reads it before saving
+(`_adopt_linked_email`). If another request gave the account an email since
+the connection was loaded, nothing is written and the sign-in is checked
+against that email like any other.
 
 Every refusal is `403` with one message that names neither email
 (`LINKED_EMAIL_MISMATCH_MESSAGE`): "The email on your sign-in provider account
 doesn't match the email on your account here, so we can't sign you in with it.
 Sign in another way, or ask your administrator for help." It also records one
-`oauth:email_mismatch` incident (level 5) on the user, naming the provider and
-the case but no address. It is not in `AUTH_FAILURE_CATEGORIES`. There is no
+`oauth:email_mismatch` incident (level 5) on the user, naming the account by
+id, the provider and the case, but no address (a username may be an email). It is not in `AUTH_FAILURE_CATEGORIES`. There is no
 setting to turn the check off.
 
 Our own proof counts so that accounts whose email we verified (for example a

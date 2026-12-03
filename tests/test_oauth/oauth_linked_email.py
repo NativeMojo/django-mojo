@@ -20,12 +20,13 @@ def _suffix():
     return _uuid.uuid4().hex[:10]
 
 
-def _linked(provider, email, verified=True, conn_email=None):
+def _linked(provider, email, verified=True, conn_email=None, username=None, active=True):
     """A user with `email` and a connection for `provider`; returns (user, uid)."""
     from mojo.apps.account.models import User
     from mojo.apps.account.models.oauth import OAuthConnection
-    user = User(username=f"linked-{_suffix()}", email=email)
+    user = User(username=username or f"linked-{_suffix()}", email=email)
     user.is_email_verified = verified
+    user.is_active = active
     user.save()
     uid = f"{provider}-linked-{_suffix()}"
     OAuthConnection.objects.create(
@@ -115,6 +116,19 @@ def test_different_email_refused(opts):
     try:
         _assert_refused("google", {"uid": uid, "email": other, "email_verified": True},
                         user, addresses=(email, other))
+    finally:
+        _cleanup(user)
+
+
+@th.django_unit_test("linked email: the incident names neither address when the username is an email")
+def test_incident_with_email_username(opts):
+    email = f"linked-uname-{_suffix()}@example.com"
+    other = f"linked-other-{_suffix()}@example.com"
+    user, uid = _linked("microsoft", email, username=email)
+    try:
+        _assert_refused("microsoft", {"uid": uid, "email": other, "email_verified": True},
+                        user, addresses=(email, other))
+        assert f"User {user.pk} " in _events(user)[0].details, "the incident names the account by id"
     finally:
         _cleanup(user)
 
@@ -227,5 +241,57 @@ def test_d1_nothing_refused(opts):
     user, uid = _linked("google", None, verified=False, conn_email="")
     try:
         _assert_refused("google", {"uid": uid, "email": "", "email_verified": True}, user)
+    finally:
+        _cleanup(user)
+
+
+@th.django_unit_test("linked email D1: an email given to the account after it was read is not overwritten")
+def test_d1_stale_account_not_overwritten(opts):
+    """conn.user is read before adoption; a concurrent email must win the row."""
+    from mojo.apps.account.models import User
+    from mojo.apps.account.models.oauth import OAuthConnection
+    from mojo import errors as merrors
+    from mojo.apps.account.rest.oauth import _assert_linked_email, LINKED_EMAIL_MISMATCH_MESSAGE
+    user, uid = _linked("google", None, verified=False, conn_email="")
+    committed = f"linked-committed-{_suffix()}@example.com"
+    supplied = f"linked-supplied-{_suffix()}@example.com"
+    try:
+        stale = OAuthConnection.objects.select_related("user").get(provider="google", provider_uid=uid)
+        assert not stale.user.email
+        User.objects.filter(pk=user.pk).update(email=committed, is_email_verified=True)
+        # Different from the email now on the row: refused, the row kept.
+        try:
+            _assert_linked_email("google", stale, {"uid": uid, "email": supplied, "email_verified": True})
+        except merrors.PermissionDeniedException as exc:
+            assert exc.status == 403 and exc.reason == LINKED_EMAIL_MISMATCH_MESSAGE, f"got {exc.status} {exc.reason!r}"
+        else:
+            assert False, "a stale email-less read must not adopt over a committed email"
+        user.refresh_from_db()
+        assert user.email == committed, f"a stale read must not overwrite the account's email, got {user.email!r}"
+        assert len(_events(user)) == 1, "one oauth:email_mismatch incident"
+        # The same email as the row: signs in, nothing rewritten.
+        stale = OAuthConnection.objects.select_related("user").get(provider="google", provider_uid=uid)
+        stale.user.email = None
+        _assert_linked_email("google", stale, {"uid": uid, "email": committed, "email_verified": True})
+        assert stale.user.email == committed
+        user.refresh_from_db()
+        assert user.email == committed and user.is_email_verified is True
+    finally:
+        _cleanup(user)
+
+
+@th.django_unit_test("linked email D1: a disabled email-less account adopts nothing")
+def test_d1_disabled_adopts_nothing(opts):
+    from mojo.apps.account.rest.oauth import _find_or_create_user
+    user, uid = _linked("google", None, verified=False, conn_email="", active=False)
+    email = f"linked-disabled-{_suffix()}@example.com"
+    try:
+        found, _conn, _ = _find_or_create_user(
+            "google", {"uid": uid, "email": email, "email_verified": True})
+        assert found.pk == user.pk and not found.is_active
+        user.refresh_from_db()
+        assert not user.email, f"a disabled account must not adopt an email, got {user.email!r}"
+        assert user.is_email_verified is False
+        assert not _events(user)
     finally:
         _cleanup(user)
