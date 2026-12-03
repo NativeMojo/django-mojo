@@ -77,3 +77,27 @@ def test_get_profile_relay_email(opts):
     profile = svc.get_profile({"id_token": id_token})
 
     assert_eq(profile["email"], relay, "relay email should be stored as-is")
+
+
+@th.django_unit_test("apple oauth: email_verified follows the id_token claim; missing is unverified (#12571)")
+def test_get_profile_email_verified_claim(opts):
+    from mojo.apps.account.services.oauth.apple import AppleOAuthProvider
+
+    svc = AppleOAuthProvider()
+    cases = (
+        ({"email_verified": True}, True),
+        ({"email_verified": "true"}, True),
+        ({"email_verified": "false"}, False),
+        ({"email_verified": False}, False),
+        (None, False),
+    )
+    for extra, expected in cases:
+        profile = svc.get_profile({"id_token": _make_id_token(extra=extra)})
+        assert_eq(profile["email_verified"], expected,
+                  f"email_verified for claims {extra!r}")
+
+    relay = "abc124@privaterelay.appleid.com"
+    profile = svc.get_profile({"id_token": _make_id_token(
+        sub="uid_relay_v", email=relay, extra={"email_verified": "true"})})
+    assert_eq(profile["email"], relay, "relay email stays as-is")
+    assert_eq(profile["email_verified"], True, "a verified relay address is verified")

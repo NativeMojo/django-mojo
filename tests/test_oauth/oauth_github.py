@@ -46,29 +46,40 @@ def test_github_oauth_begin(opts):
     )
 
 
-@th.django_unit_test("github oauth: _fetch_primary_email picks primary verified email")
-def test_github_fetch_primary_email(opts):
+@th.django_unit_test("github oauth: profile uses the primary verified address, never the public one (#12571)")
+def test_github_profile_primary_verified(opts):
     from mojo.apps.account.services.oauth.github import GitHubOAuthProvider
 
-    svc = GitHubOAuthProvider()
-
-    # Mock the email list response that GitHub returns
+    user_data = {"id": 4242, "login": "octo", "name": "Octo Cat",
+                 "email": "Public@Example.com"}
     emails = [
         {"email": "secondary@example.com", "primary": False, "verified": True},
-        {"email": "primary@example.com", "primary": True, "verified": True},
-        {"email": "unverified@example.com", "primary": False, "verified": False},
+        {"email": "public@example.com", "primary": False, "verified": False},
+        {"email": " Primary@Example.com ", "primary": True, "verified": True},
     ]
+    profile = GitHubOAuthProvider.profile_from_api(user_data, emails)
+    assert profile == {"uid": "4242", "email": "primary@example.com",
+                       "display_name": "Octo Cat", "email_verified": True}, (
+        f"GitHub should take the primary verified address, got {profile!r}")
 
-    # Test the selection logic directly — find primary + verified
-    result = None
-    for entry in emails:
-        if entry.get("primary") and entry.get("verified"):
-            result = (entry.get("email") or "").lower().strip()
-            break
 
-    assert result == "primary@example.com", (
-        f"Should pick primary verified email, got: {result}"
-    )
+@th.django_unit_test("github oauth: no primary verified address, or no /user/emails answer, is refused")
+def test_github_profile_requires_primary_verified(opts):
+    from mojo.apps.account.services.oauth.github import GitHubOAuthProvider
+
+    user_data = {"id": 4243, "login": "octo", "email": "public@example.com"}
+    for emails in (
+        None,  # /user/emails failed (or the user:email scope is missing)
+        [],
+        [{"email": "a@example.com", "primary": True, "verified": False}],
+        [{"email": "b@example.com", "primary": False, "verified": True}],
+    ):
+        try:
+            GitHubOAuthProvider.profile_from_api(user_data, emails)
+        except ValueError:
+            pass
+        else:
+            assert False, f"GitHub without a primary verified address should raise: {emails!r}"
 
 
 @th.django_unit_test("github oauth: begin is gated by the group's login.methods (403 when disabled)")

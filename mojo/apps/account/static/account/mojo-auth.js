@@ -917,7 +917,7 @@
          * Stores tokens on success.
          *
          * NOTE: a new account whose email the provider did not confirm
-         * (Microsoft) gets no tokens yet. The answer is returned unsaved:
+         * (often a personal Microsoft account) gets no tokens yet. The answer is returned unsaved:
          * { email_verification_required: true, pending_token, email,
          *   expires_in, provider }. A 6-digit code was emailed; pass it to
          * verifyOAuthEmail() with the pending_token. Keep the token in memory.

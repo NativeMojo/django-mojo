@@ -15,7 +15,7 @@ import requests
 from mojo.helpers import logit
 from mojo.helpers.settings import settings
 
-from .base import OAuthProvider
+from .base import OAuthProvider, claim_is_true
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -75,6 +75,8 @@ class GoogleOAuthProvider(OAuthProvider):
 
         Raises ValueError when Google sends no email (the ``email`` scope was
         dropped, or the field was withheld), as Apple and GitHub do (#12570).
+        ``email_verified`` is Google's own claim; a missing claim is
+        unverified (#12571, #8971).
         """
         email = (data.get("email") or "").lower().strip()
         if not email:
@@ -83,4 +85,5 @@ class GoogleOAuthProvider(OAuthProvider):
             "uid": data.get("sub"),
             "email": email,
             "display_name": data.get("name") or data.get("given_name"),
+            "email_verified": claim_is_true(data.get("email_verified")),
         }

@@ -485,7 +485,8 @@ def test_oauth_google_profile_requires_email(opts):
 
     profile = GoogleOAuthProvider.profile_from_userinfo(
         {"sub": "g-2", "email": " Person@Example.COM ", "name": "Person"})
-    assert profile == {"uid": "g-2", "email": "person@example.com", "display_name": "Person"}, (
+    assert profile == {"uid": "g-2", "email": "person@example.com", "display_name": "Person",
+                       "email_verified": False}, (
         f"Google profile with an email should map as before, got {profile!r}")
 
 

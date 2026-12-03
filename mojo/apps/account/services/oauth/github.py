@@ -8,9 +8,11 @@ Required settings:
 Optional:
     GITHUB_SCOPES  (default: read:user user:email)
 
-GitHub may not return an email on the /user endpoint if the user has set
-their email to private. In that case we fall back to GET /user/emails and
-pick the primary verified address.
+The email is always the primary, verified address from GET /user/emails
+(it needs the ``user:email`` scope). The /user ``email`` is the public profile
+address, which GitHub does not mark as verified, so it is never used (#12571).
+With no primary verified address, or when /user/emails fails, the sign-in is
+refused.
 """
 from urllib.parse import urlencode, quote
 
@@ -68,32 +70,37 @@ class GitHubOAuthProvider(OAuthProvider):
             logit.error("oauth.github", f"Profile fetch failed: {resp.status_code}")
             raise ValueError("Failed to fetch profile from GitHub")
 
-        data = resp.json()
-        email = (data.get("email") or "").lower().strip()
+        # Only the primary, verified address: the /user email is the public
+        # profile address and carries no verified flag (#12571).
+        return self.profile_from_api(resp.json(), self._fetch_emails(headers))
 
-        # GitHub may not return email if it is set to private.
-        # Fall back to the /user/emails endpoint.
-        if not email:
-            email = self._fetch_primary_email(headers)
+    @staticmethod
+    def profile_from_api(user_data, emails):
+        """Map GitHub's /user and /user/emails answers to the profile contract.
 
+        ``emails`` is the /user/emails list, or None when that call failed.
+        The email is the primary, verified entry; without one this raises
+        ValueError and the sign-in is refused.
+        """
+        email = ""
+        for entry in emails or []:
+            if isinstance(entry, dict) and entry.get("primary") and entry.get("verified"):
+                email = (entry.get("email") or "").lower().strip()
+                break
         if not email:
             raise ValueError("Could not retrieve verified email from GitHub")
 
         return {
-            "uid": str(data["id"]),
+            "uid": str(user_data["id"]),
             "email": email,
-            "display_name": data.get("name") or data.get("login"),
+            "display_name": user_data.get("name") or user_data.get("login"),
+            "email_verified": True,
         }
 
-    def _fetch_primary_email(self, headers):
-        """Fetch the primary verified email from GET /user/emails."""
+    def _fetch_emails(self, headers):
+        """GET /user/emails, or None when it fails (needs ``user:email``)."""
         resp = requests.get(GITHUB_EMAILS_URL, headers=headers, timeout=10)
         if not resp.ok:
             logit.error("oauth.github", f"Email fetch failed: {resp.status_code}")
             return None
-
-        for entry in resp.json():
-            if entry.get("primary") and entry.get("verified"):
-                return (entry.get("email") or "").lower().strip()
-
-        return None
+        return resp.json()

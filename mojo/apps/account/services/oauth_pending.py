@@ -2,7 +2,7 @@
 Held OAuth sign-ups waiting for an email code (#12255).
 
 When a provider reports an email it has not verified (Microsoft without
-``xms_edov``), the new account is not created at /complete. The sign-up is
+``xms_edov``, or a Google or Apple ``email_verified`` that is not true), the new account is not created at /complete. The sign-up is
 held here and a 6-digit code goes to the address. The account is created only
 when that code comes back with the pending token, so the person has proven
 they own the address before any User row exists. Modeled on

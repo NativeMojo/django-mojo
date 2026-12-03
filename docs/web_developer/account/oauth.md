@@ -13,7 +13,7 @@ pages render a button for each enabled provider. See
 [Auth Config](auth_config.md). Google, Apple and GitHub are on by default;
 **Microsoft is off until an admin switches it on** on the Sign-in page.
 
-> **Trusted second factor.** OAuth is treated as a strong, trusted authentication event. Completing an OAuth login bypasses any local MFA requirement. Google, Apple and GitHub logins also confirm the user's email address. A Microsoft login confirms it only when Microsoft has verified that email. A new Microsoft account on an unverified email is created only after the person enters a code we email to that address ([Microsoft: confirm the email first](#microsoft-confirm-the-email-first)). See [Security Behaviour](#security-behaviour) below.
+> **Trusted second factor.** OAuth is treated as a strong, trusted authentication event. Completing an OAuth login bypasses any local MFA requirement. A login confirms the user's email address only when the provider has verified that email (Google's and Apple's `email_verified`, GitHub's primary verified address, Microsoft's verified-domain claim). A new account on an unverified email is created only after the person enters a code we email to that address ([Confirm the email first](#confirm-the-email-first)). See [Security Behaviour](#security-behaviour) below.
 
 ---
 
@@ -136,11 +136,11 @@ When a brand-new account is created (auto-link path 3), the response includes an
 
 `is_new_user` is only present in the response when a new account was just created — it is absent (not `false`) for existing users logging in. Use it to redirect new users to an onboarding flow.
 
-### Email Code Required (Microsoft)
+### Email Code Required
 
-`complete` can answer **without tokens**. This happens for a new Microsoft
-account whose email Microsoft has not verified (common for personal Microsoft
-accounts):
+`complete` can answer **without tokens**. This happens for a new account
+whose email the provider has not verified: most often a personal Microsoft
+account, but Google and Apple can report an unverified email too:
 
 ```json
 {
@@ -158,7 +158,7 @@ accounts):
 Nothing has been created yet, and there is no session. A 6-digit code was
 emailed to the address. **Any client that calls `complete` itself must check
 `email_verification_required` before looking for `access_token`.** See
-[Microsoft: confirm the email first](#microsoft-confirm-the-email-first) for
+[Confirm the email first](#confirm-the-email-first) for
 the two endpoints that finish it. If the email could not be sent, `complete`
 answers `503` with "Unable to send the email right now. Please try again in a
 few minutes." and nothing is held; start the sign-in again.
@@ -170,8 +170,8 @@ few minutes." and nothing is held; start the sign-in again.
 The server automatically resolves which account to log in to:
 
 1. **Existing OAuth connection** — a previous login with this provider/account is found → log in that user directly
-2. **Matching email** — no connection but an existing account has the same email → create a connection, mark email as verified, and log in
-3. **New user** — no match → create a new account and connection, mark email as verified
+2. **Matching email** — no connection but an existing account has the same email, and the provider verified it → create a connection, mark email as verified, and log in
+3. **New user** — no match → create a new account and connection, mark email as verified (when the provider did not verify the email, a code check comes first)
 
 No manual linking step is required.
 
@@ -188,9 +188,11 @@ gives no email, for an account not yet linked, gets `401` with:
 Nothing is created in either case. Show the message and offer another sign-in
 method. Microsoft follows its own rule below.
 
-**Microsoft is stricter about email.** It links by email only when Microsoft
-verified the address. If the address is unverified and already belongs to an
-account, `complete` refuses with `403`:
+**An unverified email never links.** The server links by email only when the
+provider verified the address: Google's and Apple's `email_verified` claim,
+GitHub's primary verified address (the public profile email is never used), or
+Microsoft's verified-domain claim. If the address is unverified and already
+belongs to an account, `complete` refuses with `403`:
 
 ```json
 {"status": false, "error": "An account already uses this email. Sign in with your existing method.", "code": 403}
@@ -199,9 +201,9 @@ account, `complete` refuses with `403`:
 Show that message and offer the person's usual sign-in method. If the address
 is unverified and unknown, nothing is created yet: `complete` answers
 `email_verification_required` and emails a code (see
-[Microsoft: confirm the email first](#microsoft-confirm-the-email-first)).
+[Confirm the email first](#confirm-the-email-first)).
 
-If Microsoft sends **no email at all** (the organization left the person's
+**Microsoft only:** if Microsoft sends **no email at all** (the organization left the person's
 Email property empty) and the Microsoft account is not yet linked to any user,
 `complete` refuses with `403` and creates nothing:
 
@@ -215,7 +217,7 @@ This refusal is always on: the old `MICROSOFT_REQUIRE_EMAIL` setting was
 removed, and setting it to `False` changes nothing. Microsoft sign-ins that fail token validation
 return `401` "Microsoft sign-in could not be verified".
 
-### Microsoft: confirm the email first
+### Confirm the email first
 
 When `complete` answers `email_verification_required`, show a code field (and
 the masked `email`) and keep `pending_token` in memory only, never in storage
@@ -229,7 +231,7 @@ or a URL. The code and the token expire together after `expires_in` seconds
 ```
 
 The right code creates the account with that email marked verified, links the
-Microsoft account, adds any group from the original sign-in, and answers with
+provider account, adds any group from the original sign-in, and answers with
 the normal login response (tokens and `"is_new_user": true`). The token works
 once.
 
@@ -238,7 +240,7 @@ once.
 | `200` | Signed up; store the tokens |
 | `400` | Wrong code (try again), or the token is expired, replaced by a newer sign-in, already used, or posted to another provider's path (start the sign-in again) |
 | `403` | Sign-up closed while the code was out, or the email now belongs to an account ("An account already uses this email. Sign in with your existing method.") |
-| `409` | This Microsoft account was linked to an account meanwhile; sign in again |
+| `409` | This provider account was linked to an account meanwhile; sign in again |
 | `429` | Too many wrong codes for this address (5 per 15 minutes); `retry_after` says how long to wait |
 
 **POST** `/api/auth/oauth/<provider>/verify_email/resend`
@@ -279,13 +281,13 @@ code: only the app that started the sign-up holds the pending token.
 
 ### Email Verification on Auto-Link
 
-For Google, Apple and GitHub the provider has confirmed ownership of the email address, so the framework marks `is_email_verified = True` on the resolved account in all three cases above (Microsoft: only when it verified the address, see above):
+When the provider has verified the email address, the framework marks `is_email_verified = True` on the resolved account in all three cases above. An email the provider did not verify never links or marks an account verified (see above):
 
 - **Existing connection** — user was already verified when they first connected; flag unchanged
 - **Email match** — if the matched account was not yet verified, it is marked verified at link time
 - **New user** — account is created with `is_email_verified = True`
 
-This means a user who signed up via password but never clicked their verification email will be automatically verified the first time they log in with Google (or another provider) using the same address.
+This means a user who signed up via password but never clicked their verification email will be automatically verified the first time they log in with Google (or another provider) using the same, provider-verified address.
 
 ---
 
@@ -293,7 +295,7 @@ This means a user who signed up via password but never clicked their verificatio
 
 ### Email Verification
 
-A Google, Apple or GitHub login is treated as equivalent to clicking an email verification link. The provider vouches for ownership of the address, so no separate verification step is needed. A Microsoft login counts as verification only when Microsoft has verified the address. When it has not, a new account is created only after the person enters the code we email to the address, and the address is then verified by that code (see [Microsoft: confirm the email first](#microsoft-confirm-the-email-first)).
+A login is treated as equivalent to clicking an email verification link only when the provider has verified the address: Google's or Apple's `email_verified`, GitHub's primary verified address, or Microsoft's verified-domain claim. When it has not, a new account is created only after the person enters the code we email to the address, and the address is then verified by that code (see [Confirm the email first](#confirm-the-email-first)).
 
 If your project has `REQUIRE_VERIFIED_EMAIL` enabled, users who log in via OAuth are not blocked by it: the gate applies only to email-based password login. Skipping the gate is not verification: an account whose email is unverified keeps it unverified after an OAuth login, and the gate still applies to it if it later logs in by email and password.
 
@@ -337,7 +339,7 @@ async function completeOAuthLogin(provider) {
   });
   const { data } = await resp.json();
   if (data.email_verification_required) {
-    // Microsoft, unverified email: ask for the emailed code, then POST
+    // Unverified email: ask for the emailed code, then POST
     // /api/auth/oauth/${provider}/verify_email (see above)
     return data;
   }
@@ -520,7 +522,7 @@ GITHUB_CLIENT_SECRET = "your-github-oauth-app-client-secret"
 
 GitHub Sign In uses the standard redirect flow — identical to Google. Replace `google` with `github` in all endpoint URLs.
 
-> **Note:** If a GitHub user has set their email to private, the server automatically falls back to the GitHub emails API to retrieve their primary verified address. No extra configuration or frontend changes are needed.
+> **Note:** The server always uses the GitHub account's primary, verified address from the GitHub emails API, never the public profile email. This needs the `user:email` scope, which the default `GITHUB_SCOPES` (`read:user user:email`) includes. If a site overrides `GITHUB_SCOPES` without `user:email`, or the account has no primary verified address, every GitHub sign-in is refused. No frontend changes are needed.
 
 ### Microsoft Settings
 
@@ -546,7 +548,7 @@ server; the frontend sees only `auth_url` and `state`. With the hosted pages or
 | `OAUTH_STATE_TTL` | `600` | Seconds a CSRF state token is valid before it expires |
 | `ALLOWED_REDIRECT_URLS` | `[]` | URLs permitted as `redirect_uri` on the `begin` endpoint, matched by scheme + host + port + segment-bounded path prefix (not by string prefix). Combined at request time with the `allowed_redirect_urls` list in the metadata of the group you pass as `group_uuid` / `group` (inherited up its parent chain), so a tenant can register its own landing origin without a server deploy — that group value is coerced by the same list rules (a JSON array, or a plain / comma-separated string), and a non-list value is ignored. |
 | `OAUTH_ALLOW_REGISTRATION` | `True` | Allow new accounts to be created via OAuth. Set to `False` for invite-only or closed deployments — the complete endpoint returns `403` if no existing account matches. |
-| `EMAIL_VERIFY_CODE_TTL` | `600` | Seconds a Microsoft sign-up waiting for its email code stays open (the code's lifetime). |
+| `EMAIL_VERIFY_CODE_TTL` | `600` | Seconds an OAuth sign-up waiting for its email code stays open (the code's lifetime). |
 
 ---
 
@@ -629,8 +631,8 @@ Admins with `manage_users` (or the combined `users` permission) bypass the locko
 | `401` | Invalid or expired OAuth state token |
 | `403` | Account is disabled |
 | `403` | `begin`: the provider is switched off — for the named group, or, for a provider that is off by default (Microsoft), system-wide even with no group |
-| `403` | Microsoft: an account already uses this (unverified) email |
+| `403` | An account already uses this email, and the provider did not verify it |
 | `403` | Microsoft: the Microsoft account has no email and is not yet linked (always refused) |
-| `503` | Microsoft: the sign-up code email could not be sent (`complete` or `verify_email/resend`) |
+| `503` | The sign-up code email could not be sent (`complete` or `verify_email/resend`) |
 | `401` | Microsoft: the ID token could not be verified |
 | `401` | Google, Apple or GitHub gave no email address (linked or not); or any other provider except Microsoft gave none for an account not yet linked |

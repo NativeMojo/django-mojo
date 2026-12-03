@@ -387,15 +387,17 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     (registration.enabled false) or leaves this provider out of
     registration.methods.
 
-    A profile carrying ``email_verified`` (Microsoft) trusts the email only
-    when it is True. An unverified email that matches a User is refused before
-    any side effect. An unverified email with no match creates nothing here:
-    path 3 raises _EmailProofRequired, and on_oauth_complete holds the sign-up
-    until a code sent to that address comes back (#12255). The address is
-    never written to a User before that proof, so magic link or a password
-    reset to it can never reach an account whose provider identity belongs to
-    someone else. Profiles without the key (Google, Apple, GitHub) keep the
-    rule above unchanged.
+    Every built-in provider sets ``email_verified`` from its own signal
+    (Google's and Apple's claim, Microsoft's xms_edov, GitHub's primary
+    verified address; #12571), and the email is trusted only when it is True.
+    An unverified email that matches a User is refused before any side effect,
+    so it neither links nor marks that User's email verified. An unverified
+    email with no match creates nothing here: path 3 raises
+    _EmailProofRequired, and on_oauth_complete holds the sign-up until a code
+    sent to that address comes back (#12255). The address is never written to
+    a User before that proof, so magic link or a password reset to it can
+    never reach an account whose provider identity belongs to someone else. A
+    custom provider whose profile leaves the key out is trusted, as before.
 
     A profile with no email, from any provider except Microsoft, is refused
     with 401 after path 1 and before paths 2 and 3, so nothing is looked up,
@@ -427,7 +429,7 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     if not email and provider_name != "microsoft":
         raise merrors.PermissionDeniedException(OAUTH_NO_EMAIL_MESSAGE, 401, 401)
 
-    # 2. Existing user by email — OAuth has confirmed ownership of this address
+    # 2. Existing user by email — trusted only when the provider verified it
     user = User.lookup(email=email)
     if user and not email_trusted:
         raise merrors.PermissionDeniedException(EMAIL_IN_USE_MESSAGE, 403, 403)

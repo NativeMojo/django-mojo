@@ -26,7 +26,7 @@ import requests
 from mojo.helpers import logit
 from mojo.helpers.settings import settings
 
-from .base import OAuthProvider
+from .base import OAuthProvider, claim_is_true
 
 APPLE_AUTH_URL  = "https://appleid.apple.com/auth/authorize"
 APPLE_TOKEN_URL = "https://appleid.apple.com/auth/token"
@@ -136,4 +136,7 @@ class AppleOAuthProvider(OAuthProvider):
             "uid": uid,
             "email": email,
             "display_name": None,  # Apple only provides name on first login; we don't rely on it
+            # Apple sends a boolean or the string "true"/"false"; a missing
+            # claim is unverified (#12571).
+            "email_verified": claim_is_true(data.get("email_verified")),
         }

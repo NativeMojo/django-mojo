@@ -96,13 +96,13 @@ GITHUB_CLIENT_ID     = "your-github-oauth-app-client-id"
 GITHUB_CLIENT_SECRET = "your-github-oauth-app-client-secret"
 ```
 
-GitHub does not always return an email on the `/user` endpoint — if the user has marked their email as private, the provider falls back to `GET /user/emails` and picks the primary verified address. No extra configuration is needed; the default scope `read:user user:email` covers both cases.
+The email always comes from `GET /user/emails`: the provider takes the primary, verified address. The `email` on `/user` is the public profile address, which GitHub does not mark verified, so it is never used (#12571). This needs the `user:email` scope, which the default `read:user user:email` includes. **A site that sets `GITHUB_SCOPES` without `user:email` has every GitHub sign-in refused**, as is a GitHub account with no primary verified address.
 
 | Setting | Default | Purpose |
 |---|---|---|
 | `GITHUB_CLIENT_ID` | — | OAuth App client ID from GitHub Developer Settings |
 | `GITHUB_CLIENT_SECRET` | — | OAuth App client secret |
-| `GITHUB_SCOPES` | `"read:user user:email"` | OAuth scopes requested from GitHub |
+| `GITHUB_SCOPES` | `"read:user user:email"` | OAuth scopes requested from GitHub; must keep `user:email` |
 
 ### Microsoft Settings
 
@@ -121,7 +121,7 @@ MICROSOFT_TENANT        = "common"                                # see below
 | `MICROSOFT_CLIENT_SECRET_EXPIRES` | — | `YYYY-MM-DD`; only feeds the Sign-in card's expiry notices |
 
 A first Microsoft sign-in with no email at all is always refused (see
-[Email trust for Microsoft](#email-trust-for-microsoft)). The old
+[Email trust for Microsoft](#email-trust)). The old
 `MICROSOFT_REQUIRE_EMAIL` setting was removed in #12255: a leftover value,
 `False` included, is ignored.
 
@@ -594,35 +594,52 @@ at two layers:
   identity still signs in.
 
 Microsoft's no-email case is refused in path 3 with its own message (see
-[Email trust for Microsoft](#email-trust-for-microsoft)).
+[Email trust for Microsoft](#email-trust)).
 
-How far the email is trusted depends on the provider. A provider whose profile
-carries `email_verified` (today: Microsoft) gets the rule in
-[Email trust for Microsoft](#email-trust-for-microsoft); the others (Google,
-Apple, GitHub) send no such key and keep the rule below.
+How far the email is trusted depends on the provider's own verified signal;
+see [Email trust](#email-trust). An unverified email never links to an
+existing account and never marks one verified.
 
 ### Email Verification on Auto-Link
 
-For Google, Apple and GitHub, OAuth is treated as a trusted identity provider. When any of the three paths above runs, the framework guarantees `is_email_verified=True` on the resolved user:
+When the provider verified the email (see [Email trust](#email-trust)), the framework guarantees `is_email_verified=True` on the resolved user:
 
 - **Path 1 (existing connection):** no change to `is_email_verified` — the user was already verified when they first connected
 - **Path 2 (email match):** if `is_email_verified` is currently `False`, it is set to `True` and saved — the provider has confirmed ownership of the address
 - **Path 3 (new user):** `is_email_verified` is set to `True` at account creation time
 
-This means a user who has never clicked a verification email will be automatically marked verified the first time they log in via OAuth. This is intentional: OAuth provider confirmation is considered equivalent to email link verification.
+This means a user who has never clicked a verification email will be automatically marked verified the first time they log in via OAuth with a provider-verified email. This is intentional: the provider's confirmation is considered equivalent to email link verification. An email the provider did **not** verify never reaches path 2 or a direct path 3: a match is refused, and a new sign-up is held for our own emailed code (see [Held sign-up](#held-sign-up-unconfirmed-email)).
 
 **`is_email_verified` is a `SUPERUSER_ONLY_FIELDS` write.** It cannot be cleared by a normal REST update. The only code paths that set it are internal (token flows, OAuth, magic login).
 
-### Email trust for Microsoft
+### Email trust
+
+Every built-in provider sets the profile's `email_verified` from its own signal
+(#12571; #8971 for Google). `claim_is_true()` in `services/oauth/base.py` reads
+a claim: `true` or the string `"true"` is verified; `false`, `"false"` or an
+absent claim is not.
+
+| Provider | Signal | Verified when |
+|---|---|---|
+| Google | userinfo `email_verified` | the claim is `true` or `"true"` |
+| Apple | ID token `email_verified` | the claim is `true` or `"true"` (Apple's private relay addresses included) |
+| GitHub | `GET /user/emails` | always: only the primary, verified address is used; with none, the sign-in is refused |
+| Microsoft | ID token `xms_edov` | the claim is `true` |
+| A project's own provider | `email_verified` in its profile, if set | the key is absent (old rule: trusted), or `True` |
 
 Microsoft can report an email it never verified (a work tenant's admin can type
-any address on a user), so the email is trusted only when the validated ID
-token says `xms_edov: true`. The profile's `email_verified` is `True` only then;
-`false`, an absent claim or no email at all count as unverified.
+any address on a user), so its email is trusted only when the validated ID
+token says `xms_edov: true`. Google's own guide notes that a verified Google
+address may since have changed hands; it is still the best signal Google gives,
+and nothing treats it as more than that.
+
+The same rules apply to every built-in provider. The no-email row is
+Microsoft's; the other providers refuse a missing email earlier, with `401`
+(see [Auto-Link Logic](#auto-link-logic)).
 
 | Case | Result |
 |---|---|
-| Existing connection for `tid:oid` | Signs in to that user, whatever the email says |
+| Existing connection (Microsoft: `tid:oid`) | Signs in to that user, whatever the email says |
 | Verified email matches a user | Links to it and sets `is_email_verified=True` |
 | Verified email, no match | New user with that email, `is_email_verified=True` |
 | Unverified email matches a user | **Refused** (`403`, "An account already uses this email. Sign in with your existing method.") — nothing is created |
@@ -632,7 +649,7 @@ token says `xms_edov: true`. The profile's `email_verified` is `True` only then;
 Why an unverified address is never written to a user before proof: magic login
 and forgot-password find users by email. If a new account held an unverified
 `victim@example.com`, the real owner could later reach an account whose
-Microsoft connection belongs to someone else. So the sign-up is held until a
+provider connection belongs to someone else. So the sign-up is held until a
 code sent to that address comes back, and only then is the account created,
 with the address marked verified.
 
@@ -679,8 +696,9 @@ no-email refusal. `on_oauth_complete` catches it and calls `_start_email_proof`:
    them.
 2. The code goes to the address with the `oauth_email_verify_code` template,
    from the system default mailbox with `allow_unverified=True` (no user exists
-   yet). The email says someone is creating an account with Microsoft using
-   this address, and never to share the code.
+   yet). The email says someone is creating an account with the provider
+   (Google, Apple, GitHub or Microsoft) using this address, and never to share
+   the code.
 3. `complete` answers without tokens:
 
 ```json
@@ -769,8 +787,10 @@ Two optional hooks on `OAuthProvider`:
   `exchange_code(code, redirect_uri, state_data=...)` and
   `get_profile(tokens, state_data=...)`; other providers keep the plain call
   shape. `microsoft.py` is the example.
-- A profile may include `email_verified` (bool) to opt into the
-  [Microsoft email-trust rule](#email-trust-for-microsoft).
+- Set `email_verified` (bool) in the profile from the provider's own signal,
+  read with `claim_is_true()` (see [Email trust](#email-trust)). A profile
+  without the key is trusted, so leave it out only when the provider verifies
+  every address it returns.
 
 1. Create `mojo/apps/account/services/oauth/<provider>.py` subclassing `OAuthProvider`:
 

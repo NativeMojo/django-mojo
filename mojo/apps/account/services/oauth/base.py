@@ -13,6 +13,18 @@ from mojo.helpers.settings import settings
 _STATE_PREFIX = "oauth:state:"
 
 
+def claim_is_true(value):
+    """True for a verified-email claim of ``True`` or the string ``"true"``.
+
+    Providers send the claim as a boolean or as a string (Google's own
+    examples, and Apple, use both). Anything else, including an absent claim,
+    is False: an email is unverified unless the provider says otherwise.
+    """
+    if value is True:
+        return True
+    return isinstance(value, str) and value.strip().lower() == "true"
+
+
 class OAuthProvider:
     """
     Base class for OAuth2 providers.
@@ -28,9 +40,12 @@ class OAuthProvider:
     record, and only then are get_auth_url, exchange_code and get_profile
     called with an extra ``state_data`` argument holding that record.
 
-    A profile may carry ``email_verified`` (bool). When present, the email
-    links to an existing account only if it is True; see
-    rest/oauth.py _find_or_create_user. Without the key, today's rule holds.
+    Every built-in provider sets ``email_verified`` (bool) from its own
+    signal (#12571). The email links to an existing account, or creates one
+    directly, only when it is True; an unverified email on a new sign-up is
+    proven by an emailed code first. See rest/oauth.py _find_or_create_user.
+    A custom provider that leaves the key out keeps the old rule: its email is
+    trusted. Read a provider's claim with claim_is_true().
     """
 
     name = None

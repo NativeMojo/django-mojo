@@ -30,3 +30,59 @@ def test_github_get_auth_url(opts):
     assert "test-client-id-123" in url, f"URL should contain client_id, got: {url}"
     assert "teststate123" in url, f"URL should contain state, got: {url}"
     assert "user%3Aemail" in url or "user:email" in url, f"URL should contain user:email scope, got: {url}"
+
+
+class _Resp:
+    def __init__(self, ok, payload=None, status_code=200):
+        self.ok = ok
+        self._payload = payload
+        self.status_code = status_code if ok else (status_code if status_code != 200 else 403)
+
+    def json(self):
+        return self._payload
+
+
+def _github_get(user_payload, emails_resp):
+    from mojo.apps.account.services.oauth import github as gh
+
+    def fake_get(url, headers=None, timeout=None):
+        if url == gh.GITHUB_USER_URL:
+            return _Resp(True, user_payload)
+        if url == gh.GITHUB_EMAILS_URL:
+            return emails_resp
+        raise AssertionError(f"unexpected GitHub call {url}")
+    return fake_get
+
+
+@th.django_unit_test("github oauth: get_profile always reads /user/emails and ignores the public email (#12571)")
+def test_github_get_profile_uses_primary_verified(opts):
+    from unittest import mock
+    from mojo.apps.account.services.oauth import github as gh
+
+    user_payload = {"id": 777, "login": "octo", "name": None, "email": "public@example.com"}
+    emails = [{"email": "public@example.com", "primary": False, "verified": False},
+              {"email": "Primary@Example.com", "primary": True, "verified": True}]
+    with mock.patch.object(gh.requests, "get", side_effect=_github_get(user_payload, _Resp(True, emails))):
+        profile = gh.GitHubOAuthProvider().get_profile({"access_token": "t"})
+    assert profile == {"uid": "777", "email": "primary@example.com",
+                       "display_name": "octo", "email_verified": True}, (
+        f"GitHub profile should use the primary verified address, got {profile!r}")
+
+
+@th.django_unit_test("github oauth: get_profile refuses when /user/emails fails or has no primary verified entry")
+def test_github_get_profile_refuses_without_primary_verified(opts):
+    from unittest import mock
+    from mojo.apps.account.services.oauth import github as gh
+
+    user_payload = {"id": 778, "login": "octo", "email": "public@example.com"}
+    for emails_resp in (
+        _Resp(False, status_code=403),  # e.g. GITHUB_SCOPES without user:email
+        _Resp(True, [{"email": "public@example.com", "primary": True, "verified": False}]),
+    ):
+        with mock.patch.object(gh.requests, "get", side_effect=_github_get(user_payload, emails_resp)):
+            try:
+                gh.GitHubOAuthProvider().get_profile({"access_token": "t"})
+            except ValueError:
+                pass
+            else:
+                assert False, "GitHub sign-in without a primary verified address must be refused"
