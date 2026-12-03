@@ -67,9 +67,20 @@ class GoogleOAuthProvider(OAuthProvider):
             logit.error("oauth.google", f"Profile fetch failed: {resp.status_code} {resp.text}")
             raise ValueError("Failed to fetch profile from Google")
 
-        data = resp.json()
+        return self.profile_from_userinfo(resp.json())
+
+    @staticmethod
+    def profile_from_userinfo(data):
+        """Map a Google userinfo response to the profile contract.
+
+        Raises ValueError when Google sends no email (the ``email`` scope was
+        dropped, or the field was withheld), as Apple and GitHub do (#12570).
+        """
+        email = (data.get("email") or "").lower().strip()
+        if not email:
+            raise ValueError("Google did not return an email address")
         return {
             "uid": data.get("sub"),
-            "email": (data.get("email") or "").lower().strip(),
+            "email": email,
             "display_name": data.get("name") or data.get("given_name"),
         }

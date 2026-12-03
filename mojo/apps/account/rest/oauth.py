@@ -303,6 +303,12 @@ MICROSOFT_NO_EMAIL_MESSAGE = (
     "Ask your administrator to add an email address to your Microsoft account, "
     "then try again, or sign in another way.")
 
+# Shown when any provider other than Microsoft gives us no email (#12570).
+# Microsoft keeps its own policy and message above.
+OAUTH_NO_EMAIL_MESSAGE = (
+    "Your sign-in provider did not give us an email address, so we can't sign "
+    "you in with it. Sign in another way.")
+
 
 def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     """
@@ -324,6 +330,11 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     account whose provider identity belongs to someone else. Profiles without
     the key (Google, Apple, GitHub) keep the rule above unchanged.
 
+    A profile with no email, from any provider except Microsoft, is refused
+    with 401 after path 1 and before paths 2 and 3, so nothing is looked up,
+    linked or created (#12570). Microsoft's no-email case is decided in path 3
+    by MICROSOFT_REQUIRE_EMAIL (#10926).
+
     When path 3 runs and state_data carries an active group_uuid, the new user
     is also added to that group as a GroupMember and USER_REGISTERED_HANDLER
     is fired with source="oauth".
@@ -343,6 +354,11 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     ).select_related("user").first()
     if conn:
         return conn.user, conn, False
+
+    # No email: refuse on purpose for every provider but Microsoft, before any
+    # lookup or create (#12570). Microsoft applies its own policy in step 3.
+    if not email and provider_name != "microsoft":
+        raise merrors.PermissionDeniedException(OAUTH_NO_EMAIL_MESSAGE, 401, 401)
 
     # 2. Existing user by email — OAuth has confirmed ownership of this address
     user = User.lookup(email=email)

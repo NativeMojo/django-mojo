@@ -156,7 +156,7 @@ How the provider works:
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `GOOGLE_SCOPES` | `"openid email profile"` | OAuth scopes requested from Google |
+| `GOOGLE_SCOPES` | `"openid email profile"` | OAuth scopes requested from Google. Keep `email`: without it Google sends no email and every Google sign-in is refused (`401`) |
 | `OAUTH_STATE_TTL` | `600` | Seconds a CSRF state token is valid (Redis-backed) |
 | `ALLOWED_REDIRECT_URLS` | `[]` | Allowlist for per-request `redirect_uri` (see below) |
 
@@ -564,6 +564,16 @@ receives it as `group` (with no group, `group=None` and no membership). Paths 1
 and 2 are never gated, so an existing account or an invited person (who already
 has a `User`) still signs in. The hosted auth pages always pass their group to
 `begin`.
+
+A sign-in with **no email** is refused for every provider except Microsoft.
+The check runs after path 1 and before paths 2 and 3, so nothing is looked up,
+linked or created: `complete` answers `401` with "Your sign-in provider did not
+give us an email address, so we can't sign you in with it. Sign in another
+way." (`OAUTH_NO_EMAIL_MESSAGE`). Google, Apple and GitHub also refuse in
+`get_profile` itself, which `complete` turns into the same `401` status with the
+provider's own message. A person already linked (path 1) is not affected.
+Microsoft's no-email case is governed by `MICROSOFT_REQUIRE_EMAIL` (see
+[Email trust for Microsoft](#email-trust-for-microsoft)).
 
 How far the email is trusted depends on the provider. A provider whose profile
 carries `email_verified` (today: Microsoft) gets the rule in

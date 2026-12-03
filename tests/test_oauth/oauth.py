@@ -417,6 +417,96 @@ def test_oauth_autolink_by_email_already_verified(opts):
     assert fresh.is_email_verified is True, "Already-verified flag should remain True"
 
 
+# -----------------------------------------------------------------
+# No email from the provider (#12570)
+# -----------------------------------------------------------------
+
+def _assert_no_email_refused(provider_name, profile):
+    from mojo import errors as merrors
+    from mojo.apps.account.models import User
+    from mojo.apps.account.models.oauth import OAuthConnection
+    from mojo.apps.account.rest.oauth import _find_or_create_user, OAUTH_NO_EMAIL_MESSAGE
+
+    users_before = User.objects.count()
+    conns_before = OAuthConnection.objects.count()
+    try:
+        _find_or_create_user(provider_name, profile)
+    except merrors.PermissionDeniedException as exc:
+        assert exc.status == 401, f"{provider_name}: expected status 401, got {exc.status}"
+        assert exc.reason == OAUTH_NO_EMAIL_MESSAGE, (
+            f"{provider_name}: expected the no-email message, got {exc.reason!r}")
+    else:
+        assert False, f"{provider_name}: a sign-in with no email should be refused"
+    assert User.objects.count() == users_before, (
+        f"{provider_name}: no user may be created for a no-email sign-in")
+    assert OAuthConnection.objects.count() == conns_before, (
+        f"{provider_name}: no connection may be created for a no-email sign-in")
+
+
+@th.django_unit_test("oauth: a Google sign-in with no email is refused with 401 and creates nothing")
+def test_oauth_google_no_email_refused(opts):
+    from mojo.apps.account.models.oauth import OAuthConnection
+    OAuthConnection.objects.filter(provider=PROVIDER, provider_uid="google_uid_no_email").delete()
+    _assert_no_email_refused(PROVIDER, {
+        "uid": "google_uid_no_email", "email": "", "display_name": "No Email"})
+
+
+@th.django_unit_test("oauth: any non-Microsoft provider with no email is refused with 401")
+def test_oauth_other_provider_no_email_refused(opts):
+    _assert_no_email_refused("acme_custom", {
+        "uid": "acme_uid_no_email", "email": "", "display_name": "No Email"})
+    _assert_no_email_refused("github", {
+        "uid": "github_uid_no_email", "email": None, "display_name": "No Email"})
+
+
+@th.django_unit_test("oauth: no email is refused even when the profile says unverified (guards #8971)")
+def test_oauth_google_no_email_unverified_refused(opts):
+    # Before #12570 only username generation stopped this; an unverified
+    # profile would skip it and create an email-less account.
+    _assert_no_email_refused(PROVIDER, {
+        "uid": "google_uid_no_email_unverified", "email": "",
+        "email_verified": False, "display_name": "No Email",
+        "given_name": "No", "family_name": "Email"})
+
+
+@th.django_unit_test("oauth: Google profile mapping raises ValueError when userinfo has no email")
+def test_oauth_google_profile_requires_email(opts):
+    from mojo.apps.account.services.oauth.google import GoogleOAuthProvider
+
+    for data in ({"sub": "g-1", "name": "No Email"},
+                 {"sub": "g-1", "email": "", "name": "No Email"},
+                 {"sub": "g-1", "email": "   ", "name": "No Email"}):
+        try:
+            GoogleOAuthProvider.profile_from_userinfo(data)
+        except ValueError as exc:
+            assert "email" in str(exc), f"ValueError should name the email, got {exc!r}"
+        else:
+            assert False, f"Google userinfo without an email should raise: {data!r}"
+
+    profile = GoogleOAuthProvider.profile_from_userinfo(
+        {"sub": "g-2", "email": " Person@Example.COM ", "name": "Person"})
+    assert profile == {"uid": "g-2", "email": "person@example.com", "display_name": "Person"}, (
+        f"Google profile with an email should map as before, got {profile!r}")
+
+
+@th.django_unit_test("oauth: an existing Google connection is still decided by step 1 when no email comes")
+def test_oauth_google_existing_connection_no_email(opts):
+    from mojo.apps.account.models.oauth import OAuthConnection
+    from mojo.apps.account.rest.oauth import _find_or_create_user
+
+    OAuthConnection.objects.filter(provider=PROVIDER, provider_uid="google_uid_linked_no_email").delete()
+    OAuthConnection.objects.create(
+        user=opts.user, provider=PROVIDER,
+        provider_uid="google_uid_linked_no_email", email=TEST_EMAIL)
+    try:
+        user, conn, created = _find_or_create_user(PROVIDER, {
+            "uid": "google_uid_linked_no_email", "email": "", "display_name": "OAuth User"})
+        assert user.id == opts.user.id, "Step 1 should return the linked user (unchanged until #12569)"
+        assert created is False, "A linked sign-in is not a new user"
+    finally:
+        OAuthConnection.objects.filter(provider=PROVIDER, provider_uid="google_uid_linked_no_email").delete()
+
+
 @th.django_unit_test("oauth: _lookup_known_user is lookup-only (DM-043 geofence pre-check)")
 def test_oauth_lookup_known_user_is_side_effect_free(opts):
     """The post-credential geofence check on /complete resolves the user via

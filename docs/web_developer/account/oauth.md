@@ -148,6 +148,19 @@ The server automatically resolves which account to log in to:
 
 No manual linking step is required.
 
+**A sign-in with no email is refused.** If Google, Apple, GitHub or any
+provider other than Microsoft gives the server no email address, and the
+provider account is not already linked, `complete` answers `401` and creates
+nothing:
+
+```json
+{"status": false, "error": "Your sign-in provider did not give us an email address, so we can't sign you in with it. Sign in another way.", "code": 401}
+```
+
+Google, Apple and GitHub can also refuse earlier with their own `401` message
+(for example "Google did not return an email address"). Show the message and
+offer another sign-in method. Microsoft follows its own rule below.
+
 **Microsoft is stricter about email.** It links by email only when Microsoft
 verified the address. If the address is unverified and already belongs to an
 account, `complete` refuses with `403`:
@@ -434,7 +447,7 @@ server; the frontend sees only `auth_url` and `state`. With the hosted pages or
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `GOOGLE_SCOPES` | `"openid email profile"` | OAuth scopes requested from Google |
+| `GOOGLE_SCOPES` | `"openid email profile"` | OAuth scopes requested from Google. Keep `email`: without it every Google sign-in is refused (`401`) |
 | `OAUTH_STATE_TTL` | `600` | Seconds a CSRF state token is valid before it expires |
 | `ALLOWED_REDIRECT_URLS` | `[]` | URLs permitted as `redirect_uri` on the `begin` endpoint, matched by scheme + host + port + segment-bounded path prefix (not by string prefix). Combined at request time with the `allowed_redirect_urls` list in the metadata of the group you pass as `group_uuid` / `group` (inherited up its parent chain), so a tenant can register its own landing origin without a server deploy — that group value is coerced by the same list rules (a JSON array, or a plain / comma-separated string), and a non-list value is ignored. |
 | `OAUTH_ALLOW_REGISTRATION` | `True` | Allow new accounts to be created via OAuth. Set to `False` for invite-only or closed deployments — the complete endpoint returns `403` if no existing account matches. |
@@ -524,3 +537,4 @@ Admins with `manage_users` (or the combined `users` permission) bypass the locko
 | `403` | Microsoft: an account already uses this (unverified) email |
 | `403` | Microsoft: the Microsoft account has no email and is not yet linked (`MICROSOFT_REQUIRE_EMAIL`, on by default) |
 | `401` | Microsoft: the ID token could not be verified |
+| `401` | Any other provider: it gave no email address and the provider account is not yet linked |
