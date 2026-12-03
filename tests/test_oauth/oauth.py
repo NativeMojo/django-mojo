@@ -490,20 +490,25 @@ def test_oauth_google_profile_requires_email(opts):
         f"Google profile with an email should map as before, got {profile!r}")
 
 
-@th.django_unit_test("oauth: an existing Google connection is still decided by step 1 when no email comes")
+@th.django_unit_test("oauth: an existing Google connection with no email is refused by step 1 (#12569)")
 def test_oauth_google_existing_connection_no_email(opts):
+    from mojo import errors as merrors
     from mojo.apps.account.models.oauth import OAuthConnection
-    from mojo.apps.account.rest.oauth import _find_or_create_user
+    from mojo.apps.account.rest.oauth import _find_or_create_user, LINKED_EMAIL_MISMATCH_MESSAGE
 
     OAuthConnection.objects.filter(provider=PROVIDER, provider_uid="google_uid_linked_no_email").delete()
     OAuthConnection.objects.create(
         user=opts.user, provider=PROVIDER,
         provider_uid="google_uid_linked_no_email", email=TEST_EMAIL)
     try:
-        user, conn, created = _find_or_create_user(PROVIDER, {
-            "uid": "google_uid_linked_no_email", "email": "", "display_name": "OAuth User"})
-        assert user.id == opts.user.id, "Step 1 should return the linked user (unchanged until #12569)"
-        assert created is False, "A linked sign-in is not a new user"
+        try:
+            _find_or_create_user(PROVIDER, {
+                "uid": "google_uid_linked_no_email", "email": "", "display_name": "OAuth User"})
+        except merrors.PermissionDeniedException as exc:
+            assert exc.status == 403, f"expected 403, got {exc.status}"
+            assert exc.reason == LINKED_EMAIL_MISMATCH_MESSAGE, f"got {exc.reason!r}"
+        else:
+            assert False, "a linked sign-in with no provider email must be refused"
     finally:
         OAuthConnection.objects.filter(provider=PROVIDER, provider_uid="google_uid_linked_no_email").delete()
 

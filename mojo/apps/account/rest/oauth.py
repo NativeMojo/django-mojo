@@ -18,7 +18,7 @@ Supported providers: google, apple (more can be added to services/oauth/__init__
 from urllib.parse import urlencode, quote, urlsplit, urlunsplit, parse_qsl
 
 from django.core.exceptions import DisallowedRedirect
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import HttpResponseRedirect
 
 from mojo import decorators as md
@@ -272,7 +272,9 @@ def _lookup_known_user(provider_name, profile):
     connection/user creation, no email-verified flip. Used by the
     post-credential geofence check (DM-043) so an existing user's
     bypass_geofence is honored while an unknown identity is enforced
-    anonymously BEFORE any account provisioning happens.
+    anonymously BEFORE any account provisioning happens. Step 1's email check
+    (#12569) is not repeated here: it only feeds the geofence decision, and a
+    refused sign-in is stopped inside _find_or_create_user before any write.
     """
     conn = OAuthConnection.objects.filter(
         provider=provider_name, provider_uid=profile["uid"]
@@ -304,6 +306,76 @@ OAUTH_NO_EMAIL_MESSAGE = (
 # Shown when an unconfirmed provider email already belongs to an account, at
 # /complete and again at verify_email.
 EMAIL_IN_USE_MESSAGE = "An account already uses this email. Sign in with your existing method."
+
+# Shown when a sign-in through a linked provider carries an email that is
+# missing, different from the account's, or confirmed by nobody (#12569). One
+# message for every case; it names neither email. The incident says which.
+LINKED_EMAIL_MISMATCH_MESSAGE = (
+    "The email on your sign-in provider account doesn't match the email on your "
+    "account here, so we can't sign you in with it. Sign in another way, or ask "
+    "your administrator for help.")
+
+
+def _normal_email(value):
+    return (value or "").strip().lower()
+
+
+def _refuse_linked(user, provider_name, reason, request):
+    user.report_incident(
+        f"{user.username} OAuth sign-in refused: {provider_name} email does not "
+        f"match the account ({reason})",
+        "oauth:email_mismatch",
+        level=5,
+        request=request)
+    raise merrors.PermissionDeniedException(LINKED_EMAIL_MISMATCH_MESSAGE, 403, 403)
+
+
+def _assert_linked_email(provider_name, conn, profile, request=None):
+    """Ian's rule for a sign-in through an existing connection (#12569).
+
+    The provider must send an email equal to the account's (trimmed,
+    lowercased), confirmed by the provider (``email_verified`` True or absent)
+    or by us (``User.is_email_verified``). Otherwise this records one
+    ``oauth:email_mismatch`` incident and raises 403 before any write.
+
+    An account with no email adopts a provider-confirmed email that no other
+    account uses, marked verified (Ian's D1, the plan default "Adopt");
+    anything else is refused. An allowed sign-in refreshes ``conn.email``,
+    which the caller's ``conn.save()`` persists.
+    """
+    user = conn.user
+    provided = _normal_email(profile.get("email"))
+    provider_trusted = bool(profile.get("email_verified", True))
+    account = _normal_email(user.email)
+
+    if not account:
+        if not provided:
+            _refuse_linked(user, provider_name, "no email on either side", request)
+        if not provider_trusted:
+            # Adopting an unconfirmed address would reopen the pre-hijack that
+            # step 3 guards (#12255).
+            _refuse_linked(user, provider_name, "account has no email; provider email unconfirmed", request)
+        if User.objects.filter(email__iexact=provided).exclude(pk=user.pk).exists():
+            _refuse_linked(user, provider_name, "account has no email; provider email belongs to another account", request)
+        user.email = provided
+        user.is_email_verified = True
+        try:
+            with transaction.atomic():
+                user.save(update_fields=["email", "is_email_verified", "modified"])
+        except IntegrityError:
+            user.email = None
+            user.is_email_verified = False
+            _refuse_linked(user, provider_name, "account has no email; provider email belongs to another account", request)
+        logit.info("oauth", f"{user.username} adopted the {provider_name} email on linked sign-in")
+    elif not provided:
+        _refuse_linked(user, provider_name, "provider sent no email", request)
+    elif provided != account:
+        _refuse_linked(user, provider_name, "different email", request)
+    elif not provider_trusted and not user.is_email_verified:
+        _refuse_linked(user, provider_name, "email unconfirmed", request)
+
+    if _normal_email(conn.email) != provided:
+        conn.email = provided
 
 
 class _EmailProofRequired(Exception):
@@ -382,6 +454,12 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
     2. Matching email on User    -> create OAuthConnection, return (user, conn, False)
     3. Neither                   -> create User + OAuthConnection, return (user, conn, True)
 
+    Path 1 checks the email first (#12569, _assert_linked_email): the provider
+    email must equal the account's and be confirmed by the provider or by us,
+    or the sign-in is refused with 403 and an oauth:email_mismatch incident.
+    An account with no email adopts a provider-confirmed email nobody else
+    uses.
+
     Path 3 raises PermissionDeniedException if OAUTH_ALLOW_REGISTRATION is False,
     or when state_data names a group whose auth config closes registration
     (registration.enabled false) or leaves this provider out of
@@ -422,6 +500,7 @@ def _find_or_create_user(provider_name, profile, state_data=None, request=None):
         provider=provider_name, provider_uid=uid
     ).select_related("user").first()
     if conn:
+        _assert_linked_email(provider_name, conn, profile, request)
         return conn.user, conn, False
 
     # No email: refuse on purpose for every provider but Microsoft, before any

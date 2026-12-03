@@ -169,11 +169,26 @@ few minutes." and nothing is held; start the sign-in again.
 
 The server automatically resolves which account to log in to:
 
-1. **Existing OAuth connection** — a previous login with this provider/account is found → log in that user directly
+1. **Existing OAuth connection** — a previous login with this provider/account is found → log in that user, as long as the provider's email matches the account's email (see below)
 2. **Matching email** — no connection but an existing account has the same email, and the provider verified it → create a connection, mark email as verified, and log in
 3. **New user** — no match → create a new account and connection, mark email as verified (when the provider did not verify the email, a code check comes first)
 
 No manual linking step is required.
+
+**A linked sign-in must carry the account's email.** When the provider account
+is already linked, its email must equal the account's email (case and spaces
+ignored), and be confirmed by the provider or already verified here. If it is
+missing, different, or confirmed by nobody, `complete` refuses with `403`:
+
+```json
+{"status": false, "error": "The email on your sign-in provider account doesn't match the email on your account here, so we can't sign you in with it. Sign in another way, or ask your administrator for help.", "code": 403}
+```
+
+Nothing is changed and no tokens are issued. Show the message and offer another
+sign-in method. This happens when someone changed their email at the provider
+or here: once they sign in another way and make the two emails match, the
+provider sign-in works again. An older account with no email takes the
+provider's confirmed email on its next sign-in, if no other account uses it.
 
 **A sign-in with no email is refused.** If Google, Apple or GitHub gives the
 server no email address, `complete` answers `401` with that provider's message
@@ -212,7 +227,8 @@ Email property empty) and the Microsoft account is not yet linked to any user,
 ```
 
 Show the message as given. The hosted pages already show it under "We couldn't
-finish signing in". A Microsoft account that is already linked still signs in.
+finish signing in". A Microsoft account that is already linked follows the
+linked-sign-in email rule above.
 This refusal is always on: the old `MICROSOFT_REQUIRE_EMAIL` setting was
 removed, and setting it to `False` changes nothing. Microsoft sign-ins that fail token validation
 return `401` "Microsoft sign-in could not be verified".
@@ -633,6 +649,7 @@ Admins with `manage_users` (or the combined `users` permission) bypass the locko
 | `403` | `begin`: the provider is switched off — for the named group, or, for a provider that is off by default (Microsoft), system-wide even with no group |
 | `403` | An account already uses this email, and the provider did not verify it |
 | `403` | Microsoft: the Microsoft account has no email and is not yet linked (always refused) |
+| `403` | A linked sign-in whose provider email is missing, different from the account's, or unconfirmed |
 | `503` | The sign-up code email could not be sent (`complete` or `verify_email/resend`) |
 | `401` | Microsoft: the ID token could not be verified |
 | `401` | Google, Apple or GitHub gave no email address (linked or not); or any other provider except Microsoft gave none for an account not yet linked |

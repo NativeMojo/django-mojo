@@ -198,21 +198,27 @@ def test_ms_no_email_refused_setting_ignored(opts):
         _clean([], [oid])
 
 
-@th.django_unit_test("microsoft linking: an existing connection with no email still signs in (until #12569)")
+@th.django_unit_test("microsoft linking: an email-less account with no Microsoft email is refused (#12569)")
 def test_ms_existing_connection_no_email(opts):
+    from mojo import errors as merrors
     from mojo.apps.account.models import User
     from mojo.apps.account.models.oauth import OAuthConnection
-    from mojo.apps.account.rest.oauth import _find_or_create_user
+    from mojo.apps.account.rest.oauth import _find_or_create_user, LINKED_EMAIL_MISMATCH_MESSAGE
     oid = "oid-existing-no-email"
     _clean([], [oid], ["ms_existing_no_email"])
     user = User(username="ms_existing_no_email", email=None)
     user.save()
     OAuthConnection.objects.create(user=user, provider=PROVIDER, provider_uid=f"{TID}:{oid}", email=None)
     try:
-        signed_in, conn, created = _find_or_create_user(PROVIDER, _profile(oid, None, False))
-        assert signed_in.pk == user.pk, "a known tid:oid must sign in to its account even with no email"
-        assert created is False, "no new account on a known tid:oid"
-        assert conn.provider_uid == f"{TID}:{oid}", f"the existing connection is returned, got {conn.provider_uid}"
+        try:
+            _find_or_create_user(PROVIDER, _profile(oid, None, False))
+        except merrors.PermissionDeniedException as exc:
+            assert exc.status == 403, f"expected 403, got {exc.status}"
+            assert exc.reason == LINKED_EMAIL_MISMATCH_MESSAGE, f"got {exc.reason!r}"
+        else:
+            assert False, "a linked sign-in with no email on either side must be refused"
+        user.refresh_from_db()
+        assert user.email is None, "the account must not change"
     finally:
         _clean([], [oid], ["ms_existing_no_email"])
 
@@ -240,18 +246,27 @@ def test_ms_no_email_registration_closed_first(opts):
         _clean([], [oid])
 
 
-@th.django_unit_test("microsoft linking: an existing tid:oid signs in whatever the email says")
+@th.django_unit_test("microsoft linking: a known tid:oid with a different, unverified email is refused (#12569)")
 def test_ms_existing_connection_wins(opts):
-    from mojo.apps.account.rest.oauth import _find_or_create_user
+    from mojo import errors as merrors
+    from mojo.apps.account.rest.oauth import _find_or_create_user, LINKED_EMAIL_MISMATCH_MESSAGE
     email, other, oid = "ms_conn_owner@example.com", "ms_conn_other@example.com", "oid-conn-wins"
     _clean([email, other], [oid], ["ms_conn_other"])
     other_user = _existing_user("ms_conn_other", other, verified=True)
     try:
         user, _, _ = _find_or_create_user(PROVIDER, _profile(oid, email, True))
-        again, _, created = _find_or_create_user(PROVIDER, _profile(oid, other, False))
-        assert again.pk == user.pk, "the tid:oid connection decides the account, not the email"
-        assert again.pk != other_user.pk, "an email matching another account must not move the sign-in"
+        again, _, created = _find_or_create_user(PROVIDER, _profile(oid, email, True))
+        assert again.pk == user.pk, "the same verified email signs in to the linked account"
         assert created is False, "no new account on a known tid:oid"
+        try:
+            _find_or_create_user(PROVIDER, _profile(oid, other, False))
+        except merrors.PermissionDeniedException as exc:
+            assert exc.status == 403 and exc.reason == LINKED_EMAIL_MISMATCH_MESSAGE, f"got {exc!r}"
+        else:
+            assert False, "a different email on a known tid:oid must be refused"
+        other_user.refresh_from_db()
+        assert not other_user.oauth_connections.filter(provider=PROVIDER).exists(), (
+            "the sign-in must never move to the other account")
     finally:
         _clean([email, other], [oid], ["ms_conn_other"])
 

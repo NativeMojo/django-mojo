@@ -563,7 +563,7 @@ Access/refresh tokens from the provider are stored encrypted in `mojo_secrets` (
 
 `_find_or_create_user(provider_name, profile)` resolves which account to use, in priority order:
 
-1. **Existing `OAuthConnection`** for this `(provider, provider_uid)` → return that user directly
+1. **Existing `OAuthConnection`** for this `(provider, provider_uid)` → return that user, **if the email matches** (see [Linked sign-in: the email must match](#linked-sign-in-the-email-must-match))
 2. **Existing `User` with matching email** → create a new `OAuthConnection` linking this provider to that user
 3. **No match** → create a new `User` + `OAuthConnection`
 
@@ -590,8 +590,40 @@ at two layers:
   `401` with "Your sign-in provider did not give us an email address, so we
   can't sign you in with it. Sign in another way." (`OAUTH_NO_EMAIL_MESSAGE`).
   This covers a provider (for example a project's own) that does not refuse
-  itself. Path 1 is unchanged here, so such a provider's already-linked
-  identity still signs in.
+  itself. An already-linked identity with no email is refused in path 1
+  instead, with `403` (below).
+
+### Linked sign-in: the email must match
+
+Path 1 does not trust the connection alone (#12569, Ian's rule: OAuth must
+supply the email, and it must match the account's email).
+`_assert_linked_email` runs before the linked user is returned, so a refusal
+writes nothing: no session, no provider tokens, no change to the account or
+connection.
+
+| Case | Result |
+|---|---|
+| Provider email equals `User.email` (trimmed, lowercased), confirmed by the provider (`email_verified` True or absent) **or** by us (`User.is_email_verified`) | Signs in; `OAuthConnection.email` is refreshed to the provider email |
+| Provider sends no email | **Refused** |
+| Provider email differs from `User.email` | **Refused** |
+| Same email, the provider says unverified, and `is_email_verified` is False | **Refused** |
+| The account has no email; the provider email is confirmed by the provider and no other account uses it | **Adopted**: saved on the account as verified, then signs in (Ian's D1, "Adopt") |
+| The account has no email; the provider email is missing, unconfirmed, or another account's | **Refused** |
+
+Every refusal is `403` with one message that names neither email
+(`LINKED_EMAIL_MISMATCH_MESSAGE`): "The email on your sign-in provider account
+doesn't match the email on your account here, so we can't sign you in with it.
+Sign in another way, or ask your administrator for help." It also records one
+`oauth:email_mismatch` incident (level 5) on the user, naming the provider and
+the case but no address. It is not in `AUTH_FAILURE_CATEGORIES`. There is no
+setting to turn the check off.
+
+Our own proof counts so that accounts whose email we verified (for example a
+Microsoft sign-up finished with the emailed code under #12255, which Microsoft
+keeps reporting as unverified) still sign in. The connection's `provider_uid`
+already binds the identity, so this opens nothing new. A person who changed
+their email at the provider or here is refused until the two match again;
+they sign in another way and align the emails.
 
 Microsoft's no-email case is refused in path 3 with its own message (see
 [Email trust for Microsoft](#email-trust)).
@@ -639,7 +671,7 @@ Microsoft's; the other providers refuse a missing email earlier, with `401`
 
 | Case | Result |
 |---|---|
-| Existing connection (Microsoft: `tid:oid`) | Signs in to that user, whatever the email says |
+| Existing connection (Microsoft: `tid:oid`) | Signs in only when the email matches the account (see [Linked sign-in](#linked-sign-in-the-email-must-match)) |
 | Verified email matches a user | Links to it and sets `is_email_verified=True` |
 | Verified email, no match | New user with that email, `is_email_verified=True` |
 | Unverified email matches a user | **Refused** (`403`, "An account already uses this email. Sign in with your existing method.") — nothing is created |
@@ -659,7 +691,8 @@ would land in a brand-new, empty account with none of their groups, and that
 account would hold the Microsoft link for every later sign-in. The registration
 refusals (`OAUTH_ALLOW_REGISTRATION`, the group's `registration.enabled` and
 `registration.methods`) are
-checked first. A returning user with an existing connection is never refused.
+checked first. A returning user with an existing connection is decided by
+[the linked-sign-in email check](#linked-sign-in-the-email-must-match).
 **Admin fix:** set the user's **Email** property in the Microsoft Entra admin
 center (Users → the user → Properties → Contact information), then sign in
 again; a verified email then links to the existing account. There is no
@@ -667,7 +700,8 @@ setting for email-less accounts: Ian's decision on #12255 removed
 `MICROSOFT_REQUIRE_EMAIL`, and a leftover value (in the settings file or as a
 global `Setting` row) is ignored. A deployment that had set it to `False` now
 refuses those sign-ups. Existing email-less Microsoft accounts made before
-#12255 still sign in by `tid:oid` (path 1) until #12569 decides them. The
+#12255 adopt a Microsoft-verified email on their next sign-in if nobody else
+uses it, and are refused otherwise (#12569). The
 post-credential geofence check (`_lookup_known_user`) also ignores an
 unverified email, so it cannot borrow another account's `bypass_geofence`.
 
@@ -919,6 +953,11 @@ All OAuth events are logged via `logit` under the `"oauth"` category:
 | Successful login | `info` |
 | Token exchange failure (provider error) | `error` |
 | Profile fetch failure (provider error) | `error` |
+| Email-less account adopted a provider email on linked sign-in | `info` |
+
+A refused linked sign-in (the email does not match) also records an
+`oauth:email_mismatch` incident, level 5, on the user (see
+[Linked sign-in](#linked-sign-in-the-email-must-match)).
 
 These appear in your standard Mojo log output. Failed logins (invalid state, disabled account) raise `PermissionDeniedException` which is surfaced to the client as `401`/`403` and also recorded automatically by the framework's incident system.
 
@@ -927,7 +966,7 @@ These appear in your standard Mojo log output. Failed logins (invalid state, dis
 ## Security Design Notes
 
 - **No password is created** for OAuth-only users. If a user registers via OAuth and later wants password login, they must use the "forgot password" / reset flow to set one.
-- **`provider_uid` is the stable identifier**, not the email. A user who changes their Google email address is still matched correctly on the next OAuth login via the existing `OAuthConnection`.
+- **`provider_uid` finds the account; the email must still match it.** A user who changes their Google email address is matched to the existing `OAuthConnection`, but the sign-in is refused until the provider email and the account email match again (#12569).
 - **Access and refresh tokens are stored encrypted** in `mojo_secrets` and updated on every login. They are available for server-side API calls on behalf of the user if needed, but are never exposed in REST responses.
 - **`is_email_verified` cannot be downgraded** via REST by a non-superuser. Once set by OAuth (or any other trusted flow), it stays set.
 
