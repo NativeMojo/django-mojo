@@ -565,13 +565,22 @@ and 2 are never gated, so an existing account or an invited person (who already
 has a `User`) still signs in. The hosted auth pages always pass their group to
 `begin`.
 
-A sign-in with **no email** is refused for every provider except Microsoft.
-The check runs after path 1 and before paths 2 and 3, so nothing is looked up,
-linked or created: `complete` answers `401` with "Your sign-in provider did not
-give us an email address, so we can't sign you in with it. Sign in another
-way." (`OAUTH_NO_EMAIL_MESSAGE`). Google, Apple and GitHub also refuse in
-`get_profile` itself, which `complete` turns into the same `401` status with the
-provider's own message. A person already linked (path 1) is not affected.
+A sign-in with **no email** is refused for every provider except Microsoft,
+at two layers:
+
+- **The provider.** Google, Apple and GitHub raise in `get_profile` when the
+  profile has no email, and `complete` turns that into `401` with the
+  provider's own message (for example "Google did not return an email
+  address"). This runs before account resolution, so it refuses an
+  already-linked identity too.
+- **Account resolution.** `_find_or_create_user` refuses an empty email after
+  path 1 and before paths 2 and 3, so nothing is looked up, linked or created:
+  `401` with "Your sign-in provider did not give us an email address, so we
+  can't sign you in with it. Sign in another way." (`OAUTH_NO_EMAIL_MESSAGE`).
+  This covers a provider (for example a project's own) that does not refuse
+  itself. Path 1 is unchanged here, so such a provider's already-linked
+  identity still signs in.
+
 Microsoft's no-email case is governed by `MICROSOFT_REQUIRE_EMAIL` (see
 [Email trust for Microsoft](#email-trust-for-microsoft)).
 

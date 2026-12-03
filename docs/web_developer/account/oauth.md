@@ -148,18 +148,18 @@ The server automatically resolves which account to log in to:
 
 No manual linking step is required.
 
-**A sign-in with no email is refused.** If Google, Apple, GitHub or any
-provider other than Microsoft gives the server no email address, and the
-provider account is not already linked, `complete` answers `401` and creates
-nothing:
+**A sign-in with no email is refused.** If Google, Apple or GitHub gives the
+server no email address, `complete` answers `401` with that provider's message
+(for example "Google did not return an email address"), even for a person who
+signed in with that account before. Any other provider except Microsoft that
+gives no email, for an account not yet linked, gets `401` with:
 
 ```json
 {"status": false, "error": "Your sign-in provider did not give us an email address, so we can't sign you in with it. Sign in another way.", "code": 401}
 ```
 
-Google, Apple and GitHub can also refuse earlier with their own `401` message
-(for example "Google did not return an email address"). Show the message and
-offer another sign-in method. Microsoft follows its own rule below.
+Nothing is created in either case. Show the message and offer another sign-in
+method. Microsoft follows its own rule below.
 
 **Microsoft is stricter about email.** It links by email only when Microsoft
 verified the address. If the address is unverified and already belongs to an
@@ -537,4 +537,4 @@ Admins with `manage_users` (or the combined `users` permission) bypass the locko
 | `403` | Microsoft: an account already uses this (unverified) email |
 | `403` | Microsoft: the Microsoft account has no email and is not yet linked (`MICROSOFT_REQUIRE_EMAIL`, on by default) |
 | `401` | Microsoft: the ID token could not be verified |
-| `401` | Any other provider: it gave no email address and the provider account is not yet linked |
+| `401` | Google, Apple or GitHub gave no email address (linked or not); or any other provider except Microsoft gave none for an account not yet linked |
