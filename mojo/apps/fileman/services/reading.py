@@ -372,6 +372,16 @@ def _fail(file, reason, fp):
     return reason
 
 
+def host_veto(file, *, veto=None, log=None):
+    """The host's word for refusing `file` (FILEMAN_READING_VETO), or None.
+
+    A veto that raises or cannot be imported refuses. Search by meaning
+    (`mojo.apps.fileman_search`) asks the same question before it sends a
+    file's text anywhere. `veto` is a test seam.
+    """
+    return _veto(file, veto, log or logger)
+
+
 def _veto(file, veto, log):
     """The host's word for refusing `file`, or None to allow."""
     from mojo.apps.fileman.services import describe

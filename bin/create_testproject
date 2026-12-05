@@ -368,6 +368,7 @@ INSTALLED_APPS = [
     "mojo.apps.jobs",
     "mojo.apps.docit",
     "mojo.apps.docit_kb",
+    "mojo.apps.fileman_search",
     "mojo.apps.realtime",
     "mojo.apps.phonehub",
     "mojo.apps.filevault",
