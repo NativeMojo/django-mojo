@@ -386,6 +386,22 @@ def test_legacy_delete_later_removes_copy(opts):
                 "the earlier file's row is left as it was")
 
 
+@th.django_unit_test("Rendition paths: a path that leaves the own folder through '..' gets the shared check")
+def test_dotdot_path_is_not_own(opts):
+    from mojo.apps.fileman.models import FileManager
+    from mojo.apps.fileman.models.file import rendition_copies_to_keep
+    main = FileManager.objects.get(pk=opts.fm_id)
+    files = [_make_file(opts, main, "rpath-dotdot.pdf", "application/pdf", "document",
+                        _pdf_bytes(color)) for color in [(220, 20, 20), (20, 20, 220)]]
+    # Resolves to the old shared path, outside the first file's own folder.
+    escaping = os.path.join(_own_folder(files[0]), "..", "rpath-dotdot_document_pdf.pdf")
+    rows = [_legacy_row(f, "document_pdf", escaping) for f in files]
+    kept = rendition_copies_to_keep(files[0], {escaping: rows[0].id})
+    assert_true(escaping in kept,
+                "a path that only looks inside the file's own folder must still keep a copy "
+                "another file wrote later, got %r" % (kept,))
+
+
 # ---------------------------------------------------------------------------
 # Repair: regenerating moves a file onto its own copy
 # ---------------------------------------------------------------------------
@@ -438,8 +454,20 @@ def _repair_both_ways(opts, name, content_type, category, make_source, role, lab
 
 @th.django_unit_test("Rendition paths: regenerating repairs an old shared copy (image renderer)")
 def test_regenerate_repairs_shared_copy(opts):
+    from mojo.apps.fileman.models import FileManager
     earlier = _repair_both_ways(opts, "rpath-repair.png", "image/png", "image", _png_bytes,
                                 "thumbnail", "image")
+
+    # A full regenerate (no roles list) applies the same rule.
+    manager = FileManager.objects.get(pk=opts.fm_id)
+    (_, later), _, shared, _ = _legacy_pair(
+        opts, "rpath-repair-full.png", [manager, manager], role="thumbnail",
+        make_source=_png_bytes, content_type="image/png", category="image",
+        row_type="image/jpeg")
+    _regenerate(later, None)
+    _assert_repaired(opts, later, "thumbnail", False, "image, full regenerate")
+    assert_true(not os.path.exists(_stored_path(opts.tmpdir, shared)),
+                "a full regenerate of the later file must remove the shared copy it wrote")
 
     # A role that produces nothing on regenerate keeps its old copy: nothing is
     # deleted before its replacement exists.

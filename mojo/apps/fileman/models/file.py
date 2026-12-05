@@ -274,15 +274,18 @@ def rendition_copies_to_keep(file, newest_rows):
     that file's content and stays. This file's row is the newest: the object
     is this file's content and goes, even while other rows point at it; they
     were showing this file's pages, and a missing preview is better than a
-    deleted file's. A path in this file's own rendition_folder is unique to
-    it and runs no query. Older paths match on the path alone, in any file
-    manager: a clone shares its original's objects and one location can be
-    spelled several ways.
+    deleted file's. A path inside this file's own rendition_folder (once any
+    `..` is resolved) is unique to it and runs no query. Other paths match on
+    the path string alone, in any file manager: a clone shares its original's
+    objects, and a narrower match could miss the newer row of a file that
+    shares the object and delete that file's content. Two unrelated storages
+    with one path string count as one; the cost is a copy kept that could
+    have gone.
     """
     folder = rendition_folder(file)
-    own = f"{folder}/" if folder else None
+    own = os.path.normpath(folder) + "/" if folder else None
     older = {path: row_id for path, row_id in newest_rows.items()
-             if path and not (own and path.startswith(own))}
+             if path and not (own and os.path.normpath(path).startswith(own))}
     if not older:
         return set()
     from django.db.models import Max

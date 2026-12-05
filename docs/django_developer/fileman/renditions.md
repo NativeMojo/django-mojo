@@ -172,8 +172,9 @@ What an existing project sees after upgrading:
   copy only when this file wrote it last; when another file wrote it later,
   the copy is kept. A regenerate removes the old copy by the same rule. The
   match is on the `storage_path` alone, in any file manager: a clone shares
-  its original's objects. A new-layout path is unique to its file and is
-  deleted without that check.
+  its original's objects. Two unrelated storages with the same path string
+  count as one, so a copy may be kept that could have gone. A new-layout path
+  is unique to its file and is deleted without that check.
 - What a person sees, for two files sharing an old copy:
   - Delete (or regenerate) the file that wrote it last: the copy holds that
     file's content, so it is removed. The other file's preview, PDF or player
@@ -216,11 +217,19 @@ shared = (FileRendition.objects
           .filter(files__gt=1))
 ```
 
-Repair each file by regenerating exactly those roles:
+Repair each file by regenerating exactly those roles, leaving out any role
+its renderer does not declare (a custom role cannot be rebuilt by a
+regenerate, and regenerating it drops its row):
 
 ```python
+from mojo.apps.fileman import renderer
+
 for file_id, roles in roles_by_file.items():
-    File.objects.get(pk=file_id).publish_regenerate_renditions(roles=sorted(roles))
+    f = File.objects.get(pk=file_id)
+    cls = next((c for c in renderer.RENDERERS if c.supports_file(f)), None)
+    declared = roles & set(cls.default_renditions) if cls else set()
+    if declared:
+        f.publish_regenerate_renditions(roles=sorted(declared))
 ```
 
 or `POST /api/fileman/file/<id>` with `{"regenerate_renditions": [<roles>]}`.
@@ -231,8 +240,11 @@ is not rebuilt by a regenerate; run the code that made it again.
 
 The regenerate writes each role under the file's own storage name, points its
 row there, and deletes the old copy unless another file wrote it later (the
-rule above). Once every file of a group is regenerated, no old copy is left.
-A role whose regenerate fails keeps its old copy.
+rule above). Once every file of a group has regenerated that role
+successfully, no old copy is left. A role whose regenerate fails, or makes
+nothing, keeps its old copy even when this file wrote it last. The file's old
+row is already gone by then, so deleting the file later does not remove that
+copy either: the other files keep showing it until they are regenerated.
 
 ## SVG rasterization
 
