@@ -879,6 +879,74 @@ def test_move_by_group_id_and_tag_in_one_save(opts):
               ["movedalias"], "the move dropped A's tag; only the new one is on the file")
 
 
+@th.django_unit_test("a group value that does not move the file is checked before anything is saved")
+def test_non_move_group_values_checked_first(opts):
+    from mojo.apps.fileman.models import File, FileTagLink
+
+    # B_MEMBER owns each file in A and has tag rights in B only. None of
+    # these values moves the file, so the tag check runs before the save and
+    # nothing is written: the current id as a float, an empty dict, the
+    # current id zero-padded (under both names), and a group the caller may
+    # not view (the framework skips that attach).
+    group_a = opts.group["a"]
+    _login(opts, B_MEMBER)
+    for label, body in (
+            ("float", {"group_id": float(group_a)}),
+            ("empty_dict", {"group_id": {}}),
+            ("zero_padded", {"group_id": f"0{group_a}"}),
+            ("zero_padded_group", {"group": f"0{group_a}"}),
+            ("unseen_group", {"group_id": opts.group["c"]})):
+        row = _file(opts, f"nonmove_{label}", owner=B_MEMBER)
+        saved = opts.client.post(f"/api/fileman/file/{row.id}", {
+            **body, "filename": "ftag_after.txt", "edit_tags": {"add": ["Nonmoveprobe"]}})
+        assert_eq(saved.status_code, 403, f"{label}: the tag check refuses: {saved.response}")
+        after = File.objects.get(pk=row.id)
+        assert_eq(after.filename, row.filename, f"{label}: the filename must not be saved")
+        assert_eq(after.group_id, group_a, f"{label}: the file stays in A")
+        assert_eq(FileTagLink.objects.filter(file_id=row.id).count(), 0,
+                  f"{label}: no tag link is written")
+
+
+@th.django_unit_test("_rest_body_moves_group resolves a group value the way the framework does")
+def test_moves_group_matches_framework(opts):
+    from mojo.apps.account.models import Group
+
+    a, b, c = opts.group["a"], opts.group["b"], opts.group["c"]
+    missing = Group.objects.order_by("-id").values_list("id", flat=True).first() + 1000
+    row = _file(opts, "move_rule", owner=LINKED)          # in A; LINKED may view A and B, not C
+    no_group = _file(opts, "move_rule_nogroup", group=None)
+    request = _local_request("/api/fileman/file", {"graph": "default"}, LINKED, a)
+    caller_group = request.group
+    cases = (
+        ({"group_id": float(a)}, False),
+        ({"group_id": {}}, False),                 # saves the group's own row, never re-parents
+        ({"group_id": f"0{a}"}, False),
+        ({"group": f" {a} "}, False),
+        ({"group_id": a}, False),
+        ({"group_id": [b]}, False),
+        ({"group_id": float(b)}, False),
+        ({"group_id": "not a number"}, False),     # the framework raises before saving
+        ({"group_id": c}, False),                  # not viewable: the framework skips it
+        ({"group_id": missing}, False),            # unknown: the framework raises before saving
+        ({"group_id": b}, True),
+        ({"group": str(b)}, True),
+        ({"group_id": f" 0{b} "}, True),
+        ({"group_id": None}, True),
+        ({"group": ""}, True),
+        ({"group_id": 0}, True),
+        ({"group_id": "0"}, True),
+        ({"group_id": False}, True),               # a bool is an int to the framework: 0
+        ({"group": b, "group_id": a}, False),      # body order: the last name wins
+        ({"group_id": a, "group": b}, True),
+    )
+    for body, moves in cases:
+        assert_eq(row._rest_body_moves_group(body, request), moves, f"{body!r} moves the file")
+        assert_true(request.group == caller_group, f"{body!r}: request.group is put back")
+        assert_eq(request.DATA.get("graph"), "default", f"{body!r}: the response graph is put back")
+    assert_eq(no_group._rest_body_moves_group({"group_id": None}, request), False,
+              "clearing the group of a file that has none is not a move")
+
+
 @th.django_unit_test("?tags=1&tags=2 reads every value, like ?tags=1,2")
 def test_repeated_tag_filter(opts):
     from mojo.apps.fileman.services import tags

@@ -209,6 +209,12 @@ permission there. It is checked only after the file is saved, so if it is
 refused, the file has still moved and its other fields are saved. Send the
 move and `edit_tags` in separate saves when that matters.
 
+Only a value that really changes the group counts as a move: another group's
+id (a number, or a string of digits) that exists and that you can see, or
+`null`, `""` or `0` to clear it. The current group's id written another way
+(`"05"`, `5.0`), an object, or a group you cannot see does not move the file,
+so the tag checks run before anything is saved.
+
 ## `metadata.tags` is not this
 
 A file's `metadata` can hold any JSON, including a key called `tags`. That
