@@ -65,10 +65,10 @@ Payload: `{"file_id": <int>, "roles": ["thumbnail", ...]?}`
 - If `roles` is present, deletes only the matching `FileRendition` rows then recreates those specific roles.
 - If `roles` is omitted, calls `cleanup_renditions()` (wipes all) then `create_all_renditions()` (recreates defaults).
 - Then, for each role that now has a completed rendition at a different path,
-  deletes the old stored copy unless another file's rendition row still
-  points at it. A role whose regenerate failed keeps its old copy. This is
-  how files affected by the old storage layout are repaired — see
-  [Storage layout](#storage-layout).
+  deletes the old stored copy, unless it is an old-layout copy another file
+  wrote after this one (see [Storage layout](#storage-layout)). A role whose
+  regenerate failed keeps its old copy. This is how files affected by the old
+  storage layout are repaired.
 
 Triggered via the `regenerate_renditions` POST_SAVE_ACTION on `File`:
 
@@ -125,23 +125,24 @@ converter output.
 
 ## Storage layout
 
-Every renderer stores a rendition beside the original, under the file's
-unique storage name (never its display name):
+Every renderer stores a rendition beside the original, in a folder named
+after the file's unique storage name (never its display name):
 
 ```
-<folder of the original>/<storage name stem>_renditions/<role><ext>
+<folder of the original>/<storage name stem>_renditions/<rendition filename>
 
 uploads/Report_3f9a1c2e.pdf                              the original
-uploads/Report_3f9a1c2e_renditions/document_pdf.pdf
-uploads/Report_3f9a1c2e_renditions/thumbnail.jpg
+uploads/Report_3f9a1c2e_renditions/Report_document_pdf.pdf   document, audio, video
+uploads/Photo_8b7d02aa_renditions/thumbnail.jpg              image, vector, mesh
 ```
 
-`BaseRenderer.rendition_storage_path(role, extension)` builds the path for the
-document, audio and video renderers. `ImageRenderer` has always written this
-layout itself, and `VectorRenderer` and `MeshRenderer` inherit it. The
-rendition row's `filename` is unchanged (`<display name>_<role>.<ext>`, e.g.
-`Report_document_pdf.pdf`): it is part of the REST payload and the search
-fields. Only the stored object's path follows the storage name.
+`BaseRenderer.rendition_storage_path(filename)` builds the path for the
+document, audio and video renderers. `filename` is the rendition row's
+`filename` the renderer already builds (`<display name>_<role>.<ext>`), so the
+name a browser saves the download under is the same as before the fix; only
+the folder changed. `ImageRenderer` has always written this layout itself,
+with `<role><ext>` as the last segment, and `VectorRenderer` and
+`MeshRenderer` inherit it.
 
 ### Before maestro #12694
 
@@ -161,28 +162,33 @@ What an existing project sees after upgrading:
 - No migration. Every row keeps its own `storage_path`, so renditions made
   before the fix are still served from where they are.
 - New document, audio and video renditions land under
-  `<storage name>_renditions/`. The last segment of a new rendition's URL is
-  `<role>.<ext>`, so a browser saves the PDF copy of `Report.docx` as
-  `document_pdf.pdf` (image renditions already worked this way). The row's
-  `filename` still carries the display name.
+  `<storage name>_renditions/`, keeping the same last segment (and so the
+  same download name) as before.
 - A file with no `storage_filename` (made before migration 0004) keys its
   renditions by its original's stored name instead.
-- Deleting a file never removes an old-layout copy that another file's row
-  still points at; the last file using it removes it. The match is on the
-  `storage_path` alone, in any file manager: a clone shares its original's
-  objects and one storage location can be spelled several ways, so a
-  narrower match could delete a copy still in use. The cost is that a copy
-  may be kept longer than needed, never deleted too soon. A new-layout path
-  is unique to its file and is deleted without that check.
+- A shared old-layout copy holds what its last writer stored. Every write of
+  a rendition copy creates a new row, so the last writer is the file with the
+  newest row (highest id) pointing at that path. Deleting a file removes the
+  copy only when this file wrote it last; when another file wrote it later,
+  the copy is kept. A regenerate removes the old copy by the same rule. The
+  match is on the `storage_path` alone, in any file manager: a clone shares
+  its original's objects. A new-layout path is unique to its file and is
+  deleted without that check.
+- What a person sees, for two files sharing an old copy:
+  - Delete (or regenerate) the file that wrote it last: the copy holds that
+    file's content, so it is removed. The other file's preview, PDF or player
+    for that role is then missing (a broken image or a failed download) until
+    that file is regenerated. Nothing regenerates it automatically.
+  - Delete (or regenerate) the file that wrote it first: the copy is kept,
+    and the other file keeps showing it. That is its own content, since it
+    wrote the copy last.
 - Files that already collided keep the wrong copy until their renditions are
-  made again. Nothing repairs them automatically on upgrade. A file whose
-  partner was deleted after the upgrade keeps showing the shared copy, which
-  may hold the deleted file's content, until it is regenerated.
+  made again. Nothing repairs them automatically on upgrade.
 
 ### Finding and repairing affected files
 
 Every row still on the old layout is a candidate: its copy may be shared now,
-may hold a deleted or regenerated partner's content, or may be missing. Find
+may hold a partner's content, or may be missing. Find
 them, with their roles, from a Django shell:
 
 ```python
@@ -224,9 +230,9 @@ roles such as `video_webm`. A custom role made from application code (see
 is not rebuilt by a regenerate; run the code that made it again.
 
 The regenerate writes each role under the file's own storage name, points its
-row there, and deletes the old copy once no other file's row points at it, so
-the last file of each group cleans up. A role whose regenerate fails keeps
-its old copy.
+row there, and deletes the old copy unless another file wrote it later (the
+rule above). Once every file of a group is regenerated, no old copy is left.
+A role whose regenerate fails keeps its old copy.
 
 ## SVG rasterization
 
@@ -544,7 +550,7 @@ or declare the role (below).
 
 1. Add the role constant to `RenditionRole` in `renderer/base.py`.
 2. Add an entry to the matching renderer's `default_renditions` mapping with its options (dimensions, bitrate, format, etc.). Every option you declare must be one the role kind's schema in `renderer/config.py` accepts, or an admin cannot override it; extend the schema there if the role needs a new option.
-3. Extend the renderer's `create_rendition` dispatch if the role needs custom handling. `create_rendition` gets its options from `self.resolve_rendition_options(role, options)`, which puts the caller's options on top of the role's merged ones; `self.get_rendition_options(role)` stays the accessor for the merged options alone. Never read `default_renditions` directly, or the admin override does not apply. Store the output at `self.rendition_storage_path(role, extension)`; never build a storage path from the display name, or same-named files share one copy (see [Storage layout](#storage-layout)).
+3. Extend the renderer's `create_rendition` dispatch if the role needs custom handling. `create_rendition` gets its options from `self.resolve_rendition_options(role, options)`, which puts the caller's options on top of the role's merged ones; `self.get_rendition_options(role)` stays the accessor for the merged options alone. Never read `default_renditions` directly, or the admin override does not apply. Store the output at `self.rendition_storage_path(filename)`, passing the row's `filename`; never build a storage path from the display name alone, or same-named files share one copy (see [Storage layout](#storage-layout)).
 4. No model migration is needed — `FileRendition.role` is a free-form string field.
 
 Existing files can be backfilled via the `regenerate_renditions` action (per-file) or a one-off management script that iterates `File.objects.filter(upload_status="completed")` and calls `file.publish_regenerate_renditions(roles=[NEW_ROLE])`.

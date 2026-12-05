@@ -252,19 +252,19 @@ class BaseRenderer(ABC):
         )[:500]
         raise RenditionBatchError("rendition processing failed: %s" % detail)
     
-    def rendition_storage_path(self, role, extension):
-        """Where this file's rendition for `role` is stored.
+    def rendition_storage_path(self, filename):
+        """Where this file's rendition named `filename` is stored.
 
-        `<folder of the original>/<storage name stem>_renditions/<role><extension>`,
-        built from the file's unique storage name and never its display name,
-        so two files with the same name never share a stored copy (maestro
-        #12694). ImageRenderer has always used this layout. `extension`
-        includes its dot.
+        `<folder of the original>/<storage name stem>_renditions/<filename>`.
+        The folder comes from the file's unique storage name, so two files
+        with the same name never share a stored copy (maestro #12694).
+        `filename` is the rendition row's filename the renderer already builds
+        (`<display name>_<role>.<ext>`), so the download name is unchanged.
         """
         folder = rendition_folder(self.file)
         if folder is None:
             raise ValueError("file %s has no stored name" % self.file.pk)
-        return os.path.join(folder, f"{role}{extension}")
+        return os.path.join(folder, filename)
 
     def cleanup_renditions(self):
         """

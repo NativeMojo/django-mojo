@@ -178,8 +178,9 @@ def _assert_own_copies(opts, files, sources, roles, label):
             display_stem = os.path.splitext(f.filename)[0]
             assert_eq(row.filename, "%s_%s%s" % (display_stem, role, ext),
                       "%s: the rendition row's filename keeps its display-name shape" % label)
-            assert_eq(row.storage_path, os.path.join(_own_folder(f), role + ext),
-                      "%s: the %s copy must live under the file's own storage name" % (label, role))
+            assert_eq(row.storage_path, os.path.join(_own_folder(f), row.filename),
+                      "%s: the %s copy must live under the file's own storage name, "
+                      "keeping the row's filename as its download name" % (label, role))
             stored = _stored_bytes(opts.tmpdir, row.storage_path)
             assert_true(sources[index] in stored and sources[1 - index] not in stored,
                         "%s: file %s's %s copy must hold its own content, not the other file's"
@@ -252,7 +253,7 @@ def test_file_without_storage_name(opts):
     assert_true(row is not None, "a file with no storage name must still get its renditions")
     stem = os.path.splitext(os.path.basename(f.storage_file_path))[0]
     expected = os.path.join(os.path.dirname(f.storage_file_path), stem + "_renditions",
-                            "document_pdf.pdf")
+                            "rpath-nostore_document_pdf.pdf")
     assert_eq(row.storage_path, expected,
               "with no storage name, copies are keyed by the original's stored name")
     assert_true(data in _stored_bytes(opts.tmpdir, row.storage_path),
@@ -272,8 +273,8 @@ def test_audio_and_video_keep_own_copies(opts):
     _assert_own_copies(opts, files, sources, roles, "video")
 
 
-@th.django_unit_test("Rendition paths: no renderer builds a storage path from the display name")
-def test_no_renderer_uses_display_name_path(opts):
+@th.django_unit_test("Rendition paths: every renderer stores inside the file's own rendition folder")
+def test_every_renderer_uses_own_folder(opts):
     import inspect
     from mojo.apps.fileman import renderer
     from mojo.apps.fileman.renderer import ImageRenderer, MeshRenderer, VectorRenderer
@@ -286,7 +287,7 @@ def test_no_renderer_uses_display_name_path(opts):
             continue
         source = inspect.getsource(cls.create_rendition)
         assert_true("self.rendition_storage_path(" in source,
-                    "%s.create_rendition must store under rendition_storage_path()"
+                    "%s.create_rendition must store through rendition_storage_path()"
                     % cls.__name__)
 
 
@@ -318,7 +319,7 @@ def test_delete_leaves_other_files_copies(opts):
 
 
 # ---------------------------------------------------------------------------
-# Rows made before the fix: still served, never deleted from under another file
+# Rows made before the fix: still served; a shared copy follows its last writer
 # ---------------------------------------------------------------------------
 
 def _legacy_row(f, role, storage_path, content_type="application/pdf"):
@@ -329,37 +330,60 @@ def _legacy_row(f, role, storage_path, content_type="application/pdf"):
         category=f.category or "document", upload_status=FileRendition.COMPLETED)
 
 
-@th.django_unit_test("Rendition paths: an old shared copy outlives every file but the last")
-def test_legacy_shared_copy_kept_until_last_file(opts):
+def _legacy_pair(opts, name, managers, role="document_pdf", make_source=_pdf_bytes,
+                 content_type="application/pdf", category="document", row_type=None):
+    """Two same-named files whose `role` rows share one old-layout path, the
+    later file's row newest. The object holds what the later file wrote."""
+    colors = [(220, 20, 20), (20, 20, 220)]
+    files = [_make_file(opts, manager, name, content_type, category, make_source(color))
+             for manager, color in zip(managers, colors)]
+    stem, ext = os.path.splitext(name)
+    old_ext = ".jpg" if role.endswith("thumbnail") else ".pdf"
+    # The old shape: <root>/<display name>_<role>.<ext>, shared by every file
+    # of that name in the location.
+    shared = os.path.join(managers[0].root_path, "%s_%s%s" % (stem, role, old_ext))
+    rows = [_legacy_row(f, role, shared, content_type=row_type or content_type) for f in files]
+    later_bytes = b"rpath shared copy written last by file %d" % files[1].pk
+    with open(_stored_path(opts.tmpdir, shared), "wb") as fh:
+        fh.write(later_bytes)
+    return files, rows, shared, later_bytes
+
+
+@th.django_unit_test("Rendition paths: deleting the earlier file keeps the later file's shared copy")
+def test_legacy_delete_earlier_keeps_copy(opts):
     from mojo.apps.fileman.models import FileManager
     main = FileManager.objects.get(pk=opts.fm_id)
     clone = FileManager.objects.get(pk=opts.clone_fm_id)
-    data = _pdf_bytes((90, 90, 90))
-    name = "rpath-legacy.pdf"
-    # The old shape: <root>/<display name>_<role>.<ext>, shared by every file
-    # of that name in the location — here a manager and its clone.
-    shared = os.path.join(main.root_path, "rpath-legacy_document_pdf.pdf")
-
-    first = _make_file(opts, main, name, "application/pdf", "document", data)
-    second = _make_file(opts, clone, name, "application/pdf", "document", data)
-    rows = [_legacy_row(f, "document_pdf", shared) for f in (first, second)]
-    with open(_stored_path(opts.tmpdir, shared), "wb") as fh:
-        fh.write(b"rpath shared legacy copy")
+    # A manager and its clone share storage, so one path names one object.
+    (earlier, later), rows, shared, later_bytes = _legacy_pair(
+        opts, "rpath-legacy-a.pdf", [main, clone])
 
     for row in rows:
         url = row.get_direct_download_url()
         assert_true(url and url.endswith(shared),
                     "an old rendition row must still be served from its stored path, got %r" % url)
 
-    first.on_rest_pre_delete()
-    first.delete()
+    earlier.on_rest_pre_delete()
+    earlier.delete()
     assert_true(os.path.exists(_stored_path(opts.tmpdir, shared)),
-                "deleting one file must keep an old copy another file's row still points at")
+                "deleting the earlier file must keep the shared copy the later file wrote")
+    assert_eq(_stored_bytes(opts.tmpdir, shared), later_bytes,
+              "the later file's content in the shared copy must be intact")
 
-    second.on_rest_pre_delete()
-    second.delete()
+
+@th.django_unit_test("Rendition paths: deleting the later file removes the shared copy it wrote")
+def test_legacy_delete_later_removes_copy(opts):
+    from mojo.apps.fileman.models import FileManager, FileRendition
+    main = FileManager.objects.get(pk=opts.fm_id)
+    (earlier, later), rows, shared, _ = _legacy_pair(opts, "rpath-legacy-b.pdf", [main, main])
+
+    later.on_rest_pre_delete()
+    later.delete()
     assert_true(not os.path.exists(_stored_path(opts.tmpdir, shared)),
-                "the last file pointing at an old copy removes it")
+                "deleting the file that wrote a shared copy last must remove it, even while "
+                "the earlier file's row points at it: that copy is the deleted file's pages")
+    assert_true(FileRendition.objects.filter(pk=rows[0].pk, storage_path=shared).exists(),
+                "the earlier file's row is left as it was")
 
 
 # ---------------------------------------------------------------------------
@@ -374,56 +398,56 @@ def _regenerate(f, roles):
     return asyncjobs.regenerate_renditions(job)
 
 
-def _assert_repaired(opts, f, role, color, label):
+def _assert_repaired(opts, f, role, red_source, label):
     row = _rows_by_role(f).get(role)
     assert_true(row is not None, "%s: regenerate should leave a %s rendition" % (label, role))
     assert_true(row.storage_path.startswith(_own_folder(f) + "/"),
                 "%s: a regenerated %s must point under the file's own storage name, got %r"
                 % (label, role, row.storage_path))
     red, _, blue = _center_color(opts.tmpdir, row.storage_path)
-    expected_red = color[0] > color[2]
-    assert_true((red > blue) == expected_red,
+    assert_true((red > blue) == red_source,
                 "%s: the regenerated %s must show this file's content, center pixel %r"
                 % (label, role, (red, blue)))
 
 
-def _repair_pair(opts, filename, content_type, category, make_source, role, old_ext, label):
+def _repair_both_ways(opts, name, content_type, category, make_source, role, label):
+    """Regenerate the earlier file of one pair and the later file of another."""
     from mojo.apps.fileman.models import FileManager
     manager = FileManager.objects.get(pk=opts.fm_id)
-    colors = [(220, 20, 20), (20, 20, 220)]
-    files = [_make_file(opts, manager, filename, content_type, category, make_source(c))
-             for c in colors]
-    stem = os.path.splitext(filename)[0]
-    shared = os.path.join(manager.root_path, "%s_%s%s" % (stem, role, old_ext))
-    for f in files:
-        _legacy_row(f, role, shared, content_type="image/jpeg")
-    with open(_stored_path(opts.tmpdir, shared), "wb") as fh:
-        fh.write(b"rpath shared legacy copy")
+    stem, ext = os.path.splitext(name)
 
-    _regenerate(files[0], [role])
-    _assert_repaired(opts, files[0], role, colors[0], label)
-    assert_true(os.path.exists(_stored_path(opts.tmpdir, shared)),
-                "%s: the old copy must stay while another file's row points at it" % label)
+    (earlier, later), _, shared, later_bytes = _legacy_pair(
+        opts, "%s-a%s" % (stem, ext), [manager, manager], role=role, make_source=make_source,
+        content_type=content_type, category=category, row_type="image/jpeg")
+    _regenerate(earlier, [role])
+    _assert_repaired(opts, earlier, role, True, label)
+    assert_eq(_stored_bytes(opts.tmpdir, shared), later_bytes,
+              "%s: regenerating the earlier file must keep the shared copy the later file "
+              "wrote, intact" % label)
 
-    _regenerate(files[1], [role])
-    _assert_repaired(opts, files[1], role, colors[1], label)
+    (earlier, later), rows, shared, _ = _legacy_pair(
+        opts, "%s-b%s" % (stem, ext), [manager, manager], role=role, make_source=make_source,
+        content_type=content_type, category=category, row_type="image/jpeg")
+    _regenerate(later, [role])
+    _assert_repaired(opts, later, role, False, label)
     assert_true(not os.path.exists(_stored_path(opts.tmpdir, shared)),
-                "%s: the old copy must be removed once no file points at it" % label)
-    return files
+                "%s: regenerating the later file must remove the shared copy it wrote, even "
+                "while the earlier file's row points at it" % label)
+    return earlier
 
 
 @th.django_unit_test("Rendition paths: regenerating repairs an old shared copy (image renderer)")
 def test_regenerate_repairs_shared_copy(opts):
-    files = _repair_pair(opts, "rpath-repair.png", "image/png", "image", _png_bytes,
-                         "thumbnail", ".jpg", "image")
+    earlier = _repair_both_ways(opts, "rpath-repair.png", "image/png", "image", _png_bytes,
+                                "thumbnail", "image")
 
     # A role that produces nothing on regenerate keeps its old copy: nothing is
     # deleted before its replacement exists.
-    lone = os.path.join(os.path.dirname(files[0].storage_file_path), "rpath-repair_document_pdf.pdf")
-    _legacy_row(files[0], "document_pdf", lone)
+    lone = os.path.join(os.path.dirname(earlier.storage_file_path), "rpath-repair_document_pdf.pdf")
+    _legacy_row(earlier, "document_pdf", lone)
     with open(_stored_path(opts.tmpdir, lone), "wb") as fh:
         fh.write(b"rpath unreplaced copy")
-    _regenerate(files[0], ["document_pdf"])
+    _regenerate(earlier, ["document_pdf"])
     assert_true(os.path.exists(_stored_path(opts.tmpdir, lone)),
                 "a copy whose role made no replacement must not be deleted")
 
@@ -432,5 +456,5 @@ def test_regenerate_repairs_shared_copy(opts):
 def test_regenerate_repairs_document_thumbnail(opts):
     if shutil.which("pdftoppm") is None:
         return  # no poppler here; the image case above covers the repair itself
-    _repair_pair(opts, "rpath-repair-doc.pdf", "application/pdf", "document", _pdf_bytes,
-                 "document_thumbnail", ".jpg", "document")
+    _repair_both_ways(opts, "rpath-repair-doc.pdf", "application/pdf", "document", _pdf_bytes,
+                      "document_thumbnail", "document")

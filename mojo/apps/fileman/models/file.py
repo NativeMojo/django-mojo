@@ -262,27 +262,36 @@ def rendition_folder(file):
     return os.path.join(os.path.dirname(file.storage_file_path or ""), f"{stem}_renditions")
 
 
-def shared_rendition_copies(file, storage_paths):
-    """The storage paths in `storage_paths` another file's rendition row uses.
+def rendition_copies_to_keep(file, newest_rows):
+    """The older shared copies `file` must leave in place.
 
-    Before maestro #12694 document, audio and video renditions were stored
-    under the display name, so same-named files share one object and deleting
-    it breaks the other file. A path in this file's own rendition_folder is
-    unique to it and runs no query. Older paths match on the path alone, in
-    any file manager: a clone shares its original's objects and one location
-    can be spelled several ways, so a narrower match could delete a copy still
-    in use. The cost is an old copy kept longer, never one deleted too soon.
+    `newest_rows` maps each storage path to this file's newest rendition row
+    id for it. Before maestro #12694 document, audio and video renditions were
+    stored under the display name, so same-named files share one object, and
+    it holds whichever file wrote it last. Every write of a rendition object
+    is followed by a new row, so the newest row pointing at the path (in any
+    status) is that last writer. Another file's row is newer: the object is
+    that file's content and stays. This file's row is the newest: the object
+    is this file's content and goes, even while other rows point at it; they
+    were showing this file's pages, and a missing preview is better than a
+    deleted file's. A path in this file's own rendition_folder is unique to
+    it and runs no query. Older paths match on the path alone, in any file
+    manager: a clone shares its original's objects and one location can be
+    spelled several ways.
     """
     folder = rendition_folder(file)
     own = f"{folder}/" if folder else None
-    older = {path for path in storage_paths
+    older = {path: row_id for path, row_id in newest_rows.items()
              if path and not (own and path.startswith(own))}
     if not older:
         return set()
+    from django.db.models import Max
     from mojo.apps.fileman.models.rendition import FileRendition
-    return set(FileRendition.objects.filter(storage_path__in=older)
-               .exclude(original_file_id=file.pk)
-               .values_list("storage_path", flat=True))
+    others = (FileRendition.objects.filter(storage_path__in=list(older))
+              .exclude(original_file_id=file.pk)
+              .values("storage_path").annotate(newest=Max("id")))
+    return {row["storage_path"] for row in others
+            if row["newest"] > older[row["storage_path"]]}
 
 
 class File(models.Model, MojoModel):
@@ -526,7 +535,7 @@ class File(models.Model, MojoModel):
         # Remove every rendition's storage object (each row knows its own
         # storage_path — rows made before maestro #12694 use an older layout,
         # so walking rows is the only layout-agnostic way to clean up). An
-        # older copy another file's row still points at is left in place.
+        # older shared copy another file wrote last is left in place.
         # Also drop the rendition's shortlink rows here — the parent
         # `_delete_fileman_shortlinks(file=self)` below only covers rows
         # whose `file` FK points at this File, and rendition shortlinks
@@ -535,9 +544,14 @@ class File(models.Model, MojoModel):
         backend = self.file_manager.backend
         removed = []
         renditions = list(self.file_renditions.all())
-        shared = shared_rendition_copies(self, [r.storage_path for r in renditions])
+        newest_rows = {}
         for rendition in renditions:
-            if rendition.storage_path and rendition.storage_path not in shared:
+            if rendition.storage_path:
+                newest_rows[rendition.storage_path] = max(
+                    rendition.id, newest_rows.get(rendition.storage_path, 0))
+        keep = rendition_copies_to_keep(self, newest_rows)
+        for rendition in renditions:
+            if rendition.storage_path and rendition.storage_path not in keep:
                 try:
                     backend.delete(rendition.storage_path)
                     removed.append(rendition.storage_path)

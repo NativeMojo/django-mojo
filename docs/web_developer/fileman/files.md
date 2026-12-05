@@ -171,7 +171,7 @@ without a file part are unaffected.
 
 **DELETE** `/api/fileman/file/123`
 
-Deletes the database record and the underlying file from storage, including its renditions. One exception: an older document, audio or video rendition copy that another file of the same name also uses is kept until the last file using it is deleted or regenerated.
+Deletes the database record and the underlying file from storage, including its renditions. One exception, for document, audio and video renditions made by an older release, when two files of the same name shared one stored copy: the copy is kept if the other file made it after this one, so the other file keeps its preview. If this file made it last, the copy is removed, and the other file's preview, PDF or player for that rendition is missing until that file's renditions are regenerated (`{"regenerate_renditions": [<roles>]}`).
 
 ## Renditions
 

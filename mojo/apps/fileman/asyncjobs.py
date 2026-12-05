@@ -67,13 +67,14 @@ def regenerate_renditions(job):
                        file_id, f.category)
         return "completed:skipped=no-renderer"
 
-    # The stored copies the old rows point at; once a role has its new copy,
-    # an old one stored elsewhere is removed (this is how a file whose copy
-    # was shared before maestro #12694 is repaired).
+    # The old rows, taken before they are deleted: once a role has its new
+    # copy, an old one stored elsewhere is removed (this is how a file whose
+    # copy was shared before maestro #12694 is repaired). Their ids decide
+    # whether a shared old copy holds this file's content.
     replaced = FileRendition.objects.filter(original_file=f).exclude(storage_path="")
     if roles:
         replaced = replaced.filter(role__in=roles)
-    replaced = list(replaced.values_list("role", "storage_path"))
+    replaced = list(replaced.values_list("role", "storage_path", "id"))
 
     created = []
     try:
@@ -102,13 +103,14 @@ def regenerate_renditions(job):
 def _remove_replaced_copies(f, replaced):
     """Delete the stored copies a regenerate replaced.
 
-    `replaced` is the (role, storage_path) of the rows before the regenerate.
-    A copy is deleted only when its role now has a completed rendition stored
-    at another path, and never while another file's row still points at it
-    (an older shared copy). Failures are logged and never fail the job.
+    `replaced` is the (role, storage_path, id) of the rows before the
+    regenerate. A copy is deleted only when its role now has a completed
+    rendition, no row of this file still points at it, and it is not an
+    older shared copy another file wrote last (rendition_copies_to_keep).
+    Failures are logged and never fail the job.
     """
     from mojo.apps.fileman.models import FileRendition
-    from mojo.apps.fileman.models.file import shared_rendition_copies
+    from mojo.apps.fileman.models.file import rendition_copies_to_keep
 
     try:
         replaced_roles = set()  # roles that now have a completed copy
@@ -119,9 +121,11 @@ def _remove_replaced_copies(f, replaced):
             in_use.add(path)
             if status == FileRendition.COMPLETED:
                 replaced_roles.add(role)
-        stale = {path for role, path in replaced
-                 if role in replaced_roles and path not in in_use}
-        stale -= shared_rendition_copies(f, stale)
+        stale = {}
+        for role, path, row_id in replaced:
+            if role in replaced_roles and path not in in_use:
+                stale[path] = max(row_id, stale.get(path, 0))
+        stale = set(stale) - rendition_copies_to_keep(f, stale)
         backend = f.file_manager.backend
     except Exception as e:
         logger.warning("regenerate_renditions: file %s old copies not checked: %s", f.pk, str(e))
