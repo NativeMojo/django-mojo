@@ -66,12 +66,12 @@ Payload: `{"file_id": <int>, "roles": ["thumbnail", ...]?}`
 - If `roles` is omitted, calls `cleanup_renditions()` (wipes all) then `create_all_renditions()` (recreates defaults).
 - Then deletes the old stored copies no row of this file points at any more,
   unless one is an old-layout copy another file wrote after this one (see
-  [Storage layout](#storage-layout)). A copy in the file's own rendition
-  folder goes only once its role has a new completed rendition; a role whose
-  regenerate failed keeps it. An old-layout copy follows the last-writer rule
-  even when the role made nothing, because the job has already dropped this
-  file's row. This is how files affected by the old storage layout are
-  repaired.
+  [Storage layout](#storage-layout)). This holds even when the role made
+  nothing (its regenerate failed, or the role was dropped): the job has
+  already removed the row, nothing serves a rendition without its row, and a
+  later delete of the file walks rows, so the copy would otherwise stay in
+  storage for good. A copy rewritten at the same path is kept. This is how
+  files affected by the old storage layout are repaired.
 
 Triggered via the `regenerate_renditions` POST_SAVE_ACTION on `File`:
 
@@ -146,8 +146,13 @@ the row keeps it as it is. The stored key uses only its base name, so a
 display name holding `/` or `..` cannot place a copy outside the folder. The
 key's last segment is the same as before the fix for every name, so the name
 a browser saves the download under does not change; only the folder did.
-With no base name left the copy is named `<role><ext>`, and a role that
-cannot be a file name raises `ValueError`. `ImageRenderer` has always written
+With no base name left, or a base name longer than 255 bytes in UTF-8, the
+copy is named `<role><ext>`, and a role that cannot be a file name raises
+`ValueError`. 255 bytes is the longest file name common filesystems accept,
+and with the fallback the display name appears once in the key, which keeps
+it under S3's 1024 bytes. For those files only, the download name of the
+copy is `<role><ext>` (for example `document_pdf.pdf`); the row's `filename`
+is unchanged. `ImageRenderer` has always written
 this layout itself, with `<role><ext>` as the last segment, and
 `VectorRenderer` and `MeshRenderer` inherit it.
 
@@ -170,7 +175,8 @@ What an existing project sees after upgrading:
   before the fix are still served from where they are.
 - New document, audio and video renditions land under
   `<storage name>_renditions/`, keeping the same last segment (and so the
-  same download name) as before.
+  same download name) as before, except a name over 255 bytes, which falls
+  back to `<role><ext>`.
 - A file with no `storage_filename` (made before migration 0004) keys its
   renditions by its original's stored name instead.
 - A shared old-layout copy holds what its last writer stored. Every write of
@@ -251,8 +257,7 @@ row there, and deletes the old copy unless another file wrote it later (the
 rule above), even when the role made nothing: the file's old row is gone
 by then, so the copy would otherwise outlive it and keep showing its content
 in the other files. Once every file of a group has been regenerated, no old
-copy is left. A copy in the file's own folder whose role makes nothing is
-kept.
+copy is left.
 
 ## SVG rasterization
 

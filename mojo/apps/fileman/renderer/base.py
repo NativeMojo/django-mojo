@@ -9,6 +9,9 @@ from mojo.apps.fileman.renderer.process import MAX_ERROR_LENGTH
 
 logger = logit.get_logger(__name__, "fileman.log")
 
+# The longest last segment a rendition key may have (maestro #12694).
+MAX_NAME_BYTES = 255
+
 class RenditionRole:
     """
     Predefined roles for file renditions
@@ -262,14 +265,16 @@ class BaseRenderer(ABC):
         (`<display name>_<role>.<ext>`); `<name>` is its base name, so the
         key's last segment, and so the download name, is the same as before
         for every name, and a display name holding `/` or `..` cannot place
-        the copy outside the folder. With no base name left, `<role><ext>` is
-        used; a role that cannot be a file name raises ValueError.
+        the copy outside the folder. With no base name left, or one longer
+        than 255 bytes (the longest file name common filesystems take, and
+        it keeps the key under S3's 1024 bytes), `<role><ext>` is used; a
+        role that cannot be a file name raises ValueError.
         """
         folder = rendition_folder(self.file)
         if folder is None:
             raise ValueError("file %s has no stored name" % self.file.pk)
         name = os.path.basename(filename or "")
-        if name in ("", ".", ".."):
+        if name in ("", ".", "..") or len(name.encode("utf-8")) > MAX_NAME_BYTES:
             name = role + os.path.splitext(filename or "")[1]
             if name in ("", ".", "..") or os.path.basename(name) != name:
                 raise ValueError("rendition role %r cannot name a file" % role)

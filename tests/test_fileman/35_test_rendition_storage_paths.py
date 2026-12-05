@@ -360,6 +360,43 @@ def test_display_name_cannot_leave_own_folder(opts):
         assert_true(refused, "role %r must be refused, not joined into the key" % bad_role)
 
 
+@th.django_unit_test("Rendition paths: a last segment over 255 bytes falls back to the role")
+def test_long_name_falls_back_to_role(opts):
+    from mojo.apps.fileman.models import File, FileManager
+    max_name_bytes = 255  # the longest file name common filesystems take
+    manager = FileManager.objects.get(pk=opts.fm_id)
+    renderer_cls = _fake_document_renderer()
+    f = _make_file(opts, manager, "rpath-long.pdf", "application/pdf", "document",
+                   _pdf_bytes((220, 20, 20)))
+    renderer = renderer_cls(f)
+    suffix = "_document_pdf.pdf"
+    kept = "a" * (max_name_bytes - len(suffix)) + suffix
+    assert_eq(len(kept.encode("utf-8")), 255, "boundary name should be 255 bytes")
+    assert_eq(renderer.rendition_storage_path(kept, "document_pdf"),
+              os.path.join(_own_folder(f), kept), "a 255-byte last segment is kept")
+    assert_eq(renderer.rendition_storage_path("a" + kept, "document_pdf"),
+              os.path.join(_own_folder(f), "document_pdf.pdf"),
+              "a 256-byte last segment falls back to <role><ext>")
+
+    # A long name in three-byte characters: the display name then appears once
+    # in the key, so it is no longer than the old key plus the folder segment.
+    wide = File(filename="\u65e5" * 90 + ".pdf", content_type="application/pdf",
+                category="document", file_size=0, file_manager=manager, user=opts.user,
+                upload_status=File.COMPLETED)
+    wide.generate_storage_filename()
+    wide.save()
+    filename = os.path.splitext(wide.filename)[0] + suffix
+    key = renderer_cls(wide).rendition_storage_path(filename, "document_pdf")
+    old_key = os.path.join(os.path.dirname(wide.storage_file_path), filename)
+    folder_segment = os.path.basename(_own_folder(wide))
+    assert_eq(os.path.basename(key), "document_pdf.pdf",
+              "a %d-byte name falls back to the role" % len(filename.encode("utf-8")))
+    assert_true(len(key.encode("utf-8")) <= len(old_key.encode("utf-8"))
+                + len(folder_segment.encode("utf-8")) + 1,
+                "the key must be no longer than the old key plus the folder segment: %d bytes"
+                % len(key.encode("utf-8")))
+
+
 # ---------------------------------------------------------------------------
 # Rows made before the fix: still served; a shared copy follows its last writer
 # ---------------------------------------------------------------------------
@@ -512,15 +549,35 @@ def test_regenerate_repairs_shared_copy(opts):
                 "a full regenerate of the later file must remove the shared copy it wrote")
 
     # A copy in the file's own folder whose role makes nothing on regenerate
-    # is kept; only an old-layout copy follows the last-writer rule then.
+    # is removed too: its row is gone, so nothing could serve or delete it.
     own_copy = os.path.join(_own_folder(earlier), "rpath-repair-b_document_pdf.pdf")
     _legacy_row(earlier, "document_pdf", own_copy)
     os.makedirs(os.path.dirname(_stored_path(opts.tmpdir, own_copy)), exist_ok=True)
     with open(_stored_path(opts.tmpdir, own_copy), "wb") as fh:
         fh.write(b"rpath unreplaced own copy")
     _regenerate(earlier, ["document_pdf"])
-    assert_true(os.path.exists(_stored_path(opts.tmpdir, own_copy)),
-                "a copy in the file's own folder whose role made no replacement must stay")
+    assert_true(not os.path.exists(_stored_path(opts.tmpdir, own_copy)),
+                "a copy in the file's own folder whose role made nothing must be removed, "
+                "not left with no row pointing at it")
+
+
+@th.django_unit_test("Rendition paths: a regenerate that rewrites the same path keeps the copy")
+def test_regenerate_same_path_keeps_copy(opts):
+    from mojo.apps.fileman.models import FileManager
+    from mojo.apps.fileman.renderer.image import ImageRenderer
+    manager = FileManager.objects.get(pk=opts.fm_id)
+    f = _make_file(opts, manager, "rpath-same.png", "image/png", "image", _png_bytes((220, 20, 20)))
+    ImageRenderer(f).create_rendition("thumbnail")
+    before = _rows_by_role(f).get("thumbnail")
+    assert_true(before is not None, "the thumbnail should have been made")
+    _regenerate(f, ["thumbnail"])
+    after = _rows_by_role(f).get("thumbnail")
+    assert_true(after is not None and after.pk != before.pk,
+                "regenerate should have made a new thumbnail row")
+    assert_eq(after.storage_path, before.storage_path,
+              "the image thumbnail is rewritten at the same path")
+    assert_true(os.path.exists(_stored_path(opts.tmpdir, after.storage_path)),
+                "a copy rewritten at the same path must not be removed as stale")
 
 
 @th.django_unit_test("Rendition paths: a regenerate that makes nothing still follows the last writer")

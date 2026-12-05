@@ -104,32 +104,24 @@ def _remove_replaced_copies(f, replaced):
     """Delete the stored copies a regenerate replaced.
 
     `replaced` is the (role, storage_path, id) of the rows before the
-    regenerate. No row of this file may still point at a copy that is
-    deleted, and an older shared copy another file wrote last stays
-    (rendition_copies_to_keep). A copy in the file's own rendition folder is
-    deleted only when its role now has a completed rendition. A copy
-    outside it (the layout before maestro #12694) is deleted even when the
-    role made nothing: the job already dropped this file's row, so the file
-    has nothing left to lose, and the copy holds this file's content for the
-    others still showing it. Failures are logged and never fail the job.
+    regenerate. A copy that no row of this file points at any more is stale,
+    whether or not its role made a new copy: the job already dropped the
+    row, nothing serves a rendition without its row, and a later delete
+    walks rows, so nothing else would ever remove it. A path a row of this
+    file still points at (the same path rewritten) is kept, and an older
+    shared copy another file wrote last stays (rendition_copies_to_keep).
+    Failures are logged and never fail the job.
     """
     from mojo.apps.fileman.models import FileRendition
-    from mojo.apps.fileman.models.file import in_rendition_folder, rendition_copies_to_keep
+    from mojo.apps.fileman.models.file import rendition_copies_to_keep
 
     try:
-        replaced_roles = set()  # roles that now have a completed copy
-        in_use = set()  # every path any row of this file still points at
-        for role, path, status in (FileRendition.objects
-                                   .filter(original_file=f).exclude(storage_path="")
-                                   .values_list("role", "storage_path", "upload_status")):
-            in_use.add(path)
-            if status == FileRendition.COMPLETED:
-                replaced_roles.add(role)
+        # Every path a row of this file still points at.
+        in_use = set(FileRendition.objects.filter(original_file=f).exclude(storage_path="")
+                     .values_list("storage_path", flat=True))
         stale = {}
         for role, path, row_id in replaced:
-            if path in in_use:
-                continue
-            if role in replaced_roles or not in_rendition_folder(f, path):
+            if path not in in_use:
                 stale[path] = max(row_id, stale.get(path, 0))
         stale = set(stale) - rendition_copies_to_keep(f, stale)
         backend = f.file_manager.backend
