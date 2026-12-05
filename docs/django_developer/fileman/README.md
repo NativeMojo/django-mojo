@@ -11,6 +11,7 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 - [tags.md](tags.md) — `FileTag` / `FileTagLink`, the one write path `services.tags.edit`, suggested/kept/removed, tag filters and search.
 - [describing.md](describing.md) — `FileDescription` (a file's summary and its state), `services.describe`, the three signals, and the reading switch (`FILEMAN_READING`, `FILEMAN_READING_ENABLED`).
 - [reading.md](reading.md) — the reading job: a summary and suggested tags for each new file in a group with reading on (`services.reading`, the `reading` channel, the `file_reading` AI feature).
+- [search.md](search.md) — search by meaning: the optional app `mojo.apps.fileman_search`, one fingerprint per file, `GET /api/fileman/file/search`, the gates and the sweep.
 - [extract.md](extract.md) — `services.extract.extract(file)`: a document's words, page pictures for scans and photos, or a coded reason; bounded tool runs (`FILEMAN_EXTRACT_*`), nothing stored.
 
 ## Models

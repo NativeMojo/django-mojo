@@ -78,6 +78,10 @@ allows the read; a short lowercase word (`^[a-z0-9_]{1,32}$`) is the reason
 the file is skipped with; any other truthy value, a raise, or a path that
 cannot be imported is `host_veto`.
 
+`reading.host_veto(file)` asks the same question and returns the word or
+None. Search by meaning ([search.md](search.md)) calls it before it sends a
+file's name, tags and summary anywhere.
+
 ## States and waits
 
 The file's `description` state is `pending` while it waits, then `done`,

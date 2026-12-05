@@ -6,6 +6,7 @@
 |---|---|---|
 | GET | `/api/fileman/file` | List files |
 | POST | `/api/fileman/file` | Upload / create file |
+| GET | `/api/fileman/file/search?q=` | Search files by words and meaning — see [Search Files](#search-files) |
 | GET | `/api/fileman/file/<id>` | Get file |
 | POST/PUT | `/api/fileman/file/<id>` | Update file metadata / dispatch action |
 | DELETE | `/api/fileman/file/<id>` | Delete file |
@@ -120,6 +121,48 @@ GET /api/fileman/file?tags__in=12,31    # files with any of them
 several words, each must match one of them. The `default`, `list` and
 `detailed` graphs carry `tags: [{id, name, state}]` and `description`. See
 [File Tags](tags.md) and [File summary](#file-summary).
+
+## Search Files
+
+```
+GET /api/fileman/file/search?q=signed%20quote&group=7&size=10
+```
+
+One search box, run on Enter: returns up to `size` files (default 10, at most
+50) ranked by words and, where the project has it, by meaning. The caller
+searches exactly the files `GET /api/fileman/file` would list for them with the
+same `group` and filters, so the permissions are the list's. Only active,
+finished files are returned. `q` is required and at most 200 characters.
+
+```json
+{
+  "status": true,
+  "data": {
+    "items": [
+      {"id": 41, "filename": "roof_quote.pdf", "tags": [...], "description": {...},
+       "match": {"why": ["name", "meaning"], "tag": null}},
+      {"id": 17, "filename": "scan_002.pdf",
+       "match": {"why": ["tag"], "tag": "Quote"}}
+    ],
+    "count": 2,
+    "size": 10,
+    "meaning": {"used": true, "reason": null}
+  }
+}
+```
+
+Each item is the file in the `list` graph (or the `graph` you ask for) plus
+`match`: `why` lists `name`, `type`, `tag`, `summary` and `meaning`, in that
+order, and `tag` names the matching tag when there is one. Every item has at
+least one reason.
+
+When meaning was not used, results are by words only and
+`meaning.reason` says why: `not_installed`, `no_group`, `provider`,
+`nothing` (no searchable file of yours in this group), `off` (the group has
+reading off) or `cap` (the group's monthly AI cap is reached).
+
+`search`, `_mode`, `_stats` and a non-JSON `download_format` are refused with a
+400; the list's own `search=` type-ahead is unchanged and never uses meaning.
 
 ## File summary
 

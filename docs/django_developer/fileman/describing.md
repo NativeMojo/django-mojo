@@ -11,6 +11,9 @@ Nothing in django-mojo writes a summary by itself yet: until the reading job
 exists, a summary is there only where a person or host code wrote one, and
 the switch changes nothing.
 
+Search by meaning ([search.md](search.md)) follows the same switch: a group
+with reading off searches by words only.
+
 ## The model: `FileDescription`
 
 One row per file, in its own table (`fileman_filedescription`).

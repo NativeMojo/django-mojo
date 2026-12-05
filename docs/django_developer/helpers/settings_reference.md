@@ -772,6 +772,9 @@ reasoning: [edge README](../edge/README.md#settings),
   ffprobe, LibreOffice, poppler, or Ghostscript rendition process (default
   `1500`). On expiry, fileman kills the converter's process group and records
   the rendition as failed. See [fileman renditions](../fileman/renditions.md).
+- `FILEMAN_SEARCH_MAX_DISTANCE` — static, default `0.80`: the largest cosine
+  distance a search-by-meaning match may have. See
+  [search by meaning](../fileman/search.md).
 - `FILEMAN_SVG_MAX_BYTES` — first of five independent caps bounding SVG-to-PNG
   rasterization for renditions (default `2097152`, 2 MB). Defaults and the
   bomb each one stops:
