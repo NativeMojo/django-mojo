@@ -83,7 +83,7 @@ By default, `File.generate_download_url()` and `FileRendition.generate_download_
 
 ## Storage deletion
 
-`File.on_rest_pre_delete()` iterates `file_renditions`, deletes each rendition's storage object, deletes the original storage object, then removes auto-generated shortlink rows (`source__in=["fileman", "fileman-share"]`). Human-created shortlinks pointing at the file (other `source` values) are preserved — their `file` FK goes NULL via `SET_NULL`.
+`File.on_rest_pre_delete()` iterates `file_renditions`, deletes each rendition's storage object (except an older-layout copy another file wrote after this one — see [renditions.md](renditions.md#storage-layout)), deletes the original storage object, then removes auto-generated shortlink rows (`source__in=["fileman", "fileman-share"]`). Human-created shortlinks pointing at the file (other `source` values) are preserved — their `file` FK goes NULL via `SET_NULL`.
 
 ## Renditions
 

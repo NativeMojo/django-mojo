@@ -4,9 +4,13 @@ from typing import Dict, List, Optional, Tuple, Any, Union
 from mojo.helpers.settings import settings
 from mojo.helpers import logit
 from mojo.apps.fileman.models import File, FileRendition
+from mojo.apps.fileman.models.file import rendition_folder
 from mojo.apps.fileman.renderer.process import MAX_ERROR_LENGTH
 
 logger = logit.get_logger(__name__, "fileman.log")
+
+# The longest last segment a rendition key may have (maestro #12694).
+MAX_NAME_BYTES = 255
 
 class RenditionRole:
     """
@@ -251,6 +255,31 @@ class BaseRenderer(ABC):
         )[:500]
         raise RenditionBatchError("rendition processing failed: %s" % detail)
     
+    def rendition_storage_path(self, filename, role):
+        """Where this file's rendition named `filename` is stored.
+
+        `<folder of the original>/<storage name stem>_renditions/<name>`.
+        The folder comes from the file's unique storage name, so two files
+        with the same name never share a stored copy (maestro #12694).
+        `filename` is the rendition row's filename the renderer already builds
+        (`<display name>_<role>.<ext>`); `<name>` is its base name, so the
+        key's last segment, and so the download name, is the same as before
+        for every name, and a display name holding `/` or `..` cannot place
+        the copy outside the folder. With no base name left, or one longer
+        than 255 bytes (the longest file name common filesystems take),
+        `<role><ext>` is used; a role that cannot be a file name raises
+        ValueError.
+        """
+        folder = rendition_folder(self.file)
+        if folder is None:
+            raise ValueError("file %s has no stored name" % self.file.pk)
+        name = os.path.basename(filename or "")
+        if name in ("", ".", "..") or len(name.encode("utf-8")) > MAX_NAME_BYTES:
+            name = role + os.path.splitext(filename or "")[1]
+            if name in ("", ".", "..") or os.path.basename(name) != name:
+                raise ValueError("rendition role %r cannot name a file" % role)
+        return os.path.join(folder, name)
+
     def cleanup_renditions(self):
         """
         Remove all renditions for this file

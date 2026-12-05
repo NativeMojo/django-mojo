@@ -67,25 +67,83 @@ def regenerate_renditions(job):
                        file_id, f.category)
         return "completed:skipped=no-renderer"
 
-    created = []
+    # The old rows, taken before they are deleted. Afterwards every old copy
+    # no row of this file points at any more is removed, unless it is an
+    # old shared copy another file wrote last; their ids decide that (this is
+    # how a file whose copy was shared before maestro #12694 is repaired).
+    replaced = FileRendition.objects.filter(original_file=f).exclude(storage_path="")
     if roles:
-        # Delete only the requested roles, then recreate each.
-        FileRendition.objects.filter(original_file=f, role__in=roles).delete()
-        for role in roles:
-            try:
-                r = rndr.create_rendition(role)
-                if r:
-                    created.append(r)
-            except Exception as e:
-                logger.exception("regenerate_renditions: role=%s failed: %s", role, str(e))
-        rndr.raise_for_failures()
-    else:
-        # Wipe all existing renditions and recreate defaults.
-        rndr.cleanup_renditions()
-        created = rndr.create_all_renditions()
+        replaced = replaced.filter(role__in=roles)
+    replaced = list(replaced.values_list("role", "storage_path", "id"))
+
+    created = []
+    try:
+        if roles:
+            # Delete only the requested roles, then recreate each.
+            FileRendition.objects.filter(original_file=f, role__in=roles).delete()
+            for role in roles:
+                try:
+                    r = rndr.create_rendition(role)
+                    if r:
+                        created.append(r)
+                except Exception as e:
+                    logger.exception("regenerate_renditions: role=%s failed: %s", role, str(e))
+            rndr.raise_for_failures()
+        else:
+            # Wipe all existing renditions and recreate defaults.
+            rndr.cleanup_renditions()
+            created = rndr.create_all_renditions()
+    finally:
+        _remove_replaced_copies(f, replaced)
 
     logger.info("regenerate_renditions: file %s recreated %d renditions", file_id, len(created))
     return f"completed:created={len(created)}"
+
+
+def _remove_replaced_copies(f, replaced):
+    """Delete the stored copies a regenerate replaced.
+
+    `replaced` is the (role, storage_path, id) of the rows before the
+    regenerate. A copy that no row of this file points at any more is stale,
+    whether or not its role made a new copy: the job already dropped the
+    row, nothing in fileman serves a rendition without its row, and a later
+    delete walks rows, so nothing else would ever remove it. (A public URL a
+    client saved for the old copy stops working until a retry writes the
+    path again.) A path a row of this file still points at (the same path
+    rewritten) is kept, and an older shared copy another file wrote last
+    stays (rendition_copies_to_keep). Failures are logged and never fail the
+    job.
+    """
+    from mojo.apps.fileman.models import FileRendition
+    from mojo.apps.fileman.models.file import rendition_copies_to_keep
+
+    try:
+        # Every path a row of this file still points at.
+        in_use = set(FileRendition.objects.filter(original_file=f).exclude(storage_path="")
+                     .values_list("storage_path", flat=True))
+        stale = {}
+        for role, path, row_id in replaced:
+            if path not in in_use:
+                stale[path] = max(row_id, stale.get(path, 0))
+        stale = set(stale) - rendition_copies_to_keep(f, stale)
+        backend = f.file_manager.backend
+    except Exception as e:
+        logger.warning("regenerate_renditions: file %s old copies not checked: %s", f.pk, str(e))
+        return
+
+    removed = []
+    for path in sorted(stale):
+        try:
+            backend.delete(path)
+            removed.append(path)
+        except Exception as e:
+            logger.warning("regenerate_renditions: file %s old copy %s not removed: %s",
+                           f.pk, path, str(e))
+    if removed:
+        try:
+            backend.invalidate(removed)
+        except Exception as e:
+            logger.warning("regenerate_renditions: file %s invalidate failed: %s", f.pk, str(e))
 
 
 def cleanup_expired_files(job):
