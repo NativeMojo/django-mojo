@@ -1,7 +1,10 @@
 """Structural guard — fileman must not contain Celery code.
 
-The old Celery layer (tasks.py, signals.py) is dead. This test locks it out
-so nobody re-introduces a Celery-based pipeline by accident.
+The old Celery layer (tasks.py, and a signals.py whose post_save/post_delete
+receivers queued Celery tasks) is dead. This test locks it out so nobody
+re-introduces a Celery-based pipeline by accident. `signals.py` now holds
+fileman's own Django signals (maestro #12677); it may define and send them,
+but never hang work off model save/delete signals.
 """
 import os
 import re
@@ -23,11 +26,19 @@ def test_no_tasks_module(opts):
                 f"mojo/apps/fileman/tasks.py should not exist; found at {path}")
 
 
-@th.django_unit_test("Structure: mojo/apps/fileman/signals.py does not exist")
+@th.django_unit_test("Structure: mojo/apps/fileman/signals.py has no model-signal receivers or task queuing")
 def test_no_signals_module(opts):
     path = os.path.join(FILEMAN_DIR, "signals.py")
-    assert_true(not os.path.exists(path),
-                f"mojo/apps/fileman/signals.py should not exist; found at {path}")
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as handle:
+        source = handle.read()
+    pattern = re.compile(
+        r"\b(post_save|pre_save|post_delete|pre_delete)\b|@receiver\b|\.delay\(|\.apply_async\(")
+    found = sorted(set(match.group(0) for match in pattern.finditer(source)))
+    assert_true(not found,
+                f"mojo/apps/fileman/signals.py must not connect to model signals or queue "
+                f"Celery tasks (the old pipeline); found {found}")
 
 
 @th.django_unit_test("Structure: no celery imports anywhere under mojo/apps/fileman")
