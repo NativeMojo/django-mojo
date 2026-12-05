@@ -752,6 +752,15 @@ reasoning: [edge README](../edge/README.md#settings),
 - `FILEMAN_EXPORT_EXPIRES_DAYS` — days until assistant `export_data` files
   expire and are deleted by the cleanup job (default `14`). See
   [assistant settings](../assistant/README.md#settings).
+- `FILEMAN_EXTRACT_MAX_BYTES` — first of seven limits on text extraction
+  (`services.extract`): the most source bytes downloaded (default
+  `52428800`, 50 MB). See [text out of documents](../fileman/extract.md#limits).
+- `FILEMAN_EXTRACT_MAX_PAGES` — default `30` pages read from a PDF
+- `FILEMAN_EXTRACT_MAX_CHARS` — default `20000` characters returned
+- `FILEMAN_EXTRACT_MAX_IMAGES` — default `3` pictures; never more than 5
+- `FILEMAN_EXTRACT_IMAGE_SIDE` — default `1568` px, the long side of a picture
+- `FILEMAN_EXTRACT_TIMEOUT` — default `60` seconds per tool run
+- `FILEMAN_EXTRACT_MEMORY_MB` — default `1024`; Linux-only
 - `FILEMAN_RENDER_TIMEOUT` — maximum wall-clock seconds for each ffmpeg,
   ffprobe, LibreOffice, poppler, or Ghostscript rendition process (default
   `1500`). On expiry, fileman kills the converter's process group and records
