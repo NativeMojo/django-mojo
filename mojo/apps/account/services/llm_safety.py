@@ -1,5 +1,6 @@
 """Fail-closed provider policy, permit, ledger, and circuit boundary."""
 
+import datetime
 import hashlib
 import json
 import re
@@ -68,8 +69,29 @@ SAFE_CODES = frozenset({
     "safety_unavailable", "triage_incomplete", "credential_mismatch",
     "catalogue_unavailable", "catalogue_incomplete", "no_compatible_model",
     "refresh_in_progress", "refresh_throttled", "request_exceeds_budget",
-    "cancelled",
+    "cancelled", "group_cap_reached",
 })
+# Per-group monthly caps. One protected setting holds them: a row for the
+# whole install and, optionally, a row for one group (validate_group_caps,
+# _group_caps). Only set_group_caps writes it.
+GROUP_CAPS_KEY = "LLM_GROUP_CAPS"
+GROUP_CAP_LIMITS = frozenset({"requests_month", "tokens_month"})
+# A group counter lives to its month's end plus this margin, so a call
+# admitted just before midnight UTC still settles into the month it was
+# admitted in.
+GROUP_KEY_MARGIN_SECONDS = 2 * 86400
+# Sent for a limit a cap leaves out, and for the embeddings path's lease
+# counts: never reached, and exact in a Lua number.
+UNLIMITED = 2 ** 53 - 1
+# A missing group counter is rebuilt from the ledger and the permit retried
+# at most this many times.
+GROUP_SEED_RETRIES = 2
+# A model-call permit's keys: two leases, then two scopes x two kinds x three
+# windows. Anything after them is a group counter.
+WINDOW_KEY_COUNT = 2 + 2 * 2 * len(WINDOWS)
+EMBED_OPERATION = "embed"
+EMBED_LEASE_SECONDS = 600
+_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
 
 class LLMSafetyError(Exception):
@@ -460,8 +482,21 @@ def _credential(route):
     return credential
 
 
+# ARGV: owner, now, lease expiry, the two concurrency limits, then per counted
+# key (KEYS[3..]) its amount, cap and TTL, then the lease TTL and, last, the
+# index of the first counted key that must already exist (0 for none).
 ACQUIRE_LUA = r"""
 local now = tonumber(ARGV[2])
+local lease_ttl = tonumber(ARGV[#ARGV - 1])
+local required = tonumber(ARGV[#ARGV])
+-- A required counter that is missing is refused before anything is written:
+-- the caller rebuilds it from the ledger and retries, so it never starts
+-- from zero.
+if required > 0 then
+  for i=required,#KEYS do
+    if redis.call('EXISTS', KEYS[i]) == 0 then return {0, 'missing', i} end
+  end
+end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, now)
 redis.call('ZREMRANGEBYSCORE', KEYS[2], 0, now)
 if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[4]) then return {0, 'concurrency'} end
@@ -475,8 +510,8 @@ for i=3,#KEYS do
 end
 redis.call('ZADD', KEYS[1], tonumber(ARGV[3]), ARGV[1])
 redis.call('ZADD', KEYS[2], tonumber(ARGV[3]), ARGV[1])
-redis.call('EXPIRE', KEYS[1], tonumber(ARGV[#ARGV]))
-redis.call('EXPIRE', KEYS[2], tonumber(ARGV[#ARGV]))
+redis.call('EXPIRE', KEYS[1], lease_ttl)
+redis.call('EXPIRE', KEYS[2], lease_ttl)
 for i=3,#KEYS do
   local offset = 6 + ((i - 3) * 3)
   redis.call('INCRBY', KEYS[i], tonumber(ARGV[offset]))
@@ -490,16 +525,17 @@ if not redis.call('ZSCORE', KEYS[1], ARGV[1]) or
    not redis.call('ZSCORE', KEYS[2], ARGV[1]) then return 0 end
 redis.call('ZREM', KEYS[1], ARGV[1]); redis.call('ZREM', KEYS[2], ARGV[1])
 local excess = tonumber(ARGV[2]) - tonumber(ARGV[3])
+-- Releasing never creates a key: an expired window would come back with no
+-- TTL, and a missing group counter must be rebuilt from the ledger.
 if excess > 0 then
   for i=3,#KEYS do
-    if string.find(KEYS[i], ':tokens:') then
+    if string.find(KEYS[i], ':tokens:') and redis.call('EXISTS', KEYS[i]) == 1 then
       local current = tonumber(redis.call('GET', KEYS[i]) or '0')
       redis.call('SET', KEYS[i], math.max(0, current - excess), 'KEEPTTL')
     end
   end
 elseif excess < 0 then
-  -- Usage above the reservation is charged to the windows still live; an
-  -- expired window is never recreated without a TTL.
+  -- Usage above the reservation is charged to the counters still live.
   for i=3,#KEYS do
     if string.find(KEYS[i], ':tokens:') and redis.call('EXISTS', KEYS[i]) == 1 then
       redis.call('INCRBY', KEYS[i], -excess)
@@ -528,8 +564,48 @@ def _permit_keys(provider, fingerprint, feature, now):
     return keys
 
 
+def _run_acquire(redis, keys, args, seed=None):
+    """Run ACQUIRE_LUA; rebuild a missing group counter and retry.
+
+    Returns ``(result, code)``. A missing counter is seeded from the ledger
+    and the acquire retried at most GROUP_SEED_RETRIES times; a further miss,
+    a miss with nothing to seed it, or any Redis or ledger error while seeding
+    is ``permit_unavailable``.
+    """
+    for attempt in range(GROUP_SEED_RETRIES + 1):
+        try:
+            result = redis.eval(ACQUIRE_LUA, len(keys), *(keys + args))
+        except Exception:
+            _deny("permit_unavailable")
+        code = result[1].decode("utf-8") if isinstance(result[1], bytes) else result[1]
+        if code != "missing":
+            return result, code
+        if seed is None or attempt == GROUP_SEED_RETRIES:
+            break
+        try:
+            seed()
+        except Exception:
+            _deny("permit_unavailable")
+    _deny("permit_unavailable")
+
+
+def _counted_args(counters):
+    """ACQUIRE_LUA's amount, cap and TTL for each ``(key, amount, cap, ttl)``."""
+    args = []
+    for _key, amount, cap, ttl in counters:
+        args.extend((str(int(amount)), str(UNLIMITED if cap is None else int(cap)),
+                     str(int(ttl))))
+    return args
+
+
 def acquire_permit(redis, provider, fingerprint, feature, shared, limits,
-                   reserved_tokens, owner=None, now=None):
+                   reserved_tokens, owner=None, now=None, extra=None, seed=None):
+    """One atomic permit over the window counters and any group counters.
+
+    ``extra`` is a list of ``(key, amount, cap, ttl)`` counted after the
+    twelve window keys; each must already exist (``seed`` rebuilds a missing
+    one). Without ``extra`` the script runs exactly as before.
+    """
     now = int(now or time.time())
     if reserved_tokens > min(shared["tokens_minute"], limits["tokens_minute"]):
         # It can never fit, whatever the windows hold: refuse permanently,
@@ -545,17 +621,28 @@ def acquire_permit(redis, provider, fingerprint, feature, shared, limits,
             for window, ttl in WINDOWS:
                 remaining = ttl - (now % ttl) + 30
                 args.extend((str(amount), str(source[f"{kind}_{window}"]), str(remaining)))
+    required = 0
+    if extra:
+        required = len(keys) + 1
+        keys.extend(key for key, _amount, _cap, _ttl in extra)
+        args.extend(_counted_args(extra))
     args.append(str(timeout + 60))
-    try:
-        result = redis.eval(ACQUIRE_LUA, len(keys), *(keys + args))
-    except Exception:
-        _deny("permit_unavailable")
-    code = result[1].decode("utf-8") if isinstance(result[1], bytes) else result[1]
+    args.append(str(required))
+    result, code = _run_acquire(redis, keys, args, seed)
     if int(result[0]) != 1:
         if code != "budget":
             _deny("concurrency_exhausted")
+        if _refused_index(result) > WINDOW_KEY_COUNT:
+            _deny("group_cap_reached", retry_after=_seconds_to_month_end(now))
         _deny("budget_exhausted", retry_after=_retry_after(result, now))
     return {"keys": keys, "owner": owner, "reserved_tokens": reserved_tokens}
+
+
+def _refused_index(result):
+    try:
+        return int(result[2])
+    except (IndexError, TypeError, ValueError):
+        return 0
 
 
 def _retry_after(result, now):
@@ -580,6 +667,276 @@ def release_permit(redis, permit, actual_tokens=0):
                                 str(max(0, int(actual_tokens or 0)))])))
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------------------
+# Per-group monthly caps
+# ---------------------------------------------------------------------------
+
+def validate_group_caps(value):
+    """Return the clean LLM_GROUP_CAPS value, or raise ValueError.
+
+    ``{"<feature>": {"requests_month": int, "tokens_month": int}}``: the
+    feature is a lowercase slug as a host feature is, each limit is a whole
+    number from 0 up (a bool is not one), at least one limit and no other key.
+    ``0`` allows nothing; ``{}`` names no feature.
+    """
+    from mojo.helpers.llm import HOST_FEATURE_PATTERN
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{GROUP_CAPS_KEY} must be a JSON object")
+    if not isinstance(value, dict):
+        raise ValueError(f"{GROUP_CAPS_KEY} must be a JSON object")
+    clean = {}
+    for feature, limits in value.items():
+        if not isinstance(feature, str) or not HOST_FEATURE_PATTERN.fullmatch(feature):
+            raise ValueError(
+                f"{GROUP_CAPS_KEY}: {feature!r} is not a feature name (a lowercase "
+                "slug of at most 32 characters)")
+        if not isinstance(limits, dict) or not limits or set(limits) - GROUP_CAP_LIMITS:
+            raise ValueError(
+                f"{GROUP_CAPS_KEY}: {feature} needs requests_month, tokens_month "
+                "or both, and nothing else")
+        for name, limit in limits.items():
+            if isinstance(limit, bool) or not isinstance(limit, int) \
+                    or not 0 <= limit <= UNLIMITED:
+                raise ValueError(
+                    f"{GROUP_CAPS_KEY}: {feature}.{name} must be a whole number from 0")
+        clean[feature] = {name: limits[name] for name in sorted(limits)}
+    return clean
+
+
+def _month_bounds(now=None):
+    """``(start, end)`` of the UTC calendar month holding ``now``.
+
+    ``now`` is epoch seconds or an aware datetime; None is the current time.
+    """
+    if now is None:
+        now = time.time()
+    if isinstance(now, datetime.datetime):
+        moment = now.astimezone(datetime.timezone.utc)
+    else:
+        moment = datetime.datetime.fromtimestamp(int(now), tz=datetime.timezone.utc)
+    start = moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = (start + datetime.timedelta(days=32)).replace(day=1)
+    return start, end
+
+
+def _seconds_to_month_end(now):
+    return int(_month_bounds(now)[1].timestamp()) - int(now)
+
+
+def _cap_revision(row):
+    """The cap row's pk and its modified time in microseconds.
+
+    Part of every counter key, so an edited, removed or restored cap starts
+    from a counter rebuilt from the ledger, never one that stopped counting.
+    """
+    modified = row.modified
+    if modified.tzinfo is None:
+        modified = modified.replace(tzinfo=datetime.timezone.utc)
+    return f"{row.pk}.{(modified - _EPOCH) // datetime.timedelta(microseconds=1)}"
+
+
+def _caps_from_rows(rows, feature, group_id):
+    """The cap that decides ``feature`` for ``group_id``, from its cap rows.
+
+    The group's own row decides when its value names the feature, else the
+    install row, else there is no cap (None). Parent groups are never read.
+    A second row in a scope, a row outside the two scopes, or a value that
+    does not validate is ``control_state_unknown``: never "no cap".
+
+    The revision covers both rows whichever decides, so clearing a group's
+    own row never hands the feature back to the install row's old counter.
+    """
+    scopes = {group_id: [], None: []}
+    for row in rows:
+        if row.group_id not in scopes:
+            _deny("control_state_unknown")
+        scopes[row.group_id].append(row)
+    if any(len(found) > 1 for found in scopes.values()):
+        _deny("control_state_unknown")
+    decided = []
+    for scope in (group_id, None):
+        for row in scopes[scope]:
+            try:
+                caps = validate_group_caps(row.get_value())
+            except Exception:
+                _deny("control_state_unknown")
+            decided.append((row, caps))
+    rev = "-".join(_cap_revision(scopes[scope][0]) if scopes[scope] else "n"
+                   for scope in (group_id, None))
+    for _row, caps in decided:
+        limits = caps.get(feature)
+        if limits is not None:
+            return {"rev": rev,
+                    "requests": limits.get("requests_month"),
+                    "tokens": limits.get("tokens_month")}
+    return None
+
+
+def _group_caps(feature, group_id):
+    """``None`` or ``{"rev", "requests", "tokens"}`` (an absent limit is None).
+
+    One primary read of the group's row and the install row; not
+    settings.get, which swallows a read error and falls back to a default.
+    """
+    from mojo.apps.account.models import Setting
+    try:
+        # One row per scope is the most a sound install holds; a third row
+        # can only mean a duplicate, which _caps_from_rows refuses.
+        rows = list(Setting.objects.using("default").filter(
+            models.Q(group__isnull=True) | models.Q(group_id=group_id),
+            key=GROUP_CAPS_KEY).order_by("pk")[:3])
+    except Exception:
+        _deny("control_state_unknown")
+    return _caps_from_rows(rows, feature, group_id)
+
+
+def _group_keys(group_id, feature, rev, month):
+    """The requests and tokens counters of one group's cap on one feature.
+
+    The feature is last, so no feature name can put ``:tokens:`` into a
+    requests key (RELEASE_LUA settles every key that holds it).
+    """
+    start, _end = _month_bounds(month)
+    stamp = start.strftime("%Y%m")
+    base = f"mojo:llm:group:{group_id}"
+    return (f"{base}:requests:month:{stamp}:{rev}:{feature}",
+            f"{base}:tokens:month:{stamp}:{rev}:{feature}")
+
+
+def _group_month_charge(feature, group_id, month):
+    """``(requests, tokens)`` the ledger holds for a group's feature in a month.
+
+    The one rule for what a ledger row counts, used by the counter rebuild
+    and by group_usage. Every row is one request. Tokens per row:
+
+    - succeeded: the four token columns;
+    - failed with any token column above zero: the four token columns;
+    - failed with zero columns, a model call (not an embeddings call) on a
+      provider other than Bedrock, not cancelled: 0 (its tokens were refunded);
+    - anything else (started, unknown, a Bedrock failure, a cancel, an
+      embeddings failure): the reservation, because spend is unknown.
+    """
+    from django.db.models import BigIntegerField, Case, Count, F, Q, Sum, Value, When
+    from mojo.apps.account.models import LLMRequest
+    start, end = _month_bounds(month)
+    columns = ("input_tokens", "output_tokens", "cache_read_input_tokens",
+               "cache_creation_input_tokens")
+    used = F(columns[0]) + F(columns[1]) + F(columns[2]) + F(columns[3])
+    any_used = Q(**{f"{columns[0]}__gt": 0})
+    for column in columns[1:]:
+        any_used |= Q(**{f"{column}__gt": 0})
+    refunded = (Q(status="failed") & ~Q(provider="bedrock")
+                & ~Q(error_code="cancelled") & ~Q(operation=EMBED_OPERATION))
+    charge = Case(
+        When(status="succeeded", then=used),
+        When(Q(status="failed") & any_used, then=used),
+        When(refunded, then=Value(0)),
+        default=F("reserved_tokens"),
+        output_field=BigIntegerField())
+    totals = LLMRequest.objects.using("default").filter(
+        group_id=group_id, feature=feature, created__gte=start, created__lt=end,
+    ).aggregate(requests=Count("id"), tokens=Sum(charge))
+    return int(totals["requests"] or 0), int(totals["tokens"] or 0)
+
+
+def _seed_group_month(redis, feature, group_id, month, requests_key, tokens_key, ttl):
+    """Rebuild missing group counters from the ledger, each with its own NX.
+
+    NX leaves a counter another worker rebuilt, or one still counting, alone.
+    """
+    requests, tokens = _group_month_charge(feature, group_id, month)
+    redis.set(requests_key, requests, nx=True, ex=ttl)
+    redis.set(tokens_key, tokens, nx=True, ex=ttl)
+
+
+def _group_counters(redis, feature, group_id, caps, reserved_tokens, now):
+    """``(extra, seed)``: one group's two counters for this call, and their rebuild."""
+    start, end = _month_bounds(now)
+    requests_key, tokens_key = _group_keys(group_id, feature, caps["rev"], start)
+    ttl = int(end.timestamp()) - int(now) + GROUP_KEY_MARGIN_SECONDS
+    extra = [(requests_key, 1, caps["requests"], ttl),
+             (tokens_key, reserved_tokens, caps["tokens"], ttl)]
+
+    def seed():
+        _seed_group_month(redis, feature, group_id, start, requests_key, tokens_key, ttl)
+    return extra, seed
+
+
+def _group_permit(redis, feature, group_id, reserved_tokens, now):
+    """``(extra, seed)`` for acquire_permit, or ``(None, None)``.
+
+    No group, or no cap for this feature: the permit is built exactly as it
+    was before group caps existed.
+    """
+    if group_id is None:
+        return None, None
+    caps = _group_caps(feature, group_id)
+    if caps is None:
+        return None, None
+    return _group_counters(redis, feature, group_id, caps, reserved_tokens, now)
+
+
+def group_usage(feature, group_id, now=None):
+    """A group's use of one feature this UTC month, and its cap.
+
+    Returns ``{"feature", "group_id", "month", "requests", "tokens",
+    "requests_cap", "tokens_cap", "resets_at"}``; a cap is None when none is
+    set. The numbers come from the ledger by the same rule the counter is
+    rebuilt with, so this works with no cap and without Redis. A cap that
+    cannot be read raises ``control_state_unknown``.
+    """
+    from mojo.helpers.llm import HOST_FEATURE_PATTERN
+    if not isinstance(feature, str) or not HOST_FEATURE_PATTERN.fullmatch(feature) \
+            or group_id is None:
+        _deny("context_invalid")
+    _context_fields({"group_id": group_id})
+    start, end = _month_bounds(now)
+    requests, tokens = _group_month_charge(feature, group_id, start)
+    caps = _group_caps(feature, group_id) or {}
+    return {
+        "feature": feature, "group_id": group_id, "month": start.strftime("%Y-%m"),
+        "requests": requests, "tokens": tokens,
+        "requests_cap": caps.get("requests"), "tokens_cap": caps.get("tokens"),
+        "resets_at": end,
+    }
+
+
+def set_group_caps(actor, caps, group_id=None):
+    """Write the install's caps (``group_id=None``) or one group's caps.
+
+    Only a live system administrator may; every generic Setting writer refuses
+    the key in every scope. Clearing a group's own caps writes ``{}`` (the
+    install row then decides); no row is ever deleted. Returns the clean value.
+    """
+    from mojo import errors as merrors
+    from mojo.apps.account.models import Group, Setting
+    from mojo.apps.account.services import system_settings
+    actor = system_settings.require_system_admin(actor)
+    try:
+        clean = validate_group_caps(caps)
+    except ValueError as exc:
+        raise merrors.ValueException(str(exc))
+    group = None
+    if group_id is not None:
+        if isinstance(group_id, bool) or not isinstance(group_id, int) or group_id <= 0:
+            raise merrors.ValueException("group_id must be a group's id")
+        group = Group.objects.filter(pk=group_id).first()
+        if group is None:
+            raise merrors.ValueException("group_id must be a group's id")
+    with transaction.atomic():
+        _save_protected(Setting, GROUP_CAPS_KEY, json.dumps(clean, sort_keys=True),
+                        group=group)
+    try:
+        actor.log(f"LLM group caps set scope={'group:' + str(group_id) if group else 'install'} "
+                  f"features={','.join(sorted(clean)) or 'none'}"[:1000], "llm:group_caps")
+    except Exception:
+        pass
+    return clean
 
 
 def _count_operation(redis, provider, fingerprint, feature, operation_id,
@@ -688,16 +1045,23 @@ def _breaker_failure(provider, fingerprint, generation, owner, code, policy):
 
 
 def _context_fields(context):
-    allowed = {"job_id", "incident_id", "conversation_id", "file_id", "operation_id"}
+    allowed = {"job_id", "incident_id", "conversation_id", "file_id", "operation_id",
+               "group_id", "user_id"}
     if not isinstance(context, dict) or set(context) - allowed:
         _deny("context_invalid")
     result = {}
     for key in allowed - {"operation_id"}:
         value = context.get(key)
-        if value is not None and not isinstance(value, (str, int)):
+        if value is None:
+            continue
+        if key in ("group_id", "user_id"):
+            # A group's cap is keyed on this id: a bool or a string is refused
+            # rather than coerced.
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                _deny("context_invalid")
+        elif not isinstance(value, (str, int)):
             _deny("context_invalid")
-        if value is not None:
-            result[key] = value
+        result[key] = value
     return result
 
 
@@ -942,9 +1306,14 @@ def _admit(messages, system, tools, model, max_tokens, feature, operation,
         elif image_count:
             from mojo.helpers.llm_images import IMAGE_RESERVED_TOKENS
             reserved_tokens += image_count * IMAGE_RESERVED_TOKENS
+        # A group with a cap on this feature adds its two monthly counters to
+        # the same atomic permit; no group, or no cap, changes nothing.
+        now = int(time.time())
+        extra, seed = _group_permit(
+            redis, feature, scalar_context.get("group_id"), reserved_tokens, now)
         permit = acquire_permit(
             redis, provider_name, fingerprint, feature, policy["shared"],
-            limits, reserved_tokens)
+            limits, reserved_tokens, now=now, extra=extra, seed=seed)
         _record_burn(
             provider_name, feature, reserved_tokens, policy["shared"], limits)
     except LLMSafetyError as err:
@@ -1384,6 +1753,119 @@ def stream_guarded_for_test(messages, *, feature, operation="test", context=None
         redis=redis, policy_raw=policy_raw, max_tool_rounds=max_tool_rounds)
 
 
+def _acquire_embed_permit(redis, feature, group_id, caps, reserved_tokens, now=None):
+    """One permit through ACQUIRE_LUA for a counted embeddings call.
+
+    The group's two lease keys (concurrency not limited) and its two monthly
+    counters are the only keys: no provider window applies to embeddings.
+    """
+    now = int(now or time.time())
+    extra, seed = _group_counters(redis, feature, group_id, caps, reserved_tokens, now)
+    base = f"mojo:llm:group:{group_id}"
+    keys = [f"{base}:leases", f"{base}:leases:{feature}"]
+    owner = secrets.token_hex(16)
+    args = [owner, str(now), str(now + EMBED_LEASE_SECONDS), str(UNLIMITED),
+            str(UNLIMITED)]
+    required = len(keys) + 1
+    keys.extend(key for key, _amount, _cap, _ttl in extra)
+    args.extend(_counted_args(extra))
+    args.append(str(EMBED_LEASE_SECONDS + 60))
+    args.append(str(required))
+    result, code = _run_acquire(redis, keys, args, seed)
+    if int(result[0]) != 1:
+        if code != "budget":
+            _deny("concurrency_exhausted")
+        _deny("group_cap_reached", retry_after=_seconds_to_month_end(now))
+    return {"keys": keys, "owner": owner, "reserved_tokens": reserved_tokens}
+
+
+def guarded_embed(provider, texts, feature, group_id=None, user_id=None, *,
+                  redis=None, now=None):
+    """The counted embeddings call: the stop, a group's cap, the ledger, the call.
+
+    ``provider`` is an embeddings provider with ``embed_counted(texts)``. One
+    call is one request whatever the number of texts; it reserves
+    ``len(text) // 3 + 1`` tokens per text and settles at the provider's own
+    count. A failure keeps the whole reservation counted, because the texts
+    before the failing one were already sent. Refusals raise LLMSafetyError.
+    """
+    from mojo.apps.account.models import LLMRequest
+    from mojo.helpers.llm import HOST_FEATURE_PATTERN
+
+    provider_name = str(getattr(provider, "name", "") or "unknown")[:32]
+    model = str(getattr(provider, "model_id", "") or "")[:128]
+    texts = list(texts)
+    permit = None
+    try:
+        if not isinstance(feature, str) or not HOST_FEATURE_PATTERN.fullmatch(feature):
+            _deny("context_invalid")
+        scalar_context = _context_fields(
+            {key: value for key, value in (("group_id", group_id), ("user_id", user_id))
+             if value is not None})
+        if not texts:
+            return []
+        if emergency_stopped():
+            _deny("emergency_stopped")
+        reserved_tokens = sum(len(text) // 3 + 1 for text in texts)
+        group = scalar_context.get("group_id")
+        caps = _group_caps(feature, group) if group is not None else None
+        if caps is not None:
+            redis = redis or get_connection()
+            permit = _acquire_embed_permit(
+                redis, feature, group, caps, reserved_tokens, now)
+    except LLMSafetyError as err:
+        _blocked(provider_name, feature, err.code, retry_after=err.retry_after)
+
+    started = time.monotonic()
+    try:
+        ledger = LLMRequest.objects.create(
+            feature=feature, operation=EMBED_OPERATION, provider=provider_name,
+            model=model, credential_fingerprint="", policy_hash="",
+            reserved_tokens=reserved_tokens, **scalar_context)
+    except Exception:
+        if permit is not None:
+            release_permit(redis, permit)
+        _blocked(provider_name, feature, "ledger_unavailable")
+    try:
+        vectors, tokens = provider.embed_counted(texts)
+    except Exception as err:
+        try:
+            LLMRequest.objects.filter(pk=ledger.pk).update(
+                status="failed", error_code="provider_failed",
+                error_detail=_unexpected_detail(err),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                finished_at=timezone.now())
+        except Exception:
+            pass
+        finally:
+            if permit is not None:
+                release_permit(redis, permit, actual_tokens=reserved_tokens)
+        _record_metrics(provider_name, feature, "failed")
+        _deny("provider_failed")
+    if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
+        # A count the provider did not give: the spend is unknown.
+        tokens = reserved_tokens
+    # Settle before the ledger row, as _settle_success does: a counter rebuilt
+    # in between reads the row as started (its reservation, never less), and a
+    # counter rebuilt after the row is final is never refunded a second time.
+    if permit is not None:
+        release_permit(redis, permit, actual_tokens=tokens)
+    try:
+        # A batch slower than repair_started's cutoff may already read
+        # "unknown"; finishing it is the truth.
+        updated = LLMRequest.objects.filter(
+            pk=ledger.pk, status__in=("started", "unknown")).update(
+                status="succeeded", error_code="", input_tokens=tokens,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                finished_at=timezone.now())
+    except Exception:
+        updated = 0
+    if updated != 1:
+        _blocked(provider_name, feature, "ledger_persistence_unknown")
+    _record_metrics(provider_name, feature, "succeeded", tokens)
+    return vectors
+
+
 def _fixed_configuration_probe_core(actor, credential, identity, operation):
     """Run the module-owned text-only four-token configuration probe.
 
@@ -1814,15 +2296,15 @@ def policy_change(actor):
             **_summary(_raw_policy(policy), active, previous, mismatch)}
 
 
-def _save_protected(Setting, key, value):
+def _save_protected(Setting, key, value, group=None):
     rows = list(Setting.objects.select_for_update().filter(
-        key=key, group=None).order_by("pk")[:2])
-    row = rows[0] if rows else Setting(key=key, group=None, is_secret=False)
+        key=key, group=group).order_by("pk")[:2])
+    row = rows[0] if rows else Setting(key=key, group=group, is_secret=False)
     row.is_secret = False
     row.set_value(value)
     row.save(_protected_writer=key, _skip_cache=True)
     if len(rows) > 1:
-        Setting.objects.filter(key=key, group=None).exclude(pk=row.pk).delete()
+        Setting.objects.filter(key=key, group=group).exclude(pk=row.pk).delete()
     # robust: the rows are committed; a Redis failure must not report the
     # activation as failed, nor stop the other row's push.
     transaction.on_commit(row.push_to_cache, robust=True)

@@ -37,6 +37,10 @@ class LLMRequest(models.Model, MojoModel):
     incident_id = models.BigIntegerField(null=True, blank=True, default=None, db_index=True)
     conversation_id = models.BigIntegerField(null=True, blank=True, default=None, db_index=True)
     file_id = models.BigIntegerField(null=True, blank=True, default=None)
+    # Plain ids, like incident_id: the ledger outlives the group and the user.
+    # A group's monthly cap is rebuilt from the rows that carry its id.
+    group_id = models.BigIntegerField(null=True, blank=True, default=None)
+    user_id = models.BigIntegerField(null=True, blank=True, default=None)
 
     class Meta:
         ordering = ["-created"]
@@ -45,4 +49,7 @@ class LLMRequest(models.Model, MojoModel):
                          name="account_llmr_provider_idx"),
             models.Index(fields=("feature", "status", "created"),
                          name="account_llmr_feature_idx"),
+            models.Index(fields=("group_id", "feature", "created"),
+                         condition=models.Q(group_id__isnull=False),
+                         name="account_llmr_group_idx"),
         ]

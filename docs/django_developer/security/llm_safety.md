@@ -499,7 +499,7 @@ the middle of a stream. Unusable output (`provider_rejected`, including an
 AWS `content_filtered` result) does not open it and releases a half-open probe
 as healthy. This does not add content filtering to the application.
 
-Ledger rows store scalar context ids, provider/model, one-way credential
+Ledger rows store scalar context ids (including `group_id` and `user_id`), provider/model, one-way credential
 fingerprint, provider request id, token classes, duration, state, and safe code.
 They never store prompts, responses, credentials, provider bodies, or raw
 exceptions. `LLMCircuitBreaker` uses a generation and half-open owner token.
@@ -566,6 +566,127 @@ from mojo.apps.account.models import LLMRequest
 
 A ratio near 1.0 means the count matches billed input; the 10% + 64 margin
 sits on top of it.
+
+## Per-group monthly caps
+
+A group can be held to a monthly number of requests and tokens per feature.
+The cap is checked inside the same atomic permit as the budget windows, so a
+call over it is refused before the ledger row or the provider, and two
+workers can never both take the last slot.
+
+A call is held to a group's cap only when its context names the group:
+
+```python
+llm.call(messages, feature="assistant",
+         context={"operation_id": turn_id, "group_id": group.pk, "user_id": user.pk})
+```
+
+`group_id` and `user_id` must be positive integers (a bool, a string or 0 is
+`context_invalid`). Both are stored on the `LLMRequest` row as plain ids, like
+`incident_id`, so the ledger outlives the group and the user. A call with no
+`group_id` runs as before: no cap read and no extra Redis key; the permit
+script gets one more trailing argument (`0`, no group counters). A call that
+names a group, for a feature no cap names, adds one read of the cap rows and
+nothing else.
+
+### Caps and who writes them
+
+Caps live in the protected setting `LLM_GROUP_CAPS`, a JSON object of
+feature name to limits:
+
+```json
+{"assistant": {"requests_month": 2000, "tokens_month": 5000000},
+ "file_search": {"tokens_month": 200000}}
+```
+
+- Feature names follow the policy's feature pattern. Limits are
+  `requests_month` and/or `tokens_month`, at least one, each an integer from 0
+  (the feature is closed for that group) to 2^53 - 1. Anything else is
+  refused when written.
+- The writer is `llm_safety.set_group_caps(actor, caps, group_id=None)`. Only
+  a live superuser may call it. `group_id=None` writes the install-wide row;
+  a group id writes that group's row. Passing `{}` clears a group's own caps
+  (the install row then decides); no row is ever deleted. Each write is
+  audited as `llm:group_caps`.
+- The key is protected in every scope: `Setting.set`, `Setting.remove`,
+  `save()`, `delete()` and `/api/settings` all refuse it, so a group member
+  holding `manage_settings` cannot lift their own group's cap.
+- **Which row decides.** The group's own row, if it names the feature; else
+  the install row. A parent group's caps are never read, so a sub-group gets
+  the install row, not its parent's.
+- **Unreadable caps refuse.** A malformed row, two rows in one scope, or a
+  failed read is `control_state_unknown` for every call that names a group.
+  It never reads as "no cap".
+
+### Counting and the month
+
+The month is the UTC calendar month. A refused call raises
+`group_cap_reached` with `retry_after` set to the seconds until the month
+ends; nothing is written and no budget window is charged. Like the budget
+windows, the cap holds each call's reservation while it runs and settles to
+actual usage at the end, so a `tokens_month` refusal can clear sooner when
+calls in flight settle below their reservations; `retry_after` is the safe
+upper bound.
+
+The counters live in Redis for speed; the ledger is the truth. Each counter
+key carries the revisions of both cap rows (the group's and the install's,
+whichever decides), so any change to either starts fresh counters, including
+clearing a group's own row. A counter that is missing (a new month, a new cap, a Redis restart)
+is never counted from zero: the call is refused, the counter is rebuilt from
+the month's ledger rows, and the call is retried, at most twice before
+`permit_unavailable`. Releasing a permit never creates a counter.
+
+Every ledger row for the group and feature this month counts as one request.
+Its tokens count by one rule, which the rebuild and `group_usage` share:
+
+| Row | Tokens counted |
+|---|---|
+| `succeeded` | the four token columns |
+| `failed` with any token column above 0 | the four token columns |
+| `failed` with no tokens, not Bedrock, not `cancelled`, not an embedding | 0 (the Anthropic refund) |
+| anything else: in flight, `unknown`, Bedrock failure without usage, cancel, failed embedding | `reserved_tokens` |
+
+`llm_safety.group_usage(feature, group_id)` reports the month from the
+ledger:
+
+```python
+{"feature": "assistant", "group_id": 7, "month": "2026-12",
+ "requests": 120, "tokens": 48211,
+ "requests_cap": 2000, "tokens_cap": 5000000,   # None when no cap applies
+ "resets_at": datetime(2027, 1, 1, tzinfo=UTC)}
+```
+
+Known limits:
+
+- A single call larger than a monthly `tokens_month` is refused every month.
+- If a call succeeds after repair already marked its row `unknown`, or the
+  success update itself fails, the rebuild counts that row at its
+  reservation, which can be below what the provider billed.
+- A call between its permit and its ledger row is missed by a rebuild in that
+  instant: a Redis flush, or a cap change, at that moment.
+- Make capped calls outside a database transaction. A rolled-back
+  transaction removes the ledger row while the live counter keeps the call,
+  so the next rebuild counts less than was sent.
+- Failure endings that write the ledger before releasing (Bedrock failure
+  and cancel, non-Bedrock failures) can refund a counter twice if Redis
+  evicts that one counter while the call runs and another call rebuilds it
+  from the finished row. The counter is then low by at most that call's
+  unused reservation until its next rebuild. Only an eviction policy that
+  drops single keys can cause it; a flush cannot.
+
+### Embeddings
+
+`embeddings.embed_texts(texts, feature=..., group_id=..., user_id=...)` (and
+`embed_query`) count a call when given a feature: the emergency stop, a
+ledger row (`operation="embed"`, no policy hash or credential fingerprint),
+and the group's cap on that feature. The reservation is `len(text) // 3 + 1`
+per text; on success it settles to the provider's own count (Titan's
+`inputTextTokenCount`). A failed batch keeps its whole reservation, because
+texts before the failure were already sent; for dense scripts (Chinese,
+Japanese) the estimate can be below Titan's count. Embeddings are not policy routes:
+they use no budget windows or breaker. Without `feature` nothing is counted,
+exactly as before; a `group_id` or `user_id` without a feature raises
+`ValueError`.
 
 ## Autonomous and explicit incident work
 
@@ -702,12 +823,15 @@ first refusing budget window rolls over). Stable codes are:
   `refresh_in_progress`, `refresh_throttled`.
 - Image input: `image_invalid`.
 - Limits/persistence: `input_too_large`, `output_too_large`, `loop_limit`,
-  `request_exceeds_budget`, `budget_exhausted`, `concurrency_exhausted`,
-  `permit_unavailable`, `ledger_unavailable`, `ledger_persistence_unknown`.
+  `request_exceeds_budget`, `budget_exhausted`, `group_cap_reached`,
+  `concurrency_exhausted`, `permit_unavailable`, `ledger_unavailable`,
+  `ledger_persistence_unknown`.
 
 `request_exceeds_budget` is permanent: the call alone is larger than the
 smallest `tokens_minute` limit, so retrying it can never succeed and incident
 work does not retry it. `budget_exhausted` is retryable after `retry_after`.
+`group_cap_reached` carries `retry_after` too: the seconds until the UTC
+month ends (see [Per-group monthly caps](#per-group-monthly-caps)).
 - Circuit/provider: `breaker_open`, `breaker_half_open`,
   `provider_authentication`, `provider_billing_exhausted`,
   `provider_rate_limited`, `provider_timeout`, `provider_unavailable`,

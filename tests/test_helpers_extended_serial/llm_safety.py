@@ -1430,3 +1430,154 @@ def test_probe_and_discovery_rejections_store_the_bounded_reason(opts):
     finally:
         LLMRequest.objects.filter(provider_request_id="req_probe_10589").delete()
         owner.delete()
+
+
+# --- Per-group monthly caps through the real guard (maestro #12678) ---------
+# Test-owned groups and their cap rows only. Caps are written before
+# _guard_case patches the settings reader, so the writer runs unpatched.
+
+GROUP_CAP_ADMIN = "llm12678_admin"
+
+
+def _group_cap_fixture(label):
+    from mojo.apps.account.models import Group, User
+
+    admin = User.objects.filter(username=GROUP_CAP_ADMIN).first()
+    if admin is None:
+        admin = User.objects.create_user(
+            username=GROUP_CAP_ADMIN, email=f"{GROUP_CAP_ADMIN}@helpers.test",
+            password="Llm##12678cap")
+    admin.is_active = True
+    admin.is_superuser = True
+    admin.save()
+    group = Group.objects.create(
+        name=f"llm12678_{label}_{uuid.uuid4().hex[:8]}", kind="organization",
+        is_active=True)
+    return admin, group
+
+
+def _group_live(redis, feature, group_id):
+    import time
+    from mojo.apps.account.services import llm_safety
+
+    extra, _seed = llm_safety._group_permit(redis, feature, group_id, 0, int(time.time()))
+    return tuple(int(redis.get(key) or 0) for key, _amount, _cap, _ttl in extra)
+
+
+def _group_cleanup(redis, group):
+    from mojo.apps.account.models import LLMRequest, Setting
+
+    keys = list(redis.scan_iter(match=f"mojo:llm:group:{group.pk}:*", count=1000))
+    if keys:
+        redis.delete(*keys)
+    LLMRequest.objects.filter(group_id=group.pk).delete()
+    Setting.objects.filter(key="LLM_GROUP_CAPS", group=group).delete()
+    group.delete()
+
+
+@th.django_unit_test()
+def test_group_cap_refuses_before_the_provider_and_ledger_keeps_ids(opts):
+    from mojo.apps.account.models import LLMRequest
+    from mojo.apps.account.services import llm_safety
+    from mojo.helpers.llm_providers.bedrock import BedrockProvider
+
+    admin, group = _group_cap_fixture("admit")
+    llm_safety.set_group_caps(admin, {"assistant": {"requests_month": 1}}, group_id=group.pk)
+    with _guard_case() as case:
+        try:
+            client = mock.Mock()
+            client.converse.return_value = _bedrock_reply()
+
+            def factory(name, **kwargs):
+                return BedrockProvider(client_factory=lambda service, **k: client, **kwargs)
+
+            def context():
+                return {"operation_id": uuid.uuid4().hex, "job_id": case["marker"],
+                        "group_id": group.pk, "user_id": admin.pk}
+
+            _run_guard(case, factory, context=context())
+            row = LLMRequest.objects.get(operation=case["marker"])
+            assert (row.group_id, row.user_id, row.status) == (group.pk, admin.pk, "succeeded"), \
+                f"the ledger must keep the call's group and user, got " \
+                f"{row.group_id}/{row.user_id}/{row.status}"
+            assert _group_live(case["redis"], "assistant", group.pk) == (1, 13), \
+                "the group's counters must hold the call and its billed tokens"
+
+            try:
+                _run_guard(case, factory, context=context())
+                assert False, "a group at its monthly cap was admitted"
+            except llm_safety.LLMSafetyError as err:
+                assert err.code == "group_cap_reached", \
+                    f"a group at its cap must be refused as group_cap_reached, got {err.code}"
+                assert err.retry_after and err.retry_after > 0, \
+                    "the refusal must say when the month ends"
+            assert client.converse.call_count == 1, \
+                "a refused call must never reach the provider"
+            assert LLMRequest.objects.filter(operation=case["marker"]).count() == 1, \
+                "a refused call must write no ledger row"
+            _assert_budget_total(case, 13)
+
+            _run_guard(case, factory)
+            assert client.converse.call_count == 2, \
+                "a call with no group must not be held to any group's cap"
+        finally:
+            _group_cleanup(case["redis"], group)
+
+
+@th.django_unit_test()
+def test_group_cap_rebuild_matches_live_after_anthropic_refund(opts):
+    from mojo.apps.account.models import LLMRequest
+    from mojo.apps.account.services import llm_safety
+    from mojo.helpers.llm_providers.base import ProviderError
+
+    admin, group = _group_cap_fixture("refund")
+    llm_safety.set_group_caps(
+        admin, {"assistant": {"requests_month": 10, "tokens_month": 100000}},
+        group_id=group.pk)
+    with _guard_case(_guard_policy("anthropic")) as case:
+        try:
+            for usage in (None, {"input_tokens": 7, "output_tokens": 3}):
+                adapter = mock.Mock()
+                adapter.supports.return_value = True
+                adapter.call.side_effect = ProviderError("provider_rejected", usage=usage)
+                _assert_denied("provider_rejected", lambda: _run_guard(
+                    case, mock.Mock(return_value=adapter),
+                    context={"operation_id": uuid.uuid4().hex, "job_id": case["marker"],
+                             "group_id": group.pk}))
+            rows = list(LLMRequest.objects.filter(operation=case["marker"]))
+            assert len(rows) == 2 and all(
+                row.status == "failed" and row.group_id == group.pk for row in rows), \
+                f"both refunded calls must be failed rows for the group: " \
+                f"{[(row.status, row.group_id) for row in rows]}"
+            live = _group_live(case["redis"], "assistant", group.pk)
+            rebuilt = llm_safety.group_usage("assistant", group.pk)
+            assert live == (2, 0), \
+                f"an Anthropic failure refunds its tokens but keeps the request, got {live}"
+            assert (rebuilt["requests"], rebuilt["tokens"]) == live, \
+                f"the counter rebuilt from the ledger must equal the live one, " \
+                f"got {rebuilt} vs {live}"
+        finally:
+            _group_cleanup(case["redis"], group)
+
+
+@th.django_unit_test()
+def test_counted_embeddings_refuse_under_emergency_stop(opts):
+    from mojo.apps.account.models import LLMRequest
+    from mojo.apps.account.services import llm_safety
+    from mojo.helpers import embeddings
+
+    class Counting(embeddings.MockProvider):
+        calls = 0
+
+        def embed_counted(self, texts):
+            Counting.calls += 1
+            return super().embed_counted(texts)
+
+    LLMRequest.objects.filter(feature="gemb_stop").delete()
+    with mock.patch.object(llm_safety, "emergency_stopped", return_value=True):
+        for group_id in (None, 7):
+            _assert_denied("emergency_stopped", lambda: llm_safety.guarded_embed(
+                Counting(), ["text"], "gemb_stop", group_id=group_id))
+    assert Counting.calls == 0, "the emergency stop must refuse before the provider"
+    assert not LLMRequest.objects.filter(feature="gemb_stop").exists(), \
+        "a stopped embeddings call must write no ledger row"

@@ -9,6 +9,12 @@ Usage:
     if embeddings.is_available():
         ...
 
+    # Counted: a ledger row, the emergency stop and the group's monthly cap.
+    vectors = embeddings.embed_texts(texts, feature="file_search", group_id=7)
+
+Without ``feature`` a call is not counted, exactly as before. With one it goes
+through ``llm_safety.guarded_embed`` and refusals raise ``LLMSafetyError``.
+
 Settings used:
     EMBEDDINGS_PROVIDER    # "bedrock" (default) or "mock"
     EMBEDDINGS_DIM         # vector dimensions (default 1024)
@@ -57,17 +63,34 @@ def is_available():
     return provider is not None and provider.is_available()
 
 
-def embed_texts(texts):
-    """Embed a list of texts. Returns a list of float vectors, same order."""
+def embed_texts(texts, *, feature=None, group_id=None, user_id=None):
+    """Embed a list of texts. Returns a list of float vectors, same order.
+
+    With ``feature`` the call is counted: a ledger row, the emergency stop,
+    and ``group_id``'s monthly cap on that feature when one is set. Without
+    it nothing is counted, exactly as before; a group or user without a
+    feature is refused rather than silently left uncounted.
+    """
+    if feature is None and (group_id is not None or user_id is not None):
+        raise ValueError("embeddings: group_id and user_id are counted only with a feature")
     provider = get_provider()
     if provider is None or not provider.is_available():
         raise RuntimeError("no embeddings provider available")
-    return provider.embed([(t or "")[:MAX_INPUT_CHARS] for t in texts])
+    clean = [(t or "")[:MAX_INPUT_CHARS] for t in texts]
+    if feature is None:
+        return provider.embed(clean)
+    from mojo.apps.account.services import llm_safety
+    return llm_safety.guarded_embed(provider, clean, feature, group_id, user_id)
 
 
-def embed_query(text):
-    """Embed a single query string."""
-    return embed_texts([text])[0]
+def embed_query(text, *, feature=None, group_id=None, user_id=None):
+    """Embed a single query string (counted as embed_texts is)."""
+    return embed_texts([text], feature=feature, group_id=group_id, user_id=user_id)[0]
+
+
+def estimate_tokens(text):
+    """The reservation a counted call holds for one text before the count."""
+    return len(text) // 3 + 1
 
 
 class BedrockProvider:
@@ -99,6 +122,27 @@ class BedrockProvider:
             vectors.append(data["embedding"])
         return vectors
 
+    def embed_counted(self, texts):
+        """``(vectors, tokens)``: tokens is Titan's own inputTextTokenCount.
+
+        The counted twin of embed(); a text with no usable count is counted
+        at the reservation's estimate.
+        """
+        client = self._client()
+        dim = get_dim()
+        vectors = []
+        tokens = 0
+        for text in texts:
+            body = json.dumps({"inputText": text, "dimensions": dim})
+            resp = client.invoke_model(modelId=self.model_id, body=body)
+            data = json.loads(resp["body"].read())
+            vectors.append(data["embedding"])
+            count = data.get("inputTextTokenCount")
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                count = estimate_tokens(text)
+            tokens += count
+        return vectors, tokens
+
 
 class MockProvider:
     name = "mock"
@@ -109,6 +153,10 @@ class MockProvider:
 
     def embed(self, texts):
         return [self._vector(t) for t in texts]
+
+    def embed_counted(self, texts):
+        """``(vectors, tokens)``: the mock counts the reservation's estimate."""
+        return self.embed(texts), sum(estimate_tokens(t) for t in texts)
 
     def _vector(self, text):
         dim = get_dim()

@@ -1181,6 +1181,7 @@ See [Incident API: Request LLM Analysis](../logging/incidents.md#request-llm-ana
 | `LLM_SAFETY_POLICY_EXPECTED_HASH` | required DB agreement | Owner-activated hash of the policy deployed identically on every node |
 | `LLM_SAFETY_POLICY_ACTIVATED` | written on activation | The activated policy itself, so the next activation can say what it changes |
 | `LLM_EMERGENCY_STOP` | `False` | Deployment OR protected database stop; database uncertainty denies |
+| `LLM_GROUP_CAPS` | none | Monthly AI requests/tokens per feature, for the install or one group. Protected in every scope: `/api/settings` refuses it with `403`, even for a group's `manage_settings` holder or a superuser. Only the server-side writer changes it; a call over the cap fails with `group_cap_reached` |
 | `LLM_AUTONOMOUS_INCIDENT_TRIAGE_ENABLED` | `False` | Owner-only catch-all switch; enabling stamps a no-history watermark |
 | `ASSISTANT_MCP_ENABLED` | `False` | Remote agent access (MCP door); switched from the Admin, never from `/api/settings` |
 | `INCIDENT_EMAIL_FROM` | `None` | SES mailbox for incident emails |
