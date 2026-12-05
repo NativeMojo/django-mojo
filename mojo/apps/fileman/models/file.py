@@ -685,7 +685,9 @@ class File(models.Model, MojoModel):
         if field.name in no_save or field.attname in no_save:
             return False
         group_id = self.group_id
-        for key, value in data_dict.items():
+        # A snapshot, as the framework's loop takes: the view check can add
+        # and remove request.DATA["graph"] while this walks the body.
+        for key, value in list(data_dict.items()):
             if getattr(self.get_model_field(key), "name", None) != field.name:
                 continue
             if value is None or (isinstance(value, str) and not value.strip()):
