@@ -22,6 +22,10 @@ class FileDescription(models.Model, MojoModel):
         # No VIEW_PERMS on purpose: a list filter or search that walks into
         # this table (`?file_description__...`) fails closed for every caller.
         DENY_AI = True
+        # No REST caller writes this row: services.describe is its only
+        # writer. An empty list would allow every caller, so name a
+        # permission nobody is granted.
+        SAVE_PERMS = ["fileman_description_service_only"]
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
     modified = models.DateTimeField(auto_now=True, db_index=True)

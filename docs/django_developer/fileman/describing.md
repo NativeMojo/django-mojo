@@ -30,7 +30,10 @@ a stale `File` in memory.
 
 No REST route; `RestMeta.DENY_AI = True` and no `VIEW_PERMS`, so a filter or
 search that walks into the table fails closed. The file payload shows it as
-`description`.
+`description`. A file save cannot write the row as a nested
+`file_description` object: the relation is in `File`'s `NO_SAVE_FIELDS`, and
+`FileDescription.RestMeta.SAVE_PERMS` names a permission no caller is granted.
+Write it with the `description` key, which goes through the service.
 
 ## The service: `mojo.apps.fileman.services.describe`
 

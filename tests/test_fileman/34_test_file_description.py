@@ -281,6 +281,34 @@ def test_payload_round_trip_keeps_source(opts):
     assert_eq(_row(row).source, "ai", "and changes nothing")
 
 
+@th.django_unit_test("a file save cannot write the summary row directly, only through description")
+def test_file_save_cannot_write_relation(opts):
+    from mojo.apps.fileman.services import describe
+
+    row = _file(opts, "direct_relation")
+    describe.set_summary(row, "Written by the reader", source="ai", checksum="md5:ef")
+    elsewhere = _file(opts, "direct_relation_other")
+    elsewhere.group_id = opts.group["off"]
+    elsewhere.save(update_fields=["group"])
+    _login(opts, MEMBER)
+
+    opts.client.post(f"/api/fileman/file/{row.id}", {"file_description": {
+        "summary": "Forged", "source": "user", "state": "skipped"}})
+    stored = _row(row)
+    assert_eq((stored.summary, stored.source, stored.state, stored.checksum),
+              ("Written by the reader", "ai", "done", "md5:ef"),
+              f"a nested file_description write changes nothing: {stored.summary!r}/{stored.source}")
+
+    opts.client.post(f"/api/fileman/file/{row.id}", {"file_description": {"file": elsewhere.id}})
+    assert_eq(_row(row).file_id, row.id, "the summary row cannot be moved to another file")
+    assert_eq(_row(elsewhere), None, "and the other group's file gains no summary")
+
+    saved = opts.client.post(f"/api/fileman/file/{row.id}", {"description": {"summary": "A person's"}})
+    assert_eq(saved.status_code, 200, f"the description key still works: {saved.response}")
+    assert_eq((_row(row).summary, _row(row).source), ("A person's", "user"),
+              "and writes through the service")
+
+
 # ---------------------------------------------------------------------------
 # 3. States and reasons: pending, skipped and failed, with a checked reason.
 # ---------------------------------------------------------------------------

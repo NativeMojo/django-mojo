@@ -286,7 +286,10 @@ class File(models.Model, MojoModel):
         NO_SAVE_FIELDS = [
             "file_manager", "user", "storage_filename", "storage_file_path",
             "download_url", "upload_token", "upload_status", "shortlink_code",
-            "file_size", "checksum", "category"]
+            "file_size", "checksum", "category",
+            # The summary row is written only by services.describe, through
+            # the `description` key; never as a nested related save.
+            "file_description"]
         CAN_CREATE = True
         CAN_DELETE = True
         DEFAULT_SORT = "-created"
