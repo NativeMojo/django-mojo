@@ -47,11 +47,12 @@ def _text_pdf(pages):
     return pdf
 
 
-def _picture_pdf():
-    """A one-page PDF holding only a picture: no text layer, like a scan."""
+def _picture_pdf(pages=1):
+    """A PDF holding only pictures, one per page: no text layer, like a scan."""
     from PIL import Image
     buf = io.BytesIO()
-    Image.new("RGB", (800, 600), (200, 30, 30)).save(buf, format="PDF")
+    images = [Image.new("RGB", (800, 600), (200, 30 * n, 30)) for n in range(pages)]
+    images[0].save(buf, format="PDF", save_all=True, append_images=images[1:])
     return buf.getvalue()
 
 
@@ -277,6 +278,19 @@ def test_copy_state(opts):
     assert_eq(copy_state([], auto, old), "no_pdf", "an old file with no copy is no_pdf")
 
 
+@th.unit_test("preview_page_cap reads the renderer's preview cap and fails safe")
+def test_preview_page_cap(opts):
+    from mojo.apps.fileman.renderer.document import DocumentRenderer
+    from mojo.apps.fileman.services.extract import preview_page_cap
+
+    assert_eq(preview_page_cap(DocumentRenderer.default_renditions), 20,
+              "the default preview stops at 20 pages")
+    assert_eq(preview_page_cap({"document_preview": {"max_pages": 5}}), 5, "an override is honoured")
+    assert_eq(preview_page_cap({"document_preview": {"max_pages": "junk"}}), 1,
+              "an unreadable cap makes every preview count as possibly cut")
+    assert_eq(preview_page_cap({}), 1, "no preview options fails safe")
+
+
 # ---------------------------------------------------------------------------
 # File backend
 # ---------------------------------------------------------------------------
@@ -453,6 +467,80 @@ def test_real_office_copy(opts):
     assert_eq((result.kind, result.source), ("text", "document_pdf"),
               "the Word file's words come from document_pdf")
     assert_true("Dear reader" in result.text, "the copy's words come back")
+
+
+@th.tier("extended")
+@th.django_unit_test("a scan's pictures stop at the page cap and say the document goes on")
+def test_real_scan_page_cap(opts):
+    from mojo.apps.fileman.services import extract as ex
+
+    if not opts.has_poppler:
+        return
+    workdir = tempfile.mkdtemp(prefix="extract-real-test-")
+    try:
+        with open(os.path.join(workdir, "source.pdf"), "wb") as fh:
+            fh.write(_picture_pdf(4))
+        limits = dict(ex._limits(), max_pages=1, max_images=3)
+        result = ex._pdf(workdir, "original", ex.find_tools(), limits, _Log())
+        assert_eq(result.kind, "images", "a four-page scan is pictures")
+        assert_eq((len(result.images), result.pages), (1, 1),
+                  "a page cap of 1 allows one picture, even with an image cap of 3")
+        assert_true(result.truncated, "pages past the cap must be reported as truncated")
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+@th.tier("extended")
+@th.django_unit_test("a scan's thin text cut by max_chars is reported as truncated")
+def test_real_scan_text_cut(opts):
+    from mojo.apps.fileman.services import extract as ex
+
+    if not opts.has_poppler:
+        return
+    workdir = tempfile.mkdtemp(prefix="extract-real-test-")
+    try:
+        with open(os.path.join(workdir, "source.pdf"), "wb") as fh:
+            fh.write(_text_pdf(["one two three four five"]))
+        limits = dict(ex._limits(), max_chars=5)
+        result = ex._pdf(workdir, "original", ex.find_tools(), limits, _Log())
+        assert_eq((result.kind, len(result.images)), ("images", 1),
+                  "a page with too little text is read as a scan")
+        assert_true(len(result.text) <= 5, "the thin text is cut to max_chars")
+        assert_true(result.truncated, "text cut by max_chars must be reported as truncated")
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+@th.tier("extended")
+@th.django_unit_test("a Word file read from a preview at its page cap is reported as partial")
+def test_real_preview_fallback_partial(opts):
+    from mojo.apps.fileman.services.extract import extract
+
+    if not opts.has_poppler:
+        return
+    docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    word = _make_file(opts, "long-report.docx", docx, "document", b"PK\x03\x04docx")
+    line = "This page of the long report carries enough words to read as text."
+    _add_rendition(opts, word, "document_preview", "completed", _text_pdf([line] * 20))
+    result = extract(word)
+    assert_eq((result.kind, result.source, result.pages), ("text", "document_preview", 20),
+              "the preview's 20 pages are read")
+    assert_true(result.truncated,
+                "a preview at the renderer's 20-page cap may have lost the original's later "
+                "pages, so it must be reported as partial")
+
+
+@th.django_unit_test("the text reader never reads past the source-byte limit")
+def test_text_honours_max_bytes(opts):
+    from mojo.apps.fileman.services import extract as ex
+
+    big = _make_file(opts, "big-notes.txt", "text/plain", "text", b"abcd " * 1000)
+    limits = dict(ex._limits(), max_bytes=10)
+    result = ex._text(big, limits)
+    assert_eq(result.kind, "text", "the first bytes of a long text file are still text")
+    assert_true(len(result.text) <= 10,
+                "at most max_bytes of source may be read, got %d characters" % len(result.text))
+    assert_true(result.truncated, "a text file longer than max_bytes is reported as truncated")
 
 
 @th.django_unit_test("with no pdftotext the PDF reader is tool_missing")

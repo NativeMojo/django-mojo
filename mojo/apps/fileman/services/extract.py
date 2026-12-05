@@ -240,8 +240,10 @@ def _read_head(backend, storage_path, budget):
 
 
 def _text(file, limits):
-    raw, more = _read_head(file.file_manager.backend, file.storage_file_path,
-                           text_budget(limits["max_chars"]))
+    # Never read more of the source than max_bytes, however many characters
+    # are wanted; a longer file is read as a prefix and marked truncated.
+    budget = min(text_budget(limits["max_chars"]), limits["max_bytes"])
+    raw, more = _read_head(file.file_manager.backend, file.storage_file_path, budget)
     text = decode_text(raw)
     if text is None:
         return _none("type")
@@ -425,8 +427,13 @@ def _pdf_pictures(tool, workdir, limits, count):
     return images
 
 
-def _pdf(workdir, source, tools, limits, log):
-    """Read ``workdir/source.pdf``: text, or pictures when it is a scan."""
+def _pdf(workdir, source, tools, limits, log, partial_from=None):
+    """Read ``workdir/source.pdf``: text, or pictures when it is a scan.
+
+    ``partial_from``: the page count at which this PDF may itself be a cut
+    copy (a ``document_preview`` stops at the renderer's page cap), so
+    reaching it means the original may go on. None for a complete source.
+    """
     if not tools.get("pdftotext"):
         _tool_missing(log)
     pages = limits["max_pages"]
@@ -441,18 +448,21 @@ def _pdf(workdir, source, tools, limits, log):
     pages_read = min(page_ends, pages) or (1 if raw.strip() else 0)
     decoded = codecs.getincrementaldecoder("utf-8")("replace").decode(raw)
     text, cut = clean_text(decoded, limits["max_chars"])
-    more_pages = page_ends > pages
+    copy_cut = partial_from is not None and page_ends >= partial_from
+    partial = page_ends > pages or capped or over or cut or copy_cut
     chars = len("".join(decoded.split()))
     if not is_scan(chars, pages_read):
         return Extracted(kind="text", text=text, pages=pages_read, source=source,
-                         truncated=more_pages or capped or over or cut)
+                         truncated=partial)
     if not tools.get("pdftoppm"):
         _tool_missing(log)
-    images = _pdf_pictures(tools["pdftoppm"], workdir, limits, limits["max_images"])
+    # Pictures are bounded by the page cap as well as the picture cap.
+    count = min(limits["max_images"], pages)
+    images = _pdf_pictures(tools["pdftoppm"], workdir, limits, count)
     if not images:
         raise _Skip("no_text")
     return Extracted(kind="images", text=text, images=images, pages=len(images),
-                     source=source, truncated=max(page_ends, 1) > len(images) or capped)
+                     source=source, truncated=partial or max(page_ends, 1) > len(images))
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +498,8 @@ def copy_state(rows, automatic_roles, age_seconds):
     return "no_pdf"
 
 
-def _automatic_copy_roles(file):
+def _document_config(file):
+    """(options_by_role, automatic_roles) for the file's group, as the renderer sees them."""
     from mojo.apps.fileman.renderer import config
     from mojo.apps.fileman.renderer.document import DocumentRenderer
     group = getattr(file, "group", None)
@@ -496,7 +507,19 @@ def _automatic_copy_roles(file):
         group = getattr(getattr(file, "file_manager", None), "group", None)
     override = config.load("document", group=group)
     return config.merge(DocumentRenderer.default_renditions,
-                        DocumentRenderer.default_automatic_roles(), override)[1]
+                        DocumentRenderer.default_automatic_roles(), override)
+
+
+def preview_page_cap(options):
+    """The preview's page cap from the merged options; 1 when unreadable.
+
+    1 makes any preview count as possibly cut, the safe answer.
+    """
+    try:
+        cap = int((options.get("document_preview") or {}).get("max_pages"))
+    except (TypeError, ValueError):
+        return 1
+    return cap if cap > 0 else 1
 
 
 def _age_seconds(file):
@@ -515,7 +538,7 @@ def _pdf_copy(file, workdir, tools, limits, log):
     candidates = [done[role] for role in COPY_ROLES if role in done]
     if not candidates:
         state = copy_state([(r.role, r.upload_status) for r in rows],
-                           _automatic_copy_roles(file), _age_seconds(file))
+                           _document_config(file)[1], _age_seconds(file))
         raise _Skip(state)
     backend = file.file_manager.backend
     dest = os.path.join(workdir, "source.pdf")
@@ -526,7 +549,10 @@ def _pdf_copy(file, workdir, tools, limits, log):
             if skip.reason == "too_large":
                 continue
             raise
-        return _pdf(workdir, row.role, tools, limits, log)
+        partial_from = None
+        if row.role == "document_preview":
+            partial_from = preview_page_cap(_document_config(file)[0])
+        return _pdf(workdir, row.role, tools, limits, log, partial_from)
     raise _Skip("too_large")
 
 
