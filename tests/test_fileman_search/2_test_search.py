@@ -15,6 +15,7 @@ from testit.helpers import assert_eq, assert_true
 
 PREFIX = "fssr_"
 MEMBER = "fssr_member"
+OTHER = "fssr_other"
 DIM = 1024
 
 
@@ -27,13 +28,16 @@ def _vec(*indexes):
 
 
 class FakeQueryEmbed:
-    def __init__(self, vector=None, error=None):
+    def __init__(self, vector=None, error=None, during=None):
         self.calls = []
         self.vector = vector if vector is not None else _vec(1)
         self.error = error
+        self.during = during
 
     def __call__(self, text, **kwargs):
         self.calls.append((text, kwargs))
+        if self.during is not None:
+            self.during()
         if self.error is not None:
             raise self.error
         return list(self.vector)
@@ -71,7 +75,7 @@ def _clear():
     FileTag.objects.filter(group__name__startswith=PREFIX).delete()
     FileManager.objects.filter(name__startswith=PREFIX).delete()
     Group.objects.filter(name__startswith=PREFIX).delete()
-    User.objects.filter(username=MEMBER).delete()
+    User.objects.filter(username__in=[MEMBER, OTHER]).delete()
 
 
 @th.django_unit_setup()
@@ -83,8 +87,10 @@ def setup_search(opts):
     _clear()
     user = User(username=MEMBER, email=f"{MEMBER}@example.com")
     user.save()
+    other = User(username=OTHER, email=f"{OTHER}@example.com")
+    other.save()
     groups = {}
-    for key in ("words", "meaning", "other", "empty"):
+    for key in ("words", "meaning", "other", "empty", "moved", "owned", "deactivated"):
         group = Group(name=f"{PREFIX}{key}")
         group.save()
         groups[key] = group
@@ -94,6 +100,7 @@ def setup_search(opts):
     manager.save()
     opts.fm = manager.id
     opts.user = user.id
+    opts.other_user = other.id
     opts.group = {key: group.id for key, group in groups.items()}
     opts.ids = set()
 
@@ -143,14 +150,16 @@ def _request(opts, group="words", data=None):
     return request
 
 
-def _search(opts, q, group="words", queryset_group=None, **seams):
+def _search(opts, q, group="words", queryset_group=None, queryset=None, **seams):
     """`respond` on the list's queryset for `group`; returns the payload `data`."""
     from mojo.apps.fileman.models import File
     from mojo.apps.fileman.services import search
 
     request = _request(opts, group, {"q": q, "size": 10})
     target = queryset_group or group
-    queryset = File.objects.filter(group_id=opts.group[target]) if target else File.objects.none()
+    if queryset is None:
+        queryset = (File.objects.filter(group_id=opts.group[target]) if target
+                    else File.objects.none())
     seams.setdefault("redis", FakeRedis())
     response = search.respond(request, queryset, **seams)
     return json.loads(response.content)["data"]
@@ -334,3 +343,56 @@ def test_inactive(opts):
     ids = _ids(data)
     assert_true(gone.pk not in ids and half.pk not in ids,
                 f"inactive and uploading files are left out, got {ids}")
+
+
+# ---------------------------------------------------------------------------
+# A file that changes while the query is embedded
+# ---------------------------------------------------------------------------
+
+def _changed_during_call(opts, group, change, owner_only=False):
+    """Search `group` for a word hit that `change(file)` alters during the
+    query embedding; returns (file, ids, response text)."""
+    from mojo.apps.fileman.models import File
+
+    hit = _file(opts, f"{group}_ledger.pdf", group=group, summary="Ledger for the shop.",
+                vector=_vec(70))
+    queryset = File.objects.filter(group_id=opts.group[group])
+    if owner_only:
+        queryset = queryset.filter(user_id=opts.user)
+    embed = FakeQueryEmbed(_vec(70), during=lambda: change(hit))
+    data = _search(opts, "ledger", group=group, queryset=queryset, installed=True,
+                   reading=_on, embed=embed)
+    assert_eq(len(embed.calls), 1, "the query was embedded, so the change ran mid-search")
+    return hit, _ids(data), json.dumps(data)
+
+
+def _rewrite(file_id, **fields):
+    from mojo.apps.fileman.models import File, FileDescription
+    File.objects.filter(pk=file_id).update(filename=f"{PREFIX}foreign_private.pdf", **fields)
+    FileDescription.objects.filter(file_id=file_id).update(summary="Tenant B private update.")
+
+
+@th.django_unit_test("search permission: a word hit moved to another group mid-search is not returned")
+def test_moved_during_call(opts):
+    hit, ids, text = _changed_during_call(
+        opts, "moved", lambda f: _rewrite(f.pk, group_id=opts.group["other"]))
+    assert_true(hit.pk not in ids, "the moved file is not in the response")
+    assert_true("foreign_private" not in text and "Tenant B" not in text,
+                "none of its new name or summary leaks")
+
+
+@th.django_unit_test("search permission: a word hit given to another owner mid-search is not returned")
+def test_owner_changed_during_call(opts):
+    hit, ids, text = _changed_during_call(
+        opts, "owned", lambda f: _rewrite(f.pk, user_id=opts.other_user), owner_only=True)
+    assert_true(hit.pk not in ids, "the transferred file is not in the response")
+    assert_true("foreign_private" not in text and "Tenant B" not in text,
+                "none of its new name or summary leaks")
+
+
+@th.django_unit_test("search permission: a word hit deactivated mid-search is not returned")
+def test_deactivated_during_call(opts):
+    hit, ids, text = _changed_during_call(
+        opts, "deactivated", lambda f: _rewrite(f.pk, is_active=False))
+    assert_true(hit.pk not in ids, "the deactivated file is not in the response")
+    assert_true("foreign_private" not in text, "its new name does not leak")

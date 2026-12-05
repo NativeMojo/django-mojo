@@ -96,8 +96,10 @@ def respond(request, queryset, *, installed=None, reading=None, embed=None, redi
     items = []
     if ranked:
         ids = [file.pk for file, _why, _tag in ranked]
+        # From the caller's own base, evaluated again now: a file moved,
+        # transferred or deactivated since a leg ranked it is dropped.
         rows = {row["id"]: row for row in File.queryset_to_dict(
-            File.objects.filter(pk__in=ids), graph=graph)}
+            base.filter(pk__in=ids), graph=graph)}
         for file, why, tag in ranked:
             row = rows.get(file.pk)
             if row is None:
