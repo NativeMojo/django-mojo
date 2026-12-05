@@ -22,7 +22,7 @@ class Migration(migrations.Migration):
                 ('created', models.DateTimeField(auto_now_add=True, db_index=True)),
                 ('modified', models.DateTimeField(auto_now=True, db_index=True)),
                 ('name', models.CharField(help_text='The tag as first typed, cleaned', max_length=64)),
-                ('key', models.CharField(help_text='casefold(name); unique in the group', max_length=128)),
+                ('key', models.CharField(help_text='casefold(name); unique in the group', max_length=192)),
                 ('created_by', models.ForeignKey(blank=True, default=None, help_text='Who made the tag', null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL)),
                 ('group', models.ForeignKey(help_text='Group that owns this tag', on_delete=django.db.models.deletion.CASCADE, related_name='file_tags', to='account.group')),
             ],

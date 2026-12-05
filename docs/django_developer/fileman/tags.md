@@ -19,7 +19,7 @@ and nothing derived is stored on the file row.
 |---|---|
 | `group` | FK `account.Group`, `CASCADE`, `related_name="file_tags"`. Required. |
 | `name` | `CharField(64)`: the name as first typed, cleaned. |
-| `key` | `CharField(128)`: `name.casefold()`. 128 because casefolding can lengthen a string (`ß` → `ss`). |
+| `key` | `CharField(192)`: `name.casefold()`. 192 = 3 × 64: casefolding turns one character into at most three (`ﬃ` → `ffi`). `services.tags.MAX_KEY` is the same bound. |
 | `created_by` | FK `account.User`, `SET_NULL`. Stamped on REST create. |
 
 `UniqueConstraint(group, key)`, named `fileman_filetag_group_key`: two names
@@ -29,7 +29,8 @@ that differ only by case or spacing are one tag.
 `SAVE_PERMS` and `DELETE_PERMS = ["manage_files", "files"]`,
 `GROUP_FIELD = "group"`, `NO_SAVE_FIELDS = ["group", "key", "created_by"]`.
 Graphs `basic` (id, name) and `default` / `list` (adds created, modified and
-the extra `file_count`).
+the extra `file_count`). With no `?sort=`, `on_rest_list_sort` orders by `key`
+(the framework does not read `DEFAULT_SORT`).
 
 - `set_name(value)` is the REST setter: it runs `tags.clean_name` and sets
   `name` and `key` together.
@@ -37,8 +38,9 @@ the extra `file_count`).
   tags, and refuses a second `(group, key)` with a 400 that names the existing
   tag and its id. The unique constraint is the backstop for two writers racing
   past that check: `atomic_save` turns its `IntegrityError` into the same 400.
-- `on_rest_list_response` annotates `n_files` (links in a live state) on the
-  page query, so `get_file_count()` costs nothing per row. It is annotated
+- `on_rest_list_response` annotates `n_files` (live links whose file is in
+  the tag's group) on the page query, so `get_file_count()` costs nothing per
+  row. It is annotated
   there, not in `on_rest_list_filter`, so `_mode=count` and the other
   aggregation modes never see the `GROUP BY`. Outside a list,
   `get_file_count()` runs one count query.
@@ -83,7 +85,7 @@ tags.edit(file, add=["Invoice", "2024"], source="billing")
 tags.edit(file, add_ids=[12], keep=[31], remove=[9], source="user", user=request.user)
 ```
 
-`edit(file, *, add=(), add_ids=(), keep=(), remove=(), source="user", user=None, can_create=True)`
+`edit(file, *, add=(), add_ids=(), keep=(), remove=(), source="user", user=None, can_create=True, expected_group_id=None)`
 returns the set of tag ids whose link changed.
 
 | Argument | Takes |
@@ -94,13 +96,16 @@ returns the set of tag ids whose link changed.
 | `source` | `"user"` for a person; anything else matching `^[a-z0-9_]{1,16}$` (`"ai"`, a host word) is not a person. |
 | `user` | stamped as `added_by` on a fresh add. |
 | `can_create` | `False` stops new names: a person gets a `403`, any other source skips them. |
+| `expected_group_id` | the group a caller's permission was checked against. If the locked file is in another group, the whole edit is refused with a `409` and nothing is written. `edit_from_rest` passes the file's group; host code passes nothing. |
 
 It runs in one `transaction.atomic()` with the file row locked
 (`select_for_update`), so two edits of one file run in turn and the per-file
 cap is exact. It first deletes any link of the file to another group's tag
 (left by a group move made outside REST). A file with no group is a `400`. An
 id in more than one list, or a name in `add` whose tag is also in `keep` or
-`remove`, is a `400`. Each list takes at most 64 entries.
+`remove`, is a `400`. Each list takes at most 64 entries. New tags are
+inserted in key order, so two edits making the same new names in a different
+order cannot deadlock on the `(group, key)` index.
 
 ### State rules
 
@@ -132,8 +137,8 @@ the reader leaves for people.
 
 ### Names
 
-`clean_name(value) -> (name, key)`: a `str` only; ends stripped; a comma, a line
-break or any control character other than a tab refused; inner whitespace (a
+`clean_name(value) -> (name, key)`: a `str` only; Unicode NFC; ends stripped; a
+comma, a line break or any control character other than a tab refused; inner whitespace (a
 tab included) collapsed to one space; at most 64 characters. `key =
 name.casefold()`.
 
@@ -144,6 +149,9 @@ name.casefold()`.
 - `live_prefetch()`: the same as a `Prefetch(..., to_attr="_live_tag_links")`.
   `to_attr` keeps `file.tag_links.all()` unfiltered, so the write path never
   sees a list with the removed links hidden.
+- `with_live_prefetch(queryset)`: adds `live_prefetch()` unless the queryset
+  already has it (a second `Prefetch` to the same `to_attr` raises).
+- `search_key(term)`: a search word in key form (NFC, casefolded).
 - `drop_for_group_change(file)`: deletes every link of the file.
 
 ## On `File`
@@ -153,10 +161,11 @@ name.casefold()`.
 | `tag_list` property | `[{"id", "name", "state"}]`, from the prefetch when the list made one, else one query. A link to another group's tag is skipped. |
 | Graphs `default`, `list`, `detailed` | extra `("tag_list", "tags")`. The alias matters: a class attribute named `tags` would make the generic filter build `filter(tags=...)` and fail. |
 | `POST_SAVE_ACTIONS` | gains `"edit_tags"` → `on_action_edit_tags`, which calls `tags.edit_from_rest` and returns `None` so the normal file response is sent. |
-| `on_rest_save` | validates an `edit_tags` body and the caller's tag permission before the file is written, so a refused edit writes nothing. |
+| `on_rest_save` | refuses `edit_tags` on a new file (the file would be written before the edit could fail). On an existing file, validates the body and the caller's tag permission before the file is written. An unknown id, a new name without save permission and the 32-tag limit are only found by the action, after the file's other fields are saved. |
 | `on_rest_saved` | a REST save that changes `group` calls `drop_for_group_change`. |
-| `build_rest_filters` | `?tags=` (every tag) and `?tags__in=` (any) become a `pk__in` subquery (`id__in` when `pk__in` is taken). The list, `_mode=count` and `_stats` share this method, so they agree. |
+| `build_rest_filters` | `?tags=` (every tag) and `?tags__in=` (any) become a `pk__in` subquery (`id__in` when `pk__in` is taken). The list, `_mode=count` and `_stats` share this method, so they agree. `?tag_list=` is dropped: it is the payload property, not a column. |
 | `on_rest_list_response` | for the JSON format and a graph that shows `tags`, adds `live_prefetch()`: one query per page. |
+| `queryset_to_dict` | the same prefetch for the assistant's query and export tools, which serialize here. |
 | `on_rest_search_term` | `Exists` over live links in the file's group whose `key` contains the word. |
 
 ### Permission on `edit_tags`
@@ -183,7 +192,23 @@ check restores the caller's group afterwards.
 | A file list page (graph showing `tags`) | +1, by `file_id IN (page ids)` |
 | A file detail or save response | +1 |
 | The tag list | 0 per row: `file_count` comes from the page query |
+| The assistant's file query or export | +1 per batch |
 | `?search=` with no tags in the project | an `EXISTS` per word that finds nothing |
+
+## Known limits
+
+- **The assistant edits tags as the person.** Its save tool calls
+  `File.on_rest_save` with a request for the signed-in person, so an
+  `edit_tags` it sends is recorded with source `user` and can bring back a
+  removed tag. Whether the assistant should write as `ai` belongs with the
+  reader (#12677), which owns that source.
+- **The tag route answers 404 for an unknown id and 403 for another group's
+  tag,** like every MojoModel route. The identical refusal holds on
+  `edit_tags`, where a tag id is attached.
+- **The 1000-tag group cap is counted without a lock,** so simultaneous
+  creates near the cap can pass it by a few.
+- **`share` and `edit_tags` in one body:** the framework keeps the last
+  action's return value, so the share link can be missing from the response.
 
 ## What an existing project sees after upgrading
 

@@ -30,7 +30,9 @@ from mojo import errors as me
 
 
 MAX_NAME = 64
-MAX_KEY = 128            # FileTag.key's column; casefold can lengthen a name
+# FileTag.key's column. Unicode casefolding turns one character into at most
+# three ("\ufb03" -> "ffi"), so a 64-character name has a key of at most 192.
+MAX_KEY = 3 * MAX_NAME
 MAX_PER_FILE = 32
 MAX_PER_GROUP = 1000
 SUGGEST_NEW_UNTIL = 800  # a non-person source stops making new tags here
@@ -58,14 +60,16 @@ _DIGITS = re.compile(r"^[0-9]+$")
 def clean_name(value):
     """Return `(name, key)` for a tag name as typed, or raise a 400.
 
-    Strips the ends, refuses a comma, a line break or a control character
-    inside, and collapses inner whitespace (a tab included) to one space.
-    `key` is the casefolded name: two names with the same key are the same
-    tag.
+    Normalizes to NFC, strips the ends, refuses a comma, a line break or a
+    control character inside, and collapses inner whitespace (a tab
+    included) to one space. `key` is the casefolded name: two names with the
+    same key are the same tag.
     """
     if not isinstance(value, str):
         raise me.ValueException("A tag name must be text")
-    name = value.strip()
+    # NFC first, so "é" typed as one character or as e plus an accent is one
+    # tag, not two that look the same.
+    name = unicodedata.normalize("NFC", value).strip()
     if not name:
         raise me.ValueException("A tag name cannot be empty")
     if "," in name:
@@ -110,6 +114,19 @@ def live_links(file):
         FileTagLink.objects.filter(
             file_id=file.pk, state__in=LIVE, tag__group_id=file.group_id)
         .select_related("tag").order_by("tag__key"))
+
+
+def search_key(term):
+    """A search word in the form tag keys are stored in."""
+    return unicodedata.normalize("NFC", term).casefold()
+
+
+def with_live_prefetch(queryset):
+    """`queryset` with `live_prefetch()` added once; a second would raise."""
+    for lookup in getattr(queryset, "_prefetch_related_lookups", ()):
+        if getattr(lookup, "to_attr", None) == "_live_tag_links":
+            return queryset
+    return queryset.prefetch_related(live_prefetch())
 
 
 def live_prefetch():
@@ -230,7 +247,7 @@ def _name_list(values):
 
 
 def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER,
-         user=None, can_create=True):
+         user=None, can_create=True, expected_group_id=None):
     """Change a file's tags; return the set of tag ids whose link changed.
 
     - `add`: tag names. An unknown name makes a new group tag, when
@@ -243,6 +260,10 @@ def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER,
       is host code or the reader. A person's add makes a link kept, and
       brings back one that was removed; any other source's add makes it
       suggested and never brings back a removed one.
+    - `expected_group_id`: the group a caller's permission was checked
+      against. If the file is in another group by the time its row is
+      locked, the whole edit is refused (409) and nothing is written. Host
+      code passes nothing.
 
     Runs in one transaction with the file row locked, so two edits of one
     file run in turn and the per-file cap is exact. A person's request that
@@ -272,6 +293,10 @@ def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER,
         group_id = locked.group_id
         if group_id is None:
             raise me.ValueException("This file has no group, so it cannot be tagged")
+        if expected_group_id is not None and group_id != expected_group_id:
+            raise me.ValueException(
+                "This file moved to another group while you were editing its tags. "
+                "Reload it and try again.", code=409, status=409)
 
         # Links left behind by a move to another group never count again.
         FileTagLink.objects.filter(file_id=locked.pk).exclude(
@@ -338,6 +363,10 @@ def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER,
         creating = [item for item in plan if item[0] is None]
         if creating:
             creating = _room_for_new_tags(group_id, creating, person, can_create)
+            # Insert new tags in key order: two edits making the same new
+            # names in a different order would otherwise deadlock on the
+            # (group, key) index.
+            creating.sort(key=lambda item: item[2])
             plan = [item for item in plan if item[0] is not None] + creating
 
         for tag_id, name, key in plan:
@@ -463,4 +492,5 @@ def edit_from_rest(file, value, request):
         remove=lists["remove"],
         source=USER,
         user=_resolve_stamp_actor(request),
+        expected_group_id=file.group_id,
         can_create=can_create)

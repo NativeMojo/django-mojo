@@ -44,13 +44,16 @@ A tag is never visible, listable or attachable outside its group.
 | `basic` | `id`, `name` |
 | `default`, `list` | `id`, `name`, `created`, `modified`, `file_count` |
 
-`file_count` counts files carrying the tag as suggested or kept. The list
-computes it for the whole page in its one query.
+`file_count` counts the group's files carrying the tag as suggested or kept.
+The list computes it for the whole page in its one query. With no `sort`, the
+list comes back by name, case ignored.
 
 ## Tag names
 
-A name is cleaned before it is stored: the ends are trimmed and inner spacing
-(a tab included) becomes one space. A name is refused (`400`) when it is empty,
+A name is cleaned before it is stored: it is put in Unicode NFC form (so an
+accented letter typed as one character or as a letter plus an accent is the
+same), the ends are trimmed and inner spacing (a tab included) becomes one
+space. A name is refused (`400`) when it is empty,
 longer than 64 characters, or contains a comma, a line break or a control
 character.
 
@@ -150,6 +153,8 @@ Refusals (`400` unless noted; nothing about the tags is changed):
 | Case | Error |
 |---|---|
 | The file has no group | `This file has no group, so it cannot be tagged` |
+| The save creates the file | `Tag a file in a later save: edit_tags needs a file that already exists` (nothing is created) |
+| The file moved to another group while you edited | `409` `This file moved to another group while you were editing its tags. Reload it and try again.` |
 | An id in `add_ids` is unknown, or is another group's tag | `Unknown tag` (the same for both) |
 | An id, or the tag a name in `add` resolves to, appears in more than one list | `Tag 9 is named in more than one list` |
 | The file would carry more than 32 tags | `A file can have at most 32 tags` |
@@ -158,9 +163,15 @@ Refusals (`400` unless noted; nothing about the tags is changed):
 | You lack the group's tag permission | `403` `You do not have permission to change this file's tags` |
 | `edit_tags` is not an object, has another key, or a list holds the wrong type | for example `edit_tags does not take: tags`, `edit_tags.remove must be a list of tag ids` |
 
-When the same save also changes other fields of the file and the tag edit is
-then refused (an unknown id, or the 32-tag limit), the other fields are saved
-and the tags are not. Send `edit_tags` on its own when that matters.
+The body's shape, your tag permission and "no group" are checked before
+anything is saved. An unknown id, a new name you may not make (`403`) and the
+32-tag limit are found only after the file's other fields are saved: when the
+same save also changes other fields, those are saved and the tags are not.
+Send `edit_tags` on its own when that matters.
+
+Send `edit_tags` and `share` in separate saves. In one body, whichever comes
+last decides the response, so the share link can be missing from it (the link
+is still made).
 
 ## List files by tag
 

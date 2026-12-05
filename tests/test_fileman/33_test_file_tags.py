@@ -184,7 +184,9 @@ def test_names_and_group_uniqueness(opts):
 
     assert_eq(tags.clean_name("  Big \t  Invoice "), ("Big Invoice", "big invoice"),
               "ends stripped, inner whitespace collapsed, key casefolded")
-    for bad in ("", "   ", "a,b", "a\nb", "a\x00b", "x" * 65, 12, None, "ﬃ" * 50):
+    assert_eq(tags.clean_name("Caf\u00e9"), tags.clean_name("Cafe\u0301"),
+              "an accented letter typed either way is one tag")
+    for bad in ("", "   ", "a,b", "a\nb", "a\x00b", "x" * 65, 12, None, "ﬃ" * 65):
         with th.assert_raises(me.ValueException):
             tags.clean_name(bad)
 
@@ -450,12 +452,12 @@ def test_payload_tags_one_query_per_page(opts):
 
 @th.django_unit_test("a group's tag list carries each tag's file count from one query")
 def test_tag_list_file_count(opts):
-    from mojo.apps.fileman.models import FileTag
+    from mojo.apps.fileman.models import File, FileTag
     from mojo.apps.fileman.services import tags
 
     names = ["Countone", "Counttwo", "Countthree", "Countnone", "Countgone"]
     made = {name: _tag(opts, name, group="c") for name in names}
-    files = [_file(opts, f"count_{n}", group="c") for n in range(3)]
+    files = [_file(opts, f"count_{n}", group="c") for n in range(4)]
     for index, row in enumerate(files):
         tags.edit(row, add_ids=[made["Countthree"].id], source="user")
         if index < 2:
@@ -463,6 +465,8 @@ def test_tag_list_file_count(opts):
         if index < 1:
             tags.edit(row, add_ids=[made["Countone"].id, made["Countgone"].id], source="user")
     tags.edit(files[0], remove=[made["Countgone"].id], source="user")
+    # Host code moving a file without REST leaves its links; they stop counting.
+    File.objects.filter(pk=files[3].pk).update(group_id=opts.group["a"])
 
     request = _local_request("/api/fileman/tag", {
         "group": opts.group["c"], "size": 100, "search": "count"}, MEMBER, opts.group["c"])
@@ -471,7 +475,9 @@ def test_tag_list_file_count(opts):
     body = json.loads(response.content)
     counts = {row["name"]: row["file_count"] for row in body["data"]}
     assert_eq(counts, {"Countone": 1, "Counttwo": 2, "Countthree": 3, "Countnone": 0, "Countgone": 0},
-              "suggested and kept links count; removed ones do not")
+              "suggested and kept links count; removed ones and files in another group do not")
+    assert_eq([row["name"] for row in body["data"]], sorted(names, key=str.casefold),
+              "with no sort, a group's tags come back by name")
     # The page query carries every count; the list's total may run a second.
     assert_true(len(link_queries) <= 2,
                 f"file counts come from the page query, not one per tag: {link_queries}")
@@ -549,12 +555,18 @@ def test_owner_only_cannot_edit_tags(opts):
 @th.django_unit_test("view permission attaches existing tags; making a new one needs save")
 def test_view_attaches_save_creates(opts):
     from mojo.apps.fileman.models import FileTag
+    from mojo.apps.fileman.services import tags
 
     tag = _tag(opts, "Viewable")
     row = _file(opts, "viewer_file", owner=VIEWER)
     _login(opts, VIEWER)
     attached = _edit(opts, row.id, {"add_ids": [tag.id]})
     assert_eq(attached.status_code, 200, f"view_fileman attaches an existing tag: {attached.response}")
+    suggestion = _tag(opts, "Viewkeep")
+    tags.edit(row, add_ids=[suggestion.id], source="ai")
+    kept = _edit(opts, row.id, {"keep": [suggestion.id]})
+    assert_eq(kept.status_code, 200, f"view_fileman keeps a suggestion: {kept.response}")
+    assert_eq(_links(row)["Viewkeep"], ("kept", "ai"), "the suggestion is kept")
     removed = _edit(opts, row.id, {"remove": [tag.id]})
     assert_eq(removed.status_code, 200, f"view_fileman removes a tag: {removed.response}")
     readd = _edit(opts, row.id, {"add": ["viewable"]})
@@ -706,3 +718,121 @@ def test_file_table_untouched_and_metadata_tags(opts):
     assert_eq(saved.response.data.tags, [], "metadata.tags makes no real tags")
     assert_true(not FileTag.objects.filter(key__in=["alphaplain", "betaplain"]).exists(),
                 "no tag rows were made from metadata")
+
+
+# ---------------------------------------------------------------------------
+# Regressions found in review: the casefold bound, and a group change between
+# the permission check and the row lock.
+# ---------------------------------------------------------------------------
+
+@th.django_unit_test("a 64-character name whose key casefolds to 192 characters saves")
+def test_casefold_expansion_fits(opts):
+    from mojo.apps.fileman.models import FileTag, FileTagLink
+    from mojo.apps.fileman.services import tags
+
+    ligature = "ﬃ"  # "ffi" as one character; casefolds to three letters
+    name, key = tags.clean_name(ligature * 64)
+    assert_eq((len(name), len(key)), (64, 192), f"the bound is 3 x 64: {len(name)}, {len(key)}")
+    FileTag.objects.filter(group_id=opts.group["a"], key__startswith="ffi" * 60).delete()
+
+    row = _file(opts, "ligature")
+    tags.edit(row, add=[ligature * 64], source="user")
+    saved = FileTag.objects.get(group_id=opts.group["a"], key="ffi" * 64)
+    assert_eq(len(saved.key), 192, "the whole key is stored")
+    assert_eq(FileTagLink.objects.filter(file=row, tag=saved).count(), 1, "and the tag is on the file")
+
+    _login(opts, MEMBER)
+    upper = opts.client.post("/api/fileman/tag", {"group": opts.group["a"], "name": ligature * 63 + "X"})
+    assert_eq(upper.status_code, 200, f"a 64-character name saves over REST: {upper.response}")
+    lower = opts.client.post("/api/fileman/tag", {"group": opts.group["a"], "name": ligature * 63 + "x"})
+    assert_eq(lower.status_code, 400, f"a name differing only by case is the same tag: {lower.response}")
+
+
+@th.django_unit_test("a tag edit is refused when the file moved group after the permission check")
+def test_group_change_before_lock_refused(opts):
+    from mojo import errors as me
+    from mojo.apps.fileman.models import File, FileTag, FileTagLink
+    from mojo.apps.fileman.services import tags
+
+    FileTag.objects.filter(group_id=opts.group["b"], key="drift probe").delete()
+    row = _file(opts, "drift", owner=MEMBER)            # group A, where MEMBER has `files`
+    stale = File.objects.get(pk=row.pk)                 # loaded while still in A
+    File.objects.filter(pk=row.pk).update(group_id=opts.group["b"])   # moved; MEMBER has nothing in B
+
+    request = _local_request("/api/fileman/file", {}, MEMBER, opts.group["a"])
+    refusal = None
+    try:
+        tags.edit_from_rest(stale, {"add": ["Drift probe"]}, request)
+    except me.MojoException as err:
+        refusal = err
+    assert_true(refusal is not None and refusal.status == 409,
+                f"the edit is refused with a 409: {refusal!r}")
+    assert_true(not FileTag.objects.filter(group_id=opts.group["b"], key="drift probe").exists(),
+                "no tag was made in the group the file moved to")
+    assert_eq(FileTagLink.objects.filter(file_id=row.pk).count(), 0, "and nothing was attached")
+
+
+@th.django_unit_test("edit_tags on a new file is refused before anything is written")
+def test_edit_tags_on_create_refused(opts):
+    from mojo import errors as me
+    from mojo.apps.account.models import User
+    from mojo.apps.fileman.models import File, FileManager, FileTag
+
+    FileTag.objects.filter(group_id=opts.group["a"], key="oncreate").delete()
+    row = File(filename=f"{PREFIX}oncreate.txt", content_type="text/plain",
+               file_manager=FileManager.objects.get(pk=opts.fm["a"]),
+               group_id=opts.group["a"], user=User.objects.get(username=MEMBER))
+    request = _local_request("/api/fileman/file", {}, MEMBER, opts.group["a"])
+    with th.assert_raises(me.ValueException):
+        row.on_rest_save(request, {"filename": f"{PREFIX}oncreate.txt",
+                                   "edit_tags": {"add": ["Oncreate"]}})
+    assert_true(row.pk is None, "no file was saved")
+    assert_true(not FileTag.objects.filter(group_id=opts.group["a"], key="oncreate").exists(),
+                "and no tag was made")
+
+
+@th.django_unit_test("?tag_list= is not a filter and never fails")
+def test_tag_list_param_ignored(opts):
+    row = _file(opts, "taglistparam")
+    _login(opts, MEMBER)
+    listed = opts.client.get("/api/fileman/file", params={
+        "group": opts.group["a"], "tag_list": "x", "size": 100})
+    assert_eq(listed.status_code, 200, f"the payload property is not a filter: {listed.response}")
+    assert_true(row.id in _list_ids(listed), "and the list is not narrowed by it")
+
+
+@th.django_unit_test("a group holds at most 1000 tags; host code stops making new ones at 800")
+def test_group_tag_caps(opts):
+    from mojo import errors as me
+    from mojo.apps.fileman.models import FileTag, FileTagLink
+    from mojo.apps.fileman.services import tags
+
+    group_id = opts.group["c"]
+    FileTag.objects.filter(group_id=group_id, key__startswith="cap ").delete()
+    try:
+        def fill_to(total):
+            have = FileTag.objects.filter(group_id=group_id).count()
+            start = FileTag.objects.filter(group_id=group_id, key__startswith="cap fill").count()
+            FileTag.objects.bulk_create([
+                FileTag(group_id=group_id, name=f"cap fill {n:04d}", key=f"cap fill {n:04d}")
+                for n in range(start, start + total - have)])
+
+        row = _file(opts, "caps", group="c")
+        fill_to(tags.SUGGEST_NEW_UNTIL - 1)
+        tags.edit(row, add=["Cap host one", "Cap host two"], source="billing")
+        made = set(FileTag.objects.filter(group_id=group_id, key__startswith="cap host")
+                   .values_list("key", flat=True))
+        assert_eq(made, {"cap host one"}, "host code makes new tags only up to 800")
+        assert_eq(FileTagLink.objects.filter(file=row).count(), 1, "and attaches only what it made")
+
+        fill_to(tags.MAX_PER_GROUP)
+        with th.assert_raises(me.ValueException):
+            tags.edit(row, add=["Cap person"], source="user")
+        tags.edit(row, add=["Cap host three"], source="billing")
+        assert_true(not FileTag.objects.filter(group_id=group_id, key__in=["cap person", "cap host three"]).exists(),
+                    "at 1000 a person is refused and host code is skipped")
+        tags.edit(row, add=["cap host one"], source="user")
+        assert_eq(FileTagLink.objects.get(file=row).state, "kept",
+                  "an existing tag is still added at the cap")
+    finally:
+        FileTag.objects.filter(group_id=group_id, key__startswith="cap ").delete()

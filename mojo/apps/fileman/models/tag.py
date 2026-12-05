@@ -1,5 +1,5 @@
 from django.db import IntegrityError, models, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, F, Q
 
 from mojo import errors as me
 from mojo.models import MojoModel
@@ -22,7 +22,6 @@ class FileTag(models.Model, MojoModel):
         NO_SAVE_FIELDS = ["group", "key", "created_by"]
         CREATED_BY_OWNER_FIELD = "created_by"
         SEARCH_FIELDS = ["name"]
-        DEFAULT_SORT = "name"
         CAN_CREATE = True
         CAN_DELETE = True
         GRAPHS = {
@@ -50,8 +49,9 @@ class FileTag(models.Model, MojoModel):
 
     name = models.CharField(max_length=64, help_text="The tag as first typed, cleaned")
 
-    # 128, not 64: casefolding can lengthen a string ("ß" -> "ss").
-    key = models.CharField(max_length=128, help_text="casefold(name); unique in the group")
+    # 192 = 3 x 64: casefolding turns one character into at most three
+    # ("\ufb03" -> "ffi"). services.tags.MAX_KEY is the same bound.
+    key = models.CharField(max_length=192, help_text="casefold(name); unique in the group")
 
     created_by = models.ForeignKey(
         "account.User",
@@ -107,22 +107,34 @@ class FileTag(models.Model, MojoModel):
             raise
 
     @classmethod
+    def on_rest_list_sort(cls, request, queryset):
+        # With no ?sort=, a group's tags come back by name, case ignored.
+        if not request.DATA.get("sort"):
+            request.DATA.pop("sort", None)
+            return queryset.order_by("key", "id")
+        return super().on_rest_list_sort(request, queryset)
+
+    @classmethod
     def on_rest_list_response(cls, request, queryset):
         # Every row's file_count comes from the page query itself, never one
         # query per tag. Annotated here, not in on_rest_list_filter, so the
         # aggregation modes (_mode=count/top/...) never see the GROUP BY.
         from mojo.apps.fileman.services import tags
-        queryset = queryset.annotate(
-            n_files=Count("links", filter=Q(links__state__in=tags.LIVE)))
+        queryset = queryset.annotate(n_files=Count("links", filter=Q(
+            links__state__in=tags.LIVE, links__file__group_id=F("group_id"))))
         return super().on_rest_list_response(request, queryset)
 
     def get_file_count(self):
-        """How many files carry this tag (suggested or kept)."""
+        """How many files of this tag's group carry it (suggested or kept).
+
+        A file moved to another group without its links being dropped (host
+        code saving `group` directly) is not counted.
+        """
         count = getattr(self, "n_files", None)
         if count is not None:
             return count
         from mojo.apps.fileman.services import tags
-        return self.links.filter(state__in=tags.LIVE).count()
+        return self.links.filter(state__in=tags.LIVE, file__group_id=self.group_id).count()
 
 
 class FileTagLink(models.Model, MojoModel):

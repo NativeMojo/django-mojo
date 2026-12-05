@@ -22,6 +22,9 @@ _NO_VALUE = object()
 
 # The file list's tag filters (maestro #12676): every tag, any tag.
 TAG_FILTER_KEYS = ("tags", "tags__in")
+# `tag_list` is the payload property, not a column: a filter on it is dropped
+# rather than reaching filter(tag_list=...).
+TAG_IGNORED_KEY = "tag_list"
 
 
 # --- shortlink integration helpers -------------------------------------------
@@ -647,11 +650,18 @@ class File(models.Model, MojoModel):
         # ahead of `metadata` (#7391).
         if "metadata" in data_dict:
             self._validate_api_metadata(data_dict["metadata"])
-        # `edit_tags` runs after the save, so a body it would refuse (bad
-        # shape, no tag permission, no group) is refused here first, before
-        # anything is written. The action checks again against the group the
-        # file has after the save.
-        if "edit_tags" in data_dict and self.pk is not None:
+        # `edit_tags` runs after the save. A new file is refused outright: the
+        # file would be written before the tag edit could fail, and a retry
+        # would make a second file. On an existing file the body's shape, the
+        # tag permission and "no group" are checked here, before anything is
+        # written. An unknown tag id, a new name without save permission and
+        # the 32-tag limit are only known to the action, after the file's
+        # other fields are saved. The action checks everything again against
+        # the group the file has after the save.
+        if "edit_tags" in data_dict:
+            if self.pk is None:
+                raise me.ValueException(
+                    "Tag a file in a later save: edit_tags needs a file that already exists")
             from mojo.apps.fileman.services import tags
             tags.check_rest_edit(self, data_dict["edit_tags"], request)
         return super().on_rest_save(request, data_dict)
@@ -730,15 +740,17 @@ class File(models.Model, MojoModel):
         from mojo.apps.fileman.services import tags
         sent = [key for key in TAG_FILTER_KEYS
                 if key in params and params.get(key) not in (None, "")]
+        rest = {
+            name: value for name, value in params.items()
+            if name not in TAG_FILTER_KEYS
+            and name.split("__")[0].split(".")[0] != TAG_IGNORED_KEY}
         if not sent:
-            rest = {key: value for key, value in params.items() if key not in TAG_FILTER_KEYS}
             return super().build_rest_filters(request, rest)
         if len(sent) > 1:
             raise me.ValueException(
                 "Use tags (files with every tag) or tags__in (files with any), not both")
         key = sent[0]
         ids = tags.parse_filter_ids(params.get(key), key)
-        rest = {name: value for name, value in params.items() if name not in TAG_FILTER_KEYS}
         filters, excludes = super().build_rest_filters(request, rest)
         target = next((name for name in ("pk__in", "id__in") if name not in filters), None)
         if target is None:
@@ -752,8 +764,18 @@ class File(models.Model, MojoModel):
         if (request.DATA.get("download_format", "json") == "json"
                 and cls._graph_shows_tags(request.DATA.get("graph") or "list")):
             from mojo.apps.fileman.services import tags
-            queryset = queryset.prefetch_related(tags.live_prefetch())
+            queryset = tags.with_live_prefetch(queryset)
         return super().on_rest_list_response(request, queryset)
+
+    @classmethod
+    def queryset_to_dict(cls, qset, graph="default"):
+        # The assistant's query and export tools serialize here, not through
+        # on_rest_list_response: the same one query per batch for `tags`.
+        from django.db.models import QuerySet
+        if isinstance(qset, QuerySet) and cls._graph_shows_tags(graph):
+            from mojo.apps.fileman.services import tags
+            qset = tags.with_live_prefetch(qset)
+        return super().queryset_to_dict(qset, graph=graph)
 
     @classmethod
     def _graph_shows_tags(cls, graph):
@@ -773,7 +795,7 @@ class File(models.Model, MojoModel):
             file_id=OuterRef("pk"),
             state__in=tags.LIVE,
             tag__group_id=OuterRef("group_id"),
-            tag__key__icontains=term.casefold())))
+            tag__key__icontains=tags.search_key(term))))
 
     _renditions = None
     @property
