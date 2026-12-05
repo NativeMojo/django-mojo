@@ -70,6 +70,15 @@ judged.
   and model (the same sha256 of model id and text) makes no call. A refused
   call (the group's cap, the provider down) keeps the old vector and marks the
   row stale.
+- **One refresh per file at a time.** `refresh` holds a Redis lock,
+  `fmsearch:lock:<file_id>` (180 s, released only by its own token). A job
+  that finds it taken makes no call, marks an existing row stale and ends
+  `busy`. After the call, the file, its summary and tags are read again and
+  the gates run again: the vector is stored only when the same text may still
+  be sent. A file held back meanwhile gets the held row; a text that changed
+  leaves the row stale for the sweep. One write runs outside the lock: a tag
+  rename's stale mark landing between that re-read and the save can be
+  overwritten. The sweep's rotating re-check heals it.
 - **Vector length.** The column holds 1024 values. When `EMBEDDINGS_DIM` is
   anything else, no file or query is ever embedded: `refresh` stores a row
   with no vector and search answers `provider`. A reply that still comes back
@@ -77,7 +86,8 @@ judged.
   vector and is not marked stale, so nothing retries it until its text or the
   model changes.
 - **The sweep**, every 15 minutes, publishes at most `SWEEP_MAX` (300) refresh
-  jobs: never-judged files (20 per group, groups with reading on only), then
+  jobs: never-judged files (200 groups per run in rotating group-id order,
+  20 files per group, groups with reading on only), then
   stale or changed rows, or vectors an older embedding model made, oldest
   first (100), then a rotating re-check (200)
   that heals a missed signal or a changed veto. It also deletes up to 5,000
@@ -97,7 +107,9 @@ row names the feature). A call refused at the cap writes no ledger row.
 It runs through the file list's own entry point (`File.on_rest_handle_list`),
 so the caller searches exactly the files the list would show them for the same
 `group` and filters, narrowed to active, finished files. Both rankings are
-built from that queryset before any ranking or limit.
+built from that queryset before any ranking or limit, and the ranked rows are
+loaded from it again for the response, so a file moved, transferred or
+deactivated during the search is left out.
 
 - **Words**: the list's own `search` matching on `q`, filename matches first,
   then newest. Each result is labelled `name`, `type`, `tag` (with the tag's
