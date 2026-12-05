@@ -62,6 +62,14 @@ def model_id():
     return getattr(provider, "model_id", None) or provider.name
 
 
+def dimension_ok(dim=None):
+    """True when the configured vector length fits the fingerprint column."""
+    from mojo.apps.fileman_search.models.fingerprint import EMBEDDING_DIM
+    from mojo.helpers import embeddings
+
+    return (dim if dim is not None else embeddings.get_dim()) == EMBEDDING_DIM
+
+
 def text_for(file, links=None):
     """Filename, live tag names sorted by key, and the summary, one per line."""
     from mojo.apps.fileman.services import tags
@@ -131,22 +139,25 @@ def may_send(file, row, text, *, reading=None, veto=None):
 # One file
 # ---------------------------------------------------------------------------
 
-def refresh(file_id, *, embed=None, reading=None, veto=None, now=None):
+def refresh(file_id, *, embed=None, reading=None, veto=None, now=None, dim=None):
     """Judge one file and make its fingerprint when needed. Never raises.
 
     Returns `held` (may not be sent: the row keeps no vector), `same`
-    (unchanged text, no call), `made`, `refused` (the call failed: the old
-    vector stays and the row is marked stale), `no_provider` or `missing`.
+    (unchanged text and model, no call), `made`, `refused` (the call failed:
+    the old vector stays and the row is marked stale), `dimension` (the
+    configured or returned vector length is not EMBEDDING_DIM: no vector is
+    kept and nothing retries the row until its text or the model changes),
+    `no_provider` or `missing`.
     """
     try:
-        return _refresh(file_id, embed, reading, veto, now)
+        return _refresh(file_id, embed, reading, veto, now, dim)
     except Exception as exc:
         logger.exception("fileman search: refresh of file %s failed: %s",
                          file_id, type(exc).__name__)
         return "error"
 
 
-def _refresh(file_id, embed, reading, veto, now):
+def _refresh(file_id, embed, reading, veto, now, dim):
     from mojo.apps.fileman.models import File
     from mojo.apps.fileman_search.models import FileFingerprint
     from mojo.helpers import dates
@@ -165,9 +176,14 @@ def _refresh(file_id, embed, reading, veto, now):
     model = model_id()
     if model is None:
         return "no_provider"
+    if not dimension_ok(dim):
+        # A vector of another length could never be stored: make no call.
+        _save(file.pk, embedding=None, text_hash="", embed_model="",
+              stale=False, checked=now)
+        return "dimension"
     digest = hash_for(text, model)
-    if (row is not None and row.text_hash == digest and row.embedding is not None
-            and row.embed_model == model):
+    # Held rows keep an empty hash, so they never compare equal here.
+    if row is not None and row.text_hash == digest and row.embed_model == model:
         FileFingerprint.objects.filter(pk=row.pk).update(stale=False, checked=now)
         return "same"
 
@@ -185,7 +201,10 @@ def _refresh(file_id, embed, reading, veto, now):
     if len(vector) != EMBEDDING_DIM:
         logger.error("fileman search: fingerprint of file %s has %s values, not %s",
                      file.pk, len(vector), EMBEDDING_DIM)
-        return _refused(file.pk, row, now)
+        # Paid for once: keep the hash so nothing retries it, store no vector.
+        _save(file.pk, embedding=None, text_hash=digest, embed_model=model,
+              stale=False, checked=now)
+        return "dimension"
     _save(file.pk, embedding=vector, text_hash=digest, embed_model=model,
           stale=False, checked=now)
     return "made"
@@ -317,9 +336,9 @@ def sweep(now=None, *, groups=None, reading=None, redis=None):
 
     (a) Never-judged files with an allowed description, newest groups first,
     NEVER_PER_GROUP per group, only where reading is on. (b) Due rows: stale,
-    or the file or its description changed since `checked`, oldest `checked`
-    first. (c) Groups with reading off lose up to OFF_DELETE fingerprints per
-    run, no AI call. (d) A rotating re-check by id, which heals a missed
+    or the file or its description changed since `checked`, or a vector an
+    older model made, oldest `checked` first. (c) Groups with reading off lose
+    up to OFF_DELETE fingerprints per run, no AI call. (d) A rotating re-check by id, which heals a missed
     signal or a changed veto. `groups` limits every step to those group ids.
     """
     from mojo.apps.fileman.models import File, FileDescription
@@ -344,7 +363,8 @@ def sweep(now=None, *, groups=None, reading=None, redis=None):
     fingerprints = FileFingerprint.objects.all()
     if groups is not None:
         fingerprints = fingerprints.filter(file__group_id__in=list(groups))
-    provider = model_id() is not None
+    model = model_id()
+    provider = model is not None
 
     # (a) Never judged.
     if provider:
@@ -369,11 +389,12 @@ def sweep(now=None, *, groups=None, reading=None, redis=None):
                             .values_list("file_id", flat=True)[:NEVER_PER_GROUP]):
                 publish(file_id, "never")
 
-    # (b) Due.
+    # (b) Due: stale, changed since checked, or a vector of an older model.
     if provider and budget[0] > 0:
         due = (fingerprints
                .filter(Q(stale=True) | Q(file__modified__gt=F("checked"))
-                       | Q(file__file_description__modified__gt=F("checked")))
+                       | Q(file__file_description__modified__gt=F("checked"))
+                       | (Q(embedding__isnull=False) & ~Q(embed_model=model)))
                .order_by("checked").values_list("file_id", flat=True)[:DUE_MAX])
         for file_id in due:
             publish(file_id, "due")

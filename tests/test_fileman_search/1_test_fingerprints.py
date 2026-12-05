@@ -94,11 +94,11 @@ def setup_fingerprints(opts):
     user = User(username=MEMBER, email=f"{MEMBER}@example.com")
     user.save()
     groups = {}
-    for key in ("on", "off", "bulk", "order"):
+    for key in ("on", "off", "bulk", "order", "dim", "model"):
         group = Group(name=f"{PREFIX}{key}")
         group.save()
         groups[key] = group
-    for key in ("on", "bulk", "order"):
+    for key in ("on", "bulk", "order", "dim", "model"):
         Setting.set("FILEMAN_READING_ENABLED", True, group=groups[key])
     manager = FileManager(
         name=f"{PREFIX}fm", backend_type="file", backend_url=f"file:///{PREFIX}fm",
@@ -285,9 +285,35 @@ def test_refresh_refused(opts):
     assert_true(row.checked > first, "checked moves, so the row goes to the back")
     assert_eq(list(row.embedding).index(1.0), 7, "the old vector stays")
 
-    ending = _refresh(f, embed=FakeEmbed(_vec(3)[:512]))
-    assert_eq(ending, "refused", "a vector of the wrong length is refused")
-    assert_eq(list(_print(f).embedding).index(1.0), 7, "a wrong-length vector is not stored")
+
+@th.django_unit_test("refresh: a configured vector length other than 1024 makes no call")
+def test_refresh_dimension_no_call(opts):
+    f = _summary(opts, _file(opts, "dimension_config.txt"))
+    embed = FakeEmbed()
+    assert_eq(_refresh(f, embed=embed, dim=512), "dimension", "the refresh ends dimension")
+    assert_eq(embed.calls, [], "no embedding is paid for")
+    row = _print(f)
+    assert_true(row is not None and row.embedding is None, "the row is judged, with no vector")
+    assert_true(not row.stale, "the row is not stale, so the due step does not retry it")
+
+
+@th.django_unit_test("refresh: a wrong-length reply is paid for once and never retried")
+def test_refresh_dimension_reply(opts):
+    from datetime import timedelta
+    from mojo.helpers import dates
+
+    f = _summary(opts, _file(opts, "dimension_reply.txt", group="dim"))
+    embed = FakeEmbed(_vec(3)[:512])
+    then = dates.utcnow() + timedelta(minutes=1)
+    assert_eq(_refresh(f, embed=embed, now=then), "dimension", "a short vector ends dimension")
+    row = _print(f)
+    assert_true(row.embedding is None, "a wrong-length vector is not stored")
+    assert_true(not row.stale and row.text_hash != "", "the row keeps its hash and is not stale")
+    assert_eq(_refresh(_load(f.pk), embed=embed), "same", "a second refresh sees the same text")
+    assert_eq(len(embed.calls), 1, "the second refresh makes no call")
+    counts, published = _sweep(opts, ["dim"])
+    assert_true(f.pk not in published[:counts["never"] + counts["due"]],
+                f"the sweep's never and due steps leave it alone, counts {counts}")
 
 
 @th.django_unit_test("refresh: never raises")
@@ -430,6 +456,27 @@ def test_sweep_due(opts):
     assert_eq(counts["never"], 0, "nothing is never-judged here")
     assert_eq(due, [older.pk, newer.pk, changed.pk],
               "stale rows oldest checked first, then the changed file; the fresh row waits")
+
+
+@th.django_unit_test("sweep: a vector an older model made is due")
+def test_sweep_due_model(opts):
+    from datetime import timedelta
+    from mojo.apps.fileman_search.models import FileFingerprint
+    from mojo.apps.fileman_search.services import fingerprints
+    from mojo.helpers import dates
+
+    model = fingerprints.model_id()
+    later = dates.utcnow() + timedelta(minutes=5)
+    old = _summary(opts, _file(opts, "model_old.txt", group="model"))
+    current = _summary(opts, _file(opts, "model_current.txt", group="model"))
+    FileFingerprint.objects.create(file_id=old.pk, embedding=_vec(6), text_hash="h",
+                                   embed_model=f"{model}-older", checked=later)
+    FileFingerprint.objects.create(file_id=current.pk, embedding=_vec(6), text_hash="h",
+                                   embed_model=model, checked=later)
+    counts, published = _sweep(opts, ["model"])
+    due = published[:counts["due"]]
+    assert_true(old.pk in due, f"the older model's vector is due, got {due}")
+    assert_true(current.pk not in due, "the current model's vector is not")
 
 
 @th.django_unit_test("sweep: publishes at most SWEEP_MAX refresh jobs")

@@ -264,6 +264,18 @@ def test_query_cache(opts):
     assert_eq(len(embed.calls), 1, "two identical searches make one call")
 
 
+@th.django_unit_test("search: a configured vector length other than 1024 makes no query call")
+def test_dimension_no_call(opts):
+    _file(opts, "dimension_doc.pdf", group="meaning", vector=_vec(31))
+    embed = FakeQueryEmbed(_vec(31))
+    data = _search(opts, "dimension", group="meaning", installed=True, reading=_on,
+                   embed=embed, dim=512)
+    assert_eq(data["meaning"], {"used": False, "reason": "provider"},
+              "meaning is not used when the configured length cannot be stored")
+    assert_eq(embed.calls, [], "no query embedding is paid for")
+    assert_eq(_ids(data) != [], True, "the word result is still returned")
+
+
 @th.django_unit_test("search: every reason meaning was not used, with word results kept")
 def test_reasons(opts):
     from mojo.apps.account.services.llm_safety import LLMSafetyError

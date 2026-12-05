@@ -69,7 +69,8 @@ def terms(q):
     return [term for term in (t.strip() for t in found) if term]
 
 
-def respond(request, queryset, *, installed=None, reading=None, embed=None, redis=None):
+def respond(request, queryset, *, installed=None, reading=None, embed=None, redis=None,
+            dim=None):
     """The search response for `queryset`, the file list's own for this caller."""
     from mojo.apps.fileman.models import File
 
@@ -89,7 +90,7 @@ def respond(request, queryset, *, installed=None, reading=None, embed=None, redi
 
     words = _words(request, base, q, pool)
     meaning, reason = _meaning(request, base, q, pool, installed=installed,
-                               reading=reading, embed=embed, redis=redis)
+                               reading=reading, embed=embed, redis=redis, dim=dim)
     ranked = _fuse(words, meaning)[:limit]
 
     items = []
@@ -191,7 +192,8 @@ def _why(file, found):
 # Meaning
 # ---------------------------------------------------------------------------
 
-def _meaning(request, base, q, pool, *, installed=None, reading=None, embed=None, redis=None):
+def _meaning(request, base, q, pool, *, installed=None, reading=None, embed=None, redis=None,
+             dim=None):
     """`(rows, reason)`: files by cosine distance, or `[]` and why not."""
     from django.apps import apps
     from mojo.apps.fileman.services import describe
@@ -206,6 +208,9 @@ def _meaning(request, base, q, pool, *, installed=None, reading=None, embed=None
         return [], "no_group"
     provider = embeddings.get_provider()
     if provider is None or not provider.is_available():
+        return [], "provider"
+    # A query vector of another length could never be compared: make no call.
+    if (dim if dim is not None else embeddings.get_dim()) != VECTOR_DIM:
         return [], "provider"
     model = getattr(provider, "model_id", None) or provider.name
     candidates = base.filter(search_fingerprint__embedding__isnull=False,
