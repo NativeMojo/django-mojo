@@ -65,13 +65,15 @@ describe.reading_enabled(file.group)
     returns False. The reading job passes its fingerprint, so an answer about
     old bytes never lands over newer bytes marked waiting meanwhile. Existing
     callers pass nothing and behave as before.
-- `mark_pending(file, checksum=None)`, `mark_skipped(file, reason, checksum=None)`,
+- `mark_pending(file, checksum=None, expected_checksum=None)`, `mark_skipped(file, reason, checksum=None)`,
   `mark_failed(file, reason, checksum=None)` set the state and reason, and
   never touch a person's summary. A reason that is not a short lowercase word
   is a 400. A `checksum` that differs from the stored one is stored, and the
   summary and its time are cleared, because they described other bytes; the
   same checksum, or none, leaves both as they were. The reading job passes
-  its fingerprint here ([reading.md](reading.md)).
+  its fingerprint here ([reading.md](reading.md)). `mark_pending` with
+  `expected_checksum` changes nothing unless the stored checksum is exactly
+  that one, so a row that moved on to newer bytes is never set back.
 - `as_payload(row)` is the payload's `{summary, state, reason, source, at}`;
   `at` uses the serializer's date format.
 

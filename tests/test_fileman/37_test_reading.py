@@ -474,6 +474,11 @@ def test_describe_expected_checksum(opts):
               "a row that is no longer waiting is not written again")
     assert_eq(describe.set_summary(f, "By hand.", source="ai", checksum="etag:v3"), True,
               "without expected_checksum the write is as before")
+    assert_eq(describe.mark_pending(f, checksum="etag:v2", expected_checksum="etag:v1"), False,
+              "mark_pending over a row that moved on to another version changes nothing")
+    assert_eq((_row(f).checksum, _state(f)), ("etag:v3", ("done", "")), "the newer answer stays")
+    assert_eq(describe.mark_pending(f, checksum="etag:v4", expected_checksum="etag:v3"), True,
+              "mark_pending over the version it read is written")
 
 
 # ---------------------------------------------------------------------------
@@ -679,6 +684,53 @@ class _Turnover(FakeRedis):
         if args and args[0] == self.lock and self.lock in self.data:
             self.data[self.lock] = "successor"
         return super().eval(script, numkeys, *args)
+
+
+class _AfterRelease(FakeRedis):
+    """Runs `hook` once, just after the first lock release."""
+
+    def __init__(self):
+        super().__init__()
+        self.hook = None
+
+    def eval(self, script, numkeys, *args):
+        result = super().eval(script, numkeys, *args)
+        if self.hook:
+            hook, self.hook = self.hook, None
+            hook()
+        return result
+
+
+@th.django_unit_test("read: a stale answer re-queues the current version and never undoes a newer one")
+def test_read_stale_requeue(opts):
+    from mojo.apps.fileman.models import File
+    from mojo.apps.fileman.services import describe, reading
+
+    f = _file(opts, "stale_requeue", data=b"old bytes")
+    current = {}
+
+    def replace():
+        # Replaced at a new path during A's call, and the new version marked waiting.
+        File.objects.filter(pk=f.pk).update(storage_file_path=f.storage_file_path + ".v2")
+        fresh = File.objects.select_related("group", "file_manager").get(pk=f.pk)
+        _write(opts, fresh, b"the newer bytes")
+        describe.mark_pending(fresh, checksum=reading.fingerprint(fresh))
+        current["file"] = fresh
+
+    redis = _AfterRelease()
+    other = []
+    redis.hook = lambda: other.append(_run(current["file"], redis, FakeLlm(_reply("About the newer bytes."))))
+    with th.capture_publishes(_mine(opts)):
+        first = _run(f, redis, FakeLlm(_reply("About the old bytes."), during=replace))
+    fresh = current["file"]
+    row = _row(fresh)
+    assert_eq((other, first), (["done"], "stale"), "B reads the new version; A's answer is stale")
+    assert_eq((row.state, row.summary, row.checksum), ("done", "About the newer bytes.", reading.fingerprint(fresh)),
+              "A's re-queue leaves B's newer answer in place")
+    third = FakeLlm(_reply())
+    with th.capture_publishes(_mine(opts)):
+        ending = _run(fresh, FakeRedis(), third)
+    assert_eq((ending, third.calls), ("unchanged", []), "the newer version is not read again")
 
 
 @th.django_unit_test("read: releasing the lock never deletes the lock of the job that took it over")
