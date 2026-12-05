@@ -19,6 +19,7 @@ The keyword arguments of `read`, `queue`, `sweep` and `on_file_completed`
 `log`) are test seams; production passes none.
 """
 
+import hashlib
 import json
 import re
 import secrets
@@ -64,6 +65,13 @@ HOLD_KEY = "fileman:reading:hold"
 GROUP_HOLD_KEY = "fileman:reading:hold:{}"
 LOCK_KEY = "fileman:reading:lock:{}"
 HOUR_KEY = "fileman:reading:hour:{}:{}"
+
+# Deletes the lock only while it still holds this job's token, in one step.
+_RELEASE_LUA = """-- fileman.reading.release.v1
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('DEL', KEYS[1])
+return 1
+"""
 
 SYSTEM = (
     "You describe one file for a file library. Reply with exactly one JSON "
@@ -170,7 +178,12 @@ def queue(file, *, installed=None):
     row = _row(file)
     if row is not None and row.source == describe.USER:
         return False
-    if row is None or row.state == "":
+    fp = fingerprint(file) if row is not None else ""
+    if fp and fp != row.checksum:
+        # New bytes: waiting before the publish, so a lost publish or a wait
+        # leaves a row the sweep recovers, not the old answer.
+        describe.mark_pending(file, checksum=fp)
+    elif row is None or row.state == "":
         describe.mark_pending(file)
     _publish(file.pk, 0, delay=5, key=f"reading:{file.pk}:{int(time.time())}")
     return True
@@ -209,22 +222,28 @@ def _row(file):
 # ---------------------------------------------------------------------------
 
 def fingerprint(file):
-    """`etag:<etag>`, else `stat:<size>:<mtime seconds>`, else ""; from the
-    storage metadata, never a download."""
+    """`etag:<path hash>:<etag>`, else `stat:<path hash>:<size>:<mtime to the
+    microsecond>`, else ""; from the storage metadata, never a download.
+
+    The path hash makes a new storage path a new fingerprint. A rewrite in
+    place to bytes of equal length within the same microsecond, on a backend
+    with no ETag, is not seen."""
     try:
-        meta = file.file_manager.backend.get_file_metadata(file.storage_file_path) or {}
+        path = file.storage_file_path
+        meta = file.file_manager.backend.get_file_metadata(path) or {}
         if meta.get("exists") is False:
             return ""
+        where = hashlib.sha256(str(path or "").encode()).hexdigest()[:16]
         etag = meta.get("etag")
         if etag:
-            return f"etag:{etag}"[:128]
+            return f"etag:{where}:{etag}"[:128]
         size = meta.get("size")
         modified = meta.get("last_modified")
         if size is None or modified is None:
             return ""
         if hasattr(modified, "timestamp"):
             modified = modified.timestamp()
-        return f"stat:{int(size)}:{int(float(modified))}"[:128]
+        return f"stat:{where}:{int(size)}:{float(modified):.6f}"[:128]
     except Exception:
         return ""
 
@@ -247,19 +266,10 @@ def read(file, *, tries=0, last_attempt=True, llm_call=None, extract_fn=None,
         return "no_group"
     if file.upload_status != File.COMPLETED:
         return "not_completed"
-    row = _row(file)
-    if row is not None and row.source == describe.USER:
-        return "person"
     fp = fingerprint(file)
-    same = bool(fp) and row is not None and fp == row.checksum
-
-    if not (_installed(installed) and describe.reading_enabled(file.group, installed=True)):
-        if not (same and row.state == row.DONE):
-            describe.mark_skipped(file, "off", checksum=fp)
-        return "off"
-    if same and (row.state == row.DONE or (
-            row.state in (row.SKIPPED, row.FAILED) and row.reason in FINAL_REASONS)):
-        return "unchanged"
+    ending = _admit(file, fp, installed)
+    if ending:
+        return ending
 
     redis = _redis(redis)
     if redis.exists(HOLD_KEY):
@@ -274,12 +284,19 @@ def read(file, *, tries=0, last_attempt=True, llm_call=None, extract_fn=None,
         return "busy"
     ending = None
     try:
-        ending = _read_locked(file, fp, tries, last_attempt, llm_call, extract_fn,
-                              veto, redis, log)
+        # Another job may have read these bytes, or new ones may have
+        # arrived, between the checks above and taking the lock.
+        file = (File.objects.select_related("group", "file_manager")
+                .filter(pk=file.pk).first())
+        if file is None or not file.is_active:
+            ending = "gone"
+        else:
+            fp = fingerprint(file)
+            ending = _admit(file, fp, installed) or _read_locked(
+                file, fp, tries, last_attempt, llm_call, extract_fn, veto, redis, log)
     finally:
         try:
-            if redis.get(lock) == token:
-                redis.delete(lock)
+            _release(redis, lock, token)
         except Exception:
             pass
     if ending == "stale":
@@ -287,10 +304,36 @@ def read(file, *, tries=0, last_attempt=True, llm_call=None, extract_fn=None,
     return ending
 
 
+def _admit(file, fp, installed):
+    """The ending of the checks on the file's row, or None to go on: a
+    person's row, reading off, or these bytes already answered."""
+    from mojo.apps.fileman.services import describe
+
+    row = _row(file)
+    if row is not None and row.source == describe.USER:
+        return "person"
+    same = bool(fp) and row is not None and fp == row.checksum
+
+    if not (_installed(installed) and describe.reading_enabled(file.group, installed=True)):
+        if not (same and row.state == row.DONE):
+            describe.mark_skipped(file, "off", checksum=fp)
+        return "off"
+    if same and (row.state == row.DONE or (
+            row.state in (row.SKIPPED, row.FAILED) and row.reason in FINAL_REASONS)):
+        return "unchanged"
+    return None
+
+
+def _release(redis, lock, token):
+    """Delete `lock` only while it still holds `token`; True when deleted."""
+    return redis.eval(_RELEASE_LUA, 1, lock, token) == 1
+
+
 def _read_locked(file, fp, tries, last_attempt, llm_call, extract_fn, veto, redis, log):
     from mojo.apps.fileman.services import describe
 
     hour = HOUR_KEY.format(file.group_id, int(time.time()) // 3600)
+    # A cheap pre-filter; the slot itself is reserved at the call.
     if int(redis.get(hour) or 0) >= _setting("FILEMAN_READING_GROUP_HOURLY", DEFAULT_GROUP_HOURLY):
         return "paced"
     describe.mark_pending(file, checksum=fp)
@@ -424,9 +467,18 @@ def _call(file, result, fp, tries, last_attempt, llm_call, redis, log):
     if file.user_id:
         context["user_id"] = file.user_id
 
+    # A hold set while this file was extracted stops the call; a call
+    # already past this point may still go.
+    if redis.exists(HOLD_KEY):
+        return "held"
+    if redis.exists(GROUP_HOLD_KEY.format(file.group_id)):
+        return _skip(file, "cap", fp)
     hour = HOUR_KEY.format(file.group_id, int(time.time()) // 3600)
-    redis.incr(hour)
+    reserved = redis.incr(hour)
     redis.expire(hour, 7200)
+    if reserved > _setting("FILEMAN_READING_GROUP_HOURLY", DEFAULT_GROUP_HOURLY):
+        redis.decr(hour)
+        return "paced"
     try:
         reply = (llm_call or llm.call)(
             messages, system=system, max_tokens=OUTPUT_TOKENS, feature=FEATURE,
@@ -578,8 +630,12 @@ def _write(file, summary, names, fp, log):
         return "gone"
     if fp and fingerprint(fresh) != fp:
         return "stale"
-    if not describe.set_summary(fresh, summary, source=SOURCE, checksum=fp):
-        return "person"
+    # Written only over the version this job marked waiting: a replacement
+    # that marked newer bytes after the check above wins.
+    if not describe.set_summary(fresh, summary, source=SOURCE, checksum=fp,
+                                expected_checksum=fp):
+        row = _row(fresh)
+        return "person" if row is not None and row.source == describe.USER else "stale"
     if names:
         try:
             tags.edit(fresh, add=names, source=SOURCE, expected_group_id=file.group_id)

@@ -64,6 +64,18 @@ class FakeRedis:
         self.data[key] = str(int(self.data.get(key) or 0) + 1)
         return int(self.data[key])
 
+    def decr(self, key):
+        self.data[key] = str(int(self.data.get(key) or 0) - 1)
+        return int(self.data[key])
+
+    def eval(self, script, numkeys, *args):
+        """The reader's one script: delete KEYS[1] when it still holds ARGV[1]."""
+        key, token = args[0], args[1]
+        if self.data.get(key) != token:
+            return 0
+        self.data.pop(key, None)
+        return 1
+
     def expire(self, key, seconds):
         self.expiry[key] = seconds
 
@@ -142,12 +154,13 @@ def setup_reading(opts):
     user = User(username=MEMBER, email=f"{MEMBER}@example.com")
     user.save()
     groups = {}
-    for key in ("on", "off", "other"):
+    for key in ("on", "off", "other", "replaced"):
         group = Group(name=f"{PREFIX}{key}")
         group.save()
         groups[key] = group
     Setting.set("FILEMAN_READING_ENABLED", True, group=groups["on"])
     Setting.set("FILEMAN_READING_ENABLED", True, group=groups["other"])
+    Setting.set("FILEMAN_READING_ENABLED", True, group=groups["replaced"])
 
     opts.tmpdir = tempfile.mkdtemp(prefix=PREFIX)
     manager = FileManager(
@@ -178,8 +191,12 @@ def _file(opts, name="report", group="on", data=b"some words", status="completed
     return File.objects.select_related("group", "file_manager").get(pk=row.pk)
 
 
+def _path(opts, row):
+    return os.path.join(opts.tmpdir, row.storage_file_path.lstrip("/"))
+
+
 def _write(opts, row, data):
-    path = os.path.join(opts.tmpdir, row.storage_file_path.lstrip("/"))
+    path = _path(opts, row)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as handle:
         handle.write(data)
@@ -358,13 +375,21 @@ class _Stored:
 
 @th.unit_test("fingerprint: etag, else size and time, else empty")
 def test_fingerprint(opts):
+    import hashlib
     from datetime import datetime
     from mojo.apps.fileman.services import reading
 
-    assert_eq(reading.fingerprint(_Stored({"etag": "abc", "size": 3})), "etag:abc", "an ETag wins")
-    stamp = datetime(2026, 1, 2, 3, 4, 5)
+    where = hashlib.sha256(b"x/y.txt").hexdigest()[:16]
+    assert_eq(reading.fingerprint(_Stored({"etag": "abc", "size": 3})), f"etag:{where}:abc",
+              "an ETag wins, after a hash of the storage path")
+    stamp = datetime(2026, 1, 2, 3, 4, 5, 250000)
     assert_eq(reading.fingerprint(_Stored({"size": 10, "last_modified": stamp})),
-              f"stat:10:{int(stamp.timestamp())}", "size and whole seconds without an ETag")
+              f"stat:{where}:10:{stamp.timestamp():.6f}", "size and microseconds without an ETag")
+    moved = _Stored({"etag": "abc"})
+    moved.storage_file_path = "x/z.txt"
+    assert_true(reading.fingerprint(moved) != reading.fingerprint(_Stored({"etag": "abc"})),
+                "a new storage path is a new fingerprint")
+    assert_true(len(reading.fingerprint(_Stored({"etag": "e" * 300}))) <= 128, "at most 128 characters")
     assert_eq(reading.fingerprint(_Stored({})), "", "no metadata gives an empty fingerprint")
     assert_eq(reading.fingerprint(_Stored({"exists": False})), "", "a missing object gives empty")
     assert_eq(reading.fingerprint(_Stored(RuntimeError("boom"))), "", "an error gives empty")
@@ -428,6 +453,27 @@ def test_describe_checksum(opts):
     assert_eq(describe.mark_skipped(person, "off", checksum="etag:z"), False,
               "a person's row is never touched")
     assert_eq((_row(person).summary, _row(person).checksum), ("Mine.", ""), "a person's row is unchanged")
+
+
+@th.django_unit_test("describe: set_summary with expected_checksum writes only over that waiting version")
+def test_describe_expected_checksum(opts):
+    from mojo.apps.fileman.services import describe
+
+    f = _file(opts, "expected")
+    describe.mark_pending(f, checksum="etag:v2")
+    assert_eq(describe.set_summary(f, "About v1.", source="ai", checksum="etag:v1",
+                                   expected_checksum="etag:v1"), False,
+              "a row now waiting on another version is not written")
+    assert_eq((_row(f).summary, _row(f).checksum, _state(f)), ("", "etag:v2", ("pending", "")),
+              "the row is unchanged")
+    assert_eq(describe.set_summary(f, "About v2.", source="ai", checksum="etag:v2",
+                                   expected_checksum="etag:v2"), True, "the waiting version is written")
+    assert_eq((_row(f).summary, _state(f)), ("About v2.", ("done", "")), "written as done")
+    assert_eq(describe.set_summary(f, "Again.", source="ai", checksum="etag:v2",
+                                   expected_checksum="etag:v2"), False,
+              "a row that is no longer waiting is not written again")
+    assert_eq(describe.set_summary(f, "By hand.", source="ai", checksum="etag:v3"), True,
+              "without expected_checksum the write is as before")
 
 
 # ---------------------------------------------------------------------------
@@ -535,6 +581,135 @@ def test_read_paced(opts):
     ending, llm, _ = _read(opts, f, redis=redis)
     assert_eq((ending, llm.calls, _row(f)), ("paced", [], None), "paced writes nothing and calls nothing")
     assert_true(redis.get(reading.LOCK_KEY.format(f.pk)) is None, "the lock is released")
+
+
+def _run(f, redis, llm, extract_fn=None):
+    """read() of `f` against a shared Redis and model, outside any capture."""
+    from mojo.apps.fileman.services import reading
+
+    return reading.read(f, llm_call=llm, extract_fn=extract_fn or (lambda file, **kw: _text_result()),
+                        veto=lambda file: None, redis=redis, installed=True)
+
+
+@th.django_unit_test("read: two files racing for the group's last hourly slot make one call")
+def test_read_paced_race(opts):
+    import time
+    from mojo.apps.fileman.services import reading
+
+    redis = FakeRedis()
+    hour = reading.HOUR_KEY.format(opts.group["on"], int(time.time()) // 3600)
+    redis.set(hour, "199")
+    llm = FakeLlm(_reply())
+    a, b = _file(opts, "race_a"), _file(opts, "race_b")
+    inner = []
+
+    def extract_a(file, **kwargs):
+        # B passes the same pre-filter and reads to the end while A extracts.
+        if not inner:
+            inner.append(_run(b, redis, llm))
+        return _text_result()
+
+    with th.capture_publishes(_mine(opts)):
+        first = _run(a, redis, llm, extract_a)
+    assert_eq((inner, first), (["done"], "paced"), "the second file to reserve waits")
+    assert_eq((len(llm.calls), redis.get(hour)), (1, "200"), "one call; the counter ends at the share")
+    assert_eq(_state(a), ("pending", ""), "the paced file is left waiting for the sweep")
+
+
+@th.django_unit_test("read: a hold set while a file is extracted stops its call")
+def test_read_hold_meanwhile(opts):
+    from mojo.apps.fileman.services import reading
+
+    for key, ending, state in ((reading.HOLD_KEY, "held", ("pending", "")),
+                               (reading.GROUP_HOLD_KEY.format(opts.group["on"]), "cap", ("skipped", "cap"))):
+        redis = FakeRedis()
+        llm = FakeLlm(_reply())
+        f = _file(opts, f"hold_meanwhile_{ending}")
+
+        def extract(file, key=key, redis=redis, **kwargs):
+            redis.set(key, "1")
+            return _text_result()
+
+        with th.capture_publishes(_mine(opts)):
+            got = _run(f, redis, llm, extract)
+        assert_eq((got, llm.calls, _state(f)), (ending, [], state), f"{ending}: no call once the hold is set")
+
+
+class _BeforeLock(FakeRedis):
+    """Runs `hook` once, just before the first SET NX."""
+
+    def __init__(self):
+        super().__init__()
+        self.hook = None
+
+    def set(self, key, value, nx=False, ex=None):
+        if nx and self.hook:
+            hook, self.hook = self.hook, None
+            hook()
+        return super().set(key, value, nx=nx, ex=ex)
+
+
+@th.django_unit_test("read: a job that finds the file read by another while it waited for the lock makes no call")
+def test_read_recheck_under_lock(opts):
+    f = _file(opts, "recheck")
+    llm = FakeLlm(_reply())
+    redis = _BeforeLock()
+    other = []
+    redis.hook = lambda: other.append(_run(f, redis, llm))
+    with th.capture_publishes(_mine(opts)):
+        first = _run(f, redis, llm)
+    assert_eq((other, first), (["done"], "unchanged"), "the job that took the lock second finds it done")
+    assert_eq(len(llm.calls), 1, "one call for one version of the bytes")
+
+
+class _Turnover(FakeRedis):
+    """Another job takes `lock` just after this job reads it, or just before its release."""
+
+    def __init__(self, lock):
+        super().__init__()
+        self.lock = lock
+
+    def get(self, key):
+        value = super().get(key)
+        if key == self.lock and value is not None:
+            self.data[key] = "successor"
+        return value
+
+    def eval(self, script, numkeys, *args):
+        if args and args[0] == self.lock and self.lock in self.data:
+            self.data[self.lock] = "successor"
+        return super().eval(script, numkeys, *args)
+
+
+@th.django_unit_test("read: releasing the lock never deletes the lock of the job that took it over")
+def test_read_release_turnover(opts):
+    from mojo.apps.fileman.services import reading
+
+    f = _file(opts, "turnover")
+    lock = reading.LOCK_KEY.format(f.pk)
+    redis = _Turnover(lock)
+    with th.capture_publishes(_mine(opts)):
+        ending = _run(f, redis, FakeLlm(_reply()))
+    assert_eq((ending, redis.data.get(lock)), ("done", "successor"), "the successor's lock stays")
+
+
+@th.django_unit_test("release: against real Redis, the script deletes the lock only for its own token")
+def test_release_real_redis(opts):
+    from mojo.apps.fileman.services import reading
+    from mojo.helpers.redis import get_connection
+
+    redis = get_connection()
+    key = reading.LOCK_KEY.format(f"{PREFIX}release_{os.getpid()}")
+    try:
+        redis.set(key, "mine", ex=60)
+        assert_eq(reading._release(redis, key, "theirs"), False, "another token releases nothing")
+        value = redis.get(key)
+        value = value.decode() if isinstance(value, bytes) else value
+        assert_eq(value, "mine", "the owner's lock is still there")
+        assert_eq(reading._release(redis, key, "mine"), True, "the owner's token releases it")
+        assert_eq(redis.exists(key), 0, "the lock is gone")
+    finally:
+        redis.delete(key)
 
 
 @th.django_unit_test("read: a secret-looking name and the host veto end skipped with no call")
@@ -790,6 +965,46 @@ def test_read_stale(opts):
               "the new bytes are queued")
 
 
+@th.django_unit_test("read: equal-length bytes in the same second, in place or at a new path, are read again")
+def test_read_same_second(opts):
+    import time
+    from mojo.apps.fileman.models import File
+    from mojo.apps.fileman.services import describe, reading
+
+    second = int(time.time()) - 5
+    f = _file(opts, "same_second", data=b"aaaa")
+    os.utime(_path(opts, f), (second + 0.1, second + 0.1))
+    describe.set_summary(f, "About old bytes.", source="ai", checksum=reading.fingerprint(f))
+
+    _write(opts, f, b"bbbb")
+    os.utime(_path(opts, f), (second + 0.6, second + 0.6))
+    ending, llm, _ = _read(opts, f, llm=FakeLlm(_reply("About the rewritten bytes.")))
+    assert_eq((ending, len(llm.calls), _row(f).summary), ("done", 1, "About the rewritten bytes."),
+              "an in-place rewrite in the same second is read again")
+
+    File.objects.filter(pk=f.pk).update(storage_file_path=f.storage_file_path + ".v2")
+    f = File.objects.select_related("group", "file_manager").get(pk=f.pk)
+    _write(opts, f, b"cccc")
+    os.utime(_path(opts, f), (second + 0.6, second + 0.6))
+    ending, llm, _ = _read(opts, f, llm=FakeLlm(_reply("About the bytes at the new path.")))
+    assert_eq((ending, len(llm.calls), _row(f).summary), ("done", 1, "About the bytes at the new path."),
+              "equal bytes and time at a new storage path are read again")
+
+
+@th.django_unit_test("read: an answer is not written over a newer version marked after the last check")
+def test_read_marked_before_write(opts):
+    from mojo.apps.fileman.services import describe
+
+    f = _file(opts, "marked_before_write")
+    # The bytes still match, but a replacement has already marked its version waiting.
+    llm = FakeLlm(_reply("About the old version."),
+                  during=lambda: describe.mark_pending(f, checksum="etag:newer"))
+    ending, _, calls = _read(opts, f, llm=llm)
+    assert_eq((ending, _row(f).summary, _state(f)), ("stale", "", ("pending", "")),
+              "the old answer is thrown away")
+    assert_eq(len(calls), 1, "the file is queued again")
+
+
 @th.django_unit_test("read: a person writing during the call wins")
 def test_read_person_meanwhile(opts):
     from mojo.apps.fileman.services import describe
@@ -867,10 +1082,43 @@ def test_queue(opts):
     assert_eq((calls, _row(off)), ([], None), "nothing is published or written")
 
     done = _file(opts, "queue_done")
-    describe.set_summary(done, "Described.", source="ai")
+    describe.set_summary(done, "Described.", source="ai", checksum=reading.fingerprint(done))
     with th.capture_publishes(_mine(opts)) as calls:
         reading.queue(done, installed=True)
     assert_eq((_state(done), len(calls)), (("done", ""), 1), "a described file is not re-marked")
+
+
+@th.django_unit_test("queue: replaced bytes are marked waiting before publishing; a lost publish or a hold leaves them to the sweep")
+def test_queue_replaced(opts):
+    from mojo.apps.fileman.services import describe, reading
+    from mojo.helpers import dates
+
+    def replaced(name):
+        f = _file(opts, name, group="replaced", data=b"old")
+        describe.set_summary(f, "About the old bytes.", source="ai", checksum=reading.fingerprint(f))
+        _write(opts, f, b"newer bytes")
+        return f
+
+    lost = replaced("queue_lost")
+    with th.capture_publishes(_mine(opts), side_effect=RuntimeError("queue down")):
+        assert_eq(reading.queue(lost, installed=True), True, "queued, though the publish failed")
+    assert_eq((_state(lost), _row(lost).summary, _row(lost).checksum),
+              (("pending", ""), "", reading.fingerprint(lost)), "waiting on the new bytes, old summary gone")
+
+    held = replaced("queue_held")
+    with th.capture_publishes(_mine(opts)):
+        reading.queue(held, installed=True)
+    redis = FakeRedis()
+    redis.set(reading.HOLD_KEY, "1")
+    ending, llm, _ = _read(opts, held, redis=redis)
+    assert_eq((ending, llm.calls, _state(held), _row(held).summary), ("held", [], ("pending", ""), ""),
+              "an install hold leaves the new bytes waiting")
+
+    later = dates.utcnow() + timedelta(minutes=11)
+    with th.capture_publishes(_mine(opts)) as calls:
+        reading.sweep(now=later, redis=FakeRedis(), groups=[opts.group["replaced"]], installed=True)
+    ids = {c["payload"]["file_id"] for c in calls}
+    assert_eq(ids, {lost.pk, held.pk}, "the sweep publishes both again")
 
 
 @th.django_unit_test("receiver: connected; with reading off, replaced bytes lose their AI summary")

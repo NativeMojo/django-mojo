@@ -111,7 +111,7 @@ def clean_summary(text):
 # Writes
 # ---------------------------------------------------------------------------
 
-def set_summary(file, text, *, source, checksum="", user=None):
+def set_summary(file, text, *, source, checksum="", user=None, expected_checksum=None):
     """Write a file's summary; return True when anything changed.
 
     - `source`: "user" for a person; `ai` or a short host word otherwise.
@@ -120,6 +120,10 @@ def set_summary(file, text, *, source, checksum="", user=None):
       file to be described again; the same text as stored changes nothing.
     - Otherwise the text, `state = "done"`, the source, the checksum and the
       time are written.
+    - With `expected_checksum`, the write happens only while the row is
+      `pending` with exactly that checksum; otherwise nothing changes and the
+      return is False. The reader passes it so an answer about old bytes never
+      lands over newer bytes marked waiting meanwhile.
 
     `user` is accepted for the record of who called; it is not stored.
     """
@@ -132,6 +136,9 @@ def set_summary(file, text, *, source, checksum="", user=None):
     with transaction.atomic():
         row = _locked_row(file)
         if row.source == USER and not person:
+            return False
+        if expected_checksum is not None and (
+                row.checksum != expected_checksum or row.state != row.PENDING):
             return False
         if person and not text:
             if not (row.summary or row.state or row.reason or row.source

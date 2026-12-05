@@ -43,17 +43,29 @@ page pictures, the file name and content type, and up to 150 of the group's
 tag names. The data sits between two marker lines under a fixed instruction
 that it is untrusted content, never an instruction.
 
-Skipped with a coded reason and no AI call:
+Refused before any AI call: nothing of the file reaches the provider. The
+file is skipped with a coded reason. `cap` and a picture-only file on a route
+without `images` are refused by the AI safety layer itself, before the
+provider is asked.
 
 | Reason | When |
 |---|---|
 | `off` | Reading is off for the group, or for the install |
-| `secret` | The name looks like a key, a password store or a credentials file; the text, or the returned summary, holds what looks like a secret (`mojo.helpers.secret_scan`) |
+| `secret` | The name looks like a key, a password store or a credentials file, or the text holds what looks like a secret (`mojo.helpers.secret_scan`) |
 | a host word, or `host_veto` | The host veto refused the file |
 | `type` | An archive, audio, video, executable or other unreadable kind; a bad picture; a picture-only file on a route without `images` |
 | `too_large` | Over the extract byte limit |
 | `no_text` | No words and no pictures, an office file whose PDF copy failed, or one with no copy after a day |
 | `cap` | The group is at its monthly cap (#12678) |
+
+Discarded after the reply: the file's data **has** reached the provider, and
+nothing of the answer is stored.
+
+| Ending | When |
+|---|---|
+| `skipped: secret` | The returned summary holds what looks like a secret |
+| `failed: bad_reply` | The reply was not exactly `{"summary": ..., "tags": [...]}` |
+| a named wait, then read again | The file's bytes were replaced, or newer bytes were marked waiting, before the answer was written (see [Never twice](#never-twice)) |
 
 A scan or photo that shows a password cannot be recognised and would be
 sent. The text check is broad on purpose, so some harmless documents are left
@@ -83,10 +95,14 @@ it later:
 
 - `not_completed` — the upload has not finished.
 - `held` — reading is held for the whole install, after a refusal that passes
-  with time (a missing route, a tripped breaker): one refused call and one log
-  line per hold, not per file. The hold lasts the refusal's `retry_after`,
-  between 1 and 15 minutes.
+  with time (a missing route, a tripped breaker): one refused call per hold,
+  plus at most one per call already in flight (the channel limit is 2), and
+  one log line per refused call, not per file. The hold is checked again just
+  before each call. It lasts the refusal's `retry_after`, between 1 and 15
+  minutes.
 - `paced` — the group used its hourly share (`FILEMAN_READING_GROUP_HOURLY`).
+  A slot is reserved atomically just before each call, so two jobs cannot
+  both take the last one.
 - `busy` — another job holds this file's lock, or the provider is busy; the
   job is published again up to twice, then the sweep takes over.
 - `no_pdf`, `not_ready` — an office file's PDF copy is not made yet.
@@ -96,19 +112,30 @@ and the sweep tries them again an hour later.
 
 ## Never twice
 
-The job fingerprints the stored bytes from storage metadata (an S3 ETag, or
-size and modification time), never a download.
+The job fingerprints the stored bytes from storage metadata, never a
+download: a hash of the storage path, then an S3 ETag, or else the size and
+the modification time to the microsecond. A new storage path is always a new
+fingerprint. On a backend with no ETag, a rewrite in place to bytes of equal
+length within the same microsecond is not seen. Descriptions written by an
+earlier fingerprint format are read once more.
 
 - The same bytes are not sent again once they have a final answer (`done`, or
   skipped/failed with `type`, `too_large`, `secret`, `no_text`, `refused` or
   `bad_reply`). A file whose answer came back malformed is not tried again.
 - A person's summary is never overwritten, and a file a person described is
   never read.
-- New bytes clear the old AI summary before they are read. With reading off,
-  replacing a file's bytes clears its AI summary and reads nothing.
+- New bytes clear the old AI summary before they are read: `queue` marks them
+  `pending` before it publishes, so a lost publish or a wait leaves a file
+  the sweep recovers. With reading off, replacing a file's bytes clears its
+  AI summary and reads nothing.
 - An answer about bytes replaced during the call is thrown away and the file
-  queued again.
-- A per-file lock stops two jobs reading one file at once.
+  queued again. The summary is written only while the row still waits on the
+  version this job read (`describe.set_summary(..., expected_checksum=)`), so
+  newer bytes marked meanwhile always win.
+- A per-file lock stops two jobs reading one file at once. Once it holds the
+  lock, the job checks the file again, so a job that waited while another read
+  the same bytes makes no call. The lock is released only by its owner, in one
+  atomic Redis step.
 - When storage gives no metadata the fingerprint is empty: the job cannot
   tell a repeat, and a second `queue` reads the file again.
 - Tags suggested for an earlier version of a file stay until someone removes
