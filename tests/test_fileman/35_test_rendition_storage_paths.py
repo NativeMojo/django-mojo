@@ -379,7 +379,8 @@ def test_long_name_falls_back_to_role(opts):
               "a 256-byte last segment falls back to <role><ext>")
 
     # A long name in three-byte characters: the display name then appears once
-    # in the key, so it is no longer than the old key plus the folder segment.
+    # in the key (in the folder only), so the key stays close to the
+    # original's own key instead of carrying the name twice.
     wide = File(filename="\u65e5" * 90 + ".pdf", content_type="application/pdf",
                 category="document", file_size=0, file_manager=manager, user=opts.user,
                 upload_status=File.COMPLETED)
@@ -387,14 +388,14 @@ def test_long_name_falls_back_to_role(opts):
     wide.save()
     filename = os.path.splitext(wide.filename)[0] + suffix
     key = renderer_cls(wide).rendition_storage_path(filename, "document_pdf")
-    old_key = os.path.join(os.path.dirname(wide.storage_file_path), filename)
-    folder_segment = os.path.basename(_own_folder(wide))
+    display_stem = os.path.splitext(wide.filename)[0]
     assert_eq(os.path.basename(key), "document_pdf.pdf",
               "a %d-byte name falls back to the role" % len(filename.encode("utf-8")))
-    assert_true(len(key.encode("utf-8")) <= len(old_key.encode("utf-8"))
-                + len(folder_segment.encode("utf-8")) + 1,
-                "the key must be no longer than the old key plus the folder segment: %d bytes"
-                % len(key.encode("utf-8")))
+    assert_eq(key.count(display_stem), 1,
+              "the display name must appear once in the key, not twice: %r" % key)
+    assert_true(len(key.encode("utf-8")) <= len(wide.storage_file_path.encode("utf-8")) + 40,
+                "the key (%d bytes) must stay within 40 bytes of the original's key (%d bytes)"
+                % (len(key.encode("utf-8")), len(wide.storage_file_path.encode("utf-8"))))
 
 
 # ---------------------------------------------------------------------------

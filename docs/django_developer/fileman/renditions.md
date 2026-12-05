@@ -68,10 +68,12 @@ Payload: `{"file_id": <int>, "roles": ["thumbnail", ...]?}`
   unless one is an old-layout copy another file wrote after this one (see
   [Storage layout](#storage-layout)). This holds even when the role made
   nothing (its regenerate failed, or the role was dropped): the job has
-  already removed the row, nothing serves a rendition without its row, and a
-  later delete of the file walks rows, so the copy would otherwise stay in
-  storage for good. A copy rewritten at the same path is kept. This is how
-  files affected by the old storage layout are repaired.
+  already removed the row, nothing in fileman serves a rendition without its
+  row, and a later delete of the file walks rows, so the copy would otherwise
+  stay in storage for good. A public URL a client saved for that copy stops
+  working until a retry writes the path again. A copy rewritten at the same
+  path is kept. This is how files affected by the old storage layout are
+  repaired.
 
 Triggered via the `regenerate_renditions` POST_SAVE_ACTION on `File`:
 
@@ -148,13 +150,16 @@ key's last segment is the same as before the fix for every name, so the name
 a browser saves the download under does not change; only the folder did.
 With no base name left, or a base name longer than 255 bytes in UTF-8, the
 copy is named `<role><ext>`, and a role that cannot be a file name raises
-`ValueError`. 255 bytes is the longest file name common filesystems accept,
-and with the fallback the display name appears once in the key, which keeps
-it under S3's 1024 bytes. For those files only, the download name of the
-copy is `<role><ext>` (for example `document_pdf.pdf`); the row's `filename`
-is unchanged. `ImageRenderer` has always written
-this layout itself, with `<role><ext>` as the last segment, and
-`VectorRenderer` and `MeshRenderer` inherit it.
+`ValueError`. 255 bytes is the longest file name common filesystems accept.
+For those files only, the download name of the copy is `<role><ext>` (for
+example `document_pdf.pdf`); the row's `filename` is unchanged. With the
+fallback the display name appears once in the key, so the key is at most
+about 30 bytes longer than the original's own key. On a filesystem backend
+the folder segment `<storage name stem>_renditions` is itself one file name,
+so a display name longer than about 235 bytes gets no stored copy there;
+images have always had this limit. `ImageRenderer` has always written this
+layout itself, with `<role><ext>` as the last segment, and `VectorRenderer`
+and `MeshRenderer` inherit it.
 
 ### Before maestro #12694
 

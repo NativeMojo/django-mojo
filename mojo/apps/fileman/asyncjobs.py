@@ -67,10 +67,10 @@ def regenerate_renditions(job):
                        file_id, f.category)
         return "completed:skipped=no-renderer"
 
-    # The old rows, taken before they are deleted: once a role has its new
-    # copy, an old one stored elsewhere is removed (this is how a file whose
-    # copy was shared before maestro #12694 is repaired). Their ids decide
-    # whether a shared old copy holds this file's content.
+    # The old rows, taken before they are deleted. Afterwards every old copy
+    # no row of this file points at any more is removed, unless it is an
+    # old shared copy another file wrote last; their ids decide that (this is
+    # how a file whose copy was shared before maestro #12694 is repaired).
     replaced = FileRendition.objects.filter(original_file=f).exclude(storage_path="")
     if roles:
         replaced = replaced.filter(role__in=roles)
@@ -106,11 +106,13 @@ def _remove_replaced_copies(f, replaced):
     `replaced` is the (role, storage_path, id) of the rows before the
     regenerate. A copy that no row of this file points at any more is stale,
     whether or not its role made a new copy: the job already dropped the
-    row, nothing serves a rendition without its row, and a later delete
-    walks rows, so nothing else would ever remove it. A path a row of this
-    file still points at (the same path rewritten) is kept, and an older
-    shared copy another file wrote last stays (rendition_copies_to_keep).
-    Failures are logged and never fail the job.
+    row, nothing in fileman serves a rendition without its row, and a later
+    delete walks rows, so nothing else would ever remove it. (A public URL a
+    client saved for the old copy stops working until a retry writes the
+    path again.) A path a row of this file still points at (the same path
+    rewritten) is kept, and an older shared copy another file wrote last
+    stays (rendition_copies_to_keep). Failures are logged and never fail the
+    job.
     """
     from mojo.apps.fileman.models import FileRendition
     from mojo.apps.fileman.models.file import rendition_copies_to_keep

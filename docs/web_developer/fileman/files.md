@@ -216,7 +216,7 @@ Regenerate only specific roles:
 { "regenerate_renditions": ["thumbnail", "preview"] }
 ```
 
-The call returns immediately; the actual work runs on the background worker. Only the named roles (or all, if the value is `true`) are replaced.
+The call returns immediately; the actual work runs on the background worker. Only the named roles (or all, if the value is `true`) are replaced. A role that produces nothing on the regenerate (it fails, for example) has no rendition until a retry succeeds: its row and stored copy are both gone, so a URL saved for the old copy stops working. With `true`, renditions outside the automatic roles (a custom role, or `video_webm` unless an admin made it automatic) are removed the same way.
 
 An older shared copy (see the DELETE exception above) is removed by a regenerate under the same rule as a delete: when this file made it last, even if the role produced nothing new, and never when another file made it later.
 

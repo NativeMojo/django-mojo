@@ -266,9 +266,9 @@ class BaseRenderer(ABC):
         key's last segment, and so the download name, is the same as before
         for every name, and a display name holding `/` or `..` cannot place
         the copy outside the folder. With no base name left, or one longer
-        than 255 bytes (the longest file name common filesystems take, and
-        it keeps the key under S3's 1024 bytes), `<role><ext>` is used; a
-        role that cannot be a file name raises ValueError.
+        than 255 bytes (the longest file name common filesystems take),
+        `<role><ext>` is used; a role that cannot be a file name raises
+        ValueError.
         """
         folder = rendition_folder(self.file)
         if folder is None:
