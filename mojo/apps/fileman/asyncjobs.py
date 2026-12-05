@@ -108,29 +108,30 @@ def _remove_replaced_copies(f, replaced):
     (an older shared copy). Failures are logged and never fail the job.
     """
     from mojo.apps.fileman.models import FileRendition
-    from mojo.apps.fileman.models.file import rendition_copy_is_shared
+    from mojo.apps.fileman.models.file import shared_rendition_copies
 
     try:
-        current = {}
-        for role, path in (FileRendition.objects
-                           .filter(original_file=f, upload_status=FileRendition.COMPLETED)
-                           .exclude(storage_path="")
-                           .values_list("role", "storage_path")):
-            current.setdefault(role, set()).add(path)
-        in_use = set().union(*current.values())
+        replaced_roles = set()  # roles that now have a completed copy
+        in_use = set()  # every path any row of this file still points at
+        for role, path, status in (FileRendition.objects
+                                   .filter(original_file=f).exclude(storage_path="")
+                                   .values_list("role", "storage_path", "upload_status")):
+            in_use.add(path)
+            if status == FileRendition.COMPLETED:
+                replaced_roles.add(role)
+        stale = {path for role, path in replaced
+                 if role in replaced_roles and path not in in_use}
+        stale -= shared_rendition_copies(f, stale)
         backend = f.file_manager.backend
     except Exception as e:
         logger.warning("regenerate_renditions: file %s old copies not checked: %s", f.pk, str(e))
         return
 
     removed = []
-    for role, path in replaced:
-        if role not in current or path in in_use or path in removed:
-            continue
+    for path in sorted(stale):
         try:
-            if not rendition_copy_is_shared(f, path):
-                backend.delete(path)
-                removed.append(path)
+            backend.delete(path)
+            removed.append(path)
         except Exception as e:
             logger.warning("regenerate_renditions: file %s old copy %s not removed: %s",
                            f.pk, path, str(e))

@@ -4,6 +4,7 @@ from typing import Dict, List, Optional, Tuple, Any, Union
 from mojo.helpers.settings import settings
 from mojo.helpers import logit
 from mojo.apps.fileman.models import File, FileRendition
+from mojo.apps.fileman.models.file import rendition_folder
 from mojo.apps.fileman.renderer.process import MAX_ERROR_LENGTH
 
 logger = logit.get_logger(__name__, "fileman.log")
@@ -260,12 +261,10 @@ class BaseRenderer(ABC):
         #12694). ImageRenderer has always used this layout. `extension`
         includes its dot.
         """
-        stem, _ = os.path.splitext(self.file.storage_filename)
-        return os.path.join(
-            os.path.dirname(self.file.storage_file_path),
-            f"{stem}_renditions",
-            f"{role}{extension}",
-        )
+        folder = rendition_folder(self.file)
+        if folder is None:
+            raise ValueError("file %s has no stored name" % self.file.pk)
+        return os.path.join(folder, f"{role}{extension}")
 
     def cleanup_renditions(self):
         """

@@ -16,7 +16,6 @@ regenerate job.
 import io
 import os
 import shutil
-import tempfile
 
 from testit import helpers as th
 from testit.helpers import assert_eq, assert_true
@@ -143,15 +142,18 @@ def _fake_video_renderer():
 
 
 def _render_pair(opts, renderer_cls, filename, content_type, category, sources):
-    """Two same-named files in one manager, each rendered with renderer_cls."""
+    """Two same-named files in one manager, each rendered with renderer_cls.
+    Returns the files and the roles the renderer made automatically."""
     from mojo.apps.fileman.models import FileManager
     manager = FileManager.objects.get(pk=opts.fm_id)
-    files = []
+    files, roles = [], ()
     for data in sources:
         f = _make_file(opts, manager, filename, content_type, category, data)
-        renderer_cls(f).create_all_renditions()
+        renderer = renderer_cls(f)
+        roles = renderer.get_automatic_rendition_roles()
+        renderer.create_all_renditions()
         files.append(f)
-    return files
+    return files, list(roles)
 
 
 def _rows_by_role(f):
@@ -188,6 +190,7 @@ def _assert_own_copies(opts, files, sources, roles, label):
 def setup_rendition_paths(opts):
     from mojo.apps.account.models import User
     from mojo.apps.fileman.models import FileManager, File
+    from mojo.helpers import paths
 
     user = User.objects.filter(username=TEST_USER).last()
     if user is None:
@@ -195,11 +198,14 @@ def setup_rendition_paths(opts):
         user.save()
     opts.user = user
 
-    # Long-lived database: remove leftovers before creating anything.
+    # Long-lived database and disk: remove leftovers before creating anything.
+    # The scratch folder is per checkout (testproject/var), so clearing it
+    # never touches another worktree's run.
     File.objects.filter(user=user).delete()
     FileManager.objects.filter(name__startswith=MANAGER_PREFIX).delete()
-
-    opts.tmpdir = tempfile.mkdtemp(prefix="mojo_fileman_rpath_")
+    opts.tmpdir = os.path.join(str(paths.VAR_ROOT), "test_fileman_rendition_paths")
+    shutil.rmtree(opts.tmpdir, ignore_errors=True)
+    os.makedirs(opts.tmpdir)
 
     def make_manager(name, backend_url, base_path):
         manager = FileManager(name=name, backend_type="file", backend_url=backend_url,
@@ -211,11 +217,9 @@ def setup_rendition_paths(opts):
         return manager.pk
 
     opts.fm_id = make_manager(MANAGER_PREFIX + "main", "file://", opts.tmpdir)
-    # A clone shares the original's backend location (on_action_clone copies
-    # backend_url), so a path string in either one names the same object.
+    # A clone shares the original's storage (on_action_clone copies
+    # backend_url), so one path in either manager names the same object.
     opts.clone_fm_id = make_manager(MANAGER_PREFIX + "clone", "file://", opts.tmpdir)
-    # A different backend location: the same path string is a different object.
-    opts.other_fm_id = make_manager(MANAGER_PREFIX + "other", "file://rpath-elsewhere", None)
 
 
 # ---------------------------------------------------------------------------
@@ -226,23 +230,46 @@ def setup_rendition_paths(opts):
 def test_documents_keep_own_copies(opts):
     renderer_cls = _fake_document_renderer()
     sources = [_pdf_bytes((200, 30, 30)), _pdf_bytes((30, 30, 200))]
-    files = _render_pair(opts, renderer_cls, "rpath-report.pdf", "application/pdf",
-                         "document", sources)
-    _assert_own_copies(opts, files, sources, list(renderer_cls.default_renditions),
-                       "documents")
+    files, roles = _render_pair(opts, renderer_cls, "rpath-report.pdf", "application/pdf",
+                                "document", sources)
+    _assert_own_copies(opts, files, sources, roles, "documents")
+
+
+@th.django_unit_test("Rendition paths: a file with no storage name keys its copies by its stored original")
+def test_file_without_storage_name(opts):
+    from mojo.apps.fileman.models import FileManager
+    manager = FileManager.objects.get(pk=opts.fm_id)
+    data = _pdf_bytes((120, 200, 40))
+    f = _make_file(opts, manager, "rpath-nostore.pdf", "application/pdf", "document", data)
+    # A file made before migration 0004 recorded storage names has none; its
+    # original was still stored under a unique generated name.
+    f.storage_filename = None
+    f.save(update_fields=["storage_filename"])
+
+    _fake_document_renderer()(f).create_rendition("document_pdf")
+
+    row = _rows_by_role(f).get("document_pdf")
+    assert_true(row is not None, "a file with no storage name must still get its renditions")
+    stem = os.path.splitext(os.path.basename(f.storage_file_path))[0]
+    expected = os.path.join(os.path.dirname(f.storage_file_path), stem + "_renditions",
+                            "document_pdf.pdf")
+    assert_eq(row.storage_path, expected,
+              "with no storage name, copies are keyed by the original's stored name")
+    assert_true(data in _stored_bytes(opts.tmpdir, row.storage_path),
+                "the copy must hold the file's own content")
 
 
 @th.django_unit_test("Rendition paths: two same-named audio files and videos keep their own copies")
 def test_audio_and_video_keep_own_copies(opts):
     audio_cls = _fake_audio_renderer()
     sources = [b"rpath audio source A", b"rpath audio source B"]
-    files = _render_pair(opts, audio_cls, "rpath-song.mp3", "audio/mpeg", "audio", sources)
-    _assert_own_copies(opts, files, sources, list(audio_cls.default_automatic_roles()), "audio")
+    files, roles = _render_pair(opts, audio_cls, "rpath-song.mp3", "audio/mpeg", "audio", sources)
+    _assert_own_copies(opts, files, sources, roles, "audio")
 
     video_cls = _fake_video_renderer()
     sources = [b"rpath video source A", b"rpath video source B"]
-    files = _render_pair(opts, video_cls, "rpath-clip.mp4", "video/mp4", "video", sources)
-    _assert_own_copies(opts, files, sources, list(video_cls.default_automatic_roles()), "video")
+    files, roles = _render_pair(opts, video_cls, "rpath-clip.mp4", "video/mp4", "video", sources)
+    _assert_own_copies(opts, files, sources, roles, "video")
 
 
 @th.django_unit_test("Rendition paths: no renderer builds a storage path from the display name")
@@ -268,8 +295,8 @@ def test_delete_leaves_other_files_copies(opts):
     from mojo.apps.fileman.models import File
     renderer_cls = _fake_document_renderer()
     sources = [_pdf_bytes((200, 120, 30)), _pdf_bytes((30, 120, 200))]
-    gone, kept = _render_pair(opts, renderer_cls, "rpath-delete.pdf", "application/pdf",
-                              "document", sources)
+    (gone, kept), _ = _render_pair(opts, renderer_cls, "rpath-delete.pdf", "application/pdf",
+                                   "document", sources)
     gone_paths = [r.storage_path for r in _rows_by_role(gone).values()]
     kept_rows = _rows_by_role(kept)
     assert_true(kept_rows, "precondition: the kept file should have renditions")
@@ -307,21 +334,19 @@ def test_legacy_shared_copy_kept_until_last_file(opts):
     from mojo.apps.fileman.models import FileManager
     main = FileManager.objects.get(pk=opts.fm_id)
     clone = FileManager.objects.get(pk=opts.clone_fm_id)
-    other = FileManager.objects.get(pk=opts.other_fm_id)
     data = _pdf_bytes((90, 90, 90))
     name = "rpath-legacy.pdf"
     # The old shape: <root>/<display name>_<role>.<ext>, shared by every file
-    # of that name in the location.
+    # of that name in the location — here a manager and its clone.
     shared = os.path.join(main.root_path, "rpath-legacy_document_pdf.pdf")
 
     first = _make_file(opts, main, name, "application/pdf", "document", data)
     second = _make_file(opts, clone, name, "application/pdf", "document", data)
-    elsewhere = _make_file(opts, other, name, "application/pdf", "document", data)
-    rows = [_legacy_row(f, "document_pdf", shared) for f in (first, second, elsewhere)]
+    rows = [_legacy_row(f, "document_pdf", shared) for f in (first, second)]
     with open(_stored_path(opts.tmpdir, shared), "wb") as fh:
         fh.write(b"rpath shared legacy copy")
 
-    for row in rows[:2]:
+    for row in rows:
         url = row.get_direct_download_url()
         assert_true(url and url.endswith(shared),
                     "an old rendition row must still be served from its stored path, got %r" % url)
@@ -334,8 +359,7 @@ def test_legacy_shared_copy_kept_until_last_file(opts):
     second.on_rest_pre_delete()
     second.delete()
     assert_true(not os.path.exists(_stored_path(opts.tmpdir, shared)),
-                "the last file in the location removes the old copy; a row in a different "
-                "backend location with the same path string is a different object")
+                "the last file pointing at an old copy removes it")
 
 
 # ---------------------------------------------------------------------------
@@ -410,12 +434,3 @@ def test_regenerate_repairs_document_thumbnail(opts):
         return  # no poppler here; the image case above covers the repair itself
     _repair_pair(opts, "rpath-repair-doc.pdf", "application/pdf", "document", _pdf_bytes,
                  "document_thumbnail", ".jpg", "document")
-
-
-@th.django_unit_setup()
-def cleanup_rendition_paths(opts):
-    from mojo.apps.fileman.models import FileManager, File
-    File.objects.filter(user=opts.user).delete()
-    FileManager.objects.filter(name__startswith=MANAGER_PREFIX).delete()
-    if os.path.exists(opts.tmpdir):
-        shutil.rmtree(opts.tmpdir, ignore_errors=True)

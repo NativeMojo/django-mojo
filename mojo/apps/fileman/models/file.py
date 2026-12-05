@@ -248,24 +248,41 @@ def _delete_fileman_shortlinks(file=None, rendition=None):
         logger.warning("_delete_fileman_shortlinks: cleanup failed: %s", str(e))
 
 
-def rendition_copy_is_shared(file, storage_path):
-    """True when another file's rendition row still points at `storage_path`.
+def rendition_folder(file):
+    """The folder that holds a file's renditions, or None without a stored name.
+
+    `<folder of the original>/<storage name stem>_renditions`, unique to the
+    file (maestro #12694). A file made before storage names were recorded
+    (migration 0004) uses its original's stored name, which was unique then too.
+    """
+    name = file.storage_filename or os.path.basename(file.storage_file_path or "")
+    if not name:
+        return None
+    stem, _ = os.path.splitext(name)
+    return os.path.join(os.path.dirname(file.storage_file_path or ""), f"{stem}_renditions")
+
+
+def shared_rendition_copies(file, storage_paths):
+    """The storage paths in `storage_paths` another file's rendition row uses.
 
     Before maestro #12694 document, audio and video renditions were stored
-    under the display name, so same-named files in one location share one
-    object; deleting it would break the other file. A path under this file's
-    own `<storage name>_renditions/` folder (BaseRenderer.rendition_storage_path)
-    is unique to it, so only older paths run the query. A clone of a manager
-    shares its backend_url and so its objects; match on that, not on the manager.
+    under the display name, so same-named files share one object and deleting
+    it breaks the other file. A path in this file's own rendition_folder is
+    unique to it and runs no query. Older paths match on the path alone, in
+    any file manager: a clone shares its original's objects and one location
+    can be spelled several ways, so a narrower match could delete a copy still
+    in use. The cost is an old copy kept longer, never one deleted too soon.
     """
-    stem, _ = os.path.splitext(file.storage_filename or "")
-    if not storage_path or (stem and f"{stem}_renditions/" in storage_path):
-        return False
+    folder = rendition_folder(file)
+    own = f"{folder}/" if folder else None
+    older = {path for path in storage_paths
+             if path and not (own and path.startswith(own))}
+    if not older:
+        return set()
     from mojo.apps.fileman.models.rendition import FileRendition
-    return FileRendition.objects.filter(
-        storage_path=storage_path,
-        original_file__file_manager__backend_url=file.file_manager.backend_url,
-    ).exclude(original_file_id=file.pk).exists()
+    return set(FileRendition.objects.filter(storage_path__in=older)
+               .exclude(original_file_id=file.pk)
+               .values_list("storage_path", flat=True))
 
 
 class File(models.Model, MojoModel):
@@ -517,12 +534,13 @@ class File(models.Model, MojoModel):
         # rendition's SET_NULL cascade would leave orphan inert rows.
         backend = self.file_manager.backend
         removed = []
-        for rendition in self.file_renditions.all():
-            if rendition.storage_path:
+        renditions = list(self.file_renditions.all())
+        shared = shared_rendition_copies(self, [r.storage_path for r in renditions])
+        for rendition in renditions:
+            if rendition.storage_path and rendition.storage_path not in shared:
                 try:
-                    if not rendition_copy_is_shared(self, rendition.storage_path):
-                        backend.delete(rendition.storage_path)
-                        removed.append(rendition.storage_path)
+                    backend.delete(rendition.storage_path)
+                    removed.append(rendition.storage_path)
                 except Exception as e:
                     logger.warning("on_rest_pre_delete: failed to delete rendition %s (%s): %s",
                                    rendition.id, rendition.storage_path, str(e))

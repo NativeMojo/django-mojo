@@ -146,56 +146,87 @@ fields. Only the stored object's path follows the storage name.
 ### Before maestro #12694
 
 Document, audio and video renditions used to be stored as
-`<folder of the original>/<display name>_<role>.<ext>`. Two files with the
-same display name in one storage location (one file manager, or managers that
-share a `backend_url`, such as a clone) wrote one shared object: the later
-upload overwrote the earlier file's copies, so the earlier file showed the
-later one's pages or played its sound, and deleting either file removed the
-copies of both. Originals and image renditions were never affected.
+`<folder of the original>/<display name without extension>_<role>.<ext>`.
+Two files with the same name before the extension (`Report.pdf` and
+`Report.docx` too) in one storage location — one file manager, or managers
+sharing storage such as a clone — wrote one shared object. Two roles could
+also run together: `a_document.pdf`'s `thumbnail` and `a.pdf`'s
+`document_thumbnail` were both `a_document_thumbnail.jpg`. The later upload
+overwrote the earlier file's copies, so the earlier file showed the later
+one's pages or played its sound, and deleting either file removed the copies
+of both. Originals and image renditions were never affected.
 
 What an existing project sees after upgrading:
 
 - No migration. Every row keeps its own `storage_path`, so renditions made
   before the fix are still served from where they are.
 - New document, audio and video renditions land under
-  `<storage name>_renditions/`.
+  `<storage name>_renditions/`. The last segment of a new rendition's URL is
+  `<role>.<ext>`, so a browser saves the PDF copy of `Report.docx` as
+  `document_pdf.pdf` (image renditions already worked this way). The row's
+  `filename` still carries the display name.
+- A file with no `storage_filename` (made before migration 0004) keys its
+  renditions by its original's stored name instead.
 - Deleting a file never removes an old-layout copy that another file's row
-  still points at (same `storage_path`, same `backend_url`); the last file
-  using it removes it. A new-layout path is unique to its file and is deleted
-  without that check.
+  still points at; the last file using it removes it. The match is on the
+  `storage_path` alone, in any file manager: a clone shares its original's
+  objects and one storage location can be spelled several ways, so a
+  narrower match could delete a copy still in use. The cost is that a copy
+  may be kept longer than needed, never deleted too soon. A new-layout path
+  is unique to its file and is deleted without that check.
 - Files that already collided keep the wrong copy until their renditions are
-  made again. Nothing repairs them automatically on upgrade.
+  made again. Nothing repairs them automatically on upgrade. A file whose
+  partner was deleted after the upgrade keeps showing the shared copy, which
+  may hold the deleted file's content, until it is regenerated.
 
 ### Finding and repairing affected files
 
-Affected files are those whose rendition rows share one `storage_path` in one
-storage location. From a Django shell:
+Every row still on the old layout is a candidate: its copy may be shared now,
+may hold a deleted or regenerated partner's content, or may be missing. Find
+them, with their roles, from a Django shell:
+
+```python
+from mojo.apps.fileman.models import File, FileRendition
+
+roles_by_file = {}
+for file_id, role in (FileRendition.objects
+                      .exclude(storage_path="")
+                      .exclude(storage_path__contains="_renditions/")
+                      .values_list("original_file_id", "role")):
+    roles_by_file.setdefault(file_id, set()).add(role)
+```
+
+The paths shared by two or more files right now (those files show one
+file's content between them) are a subset:
 
 ```python
 from django.db.models import Count
-from mojo.apps.fileman.models import FileRendition
 
 shared = (FileRendition.objects
           .exclude(storage_path="")
-          .values("original_file__file_manager__backend_url", "storage_path")
+          .exclude(storage_path__contains="_renditions/")
+          .values("storage_path")
           .annotate(files=Count("original_file", distinct=True))
           .filter(files__gt=1))
-file_ids = set()
-for row in shared:
-    file_ids.update(FileRendition.objects.filter(
-        storage_path=row["storage_path"],
-        original_file__file_manager__backend_url=row["original_file__file_manager__backend_url"],
-    ).values_list("original_file_id", flat=True))
 ```
 
-Repair each file by regenerating its renditions:
-`POST /api/fileman/file/<id>` with `{"regenerate_renditions": true}`, or
-`File.objects.get(pk=<id>).publish_regenerate_renditions()` from the shell.
-The regenerate writes the file's renditions under its own storage name, points
-its rows there, and deletes the old shared copy once no other file's row
-points at it — so the last file of each group cleans up. Run it on every file
-in `file_ids`: until a file is regenerated it still shows whatever was written
-last to the shared copy.
+Repair each file by regenerating exactly those roles:
+
+```python
+for file_id, roles in roles_by_file.items():
+    File.objects.get(pk=file_id).publish_regenerate_renditions(roles=sorted(roles))
+```
+
+or `POST /api/fileman/file/<id>` with `{"regenerate_renditions": [<roles>]}`.
+Name the roles rather than passing `true`: a full regenerate drops opt-in
+roles such as `video_webm`. A custom role made from application code (see
+[Custom roles from application code](#custom-roles-from-application-code))
+is not rebuilt by a regenerate; run the code that made it again.
+
+The regenerate writes each role under the file's own storage name, points its
+row there, and deletes the old copy once no other file's row points at it, so
+the last file of each group cleans up. A role whose regenerate fails keeps
+its old copy.
 
 ## SVG rasterization
 

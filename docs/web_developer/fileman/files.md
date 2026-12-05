@@ -171,7 +171,7 @@ without a file part are unaffected.
 
 **DELETE** `/api/fileman/file/123`
 
-Deletes the database record and the underlying file from storage (including all renditions).
+Deletes the database record and the underlying file from storage, including its renditions. One exception: an older document, audio or video rendition copy that another file of the same name also uses is kept until the last file using it is deleted or regenerated.
 
 ## Renditions
 
