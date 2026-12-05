@@ -958,6 +958,12 @@ class File(models.Model, MojoModel):
 
     @classmethod
     def on_rest_list_response(cls, request, queryset):
+        # GET file/search (maestro #12683): the search ranks exactly the
+        # queryset this list would page for the caller. Only that route sets
+        # the attribute, on the server.
+        if getattr(request, "fileman_search", False):
+            from mojo.apps.fileman.services import search
+            return search.respond(request, queryset)
         # One query per page for the payload's `tags`, never one per file.
         if (request.DATA.get("download_format", "json") == "json"
                 and cls._graph_shows_tags(request.DATA.get("graph") or "list")):
