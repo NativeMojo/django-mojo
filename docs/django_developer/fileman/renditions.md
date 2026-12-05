@@ -64,6 +64,11 @@ Payload: `{"file_id": <int>, "roles": ["thumbnail", ...]?}`
 
 - If `roles` is present, deletes only the matching `FileRendition` rows then recreates those specific roles.
 - If `roles` is omitted, calls `cleanup_renditions()` (wipes all) then `create_all_renditions()` (recreates defaults).
+- Then, for each role that now has a completed rendition at a different path,
+  deletes the old stored copy unless another file's rendition row still
+  points at it. A role whose regenerate failed keeps its old copy. This is
+  how files affected by the old storage layout are repaired — see
+  [Storage layout](#storage-layout).
 
 Triggered via the `regenerate_renditions` POST_SAVE_ACTION on `File`:
 
@@ -117,6 +122,80 @@ completion. Optional probes, such as ffprobe metadata and missing embedded
 audio artwork, may fall back without failing the requested rendition.
 Diagnostics name the converter and outcome but do not include media paths or
 converter output.
+
+## Storage layout
+
+Every renderer stores a rendition beside the original, under the file's
+unique storage name (never its display name):
+
+```
+<folder of the original>/<storage name stem>_renditions/<role><ext>
+
+uploads/Report_3f9a1c2e.pdf                              the original
+uploads/Report_3f9a1c2e_renditions/document_pdf.pdf
+uploads/Report_3f9a1c2e_renditions/thumbnail.jpg
+```
+
+`BaseRenderer.rendition_storage_path(role, extension)` builds the path for the
+document, audio and video renderers. `ImageRenderer` has always written this
+layout itself, and `VectorRenderer` and `MeshRenderer` inherit it. The
+rendition row's `filename` is unchanged (`<display name>_<role>.<ext>`, e.g.
+`Report_document_pdf.pdf`): it is part of the REST payload and the search
+fields. Only the stored object's path follows the storage name.
+
+### Before maestro #12694
+
+Document, audio and video renditions used to be stored as
+`<folder of the original>/<display name>_<role>.<ext>`. Two files with the
+same display name in one storage location (one file manager, or managers that
+share a `backend_url`, such as a clone) wrote one shared object: the later
+upload overwrote the earlier file's copies, so the earlier file showed the
+later one's pages or played its sound, and deleting either file removed the
+copies of both. Originals and image renditions were never affected.
+
+What an existing project sees after upgrading:
+
+- No migration. Every row keeps its own `storage_path`, so renditions made
+  before the fix are still served from where they are.
+- New document, audio and video renditions land under
+  `<storage name>_renditions/`.
+- Deleting a file never removes an old-layout copy that another file's row
+  still points at (same `storage_path`, same `backend_url`); the last file
+  using it removes it. A new-layout path is unique to its file and is deleted
+  without that check.
+- Files that already collided keep the wrong copy until their renditions are
+  made again. Nothing repairs them automatically on upgrade.
+
+### Finding and repairing affected files
+
+Affected files are those whose rendition rows share one `storage_path` in one
+storage location. From a Django shell:
+
+```python
+from django.db.models import Count
+from mojo.apps.fileman.models import FileRendition
+
+shared = (FileRendition.objects
+          .exclude(storage_path="")
+          .values("original_file__file_manager__backend_url", "storage_path")
+          .annotate(files=Count("original_file", distinct=True))
+          .filter(files__gt=1))
+file_ids = set()
+for row in shared:
+    file_ids.update(FileRendition.objects.filter(
+        storage_path=row["storage_path"],
+        original_file__file_manager__backend_url=row["original_file__file_manager__backend_url"],
+    ).values_list("original_file_id", flat=True))
+```
+
+Repair each file by regenerating its renditions:
+`POST /api/fileman/file/<id>` with `{"regenerate_renditions": true}`, or
+`File.objects.get(pk=<id>).publish_regenerate_renditions()` from the shell.
+The regenerate writes the file's renditions under its own storage name, points
+its rows there, and deletes the old shared copy once no other file's row
+points at it — so the last file of each group cleans up. Run it on every file
+in `file_ids`: until a file is regenerated it still shows whatever was written
+last to the shared copy.
 
 ## SVG rasterization
 
@@ -434,7 +513,7 @@ or declare the role (below).
 
 1. Add the role constant to `RenditionRole` in `renderer/base.py`.
 2. Add an entry to the matching renderer's `default_renditions` mapping with its options (dimensions, bitrate, format, etc.). Every option you declare must be one the role kind's schema in `renderer/config.py` accepts, or an admin cannot override it; extend the schema there if the role needs a new option.
-3. Extend the renderer's `create_rendition` dispatch if the role needs custom handling. `create_rendition` gets its options from `self.resolve_rendition_options(role, options)`, which puts the caller's options on top of the role's merged ones; `self.get_rendition_options(role)` stays the accessor for the merged options alone. Never read `default_renditions` directly, or the admin override does not apply.
+3. Extend the renderer's `create_rendition` dispatch if the role needs custom handling. `create_rendition` gets its options from `self.resolve_rendition_options(role, options)`, which puts the caller's options on top of the role's merged ones; `self.get_rendition_options(role)` stays the accessor for the merged options alone. Never read `default_renditions` directly, or the admin override does not apply. Store the output at `self.rendition_storage_path(role, extension)`; never build a storage path from the display name, or same-named files share one copy (see [Storage layout](#storage-layout)).
 4. No model migration is needed — `FileRendition.role` is a free-form string field.
 
 Existing files can be backfilled via the `regenerate_renditions` action (per-file) or a one-off management script that iterates `File.objects.filter(upload_status="completed")` and calls `file.publish_regenerate_renditions(roles=[NEW_ROLE])`.
@@ -450,6 +529,7 @@ Existing files can be backfilled via the `regenerate_renditions` action (per-fil
 | Malicious or malformed SVG | Refused by one of the five caps. No rendition row, no exception out of the job — identical to a file with no renderer. |
 | File deleted before job runs | Handler catches `DoesNotExist`, returns `"completed:skipped=file-missing"`. |
 | Client reads file before renditions ready | `renditions` map is empty `{}`. Client should poll or re-fetch. |
+| Two files with the same name in one location | Each has its own renditions under its storage name. Rows made before maestro #12694 may still share one copy; see [Finding and repairing affected files](#finding-and-repairing-affected-files). |
 | Same file completed twice quickly | Idempotency key collapses to one job; even if executed, renderer skips existing roles. |
 | Converter times out or exits unsuccessfully | The failed role is recorded with a bounded diagnostic, remaining roles continue, and the job fails after the batch. Rerun via `regenerate_renditions`. |
 | Storage backend unavailable during rendition | Renderer logs the failed role. Rerun via `regenerate_renditions`. |

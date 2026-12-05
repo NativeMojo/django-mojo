@@ -67,25 +67,78 @@ def regenerate_renditions(job):
                        file_id, f.category)
         return "completed:skipped=no-renderer"
 
-    created = []
+    # The stored copies the old rows point at; once a role has its new copy,
+    # an old one stored elsewhere is removed (this is how a file whose copy
+    # was shared before maestro #12694 is repaired).
+    replaced = FileRendition.objects.filter(original_file=f).exclude(storage_path="")
     if roles:
-        # Delete only the requested roles, then recreate each.
-        FileRendition.objects.filter(original_file=f, role__in=roles).delete()
-        for role in roles:
-            try:
-                r = rndr.create_rendition(role)
-                if r:
-                    created.append(r)
-            except Exception as e:
-                logger.exception("regenerate_renditions: role=%s failed: %s", role, str(e))
-        rndr.raise_for_failures()
-    else:
-        # Wipe all existing renditions and recreate defaults.
-        rndr.cleanup_renditions()
-        created = rndr.create_all_renditions()
+        replaced = replaced.filter(role__in=roles)
+    replaced = list(replaced.values_list("role", "storage_path"))
+
+    created = []
+    try:
+        if roles:
+            # Delete only the requested roles, then recreate each.
+            FileRendition.objects.filter(original_file=f, role__in=roles).delete()
+            for role in roles:
+                try:
+                    r = rndr.create_rendition(role)
+                    if r:
+                        created.append(r)
+                except Exception as e:
+                    logger.exception("regenerate_renditions: role=%s failed: %s", role, str(e))
+            rndr.raise_for_failures()
+        else:
+            # Wipe all existing renditions and recreate defaults.
+            rndr.cleanup_renditions()
+            created = rndr.create_all_renditions()
+    finally:
+        _remove_replaced_copies(f, replaced)
 
     logger.info("regenerate_renditions: file %s recreated %d renditions", file_id, len(created))
     return f"completed:created={len(created)}"
+
+
+def _remove_replaced_copies(f, replaced):
+    """Delete the stored copies a regenerate replaced.
+
+    `replaced` is the (role, storage_path) of the rows before the regenerate.
+    A copy is deleted only when its role now has a completed rendition stored
+    at another path, and never while another file's row still points at it
+    (an older shared copy). Failures are logged and never fail the job.
+    """
+    from mojo.apps.fileman.models import FileRendition
+    from mojo.apps.fileman.models.file import rendition_copy_is_shared
+
+    try:
+        current = {}
+        for role, path in (FileRendition.objects
+                           .filter(original_file=f, upload_status=FileRendition.COMPLETED)
+                           .exclude(storage_path="")
+                           .values_list("role", "storage_path")):
+            current.setdefault(role, set()).add(path)
+        in_use = set().union(*current.values())
+        backend = f.file_manager.backend
+    except Exception as e:
+        logger.warning("regenerate_renditions: file %s old copies not checked: %s", f.pk, str(e))
+        return
+
+    removed = []
+    for role, path in replaced:
+        if role not in current or path in in_use or path in removed:
+            continue
+        try:
+            if not rendition_copy_is_shared(f, path):
+                backend.delete(path)
+                removed.append(path)
+        except Exception as e:
+            logger.warning("regenerate_renditions: file %s old copy %s not removed: %s",
+                           f.pk, path, str(e))
+    if removed:
+        try:
+            backend.invalidate(removed)
+        except Exception as e:
+            logger.warning("regenerate_renditions: file %s invalidate failed: %s", f.pk, str(e))
 
 
 def cleanup_expired_files(job):

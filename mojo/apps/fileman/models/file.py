@@ -248,6 +248,26 @@ def _delete_fileman_shortlinks(file=None, rendition=None):
         logger.warning("_delete_fileman_shortlinks: cleanup failed: %s", str(e))
 
 
+def rendition_copy_is_shared(file, storage_path):
+    """True when another file's rendition row still points at `storage_path`.
+
+    Before maestro #12694 document, audio and video renditions were stored
+    under the display name, so same-named files in one location share one
+    object; deleting it would break the other file. A path under this file's
+    own `<storage name>_renditions/` folder (BaseRenderer.rendition_storage_path)
+    is unique to it, so only older paths run the query. A clone of a manager
+    shares its backend_url and so its objects; match on that, not on the manager.
+    """
+    stem, _ = os.path.splitext(file.storage_filename or "")
+    if not storage_path or (stem and f"{stem}_renditions/" in storage_path):
+        return False
+    from mojo.apps.fileman.models.rendition import FileRendition
+    return FileRendition.objects.filter(
+        storage_path=storage_path,
+        original_file__file_manager__backend_url=file.file_manager.backend_url,
+    ).exclude(original_file_id=file.pk).exists()
+
+
 class File(models.Model, MojoModel):
     """
     File model representing uploaded files with metadata and storage information
@@ -487,8 +507,9 @@ class File(models.Model, MojoModel):
 
     def on_rest_pre_delete(self):
         # Remove every rendition's storage object (each row knows its own
-        # storage_path — the renderers use inconsistent path conventions,
-        # so walking rows is the only layout-agnostic way to clean up).
+        # storage_path — rows made before maestro #12694 use an older layout,
+        # so walking rows is the only layout-agnostic way to clean up). An
+        # older copy another file's row still points at is left in place.
         # Also drop the rendition's shortlink rows here — the parent
         # `_delete_fileman_shortlinks(file=self)` below only covers rows
         # whose `file` FK points at this File, and rendition shortlinks
@@ -499,8 +520,9 @@ class File(models.Model, MojoModel):
         for rendition in self.file_renditions.all():
             if rendition.storage_path:
                 try:
-                    backend.delete(rendition.storage_path)
-                    removed.append(rendition.storage_path)
+                    if not rendition_copy_is_shared(self, rendition.storage_path):
+                        backend.delete(rendition.storage_path)
+                        removed.append(rendition.storage_path)
                 except Exception as e:
                     logger.warning("on_rest_pre_delete: failed to delete rendition %s (%s): %s",
                                    rendition.id, rendition.storage_path, str(e))
