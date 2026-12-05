@@ -1581,3 +1581,68 @@ def test_counted_embeddings_refuse_under_emergency_stop(opts):
     assert Counting.calls == 0, "the emergency stop must refuse before the provider"
     assert not LLMRequest.objects.filter(feature="gemb_stop").exists(), \
         "a stopped embeddings call must write no ledger row"
+
+
+class _RebuildBeforeRelease:
+    """A Redis connection on which a group's token counter is lost and rebuilt
+    from the ledger by "another worker" right before a permit is released."""
+
+    def __init__(self, inner, rebuild):
+        self._inner = inner
+        self._rebuild = rebuild
+        self.rebuilt = 0
+
+    def eval(self, script, *args):
+        from mojo.apps.account.services import llm_safety
+
+        if script == llm_safety.RELEASE_LUA:
+            self._rebuild()
+            self.rebuilt += 1
+        return self._inner.eval(script, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+@th.django_unit_test()
+def test_group_counter_rebuilt_before_an_anthropic_release_keeps_prior_spend(opts):
+    import time
+    from mojo.apps.account.models import LLMRequest
+    from mojo.apps.account.services import llm_safety
+    from mojo.helpers.llm_providers.base import ProviderError
+
+    admin, group = _group_cap_fixture("rebuild")
+    llm_safety.set_group_caps(
+        admin, {"assistant": {"tokens_month": 100000}}, group_id=group.pk)
+    with _guard_case(_guard_policy("anthropic")) as case:
+        try:
+            # 50 tokens already billed to the group this month.
+            LLMRequest.objects.create(
+                feature="assistant", operation=case["marker"], provider="anthropic",
+                model="claude-test", credential_fingerprint="llm12678",
+                policy_hash="llm12678", status="succeeded", input_tokens=50,
+                group_id=group.pk)
+            extra, seed = llm_safety._group_permit(
+                case["redis"], "assistant", group.pk, 0, int(time.time()))
+
+            def rebuild():
+                case["redis"].delete(extra[1][0])
+                seed()
+
+            for error, code in ((ProviderError("provider_rejected"), "provider_rejected"),
+                                (RuntimeError("boom"), "provider_failed")):
+                adapter = mock.Mock()
+                adapter.supports.return_value = True
+                adapter.call.side_effect = error
+                proxy = _RebuildBeforeRelease(case["redis"], rebuild)
+                _assert_denied(code, lambda: _run_guard(
+                    case, mock.Mock(return_value=adapter), redis=proxy,
+                    context={"operation_id": uuid.uuid4().hex, "job_id": case["marker"],
+                             "group_id": group.pk}))
+                assert proxy.rebuilt == 1, f"{code}: the failure must release its permit once"
+                live = _group_live(case["redis"], "assistant", group.pk)
+                assert live[1] == 50, \
+                    f"{code}: a counter rebuilt before the refund must keep the 50 tokens " \
+                    f"already billed, got {live[1]}"
+        finally:
+            _group_cleanup(case["redis"], group)

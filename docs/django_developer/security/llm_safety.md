@@ -620,6 +620,10 @@ feature name to limits:
 
 ### Counting and the month
 
+The cap decides which calls are admitted; it is not a billing ceiling. A
+call admitted under the cap is charged what the provider bills, even past
+the cap, and the limits listed below can leave a month slightly over.
+
 The month is the UTC calendar month. A refused call raises
 `group_cap_reached` with `retry_after` set to the seconds until the month
 ends; nothing is written and no budget window is charged. Like the budget
@@ -635,6 +639,16 @@ clearing a group's own row. A counter that is missing (a new month, a new cap, a
 is never counted from zero: the call is refused, the counter is rebuilt from
 the month's ledger rows, and the call is retried, at most twice before
 `permit_unavailable`. Releasing a permit never creates a counter.
+
+Every ending of a call (success, failure, cancel, embeddings) settles its
+permit and its ledger row in the order that can only count high. A release
+that lowers the counter (usage under the reservation) runs before the
+ledger write: a counter rebuilt in between reads the row as in flight, at
+its reservation, and one rebuilt after the row is final is never refunded a
+second time. A release that raises the counter (usage over the reservation)
+runs after the ledger write: a counter rebuilt in between already reads the
+billed usage, and the release adds the overrun on top. A release at exactly
+the reservation moves no counter and runs after the row, as before.
 
 Every ledger row for the group and feature this month counts as one request.
 Its tokens count by one rule, which the rebuild and `group_usage` share:
@@ -659,20 +673,33 @@ ledger:
 Known limits:
 
 - A single call larger than a monthly `tokens_month` is refused every month.
-- If a call succeeds after repair already marked its row `unknown`, or the
-  success update itself fails, the rebuild counts that row at its
-  reservation, which can be below what the provider billed.
+- A call that succeeds, or a stream that is cancelled, after repair marked
+  its row `unknown` is finished with what the provider reported (calls
+  without a group too). An ending whose ledger write does not happen (the
+  write itself fails, or the circuit-breaker update just before it does)
+  keeps the row at its reservation, which can be below what the provider
+  billed; the live counter still settles.
+- A call's release changes no counter when its permit lease is gone, or when
+  the release itself fails. A model call can lose its lease once it settles
+  more than 30 seconds after its timeout (an embeddings call, after 600
+  seconds). The live counter then keeps the call's reservation: high when
+  the call used less, low by the overrun when it used more, until the next
+  rebuild reads the billed usage from the ledger. A worker that dies between
+  the ledger write and a raising release leaves the same low live counter.
+- If the counter is missing while a call that used more than it reserved
+  settles, a rebuild that reads the ledger before the call's row is final
+  and stores its result after the call's release counts the call at its
+  reservation until the next rebuild.
 - A call between its permit and its ledger row is missed by a rebuild in that
   instant: a Redis flush, or a cap change, at that moment.
-- Make capped calls outside a database transaction. A rolled-back
-  transaction removes the ledger row while the live counter keeps the call,
-  so the next rebuild counts less than was sent.
-- Failure endings that write the ledger before releasing (Bedrock failure
-  and cancel, non-Bedrock failures) can refund a counter twice if Redis
-  evicts that one counter while the call runs and another call rebuilds it
-  from the finished row. The counter is then low by at most that call's
-  unused reservation until its next rebuild. Only an eviction policy that
-  drops single keys can cause it; a flush cannot.
+- A cap change while a call runs starts new counters that count the call at
+  its reservation; the call settles into the old ones. A call that used more
+  than it reserved is then counted low by the overrun on the new counters
+  until they are next rebuilt.
+- Make capped calls outside a database transaction. A rebuild on another
+  connection cannot see the transaction's uncommitted rows, and a rollback
+  removes them for good, so a counter rebuilt meanwhile counts less than
+  was sent.
 
 ### Embeddings
 

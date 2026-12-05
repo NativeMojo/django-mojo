@@ -669,6 +669,30 @@ def release_permit(redis, permit, actual_tokens=0):
         return False
 
 
+def _settle_and_record(redis, permit, actual_tokens, record):
+    """Release a dispatched call's permit and write its final ledger row, in
+    the order that can only count high. Every ending of a call uses it.
+
+    A release that lowers the counters (usage under the reservation) runs
+    before the ledger write: a group counter rebuilt in between reads the row
+    as started, at its whole reservation, and one rebuilt after the row is
+    final is never refunded a second time. A release that raises them (usage
+    over the reservation) runs after it: a counter rebuilt in between already
+    reads the billed usage, and the release then adds the overrun on top. A
+    release at exactly the reservation moves no counter and keeps the old
+    order, after the row. The permit is released even when ``record`` raises;
+    what ``record`` returns or raises is the caller's.
+    """
+    if permit is not None and int(actual_tokens or 0) >= permit["reserved_tokens"]:
+        try:
+            return record()
+        finally:
+            release_permit(redis, permit, actual_tokens=actual_tokens)
+    if permit is not None:
+        release_permit(redis, permit, actual_tokens=actual_tokens)
+    return record()
+
+
 # ---------------------------------------------------------------------------
 # Per-group monthly caps
 # ---------------------------------------------------------------------------
@@ -1390,7 +1414,8 @@ def _bedrock_failed(admission, code, request_id="", usage=None, retry_after=None
         duration_ms=_elapsed_ms(admission), finished_at=timezone.now())
     if failed_usage is not None:
         fields.update(failed_usage)
-    try:
+
+    def record():
         if breaker == "health" and code in BEDROCK_HEALTH_FAILURES:
             _breaker_failure(
                 provider_name, admission["circuit"], admission["generation"],
@@ -1399,10 +1424,10 @@ def _bedrock_failed(admission, code, request_id="", usage=None, retry_after=None
             _breaker_success(provider_name, admission["circuit"],
                              admission["generation"], admission["breaker_owner"])
         LLMRequest.objects.filter(pk=admission["ledger"].pk).update(**fields)
+    try:
+        _settle_and_record(admission["redis"], admission["permit"], actual_tokens, record)
     except Exception:
         _deny("provider_failed")
-    finally:
-        release_permit(admission["redis"], admission["permit"], actual_tokens=actual_tokens)
     _log_rejection(admission["ledger"].pk, provider_name, code, request_id,
                    fields["error_detail"])
     _record_metrics(provider_name, admission["feature"], "failed",
@@ -1415,17 +1440,18 @@ def _bedrock_unexpected(admission, detail=""):
     from mojo.apps.account.models import LLMRequest
 
     detail = detail[:512] if isinstance(detail, str) else ""
-    try:
+
+    def record():
         LLMRequest.objects.filter(pk=admission["ledger"].pk).update(
             status="failed", error_code="provider_failed", error_detail=detail,
             finished_at=timezone.now())
         _breaker_success(admission["provider"], admission["circuit"],
                          admission["generation"], admission["breaker_owner"])
+    try:
+        _settle_and_record(admission["redis"], admission["permit"],
+                           admission["reserved_tokens"], record)
     except Exception:
         _deny("provider_failed")
-    finally:
-        release_permit(admission["redis"], admission["permit"],
-                       actual_tokens=admission["reserved_tokens"])
     _log_rejection(admission["ledger"].pk, admission["provider"], "provider_failed",
                    "", detail)
     _record_metrics(admission["provider"], admission["feature"], "failed")
@@ -1451,16 +1477,19 @@ def _bedrock_cancelled(admission, usage=None, request_id="", healthy=False):
         duration_ms=_elapsed_ms(admission), finished_at=timezone.now())
     if seen is not None:
         fields.update(seen)
-    try:
+
+    def record():
         if healthy:
             _breaker_success(admission["provider"], admission["circuit"],
                              admission["generation"], admission["breaker_owner"])
-        LLMRequest.objects.filter(pk=admission["ledger"].pk, status="started").update(
-            **fields)
+        # A stream slower than repair_started's cutoff may already read
+        # "unknown"; what it reported before the cancel is the truth.
+        LLMRequest.objects.filter(
+            pk=admission["ledger"].pk, status__in=("started", "unknown")).update(**fields)
+    try:
+        _settle_and_record(admission["redis"], admission["permit"], actual_tokens, record)
     except Exception:
         pass
-    finally:
-        release_permit(admission["redis"], admission["permit"], actual_tokens=actual_tokens)
     _record_metrics(admission["provider"], admission["feature"], "cancelled",
                     sum(seen.values()) if seen is not None else 0)
 
@@ -1474,29 +1503,36 @@ def _settle_success(admission, response):
     actual_tokens = sum(max(0, int(usage.get(key, 0) or 0)) for key in (
         "input_tokens", "output_tokens", "cache_read_input_tokens",
         "cache_creation_input_tokens"))
-    release_permit(admission["redis"], admission["permit"], actual_tokens=actual_tokens)
-    try:
-        _breaker_success(provider_name, admission["circuit"],
-                         admission["generation"], admission["breaker_owner"])
-    except Exception:
-        if provider_name == "bedrock":
-            _deny("provider_failed")
-        raise
-    try:
-        updated = LLMRequest.objects.filter(
-                pk=admission["ledger"].pk, status="started").update(
-            status="succeeded", finished_at=timezone.now(),
-            duration_ms=_elapsed_ms(admission),
-            provider_request_id=str(response.get("id") or "")[:128],
-            input_tokens=max(0, int(usage.get("input_tokens", 0) or 0)),
-            output_tokens=max(0, int(usage.get("output_tokens", 0) or 0)),
-            cache_read_input_tokens=max(0, int(usage.get("cache_read_input_tokens", 0) or 0)),
-            cache_creation_input_tokens=max(
-                0, int(usage.get("cache_creation_input_tokens", 0) or 0)))
-    except Exception:
-        if provider_name == "bedrock":
-            _deny("provider_failed")
-        raise
+
+    def record():
+        try:
+            _breaker_success(provider_name, admission["circuit"],
+                             admission["generation"], admission["breaker_owner"])
+        except Exception:
+            if provider_name == "bedrock":
+                _deny("provider_failed")
+            raise
+        try:
+            # A call slower than repair_started's cutoff may already read
+            # "unknown"; finishing it is the truth, and the ledger keeps what
+            # the provider billed rather than the reservation.
+            return LLMRequest.objects.filter(
+                    pk=admission["ledger"].pk, status__in=("started", "unknown")).update(
+                status="succeeded", error_code="", finished_at=timezone.now(),
+                duration_ms=_elapsed_ms(admission),
+                provider_request_id=str(response.get("id") or "")[:128],
+                input_tokens=max(0, int(usage.get("input_tokens", 0) or 0)),
+                output_tokens=max(0, int(usage.get("output_tokens", 0) or 0)),
+                cache_read_input_tokens=max(
+                    0, int(usage.get("cache_read_input_tokens", 0) or 0)),
+                cache_creation_input_tokens=max(
+                    0, int(usage.get("cache_creation_input_tokens", 0) or 0)))
+        except Exception:
+            if provider_name == "bedrock":
+                _deny("provider_failed")
+            raise
+    updated = _settle_and_record(
+        admission["redis"], admission["permit"], actual_tokens, record)
     if updated != 1:
         _blocked(provider_name, admission["feature"],
                  "provider_failed" if provider_name == "bedrock"
@@ -1530,29 +1566,32 @@ def _execute(messages, system, tools, model, max_tokens, feature, operation,
                             getattr(err, "usage", None),
                             getattr(err, "retry_after", None),
                             detail=getattr(err, "detail", ""))
-        _breaker_failure(
-            provider_name, admission["circuit"], admission["generation"],
-            admission["breaker_owner"], err.code, admission["policy"])
         detail = getattr(err, "detail", "")
-        LLMRequest.objects.filter(pk=admission["ledger"].pk).update(
-            status="failed", error_code=err.code,
-            provider_request_id=err.request_id[:128], error_detail=detail,
-            duration_ms=_elapsed_ms(admission), finished_at=timezone.now())
+
+        def record():
+            _breaker_failure(
+                provider_name, admission["circuit"], admission["generation"],
+                admission["breaker_owner"], err.code, admission["policy"])
+            LLMRequest.objects.filter(pk=admission["ledger"].pk).update(
+                status="failed", error_code=err.code,
+                provider_request_id=err.request_id[:128], error_detail=detail,
+                duration_ms=_elapsed_ms(admission), finished_at=timezone.now())
+        _settle_and_record(admission["redis"], admission["permit"], 0, record)
         _log_rejection(admission["ledger"].pk, provider_name, err.code,
                        err.request_id, detail)
-        release_permit(admission["redis"], admission["permit"])
         _record_metrics(provider_name, feature, "failed")
         _deny(err.code, retry_after=getattr(err, "retry_after", None))
     except Exception as err:
         detail = _unexpected_detail(err)
         if provider_name == "bedrock":
             _bedrock_unexpected(admission, detail)
-        LLMRequest.objects.filter(pk=admission["ledger"].pk).update(
-            status="failed", error_code="provider_failed", error_detail=detail,
-            finished_at=timezone.now())
+        _settle_and_record(
+            admission["redis"], admission["permit"], 0,
+            lambda: LLMRequest.objects.filter(pk=admission["ledger"].pk).update(
+                status="failed", error_code="provider_failed", error_detail=detail,
+                finished_at=timezone.now()))
         _log_rejection(admission["ledger"].pk, provider_name, "provider_failed", "",
                        detail)
-        release_permit(admission["redis"], admission["permit"])
         _breaker_failure(
             provider_name, admission["circuit"], admission["generation"],
             admission["breaker_owner"], "provider_failed", admission["policy"])
@@ -1829,35 +1868,31 @@ def guarded_embed(provider, texts, feature, group_id=None, user_id=None, *,
     try:
         vectors, tokens = provider.embed_counted(texts)
     except Exception as err:
+        detail = _unexpected_detail(err)
         try:
-            LLMRequest.objects.filter(pk=ledger.pk).update(
-                status="failed", error_code="provider_failed",
-                error_detail=_unexpected_detail(err),
-                duration_ms=int((time.monotonic() - started) * 1000),
-                finished_at=timezone.now())
+            _settle_and_record(
+                redis, permit, reserved_tokens,
+                lambda: LLMRequest.objects.filter(pk=ledger.pk).update(
+                    status="failed", error_code="provider_failed", error_detail=detail,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    finished_at=timezone.now()))
         except Exception:
             pass
-        finally:
-            if permit is not None:
-                release_permit(redis, permit, actual_tokens=reserved_tokens)
         _record_metrics(provider_name, feature, "failed")
         _deny("provider_failed")
     if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
         # A count the provider did not give: the spend is unknown.
         tokens = reserved_tokens
-    # Settle before the ledger row, as _settle_success does: a counter rebuilt
-    # in between reads the row as started (its reservation, never less), and a
-    # counter rebuilt after the row is final is never refunded a second time.
-    if permit is not None:
-        release_permit(redis, permit, actual_tokens=tokens)
     try:
         # A batch slower than repair_started's cutoff may already read
         # "unknown"; finishing it is the truth.
-        updated = LLMRequest.objects.filter(
-            pk=ledger.pk, status__in=("started", "unknown")).update(
-                status="succeeded", error_code="", input_tokens=tokens,
-                duration_ms=int((time.monotonic() - started) * 1000),
-                finished_at=timezone.now())
+        updated = _settle_and_record(
+            redis, permit, tokens,
+            lambda: LLMRequest.objects.filter(
+                pk=ledger.pk, status__in=("started", "unknown")).update(
+                    status="succeeded", error_code="", input_tokens=tokens,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    finished_at=timezone.now()))
     except Exception:
         updated = 0
     if updated != 1:

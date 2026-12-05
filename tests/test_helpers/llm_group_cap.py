@@ -702,3 +702,248 @@ def test_rebuilt_counter_parity_for_every_ending(opts):
     finally:
         _clear_group(redis, group.pk)
         _clear_marker(redis, marker)
+
+
+class _RebuildAtRelease:
+    """A Redis connection on which a group's token counter is lost and rebuilt
+    from the ledger by "another worker" right before, or right after, a permit
+    is released. Everything else goes to the real connection."""
+
+    def __init__(self, inner, rebuild, after=False):
+        self._inner = inner
+        self._rebuild = rebuild
+        self._after = after
+        self.rebuilt = 0
+
+    def eval(self, script, *args):
+        from mojo.apps.account.services import llm_safety
+        releasing = script == llm_safety.RELEASE_LUA
+        if releasing and not self._after:
+            self._rebuild()
+            self.rebuilt += 1
+        result = self._inner.eval(script, *args)
+        if releasing and self._after:
+            self._rebuild()
+            self.rebuilt += 1
+        return result
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _token_rebuild(redis, feature, group_id, now):
+    """Drop only the group's token counter and rebuild it the ordinary way."""
+    from mojo.apps.account.services import llm_safety
+    extra, seed = llm_safety._group_permit(redis, feature, group_id, 0, now)
+
+    def rebuild():
+        redis.delete(extra[1][0])
+        seed()
+    return rebuild
+
+
+@th.django_unit_test("a counter rebuilt while a call settles keeps what the call was charged")
+def test_rebuild_during_settlement_never_refunds_twice(opts):
+    from mojo.apps.account.services import llm_safety
+    from mojo.helpers.redis import get_connection
+
+    def raises(run):
+        try:
+            run()
+        except llm_safety.LLMSafetyError:
+            return
+        assert False, "this ending must raise its safe code"
+
+    usage = {"input_tokens": 15, "output_tokens": 5, "cache_read_input_tokens": 0,
+             "cache_creation_input_tokens": 0}
+    endings = {
+        "gcap_s_bfail": lambda a: raises(
+            lambda: llm_safety._bedrock_failed(a, "provider_rejected", usage=usage)),
+        "gcap_s_cancel": lambda a: llm_safety._bedrock_cancelled(a, usage=usage),
+        "gcap_s_ok": lambda a: llm_safety._settle_success(a, {"id": "r", "usage": usage}),
+    }
+    redis = get_connection()
+    marker = uuid.uuid4().hex
+    group = _group("settle")
+    cases = [(f"{name}_{point}", ending, point == "after")
+             for name, ending in endings.items() for point in ("before", "after")]
+    llm_safety.set_group_caps(
+        opts.admin, {feature: {"tokens_month": 100} for feature, _e, _a in cases},
+        group_id=group.pk)
+    now = int(time.time())
+    try:
+        for feature, ending, after in cases:
+            # Cap 100, reserve 100; the provider reports 20.
+            admission = _admission(redis, group.pk, feature, 100, "bedrock", marker)
+            proxy = _RebuildAtRelease(
+                redis, _token_rebuild(redis, feature, group.pk, now), after=after)
+            admission["redis"] = proxy
+            ending(admission)
+            assert proxy.rebuilt == 1, f"{feature}: the ending must release its permit once"
+            live = _counters(redis, feature, group.pk, now)[1]
+            assert live >= 20, \
+                f"{feature}: a counter rebuilt during settlement must keep the 20 tokens " \
+                f"the call was charged, got {live}"
+            try:
+                _acquire(redis, feature, group.pk, 100, now, marker, provider="bedrock")
+                assert False, \
+                    f"{feature}: a 100-token call was admitted under a cap of 100 with " \
+                    f"20 already charged"
+            except llm_safety.LLMSafetyError as err:
+                assert err.code == "group_cap_reached", \
+                    f"{feature}: the next call must be group_cap_reached, got {err.code}"
+    finally:
+        _clear_group(redis, group.pk)
+        _clear_marker(redis, marker)
+
+
+@th.django_unit_test("a call that succeeds after repair marked it unknown is recorded at what it billed")
+def test_late_success_after_repair_keeps_billed_usage(opts):
+    from mojo.apps.account.models import LLMRequest
+    from mojo.apps.account.services import llm_safety
+    from mojo.helpers.redis import get_connection
+
+    redis = get_connection()
+    marker = uuid.uuid4().hex
+    group = _group("late")
+    feature = "gcap_late"
+    llm_safety.set_group_caps(
+        opts.admin, {feature: {"tokens_month": 300}, "gcap_late_cancel": {"tokens_month": 300}},
+        group_id=group.pk)
+    usage = {"input_tokens": 150, "output_tokens": 50, "cache_read_input_tokens": 0,
+             "cache_creation_input_tokens": 0}
+    now = int(time.time())
+    try:
+        admission = _admission(redis, group.pk, feature, 100, "bedrock", marker)
+        row = _repair(admission["ledger"].pk, now)
+        assert row.status == "unknown", f"repair_started must mark the row, got {row.status}"
+        assert _counters(redis, feature, group.pk, now)[1] == 100, \
+            "repair changes the ledger row only: the permit still holds the reservation"
+
+        # The permit's lease outlives the call's timeout, so the late success
+        # still settles it, once, at what the provider billed.
+        response = llm_safety._settle_success(admission, {"id": "late", "usage": usage})
+        assert response["model"] == "test-model", "a late success returns its response"
+        row.refresh_from_db()
+        billed = row.input_tokens + row.output_tokens + row.cache_read_input_tokens \
+            + row.cache_creation_input_tokens
+        assert (row.status, row.error_code, billed) == ("succeeded", "", 200), \
+            f"the ledger must finish the row with the billed 200 tokens, got " \
+            f"{row.status}/{row.error_code}/{billed}"
+        assert _counters(redis, feature, group.pk, now)[1] == 200, \
+            "the live counter must end at the billed usage, released exactly once"
+
+        extra, seed = llm_safety._group_permit(redis, feature, group.pk, 0, now)
+        redis.delete(*[key for key, _a, _c, _t in extra])
+        seed()
+        assert _counters(redis, feature, group.pk, now)[1] == 200, \
+            "a counter rebuilt from the ledger must show the billed 200 tokens"
+        assert llm_safety.group_usage(feature, group.pk, now=now)["tokens"] == 200, \
+            "group_usage must show the billed 200 tokens"
+        try:
+            _acquire(redis, feature, group.pk, 200, now, marker, provider="bedrock")
+            assert False, "a 200-token call was admitted with 200 of a 300 cap already billed"
+        except llm_safety.LLMSafetyError as err:
+            assert err.code == "group_cap_reached", \
+                f"the next call must be group_cap_reached, got {err.code}"
+
+        # A call with no group finishes the same way instead of failing.
+        plain = _admission(redis, None, "gcap_late_plain", 100, "anthropic", marker)
+        _repair(plain["ledger"].pk, now)
+        llm_safety._settle_success(plain, {"id": "plain", "usage": usage})
+        plain_row = LLMRequest.objects.get(pk=plain["ledger"].pk)
+        assert (plain_row.status, plain_row.input_tokens) == ("succeeded", 150), \
+            f"a late success with no group must be recorded too, got " \
+            f"{plain_row.status}/{plain_row.input_tokens}"
+
+        # A stream cancelled after repair keeps what it reported before the cancel.
+        cancelled = _admission(redis, group.pk, "gcap_late_cancel", 100, "bedrock", marker)
+        _repair(cancelled["ledger"].pk, now)
+        llm_safety._bedrock_cancelled(cancelled, usage=usage)
+        cancel_row = LLMRequest.objects.get(pk=cancelled["ledger"].pk)
+        assert (cancel_row.status, cancel_row.error_code) == ("failed", "cancelled"), \
+            f"a cancel after repair must finish the row, got " \
+            f"{cancel_row.status}/{cancel_row.error_code}"
+        cancel_usage = llm_safety.group_usage("gcap_late_cancel", group.pk, now=now)["tokens"]
+        assert cancel_usage >= 200, \
+            f"a rebuild must count the 200 tokens the cancelled stream reported, got " \
+            f"{cancel_usage}"
+    finally:
+        _clear_group(redis, group.pk)
+        _clear_marker(redis, marker)
+
+
+@th.django_unit_test("a call billed above its reservation is never counted low by a rebuild while it settles")
+def test_rebuild_during_overrun_settlement_never_counts_low(opts):
+    from mojo.apps.account.services import llm_safety
+    from mojo.helpers import embeddings
+    from mojo.helpers.redis import get_connection
+
+    def raises(run):
+        try:
+            run()
+        except llm_safety.LLMSafetyError:
+            return
+        assert False, "this ending must raise its safe code"
+
+    usage = {"input_tokens": 150, "output_tokens": 50, "cache_read_input_tokens": 0,
+             "cache_creation_input_tokens": 0}
+    endings = {
+        "gcap_o_bfail": lambda a: raises(
+            lambda: llm_safety._bedrock_failed(a, "provider_rejected", usage=usage)),
+        "gcap_o_cancel": lambda a: llm_safety._bedrock_cancelled(a, usage=usage),
+        "gcap_o_ok": lambda a: llm_safety._settle_success(a, {"id": "r", "usage": usage}),
+    }
+    redis = get_connection()
+    marker = uuid.uuid4().hex
+    group = _group("overrun")
+    cases = [(f"{name}_{point}", ending, point == "after")
+             for name, ending in endings.items() for point in ("before", "after")]
+    embed_features = ["gcap_o_embed_before", "gcap_o_embed_after"]
+    llm_safety.set_group_caps(
+        opts.admin, {feature: {"tokens_month": 300}
+                     for feature in [case[0] for case in cases] + embed_features},
+        group_id=group.pk)
+    now = int(time.time())
+    try:
+        for feature, ending, after in cases:
+            # Cap 300, reserve 100; the provider reports 200.
+            admission = _admission(redis, group.pk, feature, 100, "bedrock", marker)
+            proxy = _RebuildAtRelease(
+                redis, _token_rebuild(redis, feature, group.pk, now), after=after)
+            admission["redis"] = proxy
+            ending(admission)
+            assert proxy.rebuilt == 1, f"{feature}: the ending must release its permit once"
+            live = _counters(redis, feature, group.pk, now)[1]
+            assert live >= 200, \
+                f"{feature}: a counter rebuilt during settlement must keep the 200 tokens " \
+                f"the provider billed, got {live}"
+            try:
+                _acquire(redis, feature, group.pk, 200, now, marker, provider="bedrock")
+                assert False, \
+                    f"{feature}: a 200-token call was admitted under a cap of 300 with " \
+                    f"200 already billed"
+            except llm_safety.LLMSafetyError as err:
+                assert err.code == "group_cap_reached", \
+                    f"{feature}: the next call must be group_cap_reached, got {err.code}"
+
+        class Dense(embeddings.MockProvider):
+            """Billed far above the length estimate, as dense scripts can be."""
+
+            def embed_counted(self, texts):
+                return self.embed(texts), 200
+
+        for feature in embed_features:
+            proxy = _RebuildAtRelease(
+                redis, _token_rebuild(redis, feature, group.pk, now),
+                after=feature.endswith("_after"))
+            llm_safety.guarded_embed(
+                Dense(), ["hello there", "general"], feature, group.pk, redis=proxy)
+            assert proxy.rebuilt == 1, f"{feature}: the call must release its permit once"
+            live = _counters(redis, feature, group.pk, now)[1]
+            assert live >= 200, \
+                f"{feature}: a counter rebuilt during settlement must keep the 200 tokens " \
+                f"the provider counted, got {live}"
+    finally:
+        _clear_group(redis, group.pk)
+        _clear_marker(redis, marker)
