@@ -87,7 +87,7 @@ def _get_or_create_tag(group_id, name, key, user):
 
 
 def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER, user=None, can_create=True,
-         checked_group_id=None):
+         expected_group_id=None):
     """Change the tags on one file. Returns the set of tag ids that changed.
 
     Order is fixed: remove, keep, add_ids, add (names). `remove` and `keep`
@@ -95,7 +95,7 @@ def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER, user=None
     nothing; a non-person's adds are trimmed to fit the per-file cap and skip
     new names past SUGGEST_NEW_UNTIL.
 
-    `checked_group_id` is the group a caller's permission was checked in. When
+    `expected_group_id` is the group a caller's permission was checked in. When
     the locked file row is in another group by then, the edit is refused, so
     a permission in one group never writes tags in another.
     """
@@ -119,8 +119,8 @@ def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER, user=None
         group_id = locked.group_id
         if group_id is None:
             raise me.ValueException(NO_GROUP_MESSAGE)
-        if checked_group_id is not None and group_id != checked_group_id:
-            raise me.ValueException("This file moved to another group; reload it and try again", 409, 409)
+        if expected_group_id is not None and group_id != expected_group_id:
+            raise me.ValueException("This file moved to another group while you were editing its tags. Reload it and try again.", 409, 409)
         # Links left by a group move point at another group's tags.
         FileTagLink.objects.filter(file_id=locked.pk).exclude(tag__group_id=group_id).delete()
         links = {link.tag_id: link for link in FileTagLink.objects.filter(file_id=locked.pk)}
@@ -277,4 +277,4 @@ def edit_from_rest(file, value, request):
         request.group = caller_group
     return edit(file, add=parsed["add"], add_ids=parsed["add_ids"], keep=parsed["keep"],
                 remove=parsed["remove"], source=USER, user=_resolve_stamp_actor(request),
-                can_create=can_create, checked_group_id=group_id)
+                can_create=can_create, expected_group_id=group_id)

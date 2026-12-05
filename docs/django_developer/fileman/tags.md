@@ -44,7 +44,7 @@ tags.edit(file, add=["Invoice", "2024"], source="ingest")
 changed_ids = tags.edit(file, add_ids=[12], keep=[7], remove=[9], user=request.user)
 ```
 
-`edit(file, *, add=(), add_ids=(), keep=(), remove=(), source="user", user=None, can_create=True, checked_group_id=None)`
+`edit(file, *, add=(), add_ids=(), keep=(), remove=(), source="user", user=None, can_create=True, expected_group_id=None)`
 returns the set of tag ids it changed. It runs in one transaction and locks
 the file row, so two edits of one file run in turn.
 
@@ -53,7 +53,7 @@ the file row, so two edits of one file run in turn.
 - `add_ids` must be tags of the file's group. A missing id and another group's id raise the same 400 `Unknown tag`.
 - `add` takes names. An unknown name makes a new group tag when `can_create` is true.
 - A file with no group raises a 400: `This file has no group, so it cannot be tagged`.
-- `checked_group_id` is the group the caller's permission was checked in. If the locked file row is in another group by then, the edit is refused with a 409. `edit_from_rest` always passes it.
+- `expected_group_id` is the group the caller's permission was checked in. If the locked file row is in another group by then, the edit is refused with a 409. `edit_from_rest` always passes it.
 
 Limits are module constants, not settings:
 
