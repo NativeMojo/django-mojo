@@ -127,7 +127,7 @@
     </div>
 
     {{ login_methods|json_script:"mat-login-methods" }}
-    <script nonce="{{ csp_nonce }}" src="{{ api_base }}/api/account/static/mojo-auth.js?v=c2cd5df135"></script>
+    <script nonce="{{ csp_nonce }}" src="{{ api_base }}/api/account/static/mojo-auth.js?v=6f1e65fad8"></script>
     {% if hosted_bouncer %}
     {{ hosted_bouncer|json_script:"mat-hosted-bouncer" }}
     <script nonce="{{ csp_nonce }}" src="/api/account/static/mojo-hosted-bouncer.js?v=8555b72122"></script>
