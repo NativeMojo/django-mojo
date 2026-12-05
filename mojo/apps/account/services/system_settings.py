@@ -27,6 +27,7 @@ MONITORING_TOPICS = "AWS_CLOUDWATCH_ALARM_TOPIC_ARNS"
 EXPECTED_EDGE_TOPOLOGY = "EDGE_EXPECTED_TOPOLOGY"
 AUTH_CONFIG = "AUTH_CONFIG"
 HEALTH_PUBLICATION_STATE = "MOJO_HEALTH_PUBLICATION_STATE"
+LLM_GROUP_CAPS = "LLM_GROUP_CAPS"
 
 _PROTECTED = {}
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,62}$")
@@ -459,8 +460,17 @@ def installation_identity(actor):
     return current or _initialize_identity(actor)
 
 
+def _validate_llm_group_caps(key, value):
+    from mojo.apps.account.services.llm_safety import validate_group_caps
+    return validate_group_caps(value)
+
+
 def _register_defaults():
     register_protected_setting(BASE_URL, lambda key, value: validate_base_url(value))
+    # Per-group AI caps: refused by every generic writer in every scope, so a
+    # group's own settings manager can never raise its group's cap.
+    # llm_safety.set_group_caps is the writer.
+    register_protected_setting(LLM_GROUP_CAPS, _validate_llm_group_caps)
     register_protected_setting(INSTALLATION_UUID, _validate_string)
     register_protected_setting(INSTALLATION_SLUG, _validate_slug)
     register_protected_setting(MONITORING_TOPICS, _validate_list)

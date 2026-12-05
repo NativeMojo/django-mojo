@@ -63,7 +63,11 @@ ASSISTANT_KEYS = ASSISTANT_WRITABLE_KEYS | frozenset({"ASSISTANT_MCP_ENABLED"})
 # ``Setting.save``.  Naming the key twice is the point: a writer proves it owns
 # exactly the row it is saving, so a shared helper cannot smuggle a different
 # protected key past the guard.
-PROTECTED_WRITER_KEYS = frozenset({"GEOIP_API_KEY_MOJO"}) | ASSISTANT_WRITABLE_KEYS
+# ``LLM_GROUP_CAPS`` is written only by ``llm_safety.set_group_caps``; its
+# protection in every scope comes from system_settings' registration, not
+# from this set.
+PROTECTED_WRITER_KEYS = frozenset({"GEOIP_API_KEY_MOJO", "LLM_GROUP_CAPS"}) \
+    | ASSISTANT_WRITABLE_KEYS
 NON_PUBLIC_HOST_SUFFIXES = frozenset({
     "alt", "arpa", "corp", "example", "home", "internal", "invalid", "lan", "local",
     "localdomain", "localhost", "onion", "test",

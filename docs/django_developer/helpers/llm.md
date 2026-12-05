@@ -162,6 +162,27 @@ explicit features are refused.
 A host app adds its own feature names with `LLM_HOST_FEATURES`; see
 [Host features](../security/llm_safety.md#host-features).
 
+### Per-group monthly caps
+
+Put `group_id` (and, for the record, `user_id`) in `context` to hold a call
+to that group's monthly cap on the feature. Both are positive integers and
+are stored on the ledger row. Over the cap, the call raises
+`LLMExecutionError("group_cap_reached", retry_after=<seconds to month end>)`
+before the provider is called. Without a `group_id` nothing changes.
+
+```python
+from mojo.apps.account.services import llm_safety
+
+llm_safety.set_group_caps(admin, {"assistant": {"tokens_month": 5000000}},
+                          group_id=group.pk)      # superuser only
+llm_safety.group_usage("assistant", group.pk)     # this month, from the ledger
+```
+
+Embeddings are counted the same way when given a feature:
+`embeddings.embed_texts(texts, feature="file_search", group_id=group.pk)`.
+See [Per-group monthly caps](../security/llm_safety.md#per-group-monthly-caps)
+for the cap shape, which row decides, the counting rule and the limits.
+
 ## Bedrock reasoning
 
 A deployment may deliberately add a Bedrock text route for a host feature;
