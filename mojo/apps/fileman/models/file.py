@@ -294,7 +294,8 @@ class File(models.Model, MojoModel):
         SAVE_PERMS = ["manage_files", "files", "owner"]
         DELETE_PERMS = ["manage_files", "files", "owner"]
         SEARCH_FIELDS = ["filename", "content_type"]
-        POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share", "edit_tags"]
+        POST_SAVE_ACTIONS = [
+            "action", "regenerate_renditions", "share", "edit_tags", "description"]
         SEARCH_TERMS = [
             "filename",  "content_type",
             ("group", "group__name"),
@@ -316,9 +317,12 @@ class File(models.Model, MojoModel):
             },
             # The payload key is `tags`, read through the alias `tag_list`: a
             # class attribute named `tags` would make the generic list filter
-            # build filter(tags=...) for ?tags= and fail.
+            # build filter(tags=...) for ?tags= and fail. `description` is
+            # the summary row (FileDescription), or null.
             "detailed": {
-                "extra": ["url", "renditions", ("tag_list", "tags")],
+                "extra": [
+                    "url", "renditions", ("tag_list", "tags"),
+                    ("description_payload", "description")],
                 "graphs": {
                     "group": "basic",
                     "file_manager": "basic",
@@ -330,10 +334,14 @@ class File(models.Model, MojoModel):
                 "extra": ["url", "thumbnail"],
             },
             "default": {
-                "extra": ["url", "renditions", ("tag_list", "tags")],
+                "extra": [
+                    "url", "renditions", ("tag_list", "tags"),
+                    ("description_payload", "description")],
             },
             "list": {
-                "extra": ["url", "renditions", ("tag_list", "tags")],
+                "extra": [
+                    "url", "renditions", ("tag_list", "tags"),
+                    ("description_payload", "description")],
                 "graphs": {
                     "group": "basic",
                     "file_manager": "basic",
@@ -821,6 +829,37 @@ class File(models.Model, MojoModel):
         self.__dict__.pop("_live_tag_links", None)
         return None
 
+    @property
+    def description_payload(self):
+        """The payload's `description`: `{summary, state, reason, source, at}`,
+        or None when the file has never been described. Read from the list's
+        join when it ran, else one query for this file."""
+        from mojo.apps.fileman.models import FileDescription
+        from mojo.apps.fileman.services import describe
+        if self.pk is None:
+            return None
+        try:
+            return describe.as_payload(self.file_description)
+        except FileDescription.DoesNotExist:
+            return None
+
+    def on_action_description(self, value):
+        """`{"description": {"summary": "..."}}`: write this file's summary as a
+        person. Every other key is the server's and is ignored.
+
+        Returns None so the normal file response, with its new `description`,
+        is sent.
+        """
+        from mojo.apps.fileman.services import describe
+        describe.set_from_rest(self, value, self.active_request)
+        self._forget_description()
+        return None
+
+    def _forget_description(self):
+        # Drop the cached one-to-one (a row or its absence) so the response
+        # reads the row just written.
+        self._state.fields_cache.pop("file_description", None)
+
     @classmethod
     def build_rest_filters(cls, request, params):
         """`?tags=3,5` (files with every tag) and `?tags__in=3,5` (any tag).
@@ -857,6 +896,10 @@ class File(models.Model, MojoModel):
                 and cls._graph_shows_tags(request.DATA.get("graph") or "list")):
             from mojo.apps.fileman.services import tags
             queryset = tags.with_live_prefetch(queryset)
+        if (request.DATA.get("download_format", "json") == "json"
+                and cls._graph_shows(request.DATA.get("graph") or "list", "description_payload")):
+            # One LEFT JOIN for the payload's `description`, no extra query.
+            queryset = queryset.select_related("file_description")
         return super().on_rest_list_response(request, queryset)
 
     @classmethod
@@ -867,27 +910,36 @@ class File(models.Model, MojoModel):
         if isinstance(qset, QuerySet) and cls._graph_shows_tags(graph):
             from mojo.apps.fileman.services import tags
             qset = tags.with_live_prefetch(qset)
+        if isinstance(qset, QuerySet) and cls._graph_shows(graph, "description_payload"):
+            qset = qset.select_related("file_description")
         return super().queryset_to_dict(qset, graph=graph)
 
     @classmethod
     def _graph_shows_tags(cls, graph):
+        return cls._graph_shows(graph, "tag_list")
+
+    @classmethod
+    def _graph_shows(cls, graph, name):
         graphs = cls.RestMeta.GRAPHS
         config = graphs.get(graph) or graphs.get("default") or {}
         return any(
-            spec == "tag_list" or (isinstance(spec, (tuple, list)) and spec[0] == "tag_list")
+            spec == name or (isinstance(spec, (tuple, list)) and spec[0] == name)
             for spec in config.get("extra", []))
 
     @classmethod
     def on_rest_search_term(cls, request, term):
-        """A search word also finds files carrying a tag whose name contains it."""
+        """A search word also finds files carrying a tag whose name contains
+        it, or whose summary contains it."""
         from django.db.models import Exists, OuterRef, Q
-        from mojo.apps.fileman.models import FileTagLink
+        from mojo.apps.fileman.models import FileDescription, FileTagLink
         from mojo.apps.fileman.services import tags
         return Q(Exists(FileTagLink.objects.filter(
             file_id=OuterRef("pk"),
             state__in=tags.LIVE,
             tag__group_id=OuterRef("group_id"),
-            tag__key__icontains=tags.search_key(term))))
+            tag__key__icontains=tags.search_key(term)))) | Q(Exists(
+                FileDescription.objects.filter(
+                    file_id=OuterRef("pk"), summary__icontains=term)))
 
     _renditions = None
     @property
@@ -1057,6 +1109,14 @@ class File(models.Model, MojoModel):
         # so this works in both request-wrapped and standalone code paths.
         transaction.on_commit(_publish)
 
+    def announce_completed(self):
+        """Send `signals.file_completed` once the upload's transaction commits."""
+        if not self.id:
+            return
+        from mojo.apps.fileman import signals
+        signals.announce(
+            signals.file_completed, File, file_id=self.id, group_id=self.group_id)
+
     def publish_regenerate_renditions(self, roles=None):
         """Enqueue an async job to regenerate renditions (all or specified roles).
 
@@ -1132,6 +1192,7 @@ class File(models.Model, MojoModel):
             self.upload_status = self.COMPLETED
             self.upload_token = ""
             self.publish_renditions()
+            self.announce_completed()
             return True
 
         with transaction.atomic():
@@ -1181,6 +1242,7 @@ class File(models.Model, MojoModel):
             current.upload_token = ""
             current.save(update_fields=["upload_status", "upload_token", "file_size", "checksum", "modified"])
             current.publish_renditions()
+            current.announce_completed()
             self.upload_status = current.upload_status
             self.upload_token = current.upload_token
             self.file_size = current.file_size

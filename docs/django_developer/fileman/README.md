@@ -9,6 +9,7 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 - [renditions.md](renditions.md) — Async rendition pipeline: handlers, channel, idempotency, admin-configurable options (`FILEMAN_RENDITIONS_*`, H.264/H.265), adding roles.
 - [shortlinks.md](shortlinks.md) — Short URLs for File/Rendition, tier-1 auto + tier-2 share, opt-out toggles.
 - [tags.md](tags.md) — `FileTag` / `FileTagLink`, the one write path `services.tags.edit`, suggested/kept/removed, tag filters and search.
+- [describing.md](describing.md) — `FileDescription` (a file's summary and its state), `services.describe`, the three signals, and the reading switch (`FILEMAN_READING`, `FILEMAN_READING_ENABLED`).
 
 ## Models
 
@@ -19,6 +20,7 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 | `FileRendition` | Derived artifact (thumbnail, preview, transcoded video, etc.) linked to a `File` |
 | `FileTag` | A group's tag: name as typed, casefolded key unique in the group. See [tags.md](tags.md) |
 | `FileTagLink` | One tag on one file: state (suggested / kept / removed), source, who added it. No REST route |
+| `FileDescription` | A file's summary and its state, source and checksum. No REST route; shown as the file payload's `description`. See [describing.md](describing.md) |
 | `CdnDistribution` | CloudFront delivery for one S3 bucket: distribution, OAC, key group, active signing key, status (maestro #8250) |
 | `CdnSigningKey` | A CloudFront signing key pair; the private half KMS-encrypted, never serialized |
 
@@ -56,7 +58,7 @@ Transitions are model methods:
 
 ## POST_SAVE_ACTIONS on File
 
-`File.RestMeta.POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share", "edit_tags"]`.
+`File.RestMeta.POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share", "edit_tags", "description"]`.
 
 | Body | Handler | Effect |
 |---|---|---|
@@ -67,6 +69,7 @@ Transitions are model methods:
 | `{"regenerate_renditions": ["thumbnail", …]}` | `on_action_regenerate_renditions` | Enqueue regenerate of specific roles only |
 | `{"share": true \| {...}}` | `on_action_share` | Mint a tier-2 share shortlink; see `shortlinks.md` |
 | `{"edit_tags": {"add": [...], "add_ids": [...], "keep": [...], "remove": [...]}}` | `on_action_edit_tags` | Change the file's tags through `services.tags`; see [tags.md](tags.md) |
+| `{"description": {"summary": "..."}}` | `on_action_description` | Write a person's summary through `services.describe`; other keys ignored. See [describing.md](describing.md) |
 
 **Note**: the `action` key only supports the three legacy `mark_as_*` verbs. Do not extend it with new verbs — add a discrete POST_SAVE_ACTIONS key with its own `on_action_<name>` handler instead (see `docs/django_developer/core/mojo_model.md`).
 

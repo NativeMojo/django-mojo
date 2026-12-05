@@ -60,7 +60,14 @@ public/private status from its shape.
     "created": "2024-01-15T10:00:00Z",
     "url": "https://storage.example.com/...",
     "renditions": {},
-    "tags": [{"id": 12, "name": "Invoice", "state": "kept"}]
+    "tags": [{"id": 12, "name": "Invoice", "state": "kept"}],
+    "description": {
+      "summary": "Invoice from Acme for March.",
+      "state": "done",
+      "reason": "",
+      "source": "user",
+      "at": "2024-01-15T10:05:00Z"
+    }
   }
 }
 ```
@@ -70,12 +77,12 @@ public/private status from its shape.
 | Graph | Description |
 |---|---|
 | `basic` | id, filename, content_type, category, url, thumbnail |
-| `default` | All fields + url, renditions, tags |
-| `list` | default + group, file_manager, user (tags included) |
+| `default` | All fields + url, renditions, tags, description |
+| `list` | default + group, file_manager, user (tags and description included) |
 | `upload` | id, filename, content_type, file_size, upload_url |
 | `reference` | exactly id, filename, content_type, category |
 | `lifecycle` | upload state and ownership ids; no tokens, URLs, paths, metadata, or renditions |
-| `detailed` | All + nested group/user/manager, tags |
+| `detailed` | All + nested group/user/manager, tags, description |
 
 ```
 GET /api/fileman/file/123?graph=detailed
@@ -109,9 +116,36 @@ GET /api/fileman/file?tags=12,31        # files with every one of these tags
 GET /api/fileman/file?tags__in=12,31    # files with any of them
 ```
 
-`search=` matches a tag's name as well as the filename. The `default`, `list`
-and `detailed` graphs carry `tags: [{id, name, state}]`. See
-[File Tags](tags.md).
+`search=` matches the filename, a tag's name and the file's summary; with
+several words, each must match one of them. The `default`, `list` and
+`detailed` graphs carry `tags: [{id, name, state}]` and `description`. See
+[File Tags](tags.md) and [File summary](#file-summary).
+
+## File summary
+
+A file can carry a short plain-text summary. The payload key `description`
+is `null` until the file has been described, then:
+
+| Key | Meaning |
+|---|---|
+| `summary` | The text, at most 1,000 characters |
+| `state` | `""`, `pending` (waiting to be read), `done`, `skipped` or `failed` |
+| `reason` | Why skipped or failed, a short word such as `too_large`, `type`, `error` |
+| `source` | `user` (a person wrote it), `ai`, or a word naming the host app |
+| `at` | When the summary was written |
+
+Write a summary with **POST** `/api/fileman/file/123` (or on create):
+
+```json
+{"description": {"summary": "Invoice from Acme for March."}}
+```
+
+Only `summary` is read; `state`, `reason`, `source` and `at` are the
+server's, so you can send the payload back as you read it. Whoever may save
+the file may write it. A person's summary is never replaced by the reader
+or the host app. Sending the summary already stored changes nothing; an
+empty `summary` clears a person's summary so the file can be described
+again. Longer text is cut to 1,000 characters.
 
 ## Update File Metadata
 
