@@ -9,6 +9,7 @@
 | GET | `/api/fileman/file/<id>` | Get file |
 | POST/PUT | `/api/fileman/file/<id>` | Update file metadata / dispatch action |
 | DELETE | `/api/fileman/file/<id>` | Delete file |
+| GET/POST/DELETE | `/api/fileman/tag[/<id>]` | A group's tags — see [File Tags](tags.md) |
 | GET | `/api/fileman/rendition` | List renditions |
 | GET | `/api/fileman/rendition/<id>` | Get rendition |
 | POST | `/api/fileman/rendition/<id>` | Dispatch action (share) |
@@ -58,7 +59,8 @@ public/private status from its shape.
     "is_active": true,
     "created": "2024-01-15T10:00:00Z",
     "url": "https://storage.example.com/...",
-    "renditions": {}
+    "renditions": {},
+    "tags": [{"id": 12, "name": "Invoice", "state": "kept"}]
   }
 }
 ```
@@ -68,12 +70,12 @@ public/private status from its shape.
 | Graph | Description |
 |---|---|
 | `basic` | id, filename, content_type, category, url, thumbnail |
-| `default` | All fields + url, renditions |
-| `list` | default + group, file_manager, user |
+| `default` | All fields + url, renditions, tags |
+| `list` | default + group, file_manager, user (tags included) |
 | `upload` | id, filename, content_type, file_size, upload_url |
 | `reference` | exactly id, filename, content_type, category |
 | `lifecycle` | upload state and ownership ids; no tokens, URLs, paths, metadata, or renditions |
-| `detailed` | All + nested group/user/manager |
+| `detailed` | All + nested group/user/manager, tags |
 
 ```
 GET /api/fileman/file/123?graph=detailed
@@ -103,7 +105,13 @@ See [Record media attachments](../logging/incidents.md#record-media-attachments)
 GET /api/fileman/file?upload_status=completed&sort=-created
 GET /api/fileman/file?group=7&content_type=image/jpeg
 GET /api/fileman/file?search=report
+GET /api/fileman/file?tags=12,31        # files with every one of these tags
+GET /api/fileman/file?tags__in=12,31    # files with any of them
 ```
+
+`search=` matches a tag's name as well as the filename. The `default`, `list`
+and `detailed` graphs carry `tags: [{id, name, state}]`. See
+[File Tags](tags.md).
 
 ## Update File Metadata
 
@@ -115,6 +123,10 @@ GET /api/fileman/file?search=report
   "metadata": {"tags": ["report", "2024"]}
 }
 ```
+
+`metadata` is free-form JSON, and `metadata.tags` above is plain data: it is
+stored and returned as sent, and nothing filters or searches by it. For tags that can be listed,
+filtered and searched, use `edit_tags` — see [File Tags](tags.md#tag-a-file).
 
 Who may save: the file's owner, a member of the file's group holding `files`, or a user with `manage_files`.
 

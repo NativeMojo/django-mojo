@@ -1,5 +1,5 @@
 from mojo import decorators as md
-from mojo.apps.fileman.models import File, FileManager, FileRendition
+from mojo.apps.fileman.models import File, FileManager, FileRendition, FileTag
 
 
 @md.URL('manager')
@@ -13,6 +13,14 @@ def on_filemanager(request, pk=None):
 @md.uses_model_security(File)
 def on_file(request, pk=None):
     return File.on_rest_request(request, pk)
+
+@md.URL('tag')
+@md.URL('tag/<int:pk>')
+@md.uses_model_security(FileTag)
+def on_file_tag(request, pk=None):
+    # A group's tags (maestro #12676). Files carry them through the File
+    # `edit_tags` action; the link rows have no route of their own.
+    return FileTag.on_rest_request(request, pk)
 
 @md.URL('rendition')
 @md.URL('rendition/<int:pk>')

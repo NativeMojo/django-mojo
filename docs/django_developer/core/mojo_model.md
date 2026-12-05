@@ -205,6 +205,37 @@ ability to find one and re-enable it. Framework-wide there is exactly one
 declaration, `account.Notification` (`{"is_unread": True}`): read
 notifications are noise for the bell, and `mark_read` is a by-pk POST action.
 
+### Extra search matches: `on_rest_search_term`
+
+`?search=` matches each word against the model's search fields. A model can
+add one more way a word matches by overriding a classmethod:
+
+```python
+@classmethod
+def on_rest_search_term(cls, request, term):
+    # Scope it as tightly as the list itself: here, live links only, and
+    # only tags of the file's own group.
+    return dm.Q(dm.Exists(FileTagLink.objects.filter(
+        file_id=dm.OuterRef("pk"),
+        state__in=["suggested", "kept"],
+        tag__group_id=dm.OuterRef("group_id"),
+        tag__key__icontains=term.casefold())))
+```
+
+The rows searched are still the caller's list, but the returned `Q` decides
+what a word is matched against. Scope the subquery to data the caller may see
+with that row: one that ignores the group would let a word match another
+group's tag names, and so reveal them.
+
+`on_rest_list_search` ORs the returned `Q` into the match for a plain word,
+so AND across words still holds, and into the exclusion for a `-word`.
+`field:value` searches never call it. Return something that cannot duplicate
+rows, such as an `Exists` subquery; a join through a reverse relation would.
+The default returns `None` and changes nothing. A model whose search fields
+are all removed by the sensitive-field guards still returns no rows before the
+hook is asked. `fileman.File` uses it to find a file by a tag's name
+(see [fileman/tags.md](../fileman/tags.md)).
+
 ### Filter value normalization
 
 `MojoModel.build_rest_filters` converts every filter value to its field's type

@@ -20,6 +20,30 @@ logger = logit.get_logger("fileman", "fileman.log")
 # Marks a one-argument File.set_metadata call (the REST save hook).
 _NO_VALUE = object()
 
+# The file list's tag filters (maestro #12676): every tag, any tag.
+TAG_FILTER_KEYS = ("tags", "tags__in")
+# `tag_list` is the payload property, not a column: a filter on it is dropped
+# rather than reaching filter(tag_list=...).
+TAG_IGNORED_KEY = "tag_list"
+
+
+def _every_value(params, key):
+    """Every non-empty value sent for `key`, as a list.
+
+    The list path hands build_rest_filters a QueryDict, whose get() keeps
+    only the last of a repeated `?tags=1&tags=2`; a `_stats` bundle hands
+    it a dict whose value may be a scalar or a list.
+    """
+    if key not in params:
+        return []
+    if hasattr(params, "getlist"):
+        found = params.getlist(key)
+    else:
+        found = params.get(key)
+        if not isinstance(found, (list, tuple)):
+            found = [found]
+    return [value for value in found if value not in (None, "")]
+
 
 # --- shortlink integration helpers -------------------------------------------
 # Shortlink is an optional dependency: fileman works fine without it. These
@@ -326,7 +350,7 @@ class File(models.Model, MojoModel):
         SAVE_PERMS = ["manage_files", "files", "owner"]
         DELETE_PERMS = ["manage_files", "files", "owner"]
         SEARCH_FIELDS = ["filename", "content_type"]
-        POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share"]
+        POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share", "edit_tags"]
         SEARCH_TERMS = [
             "filename",  "content_type",
             ("group", "group__name"),
@@ -346,8 +370,11 @@ class File(models.Model, MojoModel):
                 ],
                 "extra": ["user_id", "group_id", "file_manager_id"],
             },
+            # The payload key is `tags`, read through the alias `tag_list`: a
+            # class attribute named `tags` would make the generic list filter
+            # build filter(tags=...) for ?tags= and fail.
             "detailed": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
                 "graphs": {
                     "group": "basic",
                     "file_manager": "basic",
@@ -359,10 +386,10 @@ class File(models.Model, MojoModel):
                 "extra": ["url", "thumbnail"],
             },
             "default": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
             },
             "list": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
                 "graphs": {
                     "group": "basic",
                     "file_manager": "basic",
@@ -698,6 +725,75 @@ class File(models.Model, MojoModel):
             return
         self.metadata[key] = value
 
+    def _rest_body_moves_group(self, data_dict, request):
+        """True when a save body will change the file's group.
+
+        Each value is resolved the way the framework's
+        on_rest_save_related_field resolves it, under either name the
+        framework takes for the foreign key (`group`, or the column
+        `group_id`), in body order, so the last one wins:
+
+        - None, a blank string, 0 or "0" clear the group;
+        - an int, or a string int() accepts ("05", " 5 "), names a group. It
+          is taken only when it exists and the caller may view it: an
+          unknown id raises before anything is saved, and a group the
+          caller may not view is skipped. A bool is an int there too;
+        - a dict saves the group's own row, and a float, a list or any other
+          type is ignored; a string int() refuses raises before the save.
+
+        None of the last kind re-parents the file. A name in NO_SAVE_FIELDS
+        writes nothing, as in the framework.
+        """
+        field = self.get_model_field("group")
+        no_save = self.get_no_save_fields()
+        if field.name in no_save or field.attname in no_save:
+            return False
+        group_id = self.group_id
+        # A snapshot, as the framework's loop takes: the view check can add
+        # and remove request.DATA["graph"] while this walks the body.
+        for key, value in list(data_dict.items()):
+            if getattr(self.get_model_field(key), "name", None) != field.name:
+                continue
+            if value is None or (isinstance(value, str) and not value.strip()):
+                group_id = None
+                continue
+            if not isinstance(value, (int, str)):
+                continue
+            try:
+                target = int(value)
+            except ValueError:
+                continue
+            if not target:
+                group_id = None
+            elif target != group_id and self._rest_may_attach_group(field, target, request):
+                group_id = target
+        return group_id != self.group_id
+
+    def _rest_may_attach_group(self, field, group_id, request):
+        """Whether the framework's save would attach group `group_id`.
+
+        As in on_rest_save_related_field: the group must exist, and the
+        caller must pass its VIEW_PERMS unless `group` is in
+        NO_FK_VIEW_CHECK_FIELDS. That check re-binds request.group and can
+        slim request.DATA["graph"], so both are put back, as the framework
+        does after each field.
+        """
+        from mojo.models.rest import _GRAPH_UNSET, _restore_request_graph
+
+        target = field.related_model.objects.filter(pk=group_id).first()
+        if target is None:
+            return False
+        if field.name in self.get_rest_meta_prop("NO_FK_VIEW_CHECK_FIELDS", []):
+            return True
+        caller_group = getattr(request, "group", None)
+        data = getattr(request, "DATA", None)
+        caller_graph = data.get("graph", _GRAPH_UNSET) if hasattr(data, "get") else _GRAPH_UNSET
+        try:
+            return bool(field.related_model.rest_check_permission(request, "VIEW_PERMS", target))
+        finally:
+            request.group = caller_group
+            _restore_request_graph(request, caller_graph)
+
     def on_rest_save(self, request, data_dict):
         # Refuse a bad `metadata` before the field loop starts. The loop saves
         # a related object in the body (a `user` dict, say) as it reaches that
@@ -705,7 +801,35 @@ class File(models.Model, MojoModel):
         # ahead of `metadata` (#7391).
         if "metadata" in data_dict:
             self._validate_api_metadata(data_dict["metadata"])
+        # `edit_tags` runs after the save. A new file is refused outright: the
+        # file would be written before the tag edit could fail, and a retry
+        # would make a second file. On an existing file the body's shape, the
+        # tag permission and "no group" are checked here, before anything is
+        # written. An unknown tag id, a new name without save permission and
+        # the 32-tag limit are only known to the action, after the file's
+        # other fields are saved. The action checks everything again against
+        # the group the file has after the save.
+        if "edit_tags" in data_dict:
+            if self.pk is None:
+                raise me.ValueException(
+                    "Tag a file in a later save: edit_tags needs a file that already exists")
+            # A body that also moves the file is checked only by the action,
+            # against the group the file is in after the save: checking the
+            # old group here would refuse a person whose tag rights are in the
+            # new one. The action's lock refuses any later move.
+            if not self._rest_body_moves_group(data_dict, request):
+                from mojo.apps.fileman.services import tags
+                tags.check_rest_edit(self, data_dict["edit_tags"], request)
         return super().on_rest_save(request, data_dict)
+
+    def on_rest_saved(self, changed_fields, created):
+        super().on_rest_saved(changed_fields, created)
+        # A file moved to another group loses its tags: they were the old
+        # group's. Reads also skip any link whose tag is in another group.
+        if not created and "group" in changed_fields:
+            from mojo.apps.fileman.services import tags
+            tags.drop_for_group_change(self)
+            self.__dict__.pop("_live_tag_links", None)
 
     def _save_metadata_from_api(self, value):
         """Validate a `metadata` value from the API, then merge it. The merge,
@@ -736,6 +860,98 @@ class File(models.Model, MojoModel):
                     "metadata.expires_at must be an ISO 8601 time with a timezone, "
                     "for example 2026-10-01T00:00:00+00:00")
         return value
+
+    @property
+    def tag_list(self):
+        """The payload's `tags`: `[{id, name, state}]`, suggested and kept only.
+
+        Read from the list's prefetch (one query per page) when it ran, else
+        one query for this file.
+        """
+        from mojo.apps.fileman.services import tags
+        links = getattr(self, "_live_tag_links", None)
+        if links is None:
+            links = tags.live_links(self)
+        return tags.payload(self, links)
+
+    def on_action_edit_tags(self, value):
+        """`{"edit_tags": {"add": [names], "add_ids": [ids], "keep": [ids],
+        "remove": [ids]}}`: change this file's tags as a person.
+
+        Returns None so the normal file response, with its new `tags`, is sent.
+        """
+        from mojo.apps.fileman.services import tags
+        tags.edit_from_rest(self, value, self.active_request)
+        self.__dict__.pop("_live_tag_links", None)
+        return None
+
+    @classmethod
+    def build_rest_filters(cls, request, params):
+        """`?tags=3,5` (files with every tag) and `?tags__in=3,5` (any tag).
+
+        Turned into a pk subquery here rather than in on_rest_list_filter, so
+        `_mode=count` and `_stats` bundles, which call this directly, give the
+        same answer as the list. An empty value means no tag filter.
+        """
+        from mojo.apps.fileman.services import tags
+        values = {key: _every_value(params, key) for key in TAG_FILTER_KEYS}
+        sent = [key for key in TAG_FILTER_KEYS if values[key]]
+        rest = {
+            name: value for name, value in params.items()
+            if name not in TAG_FILTER_KEYS
+            and name.split("__")[0].split(".")[0] != TAG_IGNORED_KEY}
+        if not sent:
+            return super().build_rest_filters(request, rest)
+        if len(sent) > 1:
+            raise me.ValueException(
+                "Use tags (files with every tag) or tags__in (files with any), not both")
+        key = sent[0]
+        ids = tags.parse_filter_ids(values[key], key)
+        filters, excludes = super().build_rest_filters(request, rest)
+        target = next((name for name in ("pk__in", "id__in") if name not in filters), None)
+        if target is None:
+            raise me.ValueException("Too many id filters on one request")
+        filters[target] = tags.files_with_tags(ids, match_all=(key == "tags"))
+        return filters, excludes
+
+    @classmethod
+    def on_rest_list_response(cls, request, queryset):
+        # One query per page for the payload's `tags`, never one per file.
+        if (request.DATA.get("download_format", "json") == "json"
+                and cls._graph_shows_tags(request.DATA.get("graph") or "list")):
+            from mojo.apps.fileman.services import tags
+            queryset = tags.with_live_prefetch(queryset)
+        return super().on_rest_list_response(request, queryset)
+
+    @classmethod
+    def queryset_to_dict(cls, qset, graph="default"):
+        # The assistant's query and export tools serialize here, not through
+        # on_rest_list_response: the same one query per batch for `tags`.
+        from django.db.models import QuerySet
+        if isinstance(qset, QuerySet) and cls._graph_shows_tags(graph):
+            from mojo.apps.fileman.services import tags
+            qset = tags.with_live_prefetch(qset)
+        return super().queryset_to_dict(qset, graph=graph)
+
+    @classmethod
+    def _graph_shows_tags(cls, graph):
+        graphs = cls.RestMeta.GRAPHS
+        config = graphs.get(graph) or graphs.get("default") or {}
+        return any(
+            spec == "tag_list" or (isinstance(spec, (tuple, list)) and spec[0] == "tag_list")
+            for spec in config.get("extra", []))
+
+    @classmethod
+    def on_rest_search_term(cls, request, term):
+        """A search word also finds files carrying a tag whose name contains it."""
+        from django.db.models import Exists, OuterRef, Q
+        from mojo.apps.fileman.models import FileTagLink
+        from mojo.apps.fileman.services import tags
+        return Q(Exists(FileTagLink.objects.filter(
+            file_id=OuterRef("pk"),
+            state__in=tags.LIVE,
+            tag__group_id=OuterRef("group_id"),
+            tag__key__icontains=tags.search_key(term))))
 
     _renditions = None
     @property

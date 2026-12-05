@@ -8,6 +8,7 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 - [file_manager.md](file_manager.md) — FileManager configuration and backends, incl. CDN delivery (CloudFront) for S3 managers
 - [renditions.md](renditions.md) — Async rendition pipeline: handlers, channel, idempotency, admin-configurable options (`FILEMAN_RENDITIONS_*`, H.264/H.265), adding roles.
 - [shortlinks.md](shortlinks.md) — Short URLs for File/Rendition, tier-1 auto + tier-2 share, opt-out toggles.
+- [tags.md](tags.md) — `FileTag` / `FileTagLink`, the one write path `services.tags.edit`, suggested/kept/removed, tag filters and search.
 
 ## Models
 
@@ -16,6 +17,8 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 | `FileManager` | Backend configuration — bucket, root path, size/MIME restrictions, per-group defaults |
 | `File` | Uploaded file — lifecycle status, storage path, metadata, rendition accessors |
 | `FileRendition` | Derived artifact (thumbnail, preview, transcoded video, etc.) linked to a `File` |
+| `FileTag` | A group's tag: name as typed, casefolded key unique in the group. See [tags.md](tags.md) |
+| `FileTagLink` | One tag on one file: state (suggested / kept / removed), source, who added it. No REST route |
 | `CdnDistribution` | CloudFront delivery for one S3 bucket: distribution, OAC, key group, active signing key, status (maestro #8250) |
 | `CdnSigningKey` | A CloudFront signing key pair; the private half KMS-encrypted, never serialized |
 
@@ -44,6 +47,7 @@ Transitions are model methods:
 | GET / POST | `/api/fileman/manager[/<pk>]` | File manager CRUD |
 | GET / POST / DELETE | `/api/fileman/file[/<pk>]` | File CRUD |
 | GET | `/api/fileman/rendition[/<pk>]` | Read-only rendition list / detail (supports the `share` action) |
+| GET / POST / DELETE | `/api/fileman/tag[/<pk>]` | A group's tags, with `file_count` |
 | POST | `/api/fileman/upload/initiate` | Initiate an upload (returns File + `upload_url`) |
 | POST / PUT | `/api/fileman/upload/<token>` | Direct upload body (non-S3 backends) |
 | GET | `/api/fileman/download/<token>` | Token-gated download URL |
@@ -52,7 +56,7 @@ Transitions are model methods:
 
 ## POST_SAVE_ACTIONS on File
 
-`File.RestMeta.POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share"]`.
+`File.RestMeta.POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share", "edit_tags"]`.
 
 | Body | Handler | Effect |
 |---|---|---|
@@ -62,6 +66,7 @@ Transitions are model methods:
 | `{"regenerate_renditions": true}` | `on_action_regenerate_renditions` | Enqueue regenerate of all default roles |
 | `{"regenerate_renditions": ["thumbnail", …]}` | `on_action_regenerate_renditions` | Enqueue regenerate of specific roles only |
 | `{"share": true \| {...}}` | `on_action_share` | Mint a tier-2 share shortlink; see `shortlinks.md` |
+| `{"edit_tags": {"add": [...], "add_ids": [...], "keep": [...], "remove": [...]}}` | `on_action_edit_tags` | Change the file's tags through `services.tags`; see [tags.md](tags.md) |
 
 **Note**: the `action` key only supports the three legacy `mark_as_*` verbs. Do not extend it with new verbs — add a discrete POST_SAVE_ACTIONS key with its own `on_action_<name>` handler instead (see `docs/django_developer/core/mojo_model.md`).
 
@@ -103,3 +108,4 @@ See `mojo/apps/fileman/backends/` — each backend inherits `BaseStorageBackend`
 - `manage_files` appears in `VIEW_PERMS`, `SAVE_PERMS`, and `DELETE_PERMS` on `File`
 - `File` also grants the `owner` token (`OWNER_FIELD=user`, stamped by `upload/initiate`) — the initiating uploader may view, complete, FK-attach, and delete their own file without `manage_files`/`files`; a permissionless owner's list is auto-scoped to their own rows. See [file.md](file.md#restmeta).
 - `FileRendition` follows the `manage_files`/`files` permission set (read-only) — it has no owner token
+- `FileTag`: view with `view_fileman`/`manage_files`/`files`, save and delete with `manage_files`/`files`. `edit_tags` on a file needs the right to save the file **and** the group's tag permission, so the owner token alone cannot change tags. See [tags.md](tags.md#permission-on-edit_tags)

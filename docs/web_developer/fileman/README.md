@@ -2,6 +2,7 @@
 
 - [File Upload](upload.md) — Uploading files (multipart, presigned URL, base64)
 - [File API](files.md) — Listing, retrieving, and deleting files
+- [File Tags](tags.md) — A group's tags, tagging a file (`edit_tags`), listing by tag (`?tags=`, `?tags__in=`) and finding by tag name
 - [FileManager API](manager.md) — Creating and managing storage backends
 - [Rendition Options](renditions.md) — Reading and changing thumbnail, preview and transcode options (sizes, formats, H.264/H.265), and which run on upload
 - [QR Code API](qrcode.md) — Generating QR codes
