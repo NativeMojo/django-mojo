@@ -11,6 +11,7 @@ A comprehensive file management system for Django that supports multiple storage
 - **Upload Lifecycle Management**: Track upload status from initiation to completion
 - **Automatic Cleanup**: Management commands for cleaning expired uploads
 - **Security**: Token-based uploads, access controls, encryption support
+- **Tags**: A group's own tags on files, with who added each and whether a person kept it; filter with `?tags=` / `?tags__in=` and find by tag name in `search=` (see `docs/django_developer/fileman/tags.md`)
 
 ## Quick Start
 

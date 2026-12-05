@@ -205,6 +205,27 @@ ability to find one and re-enable it. Framework-wide there is exactly one
 declaration, `account.Notification` (`{"is_unread": True}`): read
 notifications are noise for the bell, and `mark_read` is a by-pk POST action.
 
+### Search hook: `on_rest_search_term`
+
+`?search=` matches each plain word against `RestMeta.SEARCH_FIELDS` with
+`icontains`: every word must match (AND), and a `-word` excludes. A match a
+field path cannot express without duplicating rows, such as a name in a
+related table, goes in a classmethod hook:
+
+```python
+@classmethod
+def on_rest_search_term(cls, request, term):
+    # Return a Q OR-ed with the SEARCH_FIELDS matches for this word
+    # (and inside the NOT for "-word"), or None for no extra match.
+    return Q(Exists(Tag.objects.filter(item_id=OuterRef("pk"), name__icontains=term)))
+```
+
+The default returns `None`, so a model that does not override it searches as
+before. `field:value` searches never reach the hook. One `Exists` per word
+keeps AND across words and `-word` correct and never duplicates a row.
+`fileman.File` uses it to find a file by a tag's name
+([fileman/tags.md](../fileman/tags.md)).
+
 ### Filter value normalization
 
 `MojoModel.build_rest_filters` converts every filter value to its field's type

@@ -248,6 +248,24 @@ def _delete_fileman_shortlinks(file=None, rendition=None):
         logger.warning("_delete_fileman_shortlinks: cleanup failed: %s", str(e))
 
 
+MAX_TAG_FILTER_IDS = 10
+
+
+def _parse_tag_ids(value):
+    """Tag ids from `?tags=` / `?tags__in=`: integers only, at most 10."""
+    if isinstance(value, (list, tuple)):
+        parts = [str(v) for v in value]
+    else:
+        parts = str(value).split(",")
+    parts = [p.strip() for p in parts if p.strip()]
+    if not parts or not all(p.isascii() and p.isdigit() for p in parts):
+        raise me.ValueException("tags takes a comma-separated list of tag ids")
+    ids = list(dict.fromkeys(int(p) for p in parts))
+    if len(ids) > MAX_TAG_FILTER_IDS:
+        raise me.ValueException(f"tags takes at most {MAX_TAG_FILTER_IDS} ids")
+    return ids
+
+
 class File(models.Model, MojoModel):
     """
     File model representing uploaded files with metadata and storage information
@@ -270,7 +288,7 @@ class File(models.Model, MojoModel):
         SAVE_PERMS = ["manage_files", "files", "owner"]
         DELETE_PERMS = ["manage_files", "files", "owner"]
         SEARCH_FIELDS = ["filename", "content_type"]
-        POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share"]
+        POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share", "edit_tags"]
         SEARCH_TERMS = [
             "filename",  "content_type",
             ("group", "group__name"),
@@ -291,7 +309,7 @@ class File(models.Model, MojoModel):
                 "extra": ["user_id", "group_id", "file_manager_id"],
             },
             "detailed": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
                 "graphs": {
                     "group": "basic",
                     "file_manager": "basic",
@@ -303,10 +321,10 @@ class File(models.Model, MojoModel):
                 "extra": ["url", "thumbnail"],
             },
             "default": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
             },
             "list": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
                 "graphs": {
                     "group": "basic",
                     "file_manager": "basic",
@@ -796,6 +814,81 @@ class File(models.Model, MojoModel):
         roles = value if isinstance(value, list) else None
         self.publish_regenerate_renditions(roles=roles)
         return {"queued": True, "roles": roles}
+
+    def on_action_edit_tags(self, value):
+        """Change this file's tags.
+
+        Triggered by {"edit_tags": {"add": ["Invoice"], "add_ids": [12],
+        "keep": [12], "remove": [9]}}. Returns None so the normal file
+        response is sent with the new tags.
+        """
+        from mojo.apps.fileman.services import tags
+        tags.edit_from_rest(self, value, self.active_request)
+        self.__dict__.pop("_live_tag_links", None)
+
+    @property
+    def tag_list(self):
+        """[{id, name, state}] of the live tags. Served as `tags`: an attribute
+        named `tags` would turn ?tags= into a model filter."""
+        from mojo.apps.fileman.services import tags
+        links = self.__dict__.get("_live_tag_links")
+        if links is None:
+            links = tags.live_links(self)
+        return [{"id": link.tag_id, "name": link.tag.name, "state": link.state}
+                for link in links if link.tag.group_id == self.group_id]
+
+    def on_rest_saved(self, changed_fields, created):
+        super().on_rest_saved(changed_fields, created)
+        if not created and "group" in changed_fields:
+            from mojo.apps.fileman.services import tags
+            tags.drop_for_group_change(self)
+
+    @classmethod
+    def build_rest_filters(cls, request, params):
+        """`?tags=3,5` lists files with all of those tags, `?tags__in=3,5`
+        files with any. Done here so `_mode=count` and `_stats` agree."""
+        from django.db.models import Count, F
+        from mojo.apps.fileman.models import FileTagLink
+        from mojo.apps.fileman.services import tags
+        params = params.copy()
+        want_all = params.pop("tags", None)
+        want_any = params.pop("tags__in", None)
+        if isinstance(want_all, list) and len(want_all) == 1:
+            want_all = want_all[0]
+        if isinstance(want_any, list) and len(want_any) == 1:
+            want_any = want_any[0]
+        filters, excludes = super().build_rest_filters(request, params)
+        if want_all is None and want_any is None:
+            return filters, excludes
+        if want_all is not None and want_any is not None:
+            raise me.ValueException("Use tags or tags__in, not both")
+        ids = _parse_tag_ids(want_all if want_all is not None else want_any)
+        links = FileTagLink.objects.filter(
+            state__in=tags.LIVE, tag__group_id=F("file__group_id"), tag_id__in=ids)
+        if want_all is not None:
+            subquery = (links.values("file_id")
+                        .annotate(n=Count("tag_id", distinct=True))
+                        .filter(n=len(ids)).values("file_id"))
+        else:
+            subquery = links.values("file_id")
+        filters["id__in" if "pk__in" in filters else "pk__in"] = subquery
+        return filters, excludes
+
+    @classmethod
+    def on_rest_list_response(cls, request, queryset):
+        if request.DATA.get("download_format", "json") == "json":
+            from mojo.apps.fileman.services import tags
+            queryset = queryset.prefetch_related(tags.live_prefetch())
+        return super().on_rest_list_response(request, queryset)
+
+    @classmethod
+    def on_rest_search_term(cls, request, term):
+        from django.db.models import Exists, OuterRef, Q
+        from mojo.apps.fileman.models import FileTagLink
+        from mojo.apps.fileman.services import tags
+        return Q(Exists(FileTagLink.objects.filter(
+            file_id=OuterRef("pk"), state__in=tags.LIVE,
+            tag__group_id=OuterRef("group_id"), tag__key__icontains=term.casefold())))
 
     def on_action_share(self, value):
         """Mint a new tier-2 share shortlink for this file.

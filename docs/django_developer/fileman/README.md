@@ -8,6 +8,7 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 - [file_manager.md](file_manager.md) — FileManager configuration and backends, incl. CDN delivery (CloudFront) for S3 managers
 - [renditions.md](renditions.md) — Async rendition pipeline: handlers, channel, idempotency, admin-configurable options (`FILEMAN_RENDITIONS_*`, H.264/H.265), adding roles.
 - [shortlinks.md](shortlinks.md) — Short URLs for File/Rendition, tier-1 auto + tier-2 share, opt-out toggles.
+- [tags.md](tags.md) — Group tags on files: `FileTag`, `FileTagLink`, the `tags` service, `edit_tags`, `?tags=` filters, search by tag name.
 
 ## Models
 
@@ -18,6 +19,8 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 | `FileRendition` | Derived artifact (thumbnail, preview, transcoded video, etc.) linked to a `File` |
 | `CdnDistribution` | CloudFront delivery for one S3 bucket: distribution, OAC, key group, active signing key, status (maestro #8250) |
 | `CdnSigningKey` | A CloudFront signing key pair; the private half KMS-encrypted, never serialized |
+| `FileTag` | A group's tag; see [tags.md](tags.md) |
+| `FileTagLink` | One tag on one file, with its state and source; no REST route |
 
 Located in `mojo/apps/fileman/models/`. Each has `RestMeta` wiring the standard MojoModel REST surface.
 
@@ -43,6 +46,7 @@ Transitions are model methods:
 |---|---|---|
 | GET / POST | `/api/fileman/manager[/<pk>]` | File manager CRUD |
 | GET / POST / DELETE | `/api/fileman/file[/<pk>]` | File CRUD |
+| GET / POST / DELETE | `/api/fileman/tag[/<pk>]` | A group's tags (see [tags.md](tags.md)) |
 | GET | `/api/fileman/rendition[/<pk>]` | Read-only rendition list / detail (supports the `share` action) |
 | POST | `/api/fileman/upload/initiate` | Initiate an upload (returns File + `upload_url`) |
 | POST / PUT | `/api/fileman/upload/<token>` | Direct upload body (non-S3 backends) |
@@ -52,7 +56,7 @@ Transitions are model methods:
 
 ## POST_SAVE_ACTIONS on File
 
-`File.RestMeta.POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share"]`.
+`File.RestMeta.POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share", "edit_tags"]`.
 
 | Body | Handler | Effect |
 |---|---|---|
@@ -62,6 +66,7 @@ Transitions are model methods:
 | `{"regenerate_renditions": true}` | `on_action_regenerate_renditions` | Enqueue regenerate of all default roles |
 | `{"regenerate_renditions": ["thumbnail", …]}` | `on_action_regenerate_renditions` | Enqueue regenerate of specific roles only |
 | `{"share": true \| {...}}` | `on_action_share` | Mint a tier-2 share shortlink; see `shortlinks.md` |
+| `{"edit_tags": {...}}` | `on_action_edit_tags` | Add, keep or remove tags; see [tags.md](tags.md) |
 
 **Note**: the `action` key only supports the three legacy `mark_as_*` verbs. Do not extend it with new verbs — add a discrete POST_SAVE_ACTIONS key with its own `on_action_<name>` handler instead (see `docs/django_developer/core/mojo_model.md`).
 

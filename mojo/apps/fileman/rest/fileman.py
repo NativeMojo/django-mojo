@@ -1,5 +1,5 @@
 from mojo import decorators as md
-from mojo.apps.fileman.models import File, FileManager, FileRendition
+from mojo.apps.fileman.models import File, FileManager, FileRendition, FileTag
 
 
 @md.URL('manager')
@@ -21,3 +21,9 @@ def on_rendition(request, pk=None):
     # Renditions are read-only for create/delete (RestMeta.CAN_CREATE=False,
     # CAN_DELETE=False). GET and the `share` POST_SAVE_ACTION remain usable.
     return FileRendition.on_rest_request(request, pk)
+
+@md.URL('tag')
+@md.URL('tag/<int:pk>')
+@md.uses_model_security(FileTag)
+def on_file_tag(request, pk=None):
+    return FileTag.on_rest_request(request, pk)

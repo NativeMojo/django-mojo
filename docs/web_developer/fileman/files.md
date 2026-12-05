@@ -103,7 +103,11 @@ See [Record media attachments](../logging/incidents.md#record-media-attachments)
 GET /api/fileman/file?upload_status=completed&sort=-created
 GET /api/fileman/file?group=7&content_type=image/jpeg
 GET /api/fileman/file?search=report
+GET /api/fileman/file?group=7&tags=12,15
+GET /api/fileman/file?group=7&tags__in=12,15
 ```
+
+`search=` also matches tag names. `tags=` lists files with every one of the tag ids, `tags__in=` files with any. Each file response carries `tags: [{id, name, state}]`, and the `edit_tags` action changes them. See [File Tags](tags.md).
 
 ## Update File Metadata
 
@@ -115,6 +119,8 @@ GET /api/fileman/file?search=report
   "metadata": {"tags": ["report", "2024"]}
 }
 ```
+
+`metadata.tags` here is plain data: it is not filtered, searched or turned into real tags. Use [File Tags](tags.md) for tags.
 
 Who may save: the file's owner, a member of the file's group holding `files`, or a user with `manage_files`.
 
