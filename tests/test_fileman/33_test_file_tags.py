@@ -857,6 +857,28 @@ def test_move_and_tag_in_one_save(opts):
                 "the tag was made in B, the group the file moved to")
 
 
+@th.django_unit_test("a save that moves a file by group_id and edits its tags is checked in the new group")
+def test_move_by_group_id_and_tag_in_one_save(opts):
+    from mojo.apps.fileman.models import File, FileTag, FileTagLink
+    from mojo.apps.fileman.services import tags
+
+    # The framework writes the group FK under either name, `group` or its
+    # column `group_id`, so both must count as a move.
+    FileTag.objects.filter(group_id=opts.group["b"], key="movedalias").delete()
+    row = _file(opts, "move_alias_and_tag", owner=B_MEMBER)
+    tags.edit(row, add=["Leftbehind"], source="user")   # a tag of A, dropped by the move
+    _login(opts, B_MEMBER)
+    saved = opts.client.post(f"/api/fileman/file/{row.id}", {
+        "group_id": opts.group["b"], "edit_tags": {"add": ["Movedalias"]}})
+    assert_eq(saved.status_code, 200, f"the move and the tag edit both succeed: {saved.response}")
+    assert_eq(File.objects.get(pk=row.id).group_id, opts.group["b"], "the file is in B")
+    assert_eq(_payload_names(saved), ["Movedalias"], "the response carries the new tag")
+    assert_true(FileTag.objects.filter(group_id=opts.group["b"], key="movedalias").exists(),
+                "the tag was made in B, the group the file moved to")
+    assert_eq(list(FileTagLink.objects.filter(file_id=row.id).values_list("tag__key", flat=True)),
+              ["movedalias"], "the move dropped A's tag; only the new one is on the file")
+
+
 @th.django_unit_test("?tags=1&tags=2 reads every value, like ?tags=1,2")
 def test_repeated_tag_filter(opts):
     from mojo.apps.fileman.services import tags

@@ -661,6 +661,25 @@ class File(models.Model, MojoModel):
             return
         self.metadata[key] = value
 
+    def _rest_body_moves_group(self, data_dict):
+        """True when a save body writes a group other than the file's own.
+
+        The framework writes the `group` foreign key under either of its
+        names, `group` or the column `group_id` (get_model_field resolves
+        both), and skips a name in NO_SAVE_FIELDS. Any value that is not the
+        stored id (another id, a dict, None) counts as a move.
+        """
+        no_save = self.get_no_save_fields()
+        for key, value in data_dict.items():
+            field = self.get_model_field(key)
+            if field is None or field.name != "group":
+                continue
+            if key in no_save or field.name in no_save or field.attname in no_save:
+                continue
+            if not self._rest_transport_noop("group", value):
+                return True
+        return False
+
     def on_rest_save(self, request, data_dict):
         # Refuse a bad `metadata` before the field loop starts. The loop saves
         # a related object in the body (a `user` dict, say) as it reaches that
@@ -684,9 +703,7 @@ class File(models.Model, MojoModel):
             # against the group the file is in after the save: checking the
             # old group here would refuse a person whose tag rights are in the
             # new one. The action's lock refuses any later move.
-            moving = ("group" in data_dict
-                      and not self._rest_transport_noop("group", data_dict["group"]))
-            if not moving:
+            if not self._rest_body_moves_group(data_dict):
                 from mojo.apps.fileman.services import tags
                 tags.check_rest_edit(self, data_dict["edit_tags"], request)
         return super().on_rest_save(request, data_dict)

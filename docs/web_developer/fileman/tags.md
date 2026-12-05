@@ -120,7 +120,7 @@ POST /api/fileman/file/123
   "edit_tags": {
     "add": ["Invoice", "2024"],
     "add_ids": [31],
-    "keep": [31],
+    "keep": [44],
     "remove": [9]
   }
 }
@@ -164,7 +164,9 @@ Refusals (`400` unless noted; nothing about the tags is changed):
 | `edit_tags` is not an object, has another key, or a list holds the wrong type | for example `edit_tags does not take: tags`, `edit_tags.remove must be a list of tag ids` |
 
 The body's shape, your tag permission and "no group" are checked before
-anything is saved. An unknown id, a new name you may not make (`403`) and the
+anything is saved, unless the same save moves the file to another group (see
+[Moving a file to another group](#moving-a-file-to-another-group)): then they
+are checked after the move, against the new group. An unknown id, a new name you may not make (`403`) and the
 32-tag limit are found only after the file's other fields are saved: when the
 same save also changes other fields, those are saved and the tags are not.
 Send `edit_tags` on its own when that matters.
@@ -200,9 +202,12 @@ GET /api/fileman/file?search=invoice -draft     # "draft" in neither the filenam
 
 ## Moving a file to another group
 
-Saving a new `group` on a file drops all its tags, because tags belong to a
-group. A save may move the file and send `edit_tags` together: the tag edit
-then applies in the new group and needs your tag permission there.
+Saving a new group on a file, as `group` or `group_id`, drops all its tags,
+because tags belong to a group. A save may move the file and send `edit_tags`
+together: the tag edit then applies in the new group and needs your tag
+permission there. It is checked only after the file is saved, so if it is
+refused, the file has still moved and its other fields are saved. Send the
+move and `edit_tags` in separate saves when that matters.
 
 ## `metadata.tags` is not this
 
