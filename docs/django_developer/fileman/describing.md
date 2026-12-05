@@ -50,7 +50,7 @@ describe.mark_failed(file, "error")
 describe.reading_enabled(file.group)
 ```
 
-- `set_summary(file, text, *, source, checksum="", user=None)` returns True
+- `set_summary(file, text, *, source, checksum="", user=None, expected_checksum=None)` returns True
   when something changed. In one transaction it locks the file's row
   (creating it if needed). The text is stripped, loses control characters
   except line breaks, and is cut to 1,000 characters.
@@ -60,6 +60,11 @@ describe.reading_enabled(file.group)
   - A person's empty text clears summary, state, reason, source, checksum
     and time, freeing the file to be described again.
   - Otherwise: the text, `state = "done"`, the source, the checksum, now.
+  - With `expected_checksum`, it writes only while the locked row is
+    `pending` with exactly that checksum; otherwise it changes nothing and
+    returns False. The reading job passes its fingerprint, so an answer about
+    old bytes never lands over newer bytes marked waiting meanwhile. Existing
+    callers pass nothing and behave as before.
 - `mark_pending(file, checksum=None)`, `mark_skipped(file, reason, checksum=None)`,
   `mark_failed(file, reason, checksum=None)` set the state and reason, and
   never touch a person's summary. A reason that is not a short lowercase word
