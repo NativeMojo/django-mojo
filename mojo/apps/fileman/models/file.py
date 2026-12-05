@@ -20,6 +20,9 @@ logger = logit.get_logger("fileman", "fileman.log")
 # Marks a one-argument File.set_metadata call (the REST save hook).
 _NO_VALUE = object()
 
+# The file list's tag filters (maestro #12676): every tag, any tag.
+TAG_FILTER_KEYS = ("tags", "tags__in")
+
 
 # --- shortlink integration helpers -------------------------------------------
 # Shortlink is an optional dependency: fileman works fine without it. These
@@ -270,7 +273,7 @@ class File(models.Model, MojoModel):
         SAVE_PERMS = ["manage_files", "files", "owner"]
         DELETE_PERMS = ["manage_files", "files", "owner"]
         SEARCH_FIELDS = ["filename", "content_type"]
-        POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share"]
+        POST_SAVE_ACTIONS = ["action", "regenerate_renditions", "share", "edit_tags"]
         SEARCH_TERMS = [
             "filename",  "content_type",
             ("group", "group__name"),
@@ -290,8 +293,11 @@ class File(models.Model, MojoModel):
                 ],
                 "extra": ["user_id", "group_id", "file_manager_id"],
             },
+            # The payload key is `tags`, read through the alias `tag_list`: a
+            # class attribute named `tags` would make the generic list filter
+            # build filter(tags=...) for ?tags= and fail.
             "detailed": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
                 "graphs": {
                     "group": "basic",
                     "file_manager": "basic",
@@ -303,10 +309,10 @@ class File(models.Model, MojoModel):
                 "extra": ["url", "thumbnail"],
             },
             "default": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
             },
             "list": {
-                "extra": ["url", "renditions"],
+                "extra": ["url", "renditions", ("tag_list", "tags")],
                 "graphs": {
                     "group": "basic",
                     "file_manager": "basic",
@@ -641,7 +647,23 @@ class File(models.Model, MojoModel):
         # ahead of `metadata` (#7391).
         if "metadata" in data_dict:
             self._validate_api_metadata(data_dict["metadata"])
+        # `edit_tags` runs after the save, so a body it would refuse (bad
+        # shape, no tag permission, no group) is refused here first, before
+        # anything is written. The action checks again against the group the
+        # file has after the save.
+        if "edit_tags" in data_dict and self.pk is not None:
+            from mojo.apps.fileman.services import tags
+            tags.check_rest_edit(self, data_dict["edit_tags"], request)
         return super().on_rest_save(request, data_dict)
+
+    def on_rest_saved(self, changed_fields, created):
+        super().on_rest_saved(changed_fields, created)
+        # A file moved to another group loses its tags: they were the old
+        # group's. Reads also skip any link whose tag is in another group.
+        if not created and "group" in changed_fields:
+            from mojo.apps.fileman.services import tags
+            tags.drop_for_group_change(self)
+            self.__dict__.pop("_live_tag_links", None)
 
     def _save_metadata_from_api(self, value):
         """Validate a `metadata` value from the API, then merge it. The merge,
@@ -672,6 +694,86 @@ class File(models.Model, MojoModel):
                     "metadata.expires_at must be an ISO 8601 time with a timezone, "
                     "for example 2026-10-01T00:00:00+00:00")
         return value
+
+    @property
+    def tag_list(self):
+        """The payload's `tags`: `[{id, name, state}]`, suggested and kept only.
+
+        Read from the list's prefetch (one query per page) when it ran, else
+        one query for this file.
+        """
+        from mojo.apps.fileman.services import tags
+        links = getattr(self, "_live_tag_links", None)
+        if links is None:
+            links = tags.live_links(self)
+        return tags.payload(self, links)
+
+    def on_action_edit_tags(self, value):
+        """`{"edit_tags": {"add": [names], "add_ids": [ids], "keep": [ids],
+        "remove": [ids]}}`: change this file's tags as a person.
+
+        Returns None so the normal file response, with its new `tags`, is sent.
+        """
+        from mojo.apps.fileman.services import tags
+        tags.edit_from_rest(self, value, self.active_request)
+        self.__dict__.pop("_live_tag_links", None)
+        return None
+
+    @classmethod
+    def build_rest_filters(cls, request, params):
+        """`?tags=3,5` (files with every tag) and `?tags__in=3,5` (any tag).
+
+        Turned into a pk subquery here rather than in on_rest_list_filter, so
+        `_mode=count` and `_stats` bundles, which call this directly, give the
+        same answer as the list. An empty value means no tag filter.
+        """
+        from mojo.apps.fileman.services import tags
+        sent = [key for key in TAG_FILTER_KEYS
+                if key in params and params.get(key) not in (None, "")]
+        if not sent:
+            rest = {key: value for key, value in params.items() if key not in TAG_FILTER_KEYS}
+            return super().build_rest_filters(request, rest)
+        if len(sent) > 1:
+            raise me.ValueException(
+                "Use tags (files with every tag) or tags__in (files with any), not both")
+        key = sent[0]
+        ids = tags.parse_filter_ids(params.get(key), key)
+        rest = {name: value for name, value in params.items() if name not in TAG_FILTER_KEYS}
+        filters, excludes = super().build_rest_filters(request, rest)
+        target = next((name for name in ("pk__in", "id__in") if name not in filters), None)
+        if target is None:
+            raise me.ValueException("Too many id filters on one request")
+        filters[target] = tags.files_with_tags(ids, match_all=(key == "tags"))
+        return filters, excludes
+
+    @classmethod
+    def on_rest_list_response(cls, request, queryset):
+        # One query per page for the payload's `tags`, never one per file.
+        if (request.DATA.get("download_format", "json") == "json"
+                and cls._graph_shows_tags(request.DATA.get("graph") or "list")):
+            from mojo.apps.fileman.services import tags
+            queryset = queryset.prefetch_related(tags.live_prefetch())
+        return super().on_rest_list_response(request, queryset)
+
+    @classmethod
+    def _graph_shows_tags(cls, graph):
+        graphs = cls.RestMeta.GRAPHS
+        config = graphs.get(graph) or graphs.get("default") or {}
+        return any(
+            spec == "tag_list" or (isinstance(spec, (tuple, list)) and spec[0] == "tag_list")
+            for spec in config.get("extra", []))
+
+    @classmethod
+    def on_rest_search_term(cls, request, term):
+        """A search word also finds files carrying a tag whose name contains it."""
+        from django.db.models import Exists, OuterRef, Q
+        from mojo.apps.fileman.models.tag import FileTagLink
+        from mojo.apps.fileman.services import tags
+        return Q(Exists(FileTagLink.objects.filter(
+            file_id=OuterRef("pk"),
+            state__in=tags.LIVE,
+            tag__group_id=OuterRef("group_id"),
+            tag__key__icontains=term.casefold())))
 
     _renditions = None
     @property

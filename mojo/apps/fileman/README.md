@@ -11,6 +11,7 @@ A comprehensive file management system for Django that supports multiple storage
 - **Upload Lifecycle Management**: Track upload status from initiation to completion
 - **Automatic Cleanup**: Management commands for cleaning expired uploads
 - **Security**: Token-based uploads, access controls, encryption support
+- **Tags**: A group's own tags on files, with who added each and whether a person kept it; list by tag and find by tag name
 
 ## Quick Start
 
@@ -475,6 +476,19 @@ POST /api/fileman/file/<id>
 ```
 
 See `docs/django_developer/fileman/renditions.md` for the full pipeline, channel configuration, and how to add a new role.
+
+## Tags
+
+A group has its own tags (`FileTag`); a file carries up to 32 of them through `FileTagLink` rows, each with a state (`suggested`, `kept`, `removed`) and a source (`user`, `ai`, or a short host word). All writes go through one service:
+
+```python
+from mojo.apps.fileman.services import tags
+
+tags.edit(file, add=["Invoice"], source="billing")       # host code: suggested
+tags.edit(file, remove=[9], source="user", user=user)    # a person
+```
+
+Over REST: `/api/fileman/tag` manages a group's tags, `{"edit_tags": {...}}` on a file save changes its tags, `?tags=3,5` / `?tags__in=3,5` filter the file list, and `?search=` matches tag names. The free-form `metadata.tags` is plain data and is not read. See `docs/django_developer/fileman/tags.md` and `docs/web_developer/fileman/tags.md`.
 
 ## Security Considerations
 

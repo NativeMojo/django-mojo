@@ -2303,6 +2303,19 @@ class MojoModel:
                     f"search field '{field_name}' is not available on {cls.__name__}")
 
     @classmethod
+    def on_rest_search_term(cls, request, term):
+        """One more way a free-text search word can match a row, or None.
+
+        ``on_rest_list_search`` ORs the returned ``Q`` into the fields a word
+        is matched against: for a plain word (so AND across words still
+        holds) and for a ``-word`` (so the exclusion covers it too).
+        ``field:value`` searches never reach it. Return a ``Q`` that cannot
+        duplicate rows, such as an ``Exists`` subquery; a join through a
+        reverse relation would. The default, None, changes nothing.
+        """
+        return None
+
+    @classmethod
     def on_rest_list_search(cls, request, queryset):
         """
         Search queryset based on 'search' param in the request for fields defined in 'SEARCH_FIELDS'.
@@ -2405,6 +2418,9 @@ class MojoModel:
             term_filter = dm.Q()
             for field in search_fields:
                 term_filter |= dm.Q(**{f"{field}__icontains": term})
+            extra = cls.on_rest_search_term(request, term)
+            if extra is not None:
+                term_filter |= extra
             final_query &= term_filter
 
         # Add field-specific searches
@@ -2420,6 +2436,9 @@ class MojoModel:
             exclude_filter = dm.Q()
             for field in search_fields:
                 exclude_filter |= dm.Q(**{f"{field}__icontains": term})
+            extra = cls.on_rest_search_term(request, term)
+            if extra is not None:
+                exclude_filter |= extra
             final_query &= ~exclude_filter
 
         # Only apply filter if we have any search criteria
