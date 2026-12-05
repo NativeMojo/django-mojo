@@ -52,8 +52,18 @@ class FakeRedis:
         return self.data.get(key)
 
     def set(self, key, value, ex=None, nx=False):
+        if nx and key in self.data:
+            return False
         self.data[key] = str(value)
         return True
+
+    def eval(self, script, numkeys, *args):
+        """The one script: delete KEYS[1] when it still holds ARGV[1]."""
+        key, token = args[0], args[1]
+        if self.data.get(key) != token:
+            return 0
+        del self.data[key]
+        return 1
 
 
 def _reading(group):
@@ -316,6 +326,89 @@ def test_refresh_dimension_reply(opts):
                 f"the sweep's never and due steps leave it alone, counts {counts}")
 
 
+# ---------------------------------------------------------------------------
+# Overlapping refreshes
+# ---------------------------------------------------------------------------
+
+class DuringEmbed(FakeEmbed):
+    """A FakeEmbed that runs `during()` inside its first call, as another job
+    or a person would while the provider is answering."""
+
+    def __init__(self, during, vector=None):
+        super().__init__(vector)
+        self.during = during
+
+    def __call__(self, texts, **kwargs):
+        if self.during is not None:
+            during, self.during = self.during, None
+            during()
+        return super().__call__(texts, **kwargs)
+
+
+@th.django_unit_test("refresh overlap: a second job on the same file makes no call and ends busy")
+def test_overlap_busy(opts):
+    f = _summary(opts, _file(opts, "overlap_busy.txt"))
+    redis = FakeRedis()
+    second = FakeEmbed()
+    endings = []
+    first = DuringEmbed(lambda: endings.append(
+        _refresh(_load(f.pk), embed=second, redis=redis)))
+    assert_eq(_refresh(f, embed=first, redis=redis), "made", "the first job makes the fingerprint")
+    assert_eq(endings, ["busy"], "the overlapping job ends busy")
+    assert_eq(len(first.calls) + len(second.calls), 1, "exactly one embedding for one text")
+    assert_eq(redis.data, {}, "the lock is released")
+
+
+@th.django_unit_test("refresh overlap: a summary changed during the call stores no vector")
+def test_overlap_changed(opts):
+    f = _summary(opts, _file(opts, "overlap_changed.txt"), "The first summary.")
+    redis = FakeRedis()
+    first = DuringEmbed(lambda: _summary(opts, _load(f.pk), "A newer summary."), _vec(8))
+    ending = _refresh(f, embed=first, redis=redis)
+    row = _print(f)
+    assert_eq(ending, "changed", "a job whose text changed under it ends changed")
+    assert_true(row is not None and row.embedding is None, "the old text's vector is not stored")
+    assert_true(row.stale, "the row is stale, so the sweep re-makes it")
+    later = FakeEmbed(_vec(9))
+    assert_eq(_refresh(_load(f.pk), embed=later, redis=redis), "made", "a later refresh makes it")
+    assert_true("A newer summary." in later.calls[0][0][0], "from the newer summary")
+
+
+@th.django_unit_test("refresh overlap: a file held back during the call gets no vector back")
+def test_overlap_held(opts):
+    from mojo.apps.fileman.services import describe
+
+    f = _summary(opts, _file(opts, "overlap_held.txt"), "Plain notes.")
+    redis = FakeRedis()
+    assert_eq(_refresh(f, embed=FakeEmbed(_vec(10)), redis=redis), "made", "first made")
+    f = _summary(opts, _load(f.pk), "Plain notes, revised.")
+
+    def hold():
+        with th.capture_publishes(_mine(opts)):
+            describe.mark_skipped(_load(f.pk), "secret")
+
+    ending = _refresh(f, embed=DuringEmbed(hold, _vec(11)), redis=redis)
+    row = _print(f)
+    assert_eq(ending, "held", "a job whose file was held back during the call ends held")
+    assert_true(row.embedding is None, "no vector is stored or kept")
+    assert_true(not row.stale and row.text_hash == "", "the row is the held row")
+
+
+@th.django_unit_test("refresh overlap: a wrong-length reply for changed text is stale, not kept")
+def test_overlap_changed_wrong_length(opts):
+    f = _summary(opts, _file(opts, "overlap_short.txt"), "Short at first.")
+    redis = FakeRedis()
+    first = DuringEmbed(lambda: _summary(opts, _load(f.pk), "Changed meanwhile."),
+                        _vec(12)[:512])
+    ending = _refresh(f, embed=first, redis=redis)
+    row = _print(f)
+    assert_eq(ending, "changed", "the changed text wins over the wrong length")
+    assert_true(row.stale and row.text_hash == "", "the row is stale, with no hash to match")
+    later = FakeEmbed(_vec(13))
+    assert_eq(_refresh(_load(f.pk), embed=later, redis=redis), "made",
+              "the next refresh makes a call rather than seeing it as unchanged")
+
+
 @th.django_unit_test("refresh: never raises")
 def test_refresh_never_raises(opts):
     from mojo.apps.fileman_search.services import fingerprints
@@ -477,6 +570,52 @@ def test_sweep_due_model(opts):
     due = published[:counts["due"]]
     assert_true(old.pk in due, f"the older model's vector is due, got {due}")
     assert_true(current.pk not in due, "the current model's vector is not")
+
+
+@th.django_unit_test("sweep: discovery moves past groups with reading off to older backlog")
+def test_sweep_never_rotates(opts):
+    from datetime import timedelta
+    from mojo.apps.account.models import Group
+    from mojo.apps.fileman.models import File, FileDescription, FileManager
+    from mojo.apps.fileman_search.services import fingerprints
+    from mojo.helpers import dates
+
+    manager = FileManager.objects.get(pk=opts.fm)
+    enabled = Group(name=f"{PREFIX}rot_on")
+    enabled.save()
+    disabled = []
+    for n in range(fingerprints.NEVER_GROUPS):
+        group = Group(name=f"{PREFIX}rot_off{n}")
+        group.save()
+        disabled.append(group.pk)
+    group_ids = [enabled.pk] + disabled
+    File.objects.bulk_create([
+        File(filename=f"{PREFIX}rot_{gid}.txt", content_type="text/plain",
+             file_manager=manager, group_id=gid, user_id=opts.user,
+             upload_status=File.COMPLETED, is_active=True)
+        for gid in group_ids])
+    files = dict(File.objects.filter(group_id__in=group_ids).values_list("group_id", "pk"))
+    opts.ids.update(files.values())
+    FileDescription.objects.bulk_create([
+        FileDescription(file_id=file_id, summary="Backlog.", state=FileDescription.DONE,
+                        source="ai")
+        for file_id in files.values()])
+    FileDescription.objects.filter(file_id=files[enabled.pk]).update(
+        created=dates.utcnow() - timedelta(hours=1))
+
+    redis = FakeRedis()
+    published = []
+    for _ in range(2):
+        with th.capture_publishes(_mine(opts)) as calls:
+            fingerprints.sweep(groups=group_ids, reading=lambda group: group.pk == enabled.pk,
+                               redis=redis)
+        ids = [c["payload"]["file_id"] for c in calls]
+        assert_true(len(ids) <= fingerprints.SWEEP_MAX, "each sweep stays within its budget")
+        published += ids
+    assert_true(files[enabled.pk] in published,
+                "the older enabled group's file is found within two sweeps")
+    assert_true(all(files[gid] not in published for gid in disabled),
+                "no file of a group with reading off is published")
 
 
 @th.django_unit_test("sweep: publishes at most SWEEP_MAX refresh jobs")

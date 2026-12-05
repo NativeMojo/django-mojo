@@ -10,15 +10,18 @@ a host's veto may store any word, a person's summary writes `done` over an
 earlier refusal, and `off` is written before any gate runs.
 
 Every file judged has a `FileFingerprint` row; a held-back file's row has no
-vector. Keyword arguments (`embed`, `reading`, `veto`, `redis`, `groups`,
-`now`) are test seams; production passes none.
+vector. One refresh runs per file at a time (a Redis lock), and a vector is
+stored only when the file still sends the same text after the call. Keyword
+arguments (`embed`, `reading`, `veto`, `redis`, `groups`, `now`, `dim`) are
+test seams; production passes none.
 """
 
 import hashlib
+import secrets
 import time
 
 from django.db import IntegrityError
-from django.db.models import F, Max, Q
+from django.db.models import F, Q
 
 from mojo.helpers import logit, secret_scan
 
@@ -42,6 +45,17 @@ RECHECK = 200            # step (d)
 
 GROUPS_CURSOR = "fmsearch:groups"
 ID_CURSOR = "fmsearch:cursor"
+NEVER_CURSOR = "fmsearch:never_cursor"
+
+LOCK_KEY = "fmsearch:lock:{}"
+LOCK_SECONDS = 180       # above the embeddings call timeout
+
+# Deletes the lock only while it still holds this job's token, in one step.
+_RELEASE_LUA = """-- fileman_search.release.v1
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('DEL', KEYS[1])
+return 1
+"""
 
 REFRESH_JOB = "mojo.apps.fileman_search.asyncjobs.refresh_file"
 MARK_TAG_JOB = "mojo.apps.fileman_search.asyncjobs.mark_tag"
@@ -139,49 +153,83 @@ def may_send(file, row, text, *, reading=None, veto=None):
 # One file
 # ---------------------------------------------------------------------------
 
-def refresh(file_id, *, embed=None, reading=None, veto=None, now=None, dim=None):
+def refresh(file_id, *, embed=None, reading=None, veto=None, now=None, dim=None,
+            redis=None):
     """Judge one file and make its fingerprint when needed. Never raises.
 
     Returns `held` (may not be sent: the row keeps no vector), `same`
     (unchanged text and model, no call), `made`, `refused` (the call failed:
-    the old vector stays and the row is marked stale), `dimension` (the
-    configured or returned vector length is not EMBEDDING_DIM: no vector is
-    kept and nothing retries the row until its text or the model changes),
-    `no_provider` or `missing`.
+    the old vector stays and the row is marked stale), `changed` (the text
+    changed during the call: nothing is stored and the row is marked stale),
+    `dimension` (the configured or returned vector length is not
+    EMBEDDING_DIM: no vector is kept and nothing retries the row until its
+    text or the model changes), `busy` (another refresh holds the file: no
+    call, the row is marked stale), `no_provider` or `missing`.
     """
     try:
-        return _refresh(file_id, embed, reading, veto, now, dim)
+        return _refresh(file_id, embed, reading, veto, now, dim, redis)
     except Exception as exc:
         logger.exception("fileman search: refresh of file %s failed: %s",
                          file_id, type(exc).__name__)
         return "error"
 
 
-def _refresh(file_id, embed, reading, veto, now, dim):
-    from mojo.apps.fileman.models import File
+def _refresh(file_id, embed, reading, veto, now, dim, redis):
     from mojo.apps.fileman_search.models import FileFingerprint
     from mojo.helpers import dates
 
     now = now or dates.utcnow()
-    file = (File.objects.select_related("group", "file_description")
+    redis = _redis(redis)
+    lock = LOCK_KEY.format(file_id)
+    token = secrets.token_hex(8)
+    if not redis.set(lock, token, nx=True, ex=LOCK_SECONDS):
+        # No call. A missing row stays missing, so step (a) still finds it.
+        FileFingerprint.objects.filter(file_id=file_id).update(stale=True)
+        return "busy"
+    try:
+        return _refresh_locked(file_id, embed, reading, veto, now, dim)
+    finally:
+        try:
+            _release(redis, lock, token)
+        except Exception as exc:
+            logger.error("fileman search: lock of file %s not released: %s",
+                         file_id, type(exc).__name__)
+
+
+def _release(redis, lock, token):
+    """Delete `lock` only while it still holds `token`; True when deleted."""
+    return redis.eval(_RELEASE_LUA, 1, lock, token) == 1
+
+
+def _load(file_id):
+    from mojo.apps.fileman.models import File
+    return (File.objects.select_related("group", "file_description")
             .filter(pk=file_id).first())
+
+
+def _refresh_locked(file_id, embed, reading, veto, now, dim):
+    # Every write below happens under the lock. A `mark_tag` UPDATE is the one
+    # write outside it: a rename landing between the re-read after the call
+    # and the save can be overwritten with stale=False. The window is tiny and
+    # the sweep's rotating re-check (d) heals it.
+    from mojo.apps.fileman_search.models import FileFingerprint
+
+    file = _load(file_id)
     if file is None:
         return "missing"
-    row = FileFingerprint.objects.filter(file_id=file.pk).first()
     text = text_for(file)
     if not may_send(file, _description(file), text, reading=reading, veto=veto):
-        _save(file.pk, embedding=None, text_hash="", embed_model="",
-              stale=False, checked=now)
+        _held(file.pk, now)
         return "held"
     model = model_id()
     if model is None:
         return "no_provider"
     if not dimension_ok(dim):
         # A vector of another length could never be stored: make no call.
-        _save(file.pk, embedding=None, text_hash="", embed_model="",
-              stale=False, checked=now)
+        _held(file.pk, now)
         return "dimension"
     digest = hash_for(text, model)
+    row = FileFingerprint.objects.filter(file_id=file.pk).first()
     # Held rows keep an empty hash, so they never compare equal here.
     if row is not None and row.text_hash == digest and row.embed_model == model:
         FileFingerprint.objects.filter(pk=row.pk).update(stale=False, checked=now)
@@ -196,7 +244,21 @@ def _refresh(file_id, embed, reading, veto, now, dim):
     except Exception as exc:
         logger.error("fileman search: fingerprint of file %s refused: %s",
                      file.pk, getattr(exc, "code", None) or type(exc).__name__)
-        return _refused(file.pk, row, now)
+        _stale(file.pk, now)
+        return "refused"
+
+    # The file may have changed while the provider answered: store only what
+    # still describes it, and only while it may still be sent.
+    file = _load(file_id)
+    if file is None:
+        return "missing"
+    fresh = text_for(file)
+    if not may_send(file, _description(file), fresh, reading=reading, veto=veto):
+        _held(file.pk, now)
+        return "held"
+    if hash_for(fresh, model) != digest:
+        _stale(file.pk, now)
+        return "changed"
     from mojo.apps.fileman_search.models.fingerprint import EMBEDDING_DIM
     if len(vector) != EMBEDDING_DIM:
         logger.error("fileman search: fingerprint of file %s has %s values, not %s",
@@ -210,15 +272,16 @@ def _refresh(file_id, embed, reading, veto, now, dim):
     return "made"
 
 
-def _refused(file_id, row, now):
+def _held(file_id, now):
+    _save(file_id, embedding=None, text_hash="", embed_model="", stale=False, checked=now)
+
+
+def _stale(file_id, now):
+    """Keep the row as it is, marked stale; a missing row is made stale and empty."""
     from mojo.apps.fileman_search.models import FileFingerprint
 
-    if row is None:
-        _save(file_id, embedding=None, text_hash="", embed_model="",
-              stale=True, checked=now)
-    else:
-        FileFingerprint.objects.filter(pk=row.pk).update(stale=True, checked=now)
-    return "refused"
+    if not FileFingerprint.objects.filter(file_id=file_id).update(stale=True, checked=now):
+        _save(file_id, embedding=None, text_hash="", embed_model="", stale=True, checked=now)
 
 
 def _save(file_id, **fields):
@@ -227,7 +290,9 @@ def _save(file_id, **fields):
     try:
         FileFingerprint.objects.update_or_create(file_id=file_id, defaults=fields)
     except IntegrityError:
-        # Another job created the row first; ours is as new.
+        # A create lost a race with another create. Only the lock holder
+        # writes these fields, and it decided them from the file as just
+        # re-read, so the same decision applies to the row that won.
         FileFingerprint.objects.filter(file_id=file_id).update(**fields)
 
 
@@ -334,8 +399,9 @@ def _groups(ids):
 def sweep(now=None, *, groups=None, reading=None, redis=None):
     """Publish at most SWEEP_MAX refresh jobs; delete vectors where reading is off.
 
-    (a) Never-judged files with an allowed description, newest groups first,
-    NEVER_PER_GROUP per group, only where reading is on. (b) Due rows: stale,
+    (a) Never-judged files with an allowed description, NEVER_GROUPS groups
+    per run in rotating group-id order, NEVER_PER_GROUP per group, only where
+    reading is on. (b) Due rows: stale,
     or the file or its description changed since `checked`, or a vector an
     older model made, oldest `checked` first. (c) Groups with reading off lose
     up to OFF_DELETE fingerprints per run, no AI call. (d) A rotating re-check by id, which heals a missed
@@ -366,7 +432,8 @@ def sweep(now=None, *, groups=None, reading=None, redis=None):
     model = model_id()
     provider = model is not None
 
-    # (a) Never judged.
+    # (a) Never judged, rotating over group ids so that groups with reading
+    # off cannot hide an older backlog behind them.
     if provider:
         rows = (FileDescription.objects
                 .filter(file__is_active=True, file__upload_status=File.COMPLETED,
@@ -376,18 +443,22 @@ def sweep(now=None, *, groups=None, reading=None, redis=None):
                             reason__in=ALLOWED_REASONS)))
         if groups is not None:
             rows = rows.filter(file__group_id__in=list(groups))
-        found = list(rows.values("file__group_id").annotate(latest=Max("created"))
-                     .order_by("-latest")[:NEVER_GROUPS])
-        by_id = _groups(entry["file__group_id"] for entry in found)
-        for entry in found:
+        group_ids = _rotate(rows, "file__group_id", redis, NEVER_CURSOR, NEVER_GROUPS)
+        by_id = _groups(group_ids)
+        last = None
+        for group_id in group_ids:
             if budget[0] <= 0:
                 break
-            group = by_id.get(entry["file__group_id"])
+            last = group_id
+            group = by_id.get(group_id)
             if group is None or not _reading(reading, group):
                 continue
-            for file_id in (rows.filter(file__group_id=group.pk).order_by("-created")
+            for file_id in (rows.filter(file__group_id=group_id).order_by("-created")
                             .values_list("file_id", flat=True)[:NEVER_PER_GROUP]):
                 publish(file_id, "never")
+        if last is not None and last != group_ids[-1]:
+            # The budget ran out first: start after the last group looked at.
+            _set_cursor(redis, NEVER_CURSOR, last)
 
     # (b) Due: stale, changed since checked, or a vector of an older model.
     if provider and budget[0] > 0:
