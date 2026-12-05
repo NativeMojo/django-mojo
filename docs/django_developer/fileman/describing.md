@@ -7,12 +7,14 @@ Django signals tell the host app when an upload finishes and when a file's
 summary, state or tags change. One function, `reading_enabled(group)`,
 says whether a group's files should be read.
 
-Nothing in django-mojo writes a summary by itself yet: until the reading job
-exists, a summary is there only where a person or host code wrote one, and
-the switch changes nothing.
+In a group with reading on, the reading job ([reading.md](reading.md)) writes
+a summary and suggested tags for each new file, once, shortly after upload.
+With reading off nothing is read: a summary is there only where a person or
+host code wrote one.
 
 Search by meaning ([search.md](search.md)) follows the same switch: a group
-with reading off searches by words only.
+with reading off searches by words only, and its stored search fingerprints
+are deleted.
 
 ## The model: `FileDescription`
 

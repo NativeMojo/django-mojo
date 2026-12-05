@@ -67,12 +67,19 @@ judged.
   affected fingerprints stale in one UPDATE and makes no call. Receivers only
   publish; a failed publish is left to the sweep.
 - **`refresh(file_id)`** is the only code that embeds a file. Unchanged text
-  (the same sha256 of model id and text) makes no call. A refused call (the
-  group's cap, the provider down, a vector that is not 1024 long) keeps the
-  old vector and marks the row stale.
+  and model (the same sha256 of model id and text) makes no call. A refused
+  call (the group's cap, the provider down) keeps the old vector and marks the
+  row stale.
+- **Vector length.** The column holds 1024 values. When `EMBEDDINGS_DIM` is
+  anything else, no file or query is ever embedded: `refresh` stores a row
+  with no vector and search answers `provider`. A reply that still comes back
+  at another length is paid for once: the row keeps its text hash and no
+  vector and is not marked stale, so nothing retries it until its text or the
+  model changes.
 - **The sweep**, every 15 minutes, publishes at most `SWEEP_MAX` (300) refresh
   jobs: never-judged files (20 per group, groups with reading on only), then
-  stale or changed rows oldest first (100), then a rotating re-check (200)
+  stale or changed rows, or vectors an older embedding model made, oldest
+  first (100), then a rotating re-check (200)
   that heals a missed signal or a changed veto. It also deletes up to 5,000
   fingerprints per run of each group that turned reading off. Nothing but
   the sweep makes calls in bulk, so no tag rename or backlog can start more
