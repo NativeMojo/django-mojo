@@ -427,12 +427,11 @@ def _pdf_pictures(tool, workdir, limits, count):
     return images
 
 
-def _pdf(workdir, source, tools, limits, log, partial_from=None):
+def _pdf(workdir, source, tools, limits, log, copy_cut=False):
     """Read ``workdir/source.pdf``: text, or pictures when it is a scan.
 
-    ``partial_from``: the page count at which this PDF may itself be a cut
-    copy (a ``document_preview`` stops at the renderer's page cap), so
-    reaching it means the original may go on. None for a complete source.
+    ``copy_cut``: True when this PDF may itself be a cut copy of the
+    original (a ``document_preview``), so the result is always partial.
     """
     if not tools.get("pdftotext"):
         _tool_missing(log)
@@ -448,7 +447,6 @@ def _pdf(workdir, source, tools, limits, log, partial_from=None):
     pages_read = min(page_ends, pages) or (1 if raw.strip() else 0)
     decoded = codecs.getincrementaldecoder("utf-8")("replace").decode(raw)
     text, cut = clean_text(decoded, limits["max_chars"])
-    copy_cut = partial_from is not None and page_ends >= partial_from
     partial = page_ends > pages or capped or over or cut or copy_cut
     chars = len("".join(decoded.split()))
     if not is_scan(chars, pages_read):
@@ -510,18 +508,6 @@ def _document_config(file):
                         DocumentRenderer.default_automatic_roles(), override)
 
 
-def preview_page_cap(options):
-    """The preview's page cap from the merged options; 1 when unreadable.
-
-    1 makes any preview count as possibly cut, the safe answer.
-    """
-    try:
-        cap = int((options.get("document_preview") or {}).get("max_pages"))
-    except (TypeError, ValueError):
-        return 1
-    return cap if cap > 0 else 1
-
-
 def _age_seconds(file):
     from django.utils import timezone
     if not file.created:
@@ -549,10 +535,10 @@ def _pdf_copy(file, workdir, tools, limits, log):
             if skip.reason == "too_large":
                 continue
             raise
-        partial_from = None
-        if row.role == "document_preview":
-            partial_from = preview_page_cap(_document_config(file)[0])
-        return _pdf(workdir, row.role, tools, limits, log, partial_from)
+        # A stored preview does not record the page cap it was cut with,
+        # so its text can never be shown to be the whole document.
+        copy_cut = row.role == "document_preview"
+        return _pdf(workdir, row.role, tools, limits, log, copy_cut)
     raise _Skip("too_large")
 
 

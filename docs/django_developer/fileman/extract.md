@@ -20,7 +20,7 @@ result = extract(file, max_chars=4000)    # may only lower the setting
 | `kind` | `"text"`, `"images"` or `"none"` |
 | `text` | The words, cleaned and cut at a whitespace boundary. A scan may carry a little thin text alongside its pictures |
 | `images` | `[(jpeg_bytes, "image/jpeg"), ...]`. Each one passes `llm_images.image_block` and fits Bedrock's per-image cap for Claude (3,750,000 bytes) |
-| `truncated` | True when the result covers only part of the document: text past the character or byte limit, pages past the page limit, more pages than pictures, `pdftotext` stopped at its output limit, or an office file read from a `document_preview` that reached the preview's own page cap (the original may go on) |
+| `truncated` | True when the result covers only part of the document: text past the character or byte limit, pages past the page limit, more pages than pictures, `pdftotext` stopped at its output limit, or an office file read from a `document_preview` (always) |
 | `pages` | Pages covered; 0 for files without pages |
 | `reason` | Why `kind` is `"none"`; see below |
 | `source` | `"original"`, or `"document_pdf"` / `"document_preview"` when an office file was read through its PDF copy |
@@ -48,7 +48,7 @@ a transient `error` is the caller's call.
 |---|---|
 | Text: `text/*`, JSON, XML, YAML, CSV, source code, or a text extension sent as a generic or office type (a Windows CSV arrives as `application/vnd.ms-excel`) | Only the first `4 × max_chars + 4096` bytes are read, and never more than `FILEMAN_EXTRACT_MAX_BYTES`; a longer file is read as that prefix and marked `truncated`. UTF-8 and UTF-16 BOMs are honoured; otherwise strict UTF-8, then cp1252. A NUL byte or over 30% control characters is `type` |
 | PDF | `pdftotext`, up to `FILEMAN_EXTRACT_MAX_PAGES` pages. It asks for one page more, to learn whether the document goes on |
-| Word, Excel | The finished PDF copy fileman already made (`document_pdf`, else `document_preview`), then the PDF path. LibreOffice is never run here. The preview stops at the renderer's page cap (20 by default), so a preview that reaches it is reported `truncated` |
+| Word, Excel | The finished PDF copy fileman already made (`document_pdf`, else `document_preview`), then the PDF path. LibreOffice is never run here. Text read from a `document_preview` is always reported `truncated`: a stored preview does not record the page cap it was cut with, so it can never be shown to hold the whole document |
 | A PDF with fewer than 40 non-space characters per page (a scan) | `pdftoppm` page pictures, at most `FILEMAN_EXTRACT_MAX_IMAGES` and never past `FILEMAN_EXTRACT_MAX_PAGES` |
 | An image (not SVG) | Pillow, in process: first frame, EXIF rotation, transparency on white, long side within `FILEMAN_EXTRACT_IMAGE_SIDE`, JPEG |
 

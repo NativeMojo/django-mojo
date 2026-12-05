@@ -278,19 +278,6 @@ def test_copy_state(opts):
     assert_eq(copy_state([], auto, old), "no_pdf", "an old file with no copy is no_pdf")
 
 
-@th.unit_test("preview_page_cap reads the renderer's preview cap and fails safe")
-def test_preview_page_cap(opts):
-    from mojo.apps.fileman.renderer.document import DocumentRenderer
-    from mojo.apps.fileman.services.extract import preview_page_cap
-
-    assert_eq(preview_page_cap(DocumentRenderer.default_renditions), 20,
-              "the default preview stops at 20 pages")
-    assert_eq(preview_page_cap({"document_preview": {"max_pages": 5}}), 5, "an override is honoured")
-    assert_eq(preview_page_cap({"document_preview": {"max_pages": "junk"}}), 1,
-              "an unreadable cap makes every preview count as possibly cut")
-    assert_eq(preview_page_cap({}), 1, "no preview options fails safe")
-
-
 # ---------------------------------------------------------------------------
 # File backend
 # ---------------------------------------------------------------------------
@@ -528,6 +515,32 @@ def test_real_preview_fallback_partial(opts):
     assert_true(result.truncated,
                 "a preview at the renderer's 20-page cap may have lost the original's later "
                 "pages, so it must be reported as partial")
+
+
+@th.tier("extended")
+@th.django_unit_test("a preview below today's page cap is still partial; a full PDF copy is not")
+def test_real_preview_short_still_partial(opts):
+    from mojo.apps.fileman.services.extract import extract
+
+    if not opts.has_poppler:
+        return
+    docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    line = "This page of the short report carries enough words to read as text."
+    preview = _make_file(opts, "short-preview.docx", docx, "document", b"PK\x03\x04docx")
+    _add_rendition(opts, preview, "document_preview", "completed", _text_pdf([line] * 5))
+    result = extract(preview)
+    assert_eq((result.kind, result.source, result.pages), ("text", "document_preview", 5),
+              "the preview's 5 pages are read")
+    assert_true(result.truncated,
+                "a stored preview does not record the page cap it was cut with, so even "
+                "5 pages under today's cap of 20 must be reported as partial")
+
+    full = _make_file(opts, "short-full.docx", docx, "document", b"PK\x03\x04docx")
+    _add_rendition(opts, full, "document_pdf", "completed", _text_pdf([line] * 5))
+    result = extract(full)
+    assert_eq((result.kind, result.source, result.pages), ("text", "document_pdf", 5),
+              "the full PDF copy's 5 pages are read")
+    assert_true(not result.truncated, "a complete document_pdf copy is not partial")
 
 
 @th.django_unit_test("the text reader never reads past the source-byte limit")
