@@ -9,7 +9,8 @@ REST surface: [web_developer/fileman/tags.md](../../web_developer/fileman/tags.m
 
 ## Models
 
-Both live in `mojo/apps/fileman/models/tag.py` (migration
+`FileTag` lives in `mojo/apps/fileman/models/tag.py` and `FileTagLink` in
+`models/tag_link.py`, both exported from `mojo.apps.fileman.models` (migration
 `fileman/0019_filetag_filetaglink`). The `fileman_file` table is not altered,
 and nothing derived is stored on the file row.
 
@@ -37,7 +38,9 @@ the extra `file_count`). With no `?sort=`, `on_rest_list_sort` orders by `key`
 - `on_rest_pre_save` requires a group on create, keeps the group under 1000
   tags, and refuses a second `(group, key)` with a 400 that names the existing
   tag and its id. The unique constraint is the backstop for two writers racing
-  past that check: `atomic_save` turns its `IntegrityError` into the same 400.
+  past that check: `atomic_save` saves inside a savepoint and turns its
+  `IntegrityError` into the same 400, also when the caller already holds an
+  open transaction.
 - `on_rest_list_response` annotates `n_files` (live links whose file is in
   the tag's group) on the page query, so `get_file_count()` costs nothing per
   row. It is annotated
@@ -61,9 +64,11 @@ the extra `file_count`). With no `?sort=`, `on_rest_list_sort` orders by `key`
 `(tag, state)`.
 
 No REST route. `RestMeta` has `DENY_AI = True` and **no `VIEW_PERMS` on
-purpose**: a list filter that walks into the table (`?tag_links__...`) fails
-closed for everyone but a superuser (see the related-walk rule in
-[mojo_model.md](../core/mojo_model.md)). Use `?tags=` / `?tags__in=` instead.
+purpose**: a list filter or search that walks into the table
+(`?tag_links__...`) fails closed for every caller, a superuser included:
+`rest_viewer_can_list_all` finds no permission to grant (see the related-walk
+rule in [mojo_model.md](../core/mojo_model.md)). Use `?tags=` / `?tags__in=`
+instead.
 
 A `removed` link stays as a row. It is what stops the reader or host code
 putting back a tag a person took off.
@@ -161,9 +166,9 @@ name.casefold()`.
 | `tag_list` property | `[{"id", "name", "state"}]`, from the prefetch when the list made one, else one query. A link to another group's tag is skipped. |
 | Graphs `default`, `list`, `detailed` | extra `("tag_list", "tags")`. The alias matters: a class attribute named `tags` would make the generic filter build `filter(tags=...)` and fail. |
 | `POST_SAVE_ACTIONS` | gains `"edit_tags"` → `on_action_edit_tags`, which calls `tags.edit_from_rest` and returns `None` so the normal file response is sent. |
-| `on_rest_save` | refuses `edit_tags` on a new file (the file would be written before the edit could fail). On an existing file, validates the body and the caller's tag permission before the file is written. An unknown id, a new name without save permission and the 32-tag limit are only found by the action, after the file's other fields are saved. |
+| `on_rest_save` | refuses `edit_tags` on a new file (the file would be written before the edit could fail). On an existing file, validates the body and the caller's tag permission before the file is written, unless the same body moves the file to another group: then only the action checks, against the new group. An unknown id, a new name without save permission and the 32-tag limit are only found by the action, after the file's other fields are saved. |
 | `on_rest_saved` | a REST save that changes `group` calls `drop_for_group_change`. |
-| `build_rest_filters` | `?tags=` (every tag) and `?tags__in=` (any) become a `pk__in` subquery (`id__in` when `pk__in` is taken). The list, `_mode=count` and `_stats` share this method, so they agree. `?tag_list=` is dropped: it is the payload property, not a column. |
+| `build_rest_filters` | `?tags=` (every tag) and `?tags__in=` (any) become a `pk__in` subquery (`id__in` when `pk__in` is taken). A repeated key (`?tags=1&tags=2`) is read in full through `getlist`, as `?tags=1,2` is. The list, `_mode=count` and `_stats` share this method, so they agree. `?tag_list=` is dropped: it is the payload property, not a column. |
 | `on_rest_list_response` | for the JSON format and a graph that shows `tags`, adds `live_prefetch()`: one query per page. |
 | `queryset_to_dict` | the same prefetch for the assistant's query and export tools, which serialize here. |
 | `on_rest_search_term` | `Exists` over live links in the file's group whose `key` contains the word. |

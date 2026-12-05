@@ -173,15 +173,17 @@ def files_with_tags(ids, match_all):
 def parse_filter_ids(value, key):
     """Tag ids from a `?tags=` / `?tags__in=` value, or a 400.
 
-    A query string gives "3,5"; a `_stats` bundle may give 3 or [3, 5].
-    Whole numbers only, at most MAX_FILTER_IDS.
+    A query string gives "3,5", or ["3", "5"] when the key is repeated; a
+    `_stats` bundle may give 3 or [3, 5]. Whole numbers only, at most
+    MAX_FILTER_IDS.
     """
-    if isinstance(value, str):
-        parts = [part.strip() for part in value.split(",")]
-    elif isinstance(value, (list, tuple)):
-        parts = list(value)
-    else:
-        parts = [value]
+    values = value if isinstance(value, (list, tuple)) else [value]
+    parts = []
+    for item in values:
+        if isinstance(item, str):
+            parts.extend(part.strip() for part in item.split(","))
+        else:
+            parts.append(item)
     ids = []
     for part in parts:
         if type(part) is int:

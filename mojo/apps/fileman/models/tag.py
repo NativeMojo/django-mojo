@@ -6,7 +6,7 @@ from mojo.models import MojoModel
 
 
 class FileTag(models.Model, MojoModel):
-    """A group's tag. Files carry tags through FileTagLink rows.
+    """A group's tag. Files carry tags through FileTagLink rows (tag_link.py).
 
     `name` is the tag as a person first typed it, cleaned; `key` is its
     casefolded form and is what makes two names the same tag. Only
@@ -94,14 +94,13 @@ class FileTag(models.Model, MojoModel):
 
     def atomic_save(self):
         # The unique constraint is the backstop for two writers racing past
-        # the check in on_rest_pre_save: the loser gets the same 400. Not
-        # wrapped in atomic(): save_now commits, which an atomic block forbids.
+        # the check in on_rest_pre_save: the loser gets the same 400. The
+        # savepoint keeps a caller's open transaction usable for that lookup;
+        # outside one, atomic() commits as save_now would.
         try:
-            return super().atomic_save()
+            with transaction.atomic():
+                self.save()
         except IntegrityError:
-            if transaction.get_connection().in_atomic_block:
-                # A caller's transaction is now aborted; no lookup can run.
-                raise
             from mojo.apps.fileman.services import tags
             tags.refuse_duplicate(self)
             raise
@@ -135,61 +134,3 @@ class FileTag(models.Model, MojoModel):
             return count
         from mojo.apps.fileman.services import tags
         return self.links.filter(state__in=tags.LIVE, file__group_id=self.group_id).count()
-
-
-class FileTagLink(models.Model, MojoModel):
-    """One tag on one file, with where it came from and its state.
-
-    `removed` stays as a row: it is what stops the reader or host code
-    putting back a tag a person took off. Written only by
-    `mojo.apps.fileman.services.tags`. No REST route.
-    """
-
-    SUGGESTED = "suggested"
-    KEPT = "kept"
-    REMOVED = "removed"
-    STATES = (SUGGESTED, KEPT, REMOVED)
-
-    class RestMeta:
-        # No VIEW_PERMS on purpose: a list filter that walks into this table
-        # (`?tag_links__...`) fails closed for everyone but a superuser.
-        DENY_AI = True
-
-    created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
-    modified = models.DateTimeField(auto_now=True, db_index=True)
-
-    file = models.ForeignKey(
-        "fileman.File",
-        related_name="tag_links",
-        on_delete=models.CASCADE)
-
-    tag = models.ForeignKey(
-        FileTag,
-        related_name="links",
-        on_delete=models.CASCADE)
-
-    # suggested | kept | removed. Checked in the service; no `choices`.
-    state = models.CharField(max_length=12)
-
-    # user | ai | a short host word (^[a-z0-9_]{1,16}$). No `choices`: a
-    # closed list would need a migration for every host word.
-    source = models.CharField(max_length=16)
-
-    added_by = models.ForeignKey(
-        "account.User",
-        related_name="+",
-        null=True,
-        blank=True,
-        default=None,
-        on_delete=models.SET_NULL)
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["file", "tag"], name="fileman_filetaglink_file_tag"),
-        ]
-        indexes = [
-            models.Index(fields=["tag", "state"]),
-        ]
-
-    def __str__(self):
-        return f"{self.file_id}:{self.tag_id} {self.state}"

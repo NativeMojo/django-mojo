@@ -631,7 +631,8 @@ def test_one_write_path(opts):
     root = os.path.dirname(mojo.__file__)
     allowed = {os.path.join("apps", "fileman", part) for part in (
         os.path.join("models", "__init__.py"), os.path.join("models", "tag.py"),
-        os.path.join("models", "file.py"), os.path.join("services", "tags.py"))}
+        os.path.join("models", "tag_link.py"), os.path.join("models", "file.py"),
+        os.path.join("services", "tags.py"))}
     for folder, _, names in os.walk(root):
         if "migrations" in folder:
             continue
@@ -836,3 +837,54 @@ def test_group_tag_caps(opts):
                   "an existing tag is still added at the cap")
     finally:
         FileTag.objects.filter(group_id=group_id, key__startswith="cap ").delete()
+
+
+@th.django_unit_test("a save that moves a file and edits its tags is checked in the new group")
+def test_move_and_tag_in_one_save(opts):
+    from mojo.apps.fileman.models import File, FileTag
+
+    FileTag.objects.filter(group_id=opts.group["b"], key="movedtag").delete()
+    # In A, owned by a member of B who has no permission in A: owning the
+    # file lets them save it, and their tag rights are in B only.
+    row = _file(opts, "move_and_tag", owner=B_MEMBER)
+    _login(opts, B_MEMBER)
+    saved = opts.client.post(f"/api/fileman/file/{row.id}", {
+        "group": opts.group["b"], "edit_tags": {"add": ["Movedtag"]}})
+    assert_eq(saved.status_code, 200, f"the move and the tag edit both succeed: {saved.response}")
+    assert_eq(File.objects.get(pk=row.id).group_id, opts.group["b"], "the file is in B")
+    assert_eq(_payload_names(saved), ["Movedtag"], "the response carries the new tag")
+    assert_true(FileTag.objects.filter(group_id=opts.group["b"], key="movedtag").exists(),
+                "the tag was made in B, the group the file moved to")
+
+
+@th.django_unit_test("?tags=1&tags=2 reads every value, like ?tags=1,2")
+def test_repeated_tag_filter(opts):
+    from mojo.apps.fileman.services import tags
+
+    first, second = _tag(opts, "Repeatone"), _tag(opts, "Repeattwo")
+    both, only_second = _file(opts, "rep_both"), _file(opts, "rep_two")
+    tags.edit(both, add_ids=[first.id, second.id], source="user")
+    tags.edit(only_second, add_ids=[second.id], source="user")
+    _login(opts, MEMBER)
+    repeated = opts.client.get(
+        f"/api/fileman/file?group={opts.group['a']}&size=50&tags={first.id}&tags={second.id}")
+    assert_eq(repeated.status_code, 200, f"a repeated key is accepted: {repeated.response}")
+    assert_eq(_list_ids(repeated), [both.id], "every repeated id must match, not only the last")
+
+
+@th.django_unit_test("a duplicate tag inside an open transaction is the plain 400")
+def test_duplicate_in_open_transaction(opts):
+    from django.db import transaction
+    from mojo import errors as me
+    from mojo.apps.fileman.models import FileTag
+
+    existing = _tag(opts, "Savepointdupe")
+    twin = FileTag(group_id=opts.group["a"])
+    twin.set_name("savepointdupe")
+    with transaction.atomic():
+        # Straight to the save, past the check in on_rest_pre_save: the
+        # unique constraint's backstop must give the same refusal.
+        with th.assert_raises(me.ValueException):
+            twin.atomic_save()
+        assert_true(FileTag.objects.filter(pk=existing.pk).exists(),
+                    "the caller's transaction is still usable afterwards")

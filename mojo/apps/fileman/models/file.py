@@ -27,6 +27,24 @@ TAG_FILTER_KEYS = ("tags", "tags__in")
 TAG_IGNORED_KEY = "tag_list"
 
 
+def _every_value(params, key):
+    """Every non-empty value sent for `key`, as a list.
+
+    The list path hands build_rest_filters a QueryDict, whose get() keeps
+    only the last of a repeated `?tags=1&tags=2`; a `_stats` bundle hands
+    it a dict whose value may be a scalar or a list.
+    """
+    if key not in params:
+        return []
+    if hasattr(params, "getlist"):
+        found = params.getlist(key)
+    else:
+        found = params.get(key)
+        if not isinstance(found, (list, tuple)):
+            found = [found]
+    return [value for value in found if value not in (None, "")]
+
+
 # --- shortlink integration helpers -------------------------------------------
 # Shortlink is an optional dependency: fileman works fine without it. These
 # helpers no-op (or return the direct URL) when the shortlink app is not
@@ -662,8 +680,15 @@ class File(models.Model, MojoModel):
             if self.pk is None:
                 raise me.ValueException(
                     "Tag a file in a later save: edit_tags needs a file that already exists")
-            from mojo.apps.fileman.services import tags
-            tags.check_rest_edit(self, data_dict["edit_tags"], request)
+            # A body that also moves the file is checked only by the action,
+            # against the group the file is in after the save: checking the
+            # old group here would refuse a person whose tag rights are in the
+            # new one. The action's lock refuses any later move.
+            moving = ("group" in data_dict
+                      and not self._rest_transport_noop("group", data_dict["group"]))
+            if not moving:
+                from mojo.apps.fileman.services import tags
+                tags.check_rest_edit(self, data_dict["edit_tags"], request)
         return super().on_rest_save(request, data_dict)
 
     def on_rest_saved(self, changed_fields, created):
@@ -738,8 +763,8 @@ class File(models.Model, MojoModel):
         same answer as the list. An empty value means no tag filter.
         """
         from mojo.apps.fileman.services import tags
-        sent = [key for key in TAG_FILTER_KEYS
-                if key in params and params.get(key) not in (None, "")]
+        values = {key: _every_value(params, key) for key in TAG_FILTER_KEYS}
+        sent = [key for key in TAG_FILTER_KEYS if values[key]]
         rest = {
             name: value for name, value in params.items()
             if name not in TAG_FILTER_KEYS
@@ -750,7 +775,7 @@ class File(models.Model, MojoModel):
             raise me.ValueException(
                 "Use tags (files with every tag) or tags__in (files with any), not both")
         key = sent[0]
-        ids = tags.parse_filter_ids(params.get(key), key)
+        ids = tags.parse_filter_ids(values[key], key)
         filters, excludes = super().build_rest_filters(request, rest)
         target = next((name for name in ("pk__in", "id__in") if name not in filters), None)
         if target is None:
@@ -789,7 +814,7 @@ class File(models.Model, MojoModel):
     def on_rest_search_term(cls, request, term):
         """A search word also finds files carrying a tag whose name contains it."""
         from django.db.models import Exists, OuterRef, Q
-        from mojo.apps.fileman.models.tag import FileTagLink
+        from mojo.apps.fileman.models import FileTagLink
         from mojo.apps.fileman.services import tags
         return Q(Exists(FileTagLink.objects.filter(
             file_id=OuterRef("pk"),

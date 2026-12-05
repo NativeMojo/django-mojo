@@ -180,7 +180,8 @@ GET /api/fileman/file?tags=12,31        # files with every one of these tags
 GET /api/fileman/file?tags__in=12,31    # files with any of them
 ```
 
-- Up to 10 tag ids, as a comma list or a JSON list of integers.
+- Up to 10 tag ids: `?tags=12,31`, a repeated key (`?tags=12&tags=31`), or a
+  JSON list of integers.
 - A file is listed once, however many of the tags it carries.
 - `_mode=count` and `_stats` give the same answer as the list.
 - Sending both `tags` and `tags__in` is a `400`. An empty `?tags=` is no filter.
@@ -200,7 +201,8 @@ GET /api/fileman/file?search=invoice -draft     # "draft" in neither the filenam
 ## Moving a file to another group
 
 Saving a new `group` on a file drops all its tags, because tags belong to a
-group.
+group. A save may move the file and send `edit_tags` together: the tag edit
+then applies in the new group and needs your tag permission there.
 
 ## `metadata.tags` is not this
 
