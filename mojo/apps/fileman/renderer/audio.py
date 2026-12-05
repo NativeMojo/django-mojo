@@ -374,7 +374,7 @@ class AudioRenderer(BaseRenderer):
                 # Save to storage
                 file_manager = self.file.file_manager
                 backend = file_manager.backend
-                storage_path = self.rendition_storage_path(filename)
+                storage_path = self.rendition_storage_path(filename, role)
                 
                 # Upload to storage
                 with open(temp_output, 'rb') as f:

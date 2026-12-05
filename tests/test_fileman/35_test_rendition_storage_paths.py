@@ -318,6 +318,40 @@ def test_delete_leaves_other_files_copies(opts):
     assert_true(File.objects.filter(pk=kept.pk).exists(), "the kept file row must remain")
 
 
+@th.django_unit_test("Rendition paths: an edited display name with '/' or '..' stays in the own folder")
+def test_display_name_cannot_leave_own_folder(opts):
+    from mojo.apps.fileman.models import FileManager
+    manager = FileManager.objects.get(pk=opts.fm_id)
+    renderer_cls = _fake_document_renderer()
+    for edited in ("/rpath-abs/escape.pdf", "../../rpath-up.pdf"):
+        f = _make_file(opts, manager, "rpath-edited.pdf", "application/pdf", "document",
+                       _pdf_bytes((220, 20, 20)))
+        # Uploads strip folders from the name; an edit over REST stores it as given.
+        f.filename = edited
+        f.save()
+        renderer = renderer_cls(f)
+        renderer.create_all_renditions()
+        rows = _rows_by_role(f)
+        assert_true(rows, "%r: the renditions should have been made" % edited)
+        stem = os.path.splitext(edited)[0]
+        for role, row in rows.items():
+            assert_true(row.filename.startswith(stem + "_"),
+                        "%r: the row's filename keeps the display name, got %r"
+                        % (edited, row.filename))
+            assert_eq(row.storage_path,
+                      os.path.join(_own_folder(f), os.path.basename(row.filename)),
+                      "%r: the %s copy must be stored inside the file's own folder"
+                      % (edited, role))
+            assert_true(os.path.exists(_stored_path(opts.tmpdir, row.storage_path)),
+                        "%r: the %s copy must be written where its row points" % (edited, role))
+
+    # With no base name left, the copy is named after its role.
+    for odd in ("rpath/", "rpath/.."):
+        assert_eq(renderer.rendition_storage_path(odd, "document_pdf"),
+                  os.path.join(_own_folder(f), "document_pdf"),
+                  "a filename with no base name (%r) falls back to the role" % odd)
+
+
 # ---------------------------------------------------------------------------
 # Rows made before the fix: still served; a shared copy follows its last writer
 # ---------------------------------------------------------------------------
@@ -469,15 +503,48 @@ def test_regenerate_repairs_shared_copy(opts):
     assert_true(not os.path.exists(_stored_path(opts.tmpdir, shared)),
                 "a full regenerate of the later file must remove the shared copy it wrote")
 
-    # A role that produces nothing on regenerate keeps its old copy: nothing is
-    # deleted before its replacement exists.
-    lone = os.path.join(os.path.dirname(earlier.storage_file_path), "rpath-repair_document_pdf.pdf")
-    _legacy_row(earlier, "document_pdf", lone)
-    with open(_stored_path(opts.tmpdir, lone), "wb") as fh:
-        fh.write(b"rpath unreplaced copy")
+    # A copy in the file's own folder whose role makes nothing on regenerate
+    # is kept; only an old-layout copy follows the last-writer rule then.
+    own_copy = os.path.join(_own_folder(earlier), "rpath-repair-b_document_pdf.pdf")
+    _legacy_row(earlier, "document_pdf", own_copy)
+    os.makedirs(os.path.dirname(_stored_path(opts.tmpdir, own_copy)), exist_ok=True)
+    with open(_stored_path(opts.tmpdir, own_copy), "wb") as fh:
+        fh.write(b"rpath unreplaced own copy")
     _regenerate(earlier, ["document_pdf"])
-    assert_true(os.path.exists(_stored_path(opts.tmpdir, lone)),
-                "a copy whose role made no replacement must not be deleted")
+    assert_true(os.path.exists(_stored_path(opts.tmpdir, own_copy)),
+                "a copy in the file's own folder whose role made no replacement must stay")
+
+
+@th.django_unit_test("Rendition paths: a regenerate that makes nothing still follows the last writer")
+def test_regenerate_with_no_copy_follows_last_writer(opts):
+    from mojo.apps.fileman.models import FileManager, FileRendition
+    manager = FileManager.objects.get(pk=opts.fm_id)
+    # The image renderer makes no document_pdf, so regenerating that role
+    # drops the file's row and makes nothing in its place.
+    (earlier, later), rows, shared, _ = _legacy_pair(
+        opts, "rpath-nocopy-a.png", [manager, manager], role="document_pdf",
+        make_source=_png_bytes, content_type="image/png", category="image",
+        row_type="application/pdf")
+    _regenerate(later, ["document_pdf"])
+    assert_true(not FileRendition.objects.filter(original_file=later, role="document_pdf")
+                .exclude(storage_path="").exists(),
+                "the regenerate should have made no document_pdf for an image")
+    assert_true(not os.path.exists(_stored_path(opts.tmpdir, shared)),
+                "regenerating the file that wrote a shared copy last must remove it even when "
+                "the role made nothing: it holds that file's content")
+    assert_true(FileRendition.objects.filter(pk=rows[0].pk, storage_path=shared).exists(),
+                "the earlier file's row is left as it was, with no object behind it")
+
+    (earlier, later), _, shared, later_bytes = _legacy_pair(
+        opts, "rpath-nocopy-b.png", [manager, manager], role="document_pdf",
+        make_source=_png_bytes, content_type="image/png", category="image",
+        row_type="application/pdf")
+    _regenerate(earlier, ["document_pdf"])
+    assert_true(os.path.exists(_stored_path(opts.tmpdir, shared)),
+                "regenerating the earlier file must keep the shared copy the later file wrote, "
+                "even when the role made nothing")
+    assert_eq(_stored_bytes(opts.tmpdir, shared), later_bytes,
+              "the later file's content in the shared copy must be intact")
 
 
 @th.django_unit_test("Rendition paths: regenerating repairs an old shared document thumbnail")

@@ -262,6 +262,15 @@ def rendition_folder(file):
     return os.path.join(os.path.dirname(file.storage_file_path or ""), f"{stem}_renditions")
 
 
+def in_rendition_folder(file, path):
+    """True when `path` lies inside the file's own rendition_folder once any
+    `..` is resolved: such a path is unique to the file."""
+    folder = rendition_folder(file)
+    if not folder or not path:
+        return False
+    return os.path.normpath(path).startswith(os.path.normpath(folder) + "/")
+
+
 def rendition_copies_to_keep(file, newest_rows):
     """The older shared copies `file` must leave in place.
 
@@ -282,10 +291,8 @@ def rendition_copies_to_keep(file, newest_rows):
     with one path string count as one; the cost is a copy kept that could
     have gone.
     """
-    folder = rendition_folder(file)
-    own = os.path.normpath(folder) + "/" if folder else None
     older = {path: row_id for path, row_id in newest_rows.items()
-             if path and not (own and os.path.normpath(path).startswith(own))}
+             if path and not in_rendition_folder(file, path)}
     if not older:
         return set()
     from django.db.models import Max
