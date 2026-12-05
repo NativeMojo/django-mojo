@@ -208,10 +208,12 @@ def _load(file_id):
 
 
 def _refresh_locked(file_id, embed, reading, veto, now, dim):
-    # Every write below happens under the lock. A `mark_tag` UPDATE is the one
-    # write outside it: a rename landing between the re-read after the call
-    # and the save can be overwritten with stale=False. The window is tiny and
-    # the sweep's rotating re-check (d) heals it.
+    # Every write below happens under the lock. Two stale marks are written
+    # outside it: a `mark_tag` UPDATE and a `busy` refresh's mark (a tag
+    # linked, unlinked or renamed publishes one). Either landing between the
+    # re-read after the call and the save can be overwritten with stale=False.
+    # A tag change moves neither the file's nor its description's `modified`,
+    # so the due step (b) misses it; the rotating re-check (d) heals it.
     from mojo.apps.fileman_search.models import FileFingerprint
 
     file = _load(file_id)

@@ -76,9 +76,12 @@ judged.
   `busy`. After the call, the file, its summary and tags are read again and
   the gates run again: the vector is stored only when the same text may still
   be sent. A file held back meanwhile gets the held row; a text that changed
-  leaves the row stale for the sweep. One write runs outside the lock: a tag
-  rename's stale mark landing between that re-read and the save can be
-  overwritten. The sweep's rotating re-check heals it.
+  leaves the row stale for the sweep. Two stale marks are written outside
+  the lock: a tag rename's, and a `busy` job's (a tag linked, unlinked or
+  renamed sends one). Either landing between that re-read and the save can
+  be overwritten. A tag change does not move the file's or its summary's
+  `modified`, so the sweep's due step misses it; its rotating re-check heals
+  it.
 - **Vector length.** The column holds 1024 values. When `EMBEDDINGS_DIM` is
   anything else, no file or query is ever embedded: `refresh` stores a row
   with no vector and search answers `provider`. A reply that still comes back
