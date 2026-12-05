@@ -208,32 +208,43 @@ What an existing project sees after upgrading:
 ### Finding and repairing affected files
 
 Every row still on the old layout is a candidate: its copy may be shared now,
-may hold a partner's content, or may be missing. Find
-them, with their roles, from a Django shell:
+may hold a partner's content, or may be missing. A row is on the new layout
+only when its path lies inside its own file's rendition folder
+(`rendition_folder(file)`, where `rendition_storage_path` writes), so decide
+each row with `in_rendition_folder`. Do not search the path for
+`_renditions/`: a manager whose root path contains that text (for example
+`archive_renditions/`) writes old-layout copies that match it, and those files
+would be missed. Find the candidates, with their roles, from a Django shell
+(this reads every rendition row once):
 
 ```python
 from mojo.apps.fileman.models import File, FileRendition
+from mojo.apps.fileman.models.file import in_rendition_folder, rendition_folder
+
+old_rows = []  # (file id, role, storage_path) still on the old layout
+for row in (FileRendition.objects
+            .exclude(storage_path="")
+            .select_related("original_file")
+            .iterator(chunk_size=2000)):
+    f = row.original_file
+    if rendition_folder(f) is None:
+        continue  # no stored name: a regenerate cannot write a new copy
+    if not in_rendition_folder(f, row.storage_path):
+        old_rows.append((f.pk, row.role, row.storage_path))
 
 roles_by_file = {}
-for file_id, role in (FileRendition.objects
-                      .exclude(storage_path="")
-                      .exclude(storage_path__contains="_renditions/")
-                      .values_list("original_file_id", "role")):
+for file_id, role, path in old_rows:
     roles_by_file.setdefault(file_id, set()).add(role)
 ```
 
-The paths shared by two or more files right now (those files show one
-file's content between them) are a subset:
+The paths two or more of those files share right now (those files show one
+file's content between them) are a subset of the same rows:
 
 ```python
-from django.db.models import Count
-
-shared = (FileRendition.objects
-          .exclude(storage_path="")
-          .exclude(storage_path__contains="_renditions/")
-          .values("storage_path")
-          .annotate(files=Count("original_file", distinct=True))
-          .filter(files__gt=1))
+files_by_path = {}
+for file_id, role, path in old_rows:
+    files_by_path.setdefault(path, set()).add(file_id)
+shared = {path: ids for path, ids in files_by_path.items() if len(ids) > 1}
 ```
 
 Repair each file by regenerating exactly those roles, leaving out any role

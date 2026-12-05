@@ -221,6 +221,10 @@ def setup_rendition_paths(opts):
     # A clone shares the original's storage (on_action_clone copies
     # backend_url), so one path in either manager names the same object.
     opts.clone_fm_id = make_manager(MANAGER_PREFIX + "clone", "file://", opts.tmpdir)
+    # A root path that itself contains "_renditions/": old-layout copies there
+    # match that text, so only the per-file folder check tells them apart.
+    opts.archive_fm_id = make_manager(MANAGER_PREFIX + "archive",
+                                      "file:///rpath_archive_renditions", opts.tmpdir)
 
 
 # ---------------------------------------------------------------------------
@@ -619,3 +623,78 @@ def test_regenerate_repairs_document_thumbnail(opts):
         return  # no poppler here; the image case above covers the repair itself
     _repair_both_ways(opts, "rpath-repair-doc.pdf", "application/pdf", "document", _pdf_bytes,
                       "document_thumbnail", "document")
+
+
+# ---------------------------------------------------------------------------
+# The documented way to find affected files (renditions.md) works as written
+# ---------------------------------------------------------------------------
+
+RENDITIONS_DOC = os.path.abspath(os.path.join(
+    os.path.dirname(__file__), "..", "..", "docs", "django_developer", "fileman",
+    "renditions.md"))
+
+
+def _documented_finding_blocks():
+    """The Python blocks of renditions.md's "Finding and repairing affected
+    files" that find the candidates and the shared subset. The repair loop is
+    left out: it queues regenerate jobs."""
+    with open(RENDITIONS_DOC) as fh:
+        text = fh.read()
+    section = text.split("### Finding and repairing affected files", 1)[1]
+    section = section.split("\n## ", 1)[0]
+    blocks = [part.split("```", 1)[0] for part in section.split("```python\n")[1:]]
+    return [block for block in blocks if "publish_regenerate_renditions" not in block]
+
+
+@th.django_unit_test("Rendition paths: the documented query finds old rows under a root holding '_renditions/'")
+def test_documented_finding_query(opts):
+    from mojo.apps.fileman.models import FileManager, FileRendition
+    archive = FileManager.objects.get(pk=opts.archive_fm_id)
+    main = FileManager.objects.get(pk=opts.fm_id)
+
+    # Old layout in a location whose root path contains "_renditions/".
+    (first, second), _, shared_path, _ = _legacy_pair(
+        opts, "rpath-archive.pdf", [archive, archive])
+    assert_true("_renditions/" in shared_path,
+                "the old-layout path must contain '_renditions/' for this case: %r" % shared_path)
+    # One old-layout row in an ordinary location: a candidate, shared by nobody.
+    lone = _make_file(opts, main, "rpath-lone.pdf", "application/pdf", "document",
+                      _pdf_bytes((20, 160, 20)))
+    lone_path = os.path.join(main.root_path, "rpath-lone_document_pdf.pdf")
+    _legacy_row(lone, "document_pdf", lone_path)
+    # New layout, made by the real renderer, in both locations.
+    renderer_cls = _fake_document_renderer()
+    new_files = []
+    for manager, color in ((archive, (160, 20, 160)), (main, (20, 160, 160))):
+        f = _make_file(opts, manager, "rpath-new.pdf", "application/pdf", "document",
+                       _pdf_bytes(color))
+        renderer_cls(f).create_all_renditions()
+        new_files.append(f)
+    new_paths = set(FileRendition.objects.filter(original_file__in=new_files)
+                    .exclude(storage_path="").values_list("storage_path", flat=True))
+    assert_true(new_paths, "the new-layout files must have rendition rows to classify")
+
+    blocks = _documented_finding_blocks()
+    assert_eq(len(blocks), 2,
+              "renditions.md should hold two finding blocks (candidates, shared subset), "
+              "found %d" % len(blocks))
+    namespace = {}
+    for block in blocks:
+        exec(block, namespace)
+    roles_by_file, shared = namespace["roles_by_file"], namespace["shared"]
+
+    for f in (first, second):
+        assert_eq(roles_by_file.get(f.pk), {"document_pdf"},
+                  "an old-layout row under a root holding '_renditions/' must be found "
+                  "(file %s, path %r)" % (f.pk, shared_path))
+    assert_eq(roles_by_file.get(lone.pk), {"document_pdf"},
+              "an old-layout row in an ordinary location must be found")
+    for f in new_files:
+        assert_true(f.pk not in roles_by_file,
+                    "a file whose rows are all in its own rendition folder is not a candidate: "
+                    "file %s, roles %r" % (f.pk, roles_by_file.get(f.pk)))
+    assert_eq(shared.get(shared_path), {first.pk, second.pk},
+              "the old path the two archive files share must be in the shared subset")
+    assert_true(lone_path not in shared, "a path one file uses is not shared")
+    assert_true(not (new_paths & set(shared)),
+                "no new-layout path may be in the shared subset: %r" % (new_paths & set(shared)))
