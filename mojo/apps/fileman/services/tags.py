@@ -17,6 +17,9 @@ from mojo import errors as me
 
 # Constants, not settings: a name limit above 64 would overflow the column.
 MAX_NAME = 64
+# casefold() turns one character into at most three ("ﬃ" -> "ffi"), so the
+# key column holds three times the name.
+MAX_KEY = MAX_NAME * 3
 MAX_PER_FILE = 32
 MAX_PER_GROUP = 1000
 # Non-person sources stop making new tags here, so people keep room.
@@ -43,7 +46,10 @@ def clean_name(value):
         raise me.ValueException("A tag name cannot be empty")
     if len(name) > MAX_NAME:
         raise me.ValueException(f"A tag name can be at most {MAX_NAME} characters")
-    return name, name.casefold()
+    key = name.casefold()
+    if len(key) > MAX_KEY:
+        raise me.ValueException(f"A tag name can be at most {MAX_NAME} characters")
+    return name, key
 
 
 def check_group_room(group_id, limit=MAX_PER_GROUP):
@@ -80,13 +86,18 @@ def _get_or_create_tag(group_id, name, key, user):
     return tag
 
 
-def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER, user=None, can_create=True):
+def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER, user=None, can_create=True,
+         checked_group_id=None):
     """Change the tags on one file. Returns the set of tag ids that changed.
 
     Order is fixed: remove, keep, add_ids, add (names). `remove` and `keep`
     act only on a live link of this file. A person's request is all or
     nothing; a non-person's adds are trimmed to fit the per-file cap and skip
     new names past SUGGEST_NEW_UNTIL.
+
+    `checked_group_id` is the group a caller's permission was checked in. When
+    the locked file row is in another group by then, the edit is refused, so
+    a permission in one group never writes tags in another.
     """
     from mojo.apps.fileman.models import File, FileTag, FileTagLink
     source = _check_source(source)
@@ -108,6 +119,8 @@ def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER, user=None
         group_id = locked.group_id
         if group_id is None:
             raise me.ValueException(NO_GROUP_MESSAGE)
+        if checked_group_id is not None and group_id != checked_group_id:
+            raise me.ValueException("This file moved to another group; reload it and try again", 409, 409)
         # Links left by a group move point at another group's tags.
         FileTagLink.objects.filter(file_id=locked.pk).exclude(tag__group_id=group_id).delete()
         links = {link.tag_id: link for link in FileTagLink.objects.filter(file_id=locked.pk)}
@@ -250,9 +263,10 @@ def edit_from_rest(file, value, request):
     from mojo.apps.fileman.models import FileTag
     from mojo.models.rest import _resolve_stamp_actor
     parsed = _parse_rest_value(value)
-    if file.group_id is None:
+    group_id = file.group_id
+    if group_id is None:
         raise me.ValueException(NO_GROUP_MESSAGE)
-    probe = FileTag(group_id=file.group_id)
+    probe = FileTag(group_id=group_id)
     # _evaluate_permission re-binds request.group as a side effect; restore it.
     caller_group = getattr(request, "group", None)
     try:
@@ -263,4 +277,4 @@ def edit_from_rest(file, value, request):
         request.group = caller_group
     return edit(file, add=parsed["add"], add_ids=parsed["add_ids"], keep=parsed["keep"],
                 remove=parsed["remove"], source=USER, user=_resolve_stamp_actor(request),
-                can_create=can_create)
+                can_create=can_create, checked_group_id=group_id)

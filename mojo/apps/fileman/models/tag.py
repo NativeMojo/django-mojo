@@ -42,8 +42,9 @@ class FileTag(models.Model, MojoModel):
         "account.Group", related_name="file_tags", on_delete=models.CASCADE,
         help_text="Group that owns this tag")
     name = models.CharField(max_length=64, help_text="The tag as first typed, cleaned")
-    # casefold() can lengthen a string, so the key column is wider than name.
-    key = models.CharField(max_length=128, help_text="name.casefold(); unique per group")
+    # casefold() turns one character into at most three ("ﬃ" -> "ffi"), so the
+    # key column is three times the 64-character name.
+    key = models.CharField(max_length=192, help_text="name.casefold(); unique per group")
     created_by = models.ForeignKey(
         "account.User", related_name="+", null=True, blank=True, default=None,
         on_delete=models.SET_NULL)

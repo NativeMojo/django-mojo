@@ -56,6 +56,7 @@ needed to make a new name. Owning the file is not enough.
 - `A file can carry at most 32 tags`.
 - A name that is empty, longer than 64 characters, or has a comma, a new line or a control character.
 - 403: no tag permission in the file's group, or a new name without `manage_files` / `files`.
+- 409: the file moved to another group while the request ran. Reload the file and try again.
 
 ## List files by tag
 

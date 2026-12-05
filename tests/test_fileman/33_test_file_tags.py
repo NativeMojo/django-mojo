@@ -383,6 +383,50 @@ def test_groups(opts):
     assert_eq(resp.response.data["tags"], [], "the moved file must show no tags")
 
 
+@th.django_unit_test("groups: a permission checked in one group never writes tags in another")
+def test_group_drift_refused(opts):
+    from django.test import RequestFactory
+    from mojo import errors as me
+    from mojo.apps.account.models import User
+    from mojo.apps.fileman.models import File, FileTag, FileTagLink
+    from mojo.apps.fileman.services import tags
+
+    row = _file(opts, "drift.txt")
+    stale = File.objects.get(pk=row.pk)  # loaded while the file is in A
+    File.objects.filter(pk=row.pk).update(group_id=opts.group_b)  # moved meanwhile
+
+    request = RequestFactory().post(f"/api/fileman/file/{row.pk}")
+    request.user = User.objects.get(pk=opts.user_ids[MEMBER])  # `files` in A only
+    request.group = None
+    try:
+        tags.edit_from_rest(stale, {"add": ["drift new"]}, request)
+    except me.MojoException as err:
+        assert_eq(err.status, 409, f"a moved file must be refused with a 409: {err.reason}")
+    else:
+        assert_true(False, "an edit checked in A must not run on a file now in B")
+    assert_true(not FileTag.objects.filter(group_id=opts.group_b, key="drift new").exists(),
+                "no tag may be made in B")
+    assert_true(not FileTagLink.objects.filter(file_id=row.pk).exists(), "no link may be written")
+
+
+@th.django_unit_test("names: a 64-character name that casefolds to three times its length is stored")
+def test_casefold_expansion(opts):
+    from mojo.apps.fileman.models import FileTag
+    from mojo.apps.fileman.services import tags
+
+    long_name = "ﬃ" * 64  # the "ffi" ligature casefolds to three letters
+    name, key = tags.clean_name(long_name)
+    assert_eq((len(name), len(key)), (64, 192), "the ligature name must clean to a 192-character key")
+    row = _file(opts, "ligature.txt")
+    tags.edit(row, add=[long_name])
+    tag = FileTag.objects.get(group_id=opts.group_a, key=key)
+    assert_eq(tag.name, long_name, "the database must store the full name and key")
+
+    _login(opts, MEMBER)
+    resp = opts.client.post("/api/fileman/tag", {"group": opts.group_a, "name": "ﬃ" * 63 + "X"})
+    assert_eq(resp.status_code, 200, f"REST create must store an expanding name: {resp.response}")
+
+
 # --- filters, search, payload --------------------------------------------------
 
 @th.django_unit_test("filters: ?tags= all, ?tags__in= any, both refused, count agrees")
