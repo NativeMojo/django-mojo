@@ -58,8 +58,8 @@ _unattributed_warned = False
 
 FEATURES = frozenset({
     "assistant", "incident_triage", "incident_analysis", "incident_ticket",
-    "scheduled_task", "memory", "file_analysis", "configuration",
-    "model_discovery", "unattributed",
+    "scheduled_task", "memory", "file_analysis", "file_reading",
+    "configuration", "model_discovery", "unattributed",
 })
 
 # Names the safety guard uses for its own keys and metrics. A host feature

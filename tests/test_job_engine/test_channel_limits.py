@@ -80,8 +80,9 @@ def test_channel_limits_for(opts):
     from mojo.apps.jobs.job_engine import channel_limits_for
 
     consumed = ["default", "priority", "renditions", "webhooks"]
-    th.assert_eq(DEFAULT_CHANNEL_LIMITS, {"renditions": 1},
-                 f"the framework default caps renditions at one, got {DEFAULT_CHANNEL_LIMITS}")
+    th.assert_eq(DEFAULT_CHANNEL_LIMITS, {"renditions": 1, "reading": 2},
+                 f"the framework default caps renditions at one and reading at two, "
+                 f"got {DEFAULT_CHANNEL_LIMITS}")
     cases = [
         (None, {"renditions": 1}),                       # unset -> default
         ({}, {}),                                        # explicit empty lifts every cap

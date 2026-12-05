@@ -21,3 +21,14 @@ def retire_cdn_signing_keys():
         channel="cleanup",
         payload={},
     )
+
+
+@schedule(minutes="*/15")
+def sweep_reading():
+    """Every 15 minutes: re-publish files left waiting for the reading job
+    (maestro #12682). Returns at once on an install with reading off."""
+    jobs.publish(
+        func="mojo.apps.fileman.asyncjobs.sweep_reading",
+        channel="cleanup",
+        payload={},
+    )

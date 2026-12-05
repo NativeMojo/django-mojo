@@ -761,6 +761,13 @@ reasoning: [edge README](../edge/README.md#settings),
 - `FILEMAN_EXTRACT_IMAGE_SIDE` — default `1568` px, the long side of a picture
 - `FILEMAN_EXTRACT_TIMEOUT` — default `60` seconds per tool run
 - `FILEMAN_EXTRACT_MEMORY_MB` — default `1024`; Linux-only
+- `FILEMAN_READING_VETO` — dotted path to `veto(file)`, the host's refusal
+  for the reading job (default none). See
+  [the reading job](../fileman/reading.md#the-host-veto).
+- `FILEMAN_READING_MAX_CHARS` — default `12000` characters of a file's text
+  sent to the AI
+- `FILEMAN_READING_MAX_IMAGES` — default `2` page pictures sent
+- `FILEMAN_READING_GROUP_HOURLY` — default `200` reads per group per hour
 - `FILEMAN_RENDER_TIMEOUT` — maximum wall-clock seconds for each ffmpeg,
   ffprobe, LibreOffice, poppler, or Ghostscript rendition process (default
   `1500`). On expiry, fileman kills the converter's process group and records

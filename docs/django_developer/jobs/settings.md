@@ -47,7 +47,8 @@ itself publishes to, so an unconfigured deployment runs all framework jobs:
 
 ```python
 DEFAULT_CHANNELS = ['default', 'priority', 'cleanup', 'incident_handlers',
-                    'renditions', 'certs', 'webhooks', 'webhook_fanout']
+                    'renditions', 'certs', 'webhooks', 'webhook_fanout',
+                    'edge', 'firewall', 'reading']
 ```
 
 Set it explicitly to dedicate a box, declare the deployment's user channels
@@ -84,7 +85,7 @@ incidents. What to do when upgrading:
 
 - If you set `JOBS_CHANNELS` by hand, framework jobs now ride their own
   queues — keep the `DEFAULT_CHANNELS` entries for the features you run
-  (`renditions` for fileman, `certs` for dnsman certificates — or your
+  (`renditions` and `reading` for fileman, `certs` for dnsman certificates — or your
   `DNSMAN_CERT_SYNC_CHANNEL` override, which also needs declaring —
   `incident_handlers`, `webhooks`, `webhook_fanout`, `cleanup`, `priority`)
   in some engine's consume list.
@@ -134,7 +135,7 @@ Controls the job engine (runner) behavior.
 |---------|---------|-------------|
 | `JOBS_ENGINE_MAX_WORKERS` | `10` | Thread pool size per engine instance |
 | `JOBS_ENGINE_RESERVED_WORKERS` | unset → `min(2, max_workers // 4)` | Slots ordinary channels may never fill; only `priority` and the engine's own box-direct channel claim into them, so a deploy starts on a node whose other workers are all busy. Set explicitly to override (`0` disables; clamped below `max_workers`). |
-| `JOBS_CHANNEL_LIMITS` | `{"renditions": 1}` | Max concurrent jobs per channel on one engine. A channel at its cap is left out of the claim until one of its jobs finishes; its queue waits while every other channel keeps flowing. An explicit dict **replaces** the default (no merge); a channel at `0` or absent is uncapped. |
+| `JOBS_CHANNEL_LIMITS` | `{"renditions": 1, "reading": 2}` | Max concurrent jobs per channel on one engine. A channel at its cap is left out of the claim until one of its jobs finishes; its queue waits while every other channel keeps flowing. An explicit dict **replaces** the default (no merge); a channel at `0` or absent is uncapped. |
 | `JOBS_ENGINE_CLAIM_BUFFER` | `2` | Claim multiplier (can claim up to `max_workers * buffer` jobs) |
 | `JOBS_ENGINE_CLAIM_BATCH` | `5` | Max jobs to claim in one request |
 | `JOBS_ENGINE_READ_TIMEOUT` | `100` | Redis XREADGROUP timeout in milliseconds |
@@ -161,8 +162,8 @@ so the channel's jobs wait on their queue in Redis while every other channel
 keeps being claimed. Claim order is unchanged (`priority`, box-direct, then
 configured order); a capped channel is simply absent while it is at its cap.
 
-Out of the box every engine runs **one rendition job at a time**
-(`{"renditions": 1}`), so a burst of uploads can never take every worker from
+Out of the box every engine runs **one rendition job and two reading jobs at
+a time** (`{"renditions": 1, "reading": 2}`), so a burst of uploads can never take every worker from
 email, webhooks and scheduled work. The trade is throughput: a shared
 10-worker engine used to run up to eight renditions at once and now runs one,
 so an upload burst drains more slowly in exchange for ordinary work never
@@ -175,8 +176,11 @@ JOBS_CHANNEL_LIMITS = {"renditions": 0}                   # same thing, spelled 
 ```
 
 - **An explicit dict replaces the default — it does not merge.** `{"webhooks":
-  3}` caps webhooks *and uncaps renditions*; write `{"renditions": 1,
-  "webhooks": 3}` to keep the default. The engine logs a warning at start
+  3}` caps webhooks *and uncaps renditions and reading*; write
+  `{"renditions": 1, "reading": 2, "webhooks": 3}` to keep the default. The
+  same holds for `JOBS_CHANNELS` and `JOBS_ALLOWED_CHANNELS`: an install that
+  sets either must list `reading` itself for fileman's
+  [reading job](../fileman/reading.md). The engine logs a warning at start
   when an explicit dict omits a default-capped channel it consumes.
 - **`0`, or a channel missing from an explicit dict, means uncapped.** A
   negative or non-integer value is a warning and falls back to the default's

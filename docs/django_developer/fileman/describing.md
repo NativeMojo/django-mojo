@@ -23,7 +23,7 @@ a stale `File` in memory.
 | `file` | One-to-one `fileman.File`, `related_name="file_description"`, deleted with the file |
 | `summary` | Plain text, at most 1,000 characters (`describe.SUMMARY_MAX`) |
 | `state` | `""` (never described) \| `pending` \| `done` \| `skipped` \| `failed` |
-| `reason` | Why skipped or failed: `off`, `type`, `too_large`, `secret`, `host_veto`, `cap`, `no_text`, `refused`, `error`, or a host word matching `^[a-z0-9_]{1,32}$` |
+| `reason` | Why skipped or failed: `off`, `type`, `too_large`, `secret`, `host_veto`, `cap`, `no_text`, `refused`, `error`, `bad_reply`, or a host word matching `^[a-z0-9_]{1,32}$` |
 | `source` | `user` (a person), `ai`, or a short host word (`^[a-z0-9_]{1,16}$`) |
 | `checksum` | `"<algo>:<hex>"` of the bytes the summary was made from |
 | `described_at` | When the summary was written |
@@ -60,9 +60,13 @@ describe.reading_enabled(file.group)
   - A person's empty text clears summary, state, reason, source, checksum
     and time, freeing the file to be described again.
   - Otherwise: the text, `state = "done"`, the source, the checksum, now.
-- `mark_pending(file)`, `mark_skipped(file, reason)`,
-  `mark_failed(file, reason)` set the state and reason, and never touch a
-  person's summary. A reason that is not a short lowercase word is a 400.
+- `mark_pending(file, checksum=None)`, `mark_skipped(file, reason, checksum=None)`,
+  `mark_failed(file, reason, checksum=None)` set the state and reason, and
+  never touch a person's summary. A reason that is not a short lowercase word
+  is a 400. A `checksum` that differs from the stored one is stored, and the
+  summary and its time are cleared, because they described other bytes; the
+  same checksum, or none, leaves both as they were. The reading job passes
+  its fingerprint here ([reading.md](reading.md)).
 - `as_payload(row)` is the payload's `{summary, state, reason, source, at}`;
   `at` uses the serializer's date format.
 

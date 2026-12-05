@@ -33,3 +33,9 @@ class FilemanConfig(AppConfig):
         Setting.register_validator(
             cdn.RESPONSE_HEADERS_POLICY_KEY, cdn.validate_response_headers_policy,
             global_only=True)
+        # Each finished upload in a group with reading on is queued for the
+        # reading job (maestro #12682).
+        from mojo.apps.fileman import signals
+        from mojo.apps.fileman.services import reading
+        signals.file_completed.connect(
+            reading.on_file_completed, dispatch_uid="fileman.reading")

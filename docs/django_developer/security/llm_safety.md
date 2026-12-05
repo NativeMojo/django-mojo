@@ -567,6 +567,38 @@ from mojo.apps.account.models import LLMRequest
 A ratio near 1.0 means the count matches billed input; the 10% + 64 margin
 sits on top of it.
 
+## File reading
+
+`file_reading` is the feature fileman's [reading job](../fileman/reading.md)
+calls under, one call per file. The framework adds no route or envelope for
+it: an install opts in by adding both and activating the policy. Until then
+every read is refused `route_missing` and the job holds reading for a few
+minutes at a time, one refused call per hold. Give the route `images`, or
+scans and photos end `skipped: type`. The route names the model; change it
+there, with no code change.
+
+```python
+LLM_SAFETY_POLICY["routes"]["file_reading"] = {
+    "provider": "bedrock",
+    "model": "us.anthropic.claude-haiku-5-5",
+    "credential": "aws",
+    "capabilities": ["text", "images"],
+    "region": "us-east-1",
+    "reasoning_efforts": ["off"],
+}
+LLM_SAFETY_POLICY["features"]["file_reading"] = {
+    **_LLM_LIMITS, "concurrency": 2, "max_output_tokens": 500, "max_loop_calls": 1,
+}
+```
+
+Each call names the file's group, so a group's monthly cap holds it; at the
+cap the file ends `skipped: cap` and the group is held for up to an hour:
+
+```python
+llm_safety.set_group_caps(admin, {"file_reading": {"requests_month": 5000}},
+                          group_id=group.pk)
+```
+
 ## Per-group monthly caps
 
 A group can be held to a monthly number of requests and tokens per feature.

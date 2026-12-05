@@ -42,6 +42,9 @@ DEFAULT_CHANNELS = [
     # other one.
     'edge',
     'firewall',
+    # The fileman reading job (maestro #12682): its own channel so it never
+    # waits behind renditions or video.
+    'reading',
 ]
 
 # Per-channel concurrency caps the engine applies when JOBS_CHANNEL_LIMITS is
@@ -50,6 +53,7 @@ DEFAULT_CHANNELS = [
 # this dict (it does not merge); a channel at 0, or absent, is uncapped.
 DEFAULT_CHANNEL_LIMITS = {
     'renditions': 1,
+    'reading': 2,
 }
 
 # Module-level settings for readability. JOB_CHANNELS is the box's CONSUME

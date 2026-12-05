@@ -178,6 +178,13 @@ llm_safety.set_group_caps(admin, {"assistant": {"tokens_month": 5000000}},
 llm_safety.group_usage("assistant", group.pk)     # this month, from the ledger
 ```
 
+Fileman's [reading job](../fileman/reading.md) calls under the framework
+feature `file_reading`, with the file's group in `context`; an install adds
+its route and envelope (see
+[File reading](../security/llm_safety.md#file-reading)) and can cap it per
+group like any feature:
+`llm_safety.set_group_caps(admin, {"file_reading": {"requests_month": 5000}}, group_id=group.pk)`.
+
 Embeddings are counted the same way when given a feature:
 `embeddings.embed_texts(texts, feature="file_search", group_id=group.pk)`.
 See [Per-group monthly caps](../security/llm_safety.md#per-group-monthly-caps)

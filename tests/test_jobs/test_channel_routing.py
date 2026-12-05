@@ -581,7 +581,7 @@ def test_default_channels_cover_framework(opts):
     from mojo.apps.jobs import DEFAULT_CHANNELS
 
     for channel in ("default", "priority", "cleanup", "incident_handlers",
-                    "renditions", "certs", "webhooks", "webhook_fanout"):
+                    "renditions", "certs", "webhooks", "webhook_fanout", "reading"):
         assert channel in DEFAULT_CHANNELS, (
             f"the framework publishes to {channel!r}, so it must be in "
             f"DEFAULT_CHANNELS or an unconfigured deployment strands those jobs"

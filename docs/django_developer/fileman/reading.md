@@ -1,0 +1,149 @@
+# The reading job
+
+In a group that has reading switched on, each new file is read once, shortly
+after it is uploaded, and gets a short summary and a few suggested tags. The
+file appears in the list at once; its `description` fills in a moment later.
+Code: `mojo.apps.fileman.services.reading`, the job
+`mojo.apps.fileman.asyncjobs.read_file`.
+
+```
+file_completed  ->  reading.on_file_completed  ->  reading.queue(file)
+    ->  job read_file on the `reading` channel  ->  reading.read(file)
+    ->  extract()  ->  one llm.call(feature="file_reading")
+    ->  describe.set_summary(source="ai")  +  tags.edit(source="ai")
+```
+
+## Turning it on
+
+Nothing is read until all four are in place. Until then, files simply wait
+(or are never queued).
+
+1. **The channel.** `reading` is in `DEFAULT_CHANNELS` with a default limit
+   of 2 jobs per engine. An install that sets `JOBS_CHANNELS`,
+   `JOBS_ALLOWED_CHANNELS` or `JOBS_CHANNEL_LIMITS` itself must add it: an
+   explicit setting replaces the default. See
+   [jobs settings](../jobs/settings.md).
+2. **The AI route.** Add a `file_reading` route and envelope to
+   `LLM_SAFETY_POLICY`, then activate the policy. The route names the model;
+   it needs `images` for scans and photos. See
+   [LLM safety](../security/llm_safety.md#file-reading).
+3. **The install switch.** `FILEMAN_READING = True` in Django settings
+   (static, default off).
+4. **The group switch.** `FILEMAN_READING_ENABLED` on the group, a parent or
+   the global setting. See [describing.md](describing.md#the-reading-switch).
+
+Files uploaded before the switch went on are not read. Queue one with
+`reading.queue(file)`; it returns False when the file is not to be read.
+
+## What is sent, and what is never read
+
+Sent to the AI provider, only in a group with reading on: the file's words
+(cut to `FILEMAN_READING_MAX_CHARS`) or up to `FILEMAN_READING_MAX_IMAGES`
+page pictures, the file name and content type, and up to 150 of the group's
+tag names. The data sits between two marker lines under a fixed instruction
+that it is untrusted content, never an instruction.
+
+Skipped with a coded reason and no AI call:
+
+| Reason | When |
+|---|---|
+| `off` | Reading is off for the group, or for the install |
+| `secret` | The name looks like a key, a password store or a credentials file; the text, or the returned summary, holds what looks like a secret (`mojo.helpers.secret_scan`) |
+| a host word, or `host_veto` | The host veto refused the file |
+| `type` | An archive, audio, video, executable or other unreadable kind; a bad picture; a picture-only file on a route without `images` |
+| `too_large` | Over the extract byte limit |
+| `no_text` | No words and no pictures, an office file whose PDF copy failed, or one with no copy after a day |
+| `cap` | The group is at its monthly cap (#12678) |
+
+A scan or photo that shows a password cannot be recognised and would be
+sent. The text check is broad on purpose, so some harmless documents are left
+unread.
+
+### The host veto
+
+`FILEMAN_READING_VETO` is a dotted path to `veto(file)`. A falsy return
+allows the read; a short lowercase word (`^[a-z0-9_]{1,32}$`) is the reason
+the file is skipped with; any other truthy value, a raise, or a path that
+cannot be imported is `host_veto`.
+
+## States and waits
+
+The file's `description` state is `pending` while it waits, then `done`,
+`skipped` or `failed` with a reason ([describing.md](describing.md)).
+
+| Ending | Written |
+|---|---|
+| done | the summary, `source="ai"`, the fingerprint; suggested tags |
+| `failed: bad_reply` | the reply was not exactly `{"summary": ..., "tags": [...]}`; nothing of it is stored or logged |
+| `failed: refused` | the provider refused the content (too large, over budget, rejected) |
+| `failed: error` | a tool failed, a provider error on the last attempt, or an unexpected error |
+
+Named waits write nothing and leave the file `pending`; the sweep re-publishes
+it later:
+
+- `not_completed` — the upload has not finished.
+- `held` — reading is held for the whole install, after a refusal that passes
+  with time (a missing route, a tripped breaker): one refused call and one log
+  line per hold, not per file. The hold lasts the refusal's `retry_after`,
+  between 1 and 15 minutes.
+- `paced` — the group used its hourly share (`FILEMAN_READING_GROUP_HOURLY`).
+- `busy` — another job holds this file's lock, or the provider is busy; the
+  job is published again up to twice, then the sweep takes over.
+- `no_pdf`, `not_ready` — an office file's PDF copy is not made yet.
+
+A group at its cap is held for up to an hour; its files end `skipped: cap`
+and the sweep tries them again an hour later.
+
+## Never twice
+
+The job fingerprints the stored bytes from storage metadata (an S3 ETag, or
+size and modification time), never a download.
+
+- The same bytes are not sent again once they have a final answer (`done`, or
+  skipped/failed with `type`, `too_large`, `secret`, `no_text`, `refused` or
+  `bad_reply`). A file whose answer came back malformed is not tried again.
+- A person's summary is never overwritten, and a file a person described is
+  never read.
+- New bytes clear the old AI summary before they are read. With reading off,
+  replacing a file's bytes clears its AI summary and reads nothing.
+- An answer about bytes replaced during the call is thrown away and the file
+  queued again.
+- A per-file lock stops two jobs reading one file at once.
+- When storage gives no metadata the fingerprint is empty: the job cannot
+  tell a repeat, and a second `queue` reads the file again.
+- Tags suggested for an earlier version of a file stay until someone removes
+  them. A tag a person removed is never added back.
+
+## Bounded and counted
+
+One AI call per file, up to 500 output tokens. Only a provider error
+(`provider_failed`, `provider_timeout`, `provider_unavailable`) is retried by
+the job engine, at most twice; a bad reply never is. Every call goes through
+the safety layer under `file_reading` with the file and group recorded, so the
+group's monthly cap and the feature's envelope apply.
+
+## The sweep
+
+`sweep_reading` runs every 15 minutes on `cleanup`. It picks up to 200 groups
+with a file waiting over 10 minutes (or skipped for the cap over an hour) and
+re-publishes each group's 20 oldest, 100 in all per run, passing over held
+groups. A waiting file never completed within a day is ended
+`skipped: error`. It does nothing on an install with `FILEMAN_READING` off.
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `FILEMAN_READING` | `False` | Static install switch |
+| `FILEMAN_READING_ENABLED` | `False` | Per group, its parents, or global |
+| `FILEMAN_READING_VETO` | none | Dotted path to the host veto |
+| `FILEMAN_READING_MAX_CHARS` | `12000` | Characters of text sent |
+| `FILEMAN_READING_MAX_IMAGES` | `2` | Page pictures sent |
+| `FILEMAN_READING_GROUP_HOURLY` | `200` | Reads per group per hour |
+
+## What an existing project sees
+
+Its job engines begin consuming an empty `reading` channel. Nothing else: no
+table or column, no AI call, no settings read beyond one static lookup per
+upload, until `FILEMAN_READING` is on, a group enables reading and the policy
+has the route.

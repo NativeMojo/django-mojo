@@ -38,7 +38,7 @@ REASON_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 
 # The reasons the framework itself uses; a host may add its own word.
 REASONS = ("off", "type", "too_large", "secret", "host_veto", "cap",
-           "no_text", "refused", "error")
+           "no_text", "refused", "error", "bad_reply")
 
 
 # ---------------------------------------------------------------------------
@@ -164,32 +164,48 @@ def set_summary(file, text, *, source, checksum="", user=None):
         return True
 
 
-def mark_pending(file):
-    """The reader has the file queued. Never touches a person's summary."""
-    return _set_state(file, "pending", "")
+def mark_pending(file, checksum=None):
+    """The reader has the file queued. Never touches a person's summary.
+
+    `checksum`, when given, is the fingerprint of the bytes the state is
+    about: see `_set_state`.
+    """
+    return _set_state(file, "pending", "", checksum)
 
 
-def mark_skipped(file, reason):
+def mark_skipped(file, reason, checksum=None):
     """The file will not be read, and why (`reason`, a short word)."""
-    return _set_state(file, "skipped", _check_reason(reason))
+    return _set_state(file, "skipped", _check_reason(reason), checksum)
 
 
-def mark_failed(file, reason):
+def mark_failed(file, reason, checksum=None):
     """Reading the file failed, and why (`reason`, a short word)."""
-    return _set_state(file, "failed", _check_reason(reason))
+    return _set_state(file, "failed", _check_reason(reason), checksum)
 
 
-def _set_state(file, state, reason):
+def _set_state(file, state, reason, checksum=None):
+    """Write a state and reason. A `checksum` that differs from the stored one
+    is stored, and the summary and its time are cleared: they described other
+    bytes. A person's row is never touched."""
+    if checksum is not None and (not isinstance(checksum, str) or len(checksum) > 128):
+        raise me.ValueException("A checksum is text of at most 128 characters")
     with transaction.atomic():
         row = _locked_row(file)
         if row.source == USER:
             return False
-        if row.state == state and row.reason == reason:
+        new_bytes = checksum is not None and checksum != row.checksum
+        if row.state == state and row.reason == reason and not new_bytes:
             return False
+        changed = {"state"}
+        if new_bytes:
+            row.checksum = checksum
+            changed.add("summary")
+            row.summary = ""
+            row.described_at = None
         row.state = state
         row.reason = reason
         row.save()
-        _announce(file, {"state"})
+        _announce(file, changed)
         return True
 
 

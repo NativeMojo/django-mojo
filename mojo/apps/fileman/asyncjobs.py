@@ -224,3 +224,49 @@ def retire_cdn_signing_keys(job):
 
     retired = cdn_provision.retire_due_keys()
     return f"completed:retired={len(retired)}"
+
+
+def read_file(job, *, read_fn=None):
+    """Read one file for its summary and suggested tags (maestro #12682).
+
+    Payload:
+        file_id: int — the File primary key
+        tries: int — how many times this queueing was published again
+
+    Only `reading.Retry` (a provider error) uses the engine's retries. Any
+    other exception ends the file `failed: error`, so no file is left waiting
+    because of an error. `read_fn` is a test seam for `reading.read`.
+    """
+    from mojo.apps.fileman.models import File
+    from mojo.apps.fileman.services import describe, reading
+
+    payload = job.payload if isinstance(job.payload, dict) else {}
+    f = (File.objects.select_related("group", "file_manager")
+         .filter(pk=payload.get("file_id")).first())
+    if f is None:
+        return "completed:skipped=file-missing"
+    try:
+        tries = int(payload.get("tries") or 0)
+    except (TypeError, ValueError):
+        tries = 2
+    try:
+        ending = (read_fn or reading.read)(
+            f, tries=tries, last_attempt=job.attempt >= job.max_retries)
+    except reading.Retry:
+        raise
+    except Exception as exc:
+        logger.error("read_file: file %s failed: %s", f.pk, type(exc).__name__)
+        try:
+            describe.mark_failed(f, "error")
+        except Exception as inner:
+            logger.error("read_file: file %s state not written: %s",
+                         f.pk, type(inner).__name__)
+        return "completed:error"
+    return f"completed:{ending}"
+
+
+def sweep_reading(job):
+    """Re-publish files left waiting for the reading job."""
+    from mojo.apps.fileman.services import reading
+
+    return f"completed:published={reading.sweep()}"
