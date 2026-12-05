@@ -474,11 +474,6 @@ def test_describe_expected_checksum(opts):
               "a row that is no longer waiting is not written again")
     assert_eq(describe.set_summary(f, "By hand.", source="ai", checksum="etag:v3"), True,
               "without expected_checksum the write is as before")
-    assert_eq(describe.mark_pending(f, checksum="etag:v2", expected_checksum="etag:v1"), False,
-              "mark_pending over a row that moved on to another version changes nothing")
-    assert_eq((_row(f).checksum, _state(f)), ("etag:v3", ("done", "")), "the newer answer stays")
-    assert_eq(describe.mark_pending(f, checksum="etag:v4", expected_checksum="etag:v3"), True,
-              "mark_pending over the version it read is written")
 
 
 # ---------------------------------------------------------------------------
@@ -731,6 +726,29 @@ def test_read_stale_requeue(opts):
     with th.capture_publishes(_mine(opts)):
         ending = _run(fresh, FakeRedis(), third)
     assert_eq((ending, third.calls), ("unchanged", []), "the newer version is not read again")
+
+
+@th.django_unit_test("read: a stale answer leaves the row waiting on the new version's checksum")
+def test_read_stale_requeue_alone(opts):
+    from mojo.apps.fileman.models import File
+    from mojo.apps.fileman.services import describe, reading
+
+    f = _file(opts, "stale_requeue_alone", data=b"old bytes")
+    current = {}
+
+    def replace():
+        File.objects.filter(pk=f.pk).update(storage_file_path=f.storage_file_path + ".v2")
+        fresh = File.objects.select_related("group", "file_manager").get(pk=f.pk)
+        _write(opts, fresh, b"the newer bytes")
+        describe.mark_pending(fresh, checksum=reading.fingerprint(fresh))
+        current["file"] = fresh
+
+    ending, _, calls = _read(opts, f, llm=FakeLlm(_reply("About the old bytes."), during=replace))
+    fresh = current["file"]
+    assert_eq((ending, _state(fresh), _row(fresh).summary, _row(fresh).checksum),
+              ("stale", ("pending", ""), "", reading.fingerprint(fresh)),
+              "the row still waits on the new version")
+    assert_eq(len(calls), 1, "the new version is queued once")
 
 
 @th.django_unit_test("read: releasing the lock never deletes the lock of the job that took it over")

@@ -181,9 +181,8 @@ def queue(file, *, installed=None):
     fp = fingerprint(file) if row is not None else ""
     if fp and fp != row.checksum:
         # New bytes: waiting before the publish, so a lost publish or a wait
-        # leaves a row the sweep recovers, not the old answer. Only over the
-        # row as read here: one that moved on to a newer version stays.
-        describe.mark_pending(file, checksum=fp, expected_checksum=row.checksum)
+        # leaves a row the sweep recovers, not the old answer.
+        describe.mark_pending(file, checksum=fp)
     elif row is None or row.state == "":
         describe.mark_pending(file)
     _publish(file.pk, 0, delay=5, key=f"reading:{file.pk}:{int(time.time())}")
@@ -295,17 +294,18 @@ def read(file, *, tries=0, last_attempt=True, llm_call=None, extract_fn=None,
             fp = fingerprint(file)
             ending = _admit(file, fp, installed) or _read_locked(
                 file, fp, tries, last_attempt, llm_call, extract_fn, veto, redis, log)
+            if ending == "stale":
+                # Queue the file as stored now, never the version this job
+                # read, and while the lock still keeps other jobs out.
+                current = (File.objects.select_related("group", "file_manager")
+                           .filter(pk=file.pk).first())
+                if current is not None:
+                    queue(current, installed=installed)
     finally:
         try:
             _release(redis, lock, token)
         except Exception:
             pass
-    if ending == "stale":
-        # Queue the file as stored now, never the version this job read.
-        current = (File.objects.select_related("group", "file_manager")
-                   .filter(pk=file.pk).first())
-        if current is not None:
-            queue(current, installed=installed)
     return ending
 
 
