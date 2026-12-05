@@ -171,7 +171,9 @@ name.casefold()`.
 | `build_rest_filters` | `?tags=` (every tag) and `?tags__in=` (any) become a `pk__in` subquery (`id__in` when `pk__in` is taken). A repeated key (`?tags=1&tags=2`) is read in full through `getlist`, as `?tags=1,2` is. The list, `_mode=count` and `_stats` share this method, so they agree. `?tag_list=` is dropped: it is the payload property, not a column. |
 | `on_rest_list_response` | for the JSON format and a graph that shows `tags`, adds `live_prefetch()`: one query per page. |
 | `queryset_to_dict` | the same prefetch for the assistant's query and export tools, which serialize here. |
-| `on_rest_search_term` | `Exists` over live links in the file's group whose `key` contains the word. |
+| `on_rest_search_term` | `Exists` over live links in the file's group whose `key` contains the word, OR'd with an `Exists` over the file's summary (see [describing.md](describing.md)). |
+
+`edit` and `drop_for_group_change` send `signals.file_described` with `changed={"tags"}` after commit when a link changed; a tag rename or delete sends `signals.file_tag_changed`. See [describing.md](describing.md#signals-mojoappsfilemansignals).
 
 ### Permission on `edit_tags`
 

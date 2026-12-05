@@ -212,7 +212,19 @@ def drop_for_group_change(file):
     from mojo.apps.fileman.models import FileTagLink
 
     if file.pk is not None:
-        FileTagLink.objects.filter(file_id=file.pk).delete()
+        deleted, _ = FileTagLink.objects.filter(file_id=file.pk).delete()
+        if deleted:
+            _announce(file.pk, file.group_id)
+
+
+def _announce(file_id, group_id):
+    """`signals.file_described` with `{"tags"}`, after commit."""
+    from mojo.apps.fileman import signals
+    from mojo.apps.fileman.models import File
+
+    signals.announce(
+        signals.file_described, File,
+        file_id=file_id, group_id=group_id, changed=frozenset({"tags"}))
 
 
 def _id_list(values, key):
@@ -391,6 +403,9 @@ def edit(file, *, add=(), add_ids=(), keep=(), remove=(), source=USER,
             else:
                 _set_state(link, state, source, user)
             changed.add(tag_id)
+
+        if changed:
+            _announce(locked.pk, group_id)
 
     return changed
 

@@ -6,3 +6,4 @@ from .cdn_signing_key import CdnSigningKey
 from .cdn_distribution import CdnDistribution
 from .tag import FileTag
 from .tag_link import FileTagLink
+from .description import FileDescription

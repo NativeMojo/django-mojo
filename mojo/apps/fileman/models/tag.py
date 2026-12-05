@@ -92,6 +92,26 @@ class FileTag(models.Model, MojoModel):
         if created or "name" in changed_fields:
             tags.refuse_duplicate(self)
 
+    def on_rest_saved(self, changed_fields, created):
+        super().on_rest_saved(changed_fields, created)
+        if not created and "name" in changed_fields:
+            self._announce("renamed", self.pk, self.group_id)
+
+    def delete(self, *args, **kwargs):
+        # The id is gone once the row is; take it first. The signal waits for
+        # the delete's transaction to commit.
+        tag_id, group_id = self.pk, self.group_id
+        result = super().delete(*args, **kwargs)
+        self._announce("deleted", tag_id, group_id)
+        return result
+
+    @staticmethod
+    def _announce(action, tag_id, group_id):
+        from mojo.apps.fileman import signals
+        signals.announce(
+            signals.file_tag_changed, FileTag,
+            tag_id=tag_id, group_id=group_id, action=action)
+
     def atomic_save(self):
         # The unique constraint is the backstop for two writers racing past
         # the check in on_rest_pre_save: the loser gets the same 400. The
