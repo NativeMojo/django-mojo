@@ -345,11 +345,19 @@ def test_display_name_cannot_leave_own_folder(opts):
             assert_true(os.path.exists(_stored_path(opts.tmpdir, row.storage_path)),
                         "%r: the %s copy must be written where its row points" % (edited, role))
 
-    # With no base name left, the copy is named after its role.
+    # With no base name left, the copy is named after its role; a role that
+    # cannot be a file name is refused rather than joined.
     for odd in ("rpath/", "rpath/.."):
         assert_eq(renderer.rendition_storage_path(odd, "document_pdf"),
                   os.path.join(_own_folder(f), "document_pdf"),
                   "a filename with no base name (%r) falls back to the role" % odd)
+    for bad_role in ("../x", ".."):
+        try:
+            renderer.rendition_storage_path("rpath/", bad_role)
+            refused = False
+        except ValueError:
+            refused = True
+        assert_true(refused, "role %r must be refused, not joined into the key" % bad_role)
 
 
 # ---------------------------------------------------------------------------

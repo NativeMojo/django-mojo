@@ -132,24 +132,24 @@ Every renderer stores a rendition beside the original, in a folder named
 after the file's unique storage name (never its display name):
 
 ```
-<folder of the original>/<storage name stem>_renditions/<rendition filename>
+<folder of the original>/<storage name stem>_renditions/<base name of the rendition filename>
 
 uploads/Report_3f9a1c2e.pdf                              the original
 uploads/Report_3f9a1c2e_renditions/Report_document_pdf.pdf   document, audio, video
 uploads/Photo_8b7d02aa_renditions/thumbnail.jpg              image, vector, mesh
 ```
 
-`BaseRenderer.rendition_storage_path(filename)` builds the path for the
+`BaseRenderer.rendition_storage_path(filename, role)` builds the path for the
 document, audio and video renderers. `filename` is the rendition row's
-`filename` the renderer already builds (`<display name>_<role>.<ext>`), so the
-name a browser saves the download under is the same as before the fix; only
-the folder changed. Only the base name of `filename` is used, so a display
-name edited to hold `/` or `..` cannot place a copy outside the folder (with
-no base name left, the copy is named `<role><ext>`); uploads already strip
-folders from the name, so no uploaded file's name changes. `ImageRenderer`
-has always written this layout itself,
-with `<role><ext>` as the last segment, and `VectorRenderer` and
-`MeshRenderer` inherit it.
+`filename` the renderer already builds (`<display name>_<role>.<ext>`), and
+the row keeps it as it is. The stored key uses only its base name, so a
+display name holding `/` or `..` cannot place a copy outside the folder. The
+key's last segment is the same as before the fix for every name, so the name
+a browser saves the download under does not change; only the folder did.
+With no base name left the copy is named `<role><ext>`, and a role that
+cannot be a file name raises `ValueError`. `ImageRenderer` has always written
+this layout itself, with `<role><ext>` as the last segment, and
+`VectorRenderer` and `MeshRenderer` inherit it.
 
 ### Before maestro #12694
 

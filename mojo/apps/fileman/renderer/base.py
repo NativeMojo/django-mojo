@@ -260,9 +260,10 @@ class BaseRenderer(ABC):
         with the same name never share a stored copy (maestro #12694).
         `filename` is the rendition row's filename the renderer already builds
         (`<display name>_<role>.<ext>`); `<name>` is its base name, so the
-        download name of an uploaded file is unchanged and a display name
-        edited to hold `/` or `..` cannot place the copy outside the folder.
-        With no base name left, `<role><ext>` is used.
+        key's last segment, and so the download name, is the same as before
+        for every name, and a display name holding `/` or `..` cannot place
+        the copy outside the folder. With no base name left, `<role><ext>` is
+        used; a role that cannot be a file name raises ValueError.
         """
         folder = rendition_folder(self.file)
         if folder is None:
@@ -270,6 +271,8 @@ class BaseRenderer(ABC):
         name = os.path.basename(filename or "")
         if name in ("", ".", ".."):
             name = role + os.path.splitext(filename or "")[1]
+            if name in ("", ".", "..") or os.path.basename(name) != name:
+                raise ValueError("rendition role %r cannot name a file" % role)
         return os.path.join(folder, name)
 
     def cleanup_renditions(self):
