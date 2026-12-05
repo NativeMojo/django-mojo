@@ -171,13 +171,15 @@ def set_summary(file, text, *, source, checksum="", user=None, expected_checksum
         return True
 
 
-def mark_pending(file, checksum=None):
+def mark_pending(file, checksum=None, expected_checksum=None):
     """The reader has the file queued. Never touches a person's summary.
 
     `checksum`, when given, is the fingerprint of the bytes the state is
-    about: see `_set_state`.
+    about: see `_set_state`. With `expected_checksum`, nothing changes unless
+    the stored checksum is exactly that one, so a row that moved on to newer
+    bytes is never set back.
     """
-    return _set_state(file, "pending", "", checksum)
+    return _set_state(file, "pending", "", checksum, expected_checksum)
 
 
 def mark_skipped(file, reason, checksum=None):
@@ -190,7 +192,7 @@ def mark_failed(file, reason, checksum=None):
     return _set_state(file, "failed", _check_reason(reason), checksum)
 
 
-def _set_state(file, state, reason, checksum=None):
+def _set_state(file, state, reason, checksum=None, expected_checksum=None):
     """Write a state and reason. A `checksum` that differs from the stored one
     is stored, and the summary and its time are cleared: they described other
     bytes. A person's row is never touched."""
@@ -199,6 +201,8 @@ def _set_state(file, state, reason, checksum=None):
     with transaction.atomic():
         row = _locked_row(file)
         if row.source == USER:
+            return False
+        if expected_checksum is not None and row.checksum != expected_checksum:
             return False
         new_bytes = checksum is not None and checksum != row.checksum
         if row.state == state and row.reason == reason and not new_bytes:

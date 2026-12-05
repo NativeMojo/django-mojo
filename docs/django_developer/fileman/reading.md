@@ -131,9 +131,10 @@ earlier fingerprint format are read once more.
 - An answer about bytes replaced during the call is thrown away and the file
   queued again. The summary is written only while the row still waits on the
   version this job read (`describe.set_summary(..., expected_checksum=)`), so
-  newer bytes marked meanwhile always win. The file is then re-queued as it
-  is stored now, before the lock is released, so the old version is never
-  marked waiting again and a newer answer is never cleared.
+  newer bytes marked meanwhile always win. The stale ending then publishes
+  one fresh job and writes nothing, so it can never set the row back to an
+  older version or clear a newer answer; that job ends `unchanged` if the
+  newer bytes are already described.
 - A per-file lock stops two jobs reading one file at once. Once it holds the
   lock, the job checks the file again, so a job that waited while another read
   the same bytes makes no call. The lock is released only by its owner, in one

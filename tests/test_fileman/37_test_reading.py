@@ -474,6 +474,11 @@ def test_describe_expected_checksum(opts):
               "a row that is no longer waiting is not written again")
     assert_eq(describe.set_summary(f, "By hand.", source="ai", checksum="etag:v3"), True,
               "without expected_checksum the write is as before")
+    assert_eq(describe.mark_pending(f, checksum="etag:v2", expected_checksum="etag:v1"), False,
+              "mark_pending over a row that moved on to another version changes nothing")
+    assert_eq((_row(f).checksum, _state(f)), ("etag:v3", ("done", "")), "the newer answer stays")
+    assert_eq(describe.mark_pending(f, checksum="etag:v4", expected_checksum="etag:v3"), True,
+              "mark_pending over the version it read is written")
 
 
 # ---------------------------------------------------------------------------
@@ -726,6 +731,76 @@ def test_read_stale_requeue(opts):
     with th.capture_publishes(_mine(opts)):
         ending = _run(fresh, FakeRedis(), third)
     assert_eq((ending, third.calls), ("unchanged", []), "the newer version is not read again")
+
+
+class _ArmedSwitch:
+    """The `installed` seam: always on, and once armed, runs `hook` on the
+    next look at it. Armed by the lock release, it fires at the first check
+    a job makes after unlocking, before that job reads the description."""
+
+    def __init__(self):
+        self.armed = False
+        self.hook = None
+
+    def __bool__(self):
+        if self.armed and self.hook:
+            hook, self.hook = self.hook, None
+            hook()
+        return True
+
+
+class _ArmOnRelease(FakeRedis):
+    def __init__(self, switch):
+        super().__init__()
+        self.switch = switch
+
+    def eval(self, script, numkeys, *args):
+        result = super().eval(script, numkeys, *args)
+        self.switch.armed = True
+        return result
+
+
+@th.django_unit_test("read: a third version read by another job after the unlock is never set back")
+def test_read_stale_third_version(opts):
+    from mojo.apps.fileman.models import File
+    from mojo.apps.fileman.services import describe, reading
+
+    f = _file(opts, "stale_v3", data=b"version one")
+    current = {}
+
+    def replace(suffix, data):
+        File.objects.filter(pk=f.pk).update(storage_file_path=f.storage_file_path + suffix)
+        fresh = File.objects.select_related("group", "file_manager").get(pk=f.pk)
+        _write(opts, fresh, data)
+        describe.mark_pending(fresh, checksum=reading.fingerprint(fresh))
+        current["file"] = fresh
+        return fresh
+
+    switch = _ArmedSwitch()
+    redis = _ArmOnRelease(switch)
+    other = []
+
+    def third_version():
+        v3 = replace(".v3", b"version three, longer")
+        other.append(_run(v3, FakeRedis(), FakeLlm(_reply("About version three."))))
+
+    switch.hook = third_version
+    llm = FakeLlm(_reply("About version one."), during=lambda: replace(".v2", b"version two"))
+    with th.capture_publishes(_mine(opts)) as calls:
+        first = reading.read(f, llm_call=llm, extract_fn=lambda file, **kw: _text_result(),
+                             veto=lambda file: None, redis=redis, installed=switch)
+        if switch.hook:
+            switch.hook()   # this job never looked again after unlocking
+    v3 = current["file"]
+    row = _row(v3)
+    assert_eq((first, other), ("stale", ["done"]), "A's answer is stale; B reads version three")
+    assert_eq((row.state, row.summary, row.checksum), ("done", "About version three.", reading.fingerprint(v3)),
+              "B's answer about version three is kept")
+    assert_true(any(c["payload"]["file_id"] == f.pk for c in calls), "the stale ending publishes a fresh job")
+    third = FakeLlm(_reply())
+    with th.capture_publishes(_mine(opts)):
+        ending = _run(v3, FakeRedis(), third)
+    assert_eq((ending, third.calls), ("unchanged", []), "version three is not read again")
 
 
 @th.django_unit_test("read: a stale answer leaves the row waiting on the new version's checksum")
