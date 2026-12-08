@@ -71,6 +71,7 @@ def on_mojosec_feedback(request):
         manual_exemplar=request.DATA.get("manual_exemplar"),
         note=request.DATA.get("note", ""),
         reverses_id=request.DATA.get("reverses_id"),
+        case_id=request.DATA.get("case_id"),
     ))
     return {
         "status": True,
@@ -78,6 +79,7 @@ def on_mojosec_feedback(request):
             "id": feedback.pk,
             "created": feedback.created,
             "disposition": feedback.disposition,
+            "subject_type": feedback.subject_type,
             "subject_key": feedback.subject_key,
             "reverses_id": feedback.reverses_id,
             "detector_kind": feedback.detector_kind,
@@ -209,7 +211,23 @@ def _case_row(case, detail=False):
             }
             for item in case.transitions.order_by("-created", "-id")[:50]
         ]
+        row["feedback"] = _case_feedback(case.pk)
     return row
+
+
+def _case_feedback(case_id):
+    """The case's current human disposition, or None; one query."""
+    from mojo.apps.incident.models import MojoSecDetectorFeedbackHead
+
+    head = (MojoSecDetectorFeedbackHead.objects.select_related("current")
+            .filter(subject_key=f"case:{case_id}").first())
+    if head is None or head.current is None:
+        return None
+    return {
+        "id": head.current.pk,
+        "disposition": head.current.disposition,
+        "created": _iso(head.current.created),
+    }
 
 
 @md.GET("mojosec/case")

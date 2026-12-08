@@ -40,6 +40,11 @@ class MojoSecDetectorFeedback(models.Model, MojoModel):
     incident = models.ForeignKey(
         "incident.Incident", null=True, blank=True, default=None,
         related_name="mojosec_detector_feedback", on_delete=models.SET_NULL)
+    # The link goes null when the case is removed; `subject_key` and
+    # `subject_id_snapshot` keep naming it.
+    case = models.ForeignKey(
+        "incident.MojoSecCase", null=True, blank=True, default=None,
+        related_name="detector_feedback", on_delete=models.SET_NULL)
     reverses = models.OneToOneField(
         "self", null=True, blank=True, default=None,
         related_name="reversed_by", on_delete=models.PROTECT)
@@ -48,7 +53,7 @@ class MojoSecDetectorFeedback(models.Model, MojoModel):
     note = models.CharField(max_length=1000, blank=True, default="")
     subject_type = models.CharField(
         max_length=16,
-        choices=(("receipt", "Receipt"), ("manual", "Manual")),
+        choices=(("receipt", "Receipt"), ("manual", "Manual"), ("case", "Case")),
         db_index=True)
     subject_key = models.CharField(max_length=160, db_index=True)
     subject_id_snapshot = models.CharField(max_length=128)
@@ -73,9 +78,13 @@ class MojoSecDetectorFeedback(models.Model, MojoModel):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    (models.Q(subject_type="receipt") & models.Q(manual_exemplar={}))
+                    (models.Q(subject_type="receipt") & models.Q(manual_exemplar={})
+                     & models.Q(case__isnull=True))
                     | (models.Q(subject_type="manual") & models.Q(receipt__isnull=True)
-                       & models.Q(incident__isnull=True) & ~models.Q(manual_exemplar={}))
+                       & models.Q(incident__isnull=True) & models.Q(case__isnull=True)
+                       & ~models.Q(manual_exemplar={}))
+                    | (models.Q(subject_type="case") & models.Q(manual_exemplar={})
+                       & models.Q(receipt__isnull=True) & models.Q(incident__isnull=True))
                 ),
                 name="incident_msf_exact_subject",
             ),

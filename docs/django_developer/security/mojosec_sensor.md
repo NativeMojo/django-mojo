@@ -1184,6 +1184,20 @@ containing only allowlisted `kind`, `count`, and `severity` scalars. An
 `incident_id` is optional linked context only and is accepted only when it
 matches that explicit receipt; an incident is never sampled implicitly.
 Corrections append a row through `reverses`; they never update the prior row.
+
+A `MojoSecCase` is the third subject (`subject_type="case"`, subject key
+`case:<id>`), so an operator marks the grouped case they actually looked at.
+`create_feedback(..., case_id=<id>)` locks the case and snapshots it:
+installation key, `detector_kind="case.<sensor_kind>"`,
+`detector_category="mojosec.case.<family>"`, a level from its urgency (info 2,
+warning 5, high 8, critical 12), its sensor id and its occurrence count (1 to
+10,000). A case row carries no receipt and no incident, so it adds nothing to
+a replay: replay still takes explicit receipt ids only. `incident_id` with
+`case_id` is refused. The `case` link is `SET_NULL`: when the case is removed
+the row keeps `subject_key` and `subject_id_snapshot`, still passes its digest
+check, and can still be reversed. Feedback never keeps a case or a receipt from
+being removed. Case feedback leaves `integrity_payload()` unchanged, so every
+row written before it still verifies.
 The actor, subject, detector/category/level, enrolled sensor and policy-revision
 digest are scalar snapshots. Nullable actor/receipt/incident links may later be
 pruned without losing that audit record. Notes are untrusted text capped at

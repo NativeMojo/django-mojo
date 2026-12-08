@@ -424,7 +424,7 @@ authorize this platform-wide surface.
 | `POST` | `/api/incident/mojosec/shadow` | global `manage_security` or `security` | Explicit offline evaluation of a shadow-labelled proposal |
 | `GET` | `/api/incident/mojosec/metrics` | global `view_security` or `security` | Bounded detector receipt/disposition counts |
 | `GET` | `/api/incident/mojosec/case` | global `view_security` or `security` | Paginated read-only case list (shadow and authoritative installations both) |
-| `GET` | `/api/incident/mojosec/case/<id>` | global `view_security` or `security` | One case with at most 8 samples and 50 transitions |
+| `GET` | `/api/incident/mojosec/case/<id>` | global `view_security` or `security` | One case with at most 8 samples, 50 transitions and its current `feedback` |
 | `GET` | `/api/incident/mojosec/case-metrics` | global `view_security` or `security` | Bounded aggregate case metrics |
 | `GET` | `/api/incident/mojosec/recommendation` | global `view_security`, `manage_security` or `security` | Paginated recommendation list (`state`, `action`, `urgency`, `confidence`, `case_id` filters) |
 | `GET` | `/api/incident/mojosec/recommendation/<id>` | global `view_security`, `manage_security` or `security` | One recommendation with `execution_generation`, at most 512 ordered target rows plus `targets_truncated`, and the last 50 transitions/attempts |
@@ -509,7 +509,10 @@ rather than an unbounded total scan. A list response has this envelope:
 Detail uses `{status, data}` with the same case fields and adds `sensor_id`,
 `network`, at most eight normalized `samples`, and the latest 50 `transitions`.
 A transition contains only `id`, `created`, `transition`, `reason`, from/to
-state and urgency, `occurrence_count`, and `receipt_count`. Neither response
+state and urgency, `occurrence_count`, and `receipt_count`. Detail also has
+`feedback`: the case's current human mark as `{id, disposition, created}`, or
+`null` when nobody has marked it. A correction replaces it here; every earlier
+mark stays in the feedback history. Neither response
 contains receipt replay JSON or integrity digests.
 
 `GET /api/incident/mojosec/case-metrics?days=1&resource_id=vhost:17`
@@ -602,7 +605,11 @@ match is classified `impossible_path`. Clients must not infer response content
 or compromise from status/length and must not centrally fetch a suspicious
 response.
 
-Feedback accepts exactly one subject: `receipt_id` or `manual_exemplar`.
+Feedback accepts exactly one subject: `receipt_id`, `manual_exemplar` or
+`case_id`. A `case_id` marks a whole case (for example
+`{"case_id": 41, "disposition": "benign_noise", "note": "nightly scanner"}`);
+`incident_id` cannot be sent with it. The response carries `subject_type`
+(`receipt`, `manual` or `case`) beside `subject_key`.
 Optional `incident_id` is linked context and must match the explicit published
 receipt; the server never chooses an arbitrary receipt from an incident. A
 manual exemplar is only
