@@ -504,3 +504,142 @@ def test_mojosec_first_feedback_label_is_concurrency_safe(opts):
         subject_key=f"manual:{mojosec_learning._digest(exemplar)}")
     th.assert_eq(subject_rows.count(), 1,
                  "a first-label race must leave one immutable history row")
+
+
+def _case(opts, suffix, urgency="high", occurrence_count=40):
+    from mojo.apps.incident.models import MojoSecCase
+    from mojo.helpers import dates
+
+    now = dates.utcnow()
+    return MojoSecCase.objects.create(
+        first_seen=now, last_seen=now, window_start=now, window_end=now,
+        installation_key=opts.learning_api_key, sensor_id=f"{PREFIX}_sensor",
+        sensor_kind="web", family="probe", correlation_key=f"{PREFIX}_{suffix}"[:64],
+        window_key=f"{PREFIX}_{suffix}_w"[:64], urgency=urgency,
+        occurrence_count=occurrence_count)
+
+
+@th.django_unit_test()
+def test_mojosec_case_feedback_is_an_exact_subject_with_a_reversal_chain(opts):
+    from mojo.apps.incident.models import MojoSecDetectorFeedbackHead
+    from mojo.apps.incident.services import mojosec_learning
+
+    case = _case(opts, "chain")
+    first = mojosec_learning.create_feedback(
+        opts.learning_author, "confirmed_threat", case_id=case.pk, note=PREFIX)
+    th.assert_eq((first.subject_type, first.subject_key, first.subject_id_snapshot),
+                 ("case", f"case:{case.pk}", str(case.pk)),
+                 "a case is its own subject, named by its id")
+    th.assert_eq(first.case_id, case.pk, "the row links its case")
+    th.assert_true(first.receipt_id is None and first.incident_id is None,
+                   "case feedback carries no receipt, so it adds nothing to a replay")
+    th.assert_eq((first.detector_kind, first.detector_category, first.detector_level,
+                  first.observed_count, first.installation_key_id_snapshot),
+                 ("case.web", "mojosec.case.probe", 8, 40, opts.learning_api_key.pk),
+                 "the snapshot is taken from the case")
+    first.assert_integrity()
+
+    with th.assert_raises(mojosec_learning.MojoSecLearningError):
+        mojosec_learning.create_feedback(
+            opts.learning_author, "benign_noise", case_id=case.pk, note=PREFIX)
+    second = mojosec_learning.create_feedback(
+        opts.learning_author, "benign_noise", reverses_id=first.pk,
+        note=f"{PREFIX} corrected")
+    th.assert_eq((second.subject_type, second.case_id, second.subject_key),
+                 ("case", case.pk, first.subject_key),
+                 "a reversal inherits the case subject")
+    head = MojoSecDetectorFeedbackHead.objects.get(subject_key=first.subject_key)
+    th.assert_eq(head.current_id, second.pk, "the reversal is the current mark")
+
+
+@th.django_unit_test()
+def test_mojosec_case_feedback_takes_exactly_one_subject(opts):
+    from mojo.apps.incident.services import mojosec_learning
+
+    case = _case(opts, "exact")
+    manual = {"kind": "web.probe", "count": 2, "severity": "high"}
+    for label, extra in (
+            ("a receipt", {"receipt_id": opts.learning_receipt_one.pk}),
+            ("a manual exemplar", {"manual_exemplar": manual}),
+            ("incident context", {"incident_id": opts.learning_incident.pk})):
+        with th.assert_raises(mojosec_learning.MojoSecLearningError):
+            mojosec_learning.create_feedback(
+                opts.learning_author, "unknown", case_id=case.pk, note=PREFIX, **extra)
+    for bad in (0, "abc", 2 ** 63):
+        with th.assert_raises(mojosec_learning.MojoSecLearningError):
+            mojosec_learning.create_feedback(
+                opts.learning_author, "unknown", case_id=bad, note=PREFIX)
+    with th.assert_raises(Exception):
+        mojosec_learning.create_feedback(
+            opts.learning_author, "unknown", case_id=2 ** 62, note=PREFIX)
+    with th.assert_raises(mojosec_learning.MojoSecLearningError):
+        mojosec_learning.create_feedback(
+            opts.learning_api_key, "unknown", case_id=case.pk, note=PREFIX)
+
+
+@th.django_unit_test()
+def test_mojosec_case_feedback_survives_case_deletion(opts):
+    from mojo.apps.incident.models import MojoSecCase, MojoSecDetectorFeedback
+    from mojo.apps.incident.services import mojosec_learning
+
+    case = _case(opts, "deleted")
+    case_pk = case.pk
+    feedback = mojosec_learning.create_feedback(
+        opts.learning_author, "operational_failure", case_id=case_pk, note=PREFIX)
+    MojoSecCase.objects.filter(pk=case_pk).delete()
+    feedback = MojoSecDetectorFeedback.objects.get(pk=feedback.pk)
+    th.assert_true(feedback.case_id is None, "the case link goes null")
+    th.assert_eq((feedback.subject_key, feedback.subject_id_snapshot),
+                 (f"case:{case_pk}", str(case_pk)), "the case stays named")
+    feedback.assert_integrity()
+    reversal = mojosec_learning.create_feedback(
+        opts.learning_author, "unknown", reverses_id=feedback.pk,
+        note=f"{PREFIX} after the case is gone")
+    th.assert_eq((reversal.subject_type, reversal.case_id, reversal.subject_id_snapshot),
+                 ("case", None, str(case_pk)), "a reversal still works without the case")
+
+
+@th.django_unit_test()
+def test_mojosec_case_constraint_and_existing_rows_stay_valid(opts):
+    from django.db import IntegrityError, transaction
+    from mojo.apps.incident.models import MojoSecDetectorFeedback
+    from mojo.apps.incident.services import mojosec_learning
+
+    receipt_row = mojosec_learning.create_feedback(
+        opts.learning_author, "unknown", receipt_id=opts.learning_receipt_one.pk,
+        note=f"{PREFIX} before case")
+    manual_row = mojosec_learning.create_feedback(
+        opts.learning_author, "unknown",
+        manual_exemplar={"kind": "system.oom", "count": 7, "severity": "high"},
+        note=f"{PREFIX} before case")
+    case_row = mojosec_learning.create_feedback(
+        opts.learning_author, "unknown", case_id=_case(opts, "constraint").pk,
+        note=PREFIX)
+    for row in (receipt_row, manual_row):
+        MojoSecDetectorFeedback.objects.get(pk=row.pk).assert_integrity()
+    checked = 0
+    # The tamper test rewrites one row out of band on purpose; every other
+    # stored row, whatever code wrote it, must still prove its digest.
+    stored = MojoSecDetectorFeedback.objects.exclude(
+        note="tampered feedback out of band").order_by("-pk")[:500]
+    for row in stored:
+        row.assert_integrity()
+        checked += 1
+    th.assert_true(checked >= 3, "every stored feedback row still passes its integrity check")
+
+    fields = {
+        name: getattr(case_row, name) for name in (
+            "disposition", "note", "subject_key", "subject_id_snapshot",
+            "author_id_snapshot", "author_identity_snapshot", "detector_kind",
+            "detector_category", "detector_level", "observed_count")}
+    fields["subject_key"] = f"case:{PREFIX}:forged"
+    for label, extra in (
+            ("names a receipt", {"subject_type": "case",
+                                 "receipt": opts.learning_receipt_one}),
+            ("carries a manual exemplar", {"subject_type": "case",
+                                           "manual_exemplar": {"kind": "web.probe"}}),
+            ("is a receipt row naming a case", {"subject_type": "receipt",
+                                                "case_id": case_row.case_id})):
+        with th.assert_raises(IntegrityError):
+            with transaction.atomic():
+                MojoSecDetectorFeedback.objects.create(**fields, **extra)

@@ -416,9 +416,10 @@ def test_case_serialization_has_constant_query_count(opts):
     if rows:
         with CaptureQueriesContext(connection) as detail_queries:
             detail = _case_row(rows[0], detail=True)
-        th.assert_true(len(detail_queries.captured_queries) <= 1,
-                       f"case detail may add only its bounded transition query: "
-                       f"{detail_queries.captured_queries}")
+        th.assert_true(len(detail_queries.captured_queries) <= 2,
+                       f"case detail may add only its bounded transition and feedback "
+                       f"queries: {detail_queries.captured_queries}")
+        th.assert_true("feedback" in detail, "case detail carries its current disposition")
         th.assert_true(len(detail["transitions"]) <= 50,
                        "case detail transitions must remain bounded")
 
@@ -479,3 +480,34 @@ def test_case_read_contract_requires_security_and_stays_bounded(opts):
                  "metrics must exclude rows beyond the configured future bound")
     for pk, last_seen in originals:
         MojoSecCase.objects.filter(pk=pk).update(last_seen=last_seen)
+
+
+@th.django_unit_test()
+def test_case_detail_returns_its_current_disposition(opts):
+    from mojo.apps.account.models import User
+    from mojo.apps.incident.models import MojoSecCase
+    from mojo.apps.incident.rest.mojosec import _case_row
+    from mojo.apps.incident.services import mojosec_learning
+    from mojo.helpers import dates
+
+    now = dates.utcnow()
+    case = MojoSecCase.objects.create(
+        first_seen=now, last_seen=now, window_start=now, window_end=now,
+        installation_key=opts.case_api_key, sensor_id=PREFIX, sensor_kind="web",
+        family="probe", correlation_key=f"{PREFIX}_feedback"[:64],
+        window_key=f"{PREFIX}_feedback_w"[:64])
+    th.assert_eq(_case_row(case, detail=True)["feedback"], None,
+                 "a case nobody has marked has no disposition")
+    author = User.objects.create_user(
+        f"{PREFIX}_marker@example.test", PASSWORD, username=f"{PREFIX}_marker")
+    author.add_permission("manage_security")
+    author.save()
+    first = mojosec_learning.create_feedback(
+        author, "confirmed_threat", case_id=case.pk, note=PREFIX)
+    th.assert_eq(_case_row(case, detail=True)["feedback"]["disposition"], "confirmed_threat",
+                 "case detail shows the mark")
+    second = mojosec_learning.create_feedback(
+        author, "benign_noise", reverses_id=first.pk, note=f"{PREFIX} corrected")
+    current = _case_row(case, detail=True)["feedback"]
+    th.assert_eq((current["id"], current["disposition"]), (second.pk, "benign_noise"),
+                 "case detail shows the current mark after a correction")

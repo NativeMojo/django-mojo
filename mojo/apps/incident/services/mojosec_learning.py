@@ -179,13 +179,34 @@ def _receipt_snapshot(receipt):
     }
 
 
-def _subject_key(receipt, incident, manual):
+CASE_LEVELS = {"info": 2, "warning": 5, "high": 8, "critical": 12}
+
+
+def _case_snapshot(case):
+    return {
+        "installation_key_id_snapshot": case.installation_key_id,
+        "detector_kind": f"case.{case.sensor_kind}"[:64],
+        "detector_category": f"mojosec.case.{case.family}"[:124],
+        "detector_level": CASE_LEVELS.get(case.urgency, 0),
+        "sensor_id": case.sensor_id,
+        "sensor_policy_revision_sha256": "",
+        "observed_count": max(1, min(10000, int(case.occurrence_count or 0))),
+        "receipt_wire_event_id_snapshot": "",
+        "incident_id_snapshot": None,
+    }
+
+
+def _subject_key(receipt, incident, manual, case=None):
+    if case is not None:
+        return f"case:{case.pk}"
     if receipt is not None:
         return f"receipt:{receipt.pk}"
     return f"manual:{_digest(manual)}"
 
 
-def _subject_snapshot(receipt, incident, manual):
+def _subject_snapshot(receipt, incident, manual, case=None):
+    if case is not None:
+        return "case", str(case.pk)
     if receipt is not None:
         return "receipt", str(receipt.pk)
     digest = _digest(manual)
@@ -203,16 +224,18 @@ def _locked_feedback_head(subject_key):
 
 
 def create_feedback(author, disposition, receipt_id=None, incident_id=None,
-                    manual_exemplar=None, note="", reverses_id=None):
+                    manual_exemplar=None, note="", reverses_id=None, case_id=None):
     from mojo.apps.incident.models import (
-        Incident, MojoSecDetectorFeedback, MojoSecReceipt)
+        Incident, MojoSecCase, MojoSecDetectorFeedback, MojoSecReceipt)
 
     _assert_human_security_author(author)
     choices = {item[0] for item in MojoSecDetectorFeedback.DISPOSITIONS}
     if disposition not in choices:
         raise MojoSecLearningError("disposition is not allowlisted")
     note = _bounded_text(note, "note", MAX_NOTE)
-    subjects = sum(value is not None for value in (receipt_id, manual_exemplar))
+    subjects = sum(value is not None for value in (receipt_id, manual_exemplar, case_id))
+    if incident_id is not None and case_id is not None:
+        raise MojoSecLearningError("incident context cannot be given with a case subject")
     if incident_id is not None and receipt_id is None:
         raise MojoSecLearningError(
             "incident context requires an explicit MojoSec receipt exemplar")
@@ -230,10 +253,12 @@ def create_feedback(author, disposition, receipt_id=None, incident_id=None,
                 raise MojoSecLearningError("a reversal requires a bounded note")
         receipt = None
         incident = None
+        case = None
         manual = {}
         if subjects == 0:
             receipt = reverses.receipt
             incident = reverses.incident
+            case = reverses.case
             manual = dict(reverses.manual_exemplar or {})
             snapshot = {
                 "installation_key_id_snapshot": reverses.installation_key_id_snapshot,
@@ -263,6 +288,10 @@ def create_feedback(author, disposition, receipt_id=None, incident_id=None,
                         "incident context must match the explicit receipt exemplar")
                 incident = Incident.objects.select_for_update().get(pk=context_id)
             snapshot = _receipt_snapshot(receipt)
+        elif case_id is not None:
+            case = MojoSecCase.objects.select_for_update().get(
+                pk=_bounded_int(case_id, "case_id", 1, 2 ** 63 - 1))
+            snapshot = _case_snapshot(case)
         else:
             manual = validate_manual_exemplar(manual_exemplar)
             policy = KIND_POLICY[manual["kind"]]
@@ -278,8 +307,9 @@ def create_feedback(author, disposition, receipt_id=None, incident_id=None,
                 "incident_id_snapshot": None,
             }
         if subjects:
-            subject_key = _subject_key(receipt, incident, manual)
-            subject_type, subject_id_snapshot = _subject_snapshot(receipt, incident, manual)
+            subject_key = _subject_key(receipt, incident, manual, case)
+            subject_type, subject_id_snapshot = _subject_snapshot(
+                receipt, incident, manual, case)
         if reverses is not None:
             if reverses.subject_key != subject_key:
                 raise MojoSecLearningError("a reversal must keep the same subject")
@@ -304,7 +334,7 @@ def create_feedback(author, disposition, receipt_id=None, incident_id=None,
             raise MojoSecLearningError(
                 "the subject already has current feedback; reverse it explicitly")
         feedback = MojoSecDetectorFeedback.objects.create(
-            author=author, receipt=receipt, incident=incident, reverses=reverses,
+            author=author, receipt=receipt, incident=incident, case=case, reverses=reverses,
             disposition=disposition, note=note, subject_key=subject_key,
             subject_type=subject_type, subject_id_snapshot=subject_id_snapshot,
             author_id_snapshot=author.pk,
