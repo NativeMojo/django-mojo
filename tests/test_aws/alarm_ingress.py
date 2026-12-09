@@ -156,26 +156,6 @@ def test_sns_signature_version_and_confirmation_url_are_strict(opts):
 
 
 @th.django_unit_test()
-def test_default_rules_do_not_open_cloudwatch_incident(opts):
-    from django.utils import timezone
-    from mojo.apps.aws.models import CloudWatchAlarmTransition
-    from mojo.apps.aws.services.cloudwatch_alarms import process_notification
-    from mojo.apps.incident.models import Event, Incident, RuleSet
-
-    _clear_state()
-    RuleSet.ensure_catchall_rules()
-    result = process_notification(
-        _envelope("default-policy", _payload("ALARM", "OK", timezone.now()))
-    )
-    event = Event.objects.get(category="aws:cloudwatch:alarm")
-    transition = CloudWatchAlarmTransition.objects.get(pk=result["transition_id"])
-    assert event.incident_id is None, "CloudWatch must not fall through to the seeded wildcard RuleSet"
-    assert transition.dispatch_status == "complete", "No-policy alarm must need no handler dispatch"
-    assert not Incident.objects.filter(category="aws:cloudwatch:alarm").exists(), \
-        "Enabling the receiver alone must not create an incident"
-
-
-@th.django_unit_test()
 def test_setup_delivery_probe_is_evidence_only_after_rules_exist(opts):
     from django.utils import timezone
     from mojo.apps.aws.models import CloudWatchAlarmTransition

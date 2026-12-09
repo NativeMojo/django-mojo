@@ -102,7 +102,13 @@ class _Net:
         from mojo.apps.incident.reporter import budget_key
         from mojo.helpers.redis import get_connection
         self.rows().delete()
+        # an incident one of these events opened (e.g. through a leftover
+        # catch-all) is removed once its last event is gone
+        incidents = [pk for pk in self.events().values_list('incident_id', flat=True) if pk]
         self.events().delete()
+        if incidents:
+            from mojo.apps.incident.models import Incident
+            Incident.objects.filter(pk__in=incidents, events__isnull=True).delete()
         self.forget_the_hour()
         # the hourly cap on these events is shared: give back what was used
         get_connection().delete(budget_key(EVENT_CATEGORY, 3600))

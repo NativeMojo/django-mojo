@@ -1037,6 +1037,7 @@ def test_device_send_records_collapse_id(opts):
 @th.django_unit_test()
 def test_cleanup_test_data(opts):
     """Clean up test data created during testing."""
+    from django.db.models import Q
     from mojo.apps.account.models import User, Group, RegisteredDevice, PushConfig, NotificationTemplate, NotificationDelivery
 
     # Clean up test data
@@ -1067,6 +1068,8 @@ def test_cleanup_test_data(opts):
     assert remaining_configs == 0, f"Expected 0 remaining configs, found {remaining_configs}"
     assert remaining_deliveries == 0, f"Expected 0 remaining deliveries, found {remaining_deliveries}"
 
-    # Verify test mode configs are cleaned up
-    test_mode_configs = PushConfig.objects.filter(test_mode=True).count()
+    # Verify this file's test mode configs are cleaned up; other suites may hold
+    # their own test-mode configs in the same installation.
+    owned = Q(name__startswith="test_") | Q(name="comprehensive_test_config")
+    test_mode_configs = PushConfig.objects.filter(test_mode=True).filter(owned).count()
     assert test_mode_configs == 0, f"Expected 0 test mode configs remaining, found {test_mode_configs}"

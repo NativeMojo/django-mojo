@@ -330,3 +330,50 @@ def test_each_occurrence_publishes_its_own_handler_job(opts):
         f"Occurrence 2 must be keyed aws-gd:{finding.pk}:{second_event.pk}"
     )
 
+
+@th.django_unit_test()
+def test_high_severity_finding_opens_no_incident_without_a_ruleset(opts):
+    from django.utils import timezone
+    from mojo.apps.aws.models import GuardDutyFinding
+    from mojo.apps.aws.services.guardduty_findings import process_notification
+    from mojo.apps.incident.models import RuleSet
+
+    _clear_state()
+    # The catch-all is installation-wide: remove only the rows this test adds,
+    # even when it fails, so a later suite's events never fall into it.
+    before = set(RuleSet.objects.filter(category="*").values_list("pk", flat=True))
+    try:
+        process_notification(
+            _envelope("gd-no-policy", _eventbridge(_finding(timezone.now(), severity=8.4)))
+        )
+        event = _events().get()
+        assert event.level == 6, (
+            f"A High (8.4) finding must record at level 6, got {event.level}"
+        )
+        assert event.incident_id is None, (
+            "APPROVED POLICY: a High GuardDuty finding must NOT auto-open an "
+            "incident. Enabling the receiver alone only records events."
+        )
+        assert not _incidents().exists(), (
+            "No incident may exist for a GuardDuty finding with no RuleSet installed"
+        )
+
+        RuleSet.ensure_catchall_rules()
+        process_notification(
+            _envelope(
+                "gd-catchall",
+                _eventbridge(_finding(timezone.now() + timedelta(minutes=1), severity=9.9)),
+            )
+        )
+        assert not _incidents().exists(), (
+            "GuardDuty must not fall through to the seeded wildcard RuleSet — the "
+            "receiver publishes with use_catchall=False so that enabling it cannot "
+            "silently start opening incidents through a generic catch-all policy"
+        )
+        finding = GuardDutyFinding.objects.get()
+        assert finding.occurrence_count == 2, (
+            f"Both deliveries must be recorded on one finding row, got "
+            f"{finding.occurrence_count}"
+        )
+    finally:
+        RuleSet.objects.filter(category="*").exclude(pk__in=before).delete()

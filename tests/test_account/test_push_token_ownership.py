@@ -24,7 +24,7 @@ def setup_ownership(opts):
     viewer = opts.pto_users[-1]
     viewer.add_permission('view_devices')
     viewer.save()
-    PushConfig.objects.create(name=group.name, group=group, test_mode=True)
+    opts.pto_config_pk = PushConfig.objects.create(name=group.name, group=group, test_mode=True).pk
 
 
 def row(user, token=None, platform='ios', **kwargs):
@@ -232,3 +232,13 @@ def test_validation_and_idempotent_reactivation(opts):
         result = opts.client.post('/api/account/devices/push/register', json={
             'device_token': token, 'device_id': device_id, 'platform': 'ios'})
         assert result.status_code == 400, 'Invalid token or identifier must return 400'
+
+
+@th.django_unit_test()
+def test_owned_push_config_is_removed(opts):
+    # Last in the file, so it runs even after an earlier failure: the test-mode
+    # config is installation-wide state other suites count.
+    from mojo.apps.account.models import PushConfig
+    PushConfig.objects.filter(pk=opts.pto_config_pk).delete()
+    assert not PushConfig.objects.filter(pk=opts.pto_config_pk).exists(), \
+        'The test-mode push config this file created must be removed'
