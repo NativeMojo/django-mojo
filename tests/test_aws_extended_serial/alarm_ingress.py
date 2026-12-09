@@ -440,3 +440,29 @@ def test_delayed_ticket_job_skips_recovered_incident(opts):
         "Fresh or stale event objects delayed past recovery must not create human work"
     assert not push.called, "A recovered incident must not be pushed to Maestro"
 
+
+
+@th.django_unit_test()
+def test_default_rules_do_not_open_cloudwatch_incident(opts):
+    from django.utils import timezone
+    from mojo.apps.aws.models import CloudWatchAlarmTransition
+    from mojo.apps.aws.services.cloudwatch_alarms import process_notification
+    from mojo.apps.incident.models import Event, Incident, RuleSet
+
+    _clear_state()
+    # The catch-all is installation-wide: remove only the rows this test adds,
+    # even when it fails, so a later suite's events never fall into it.
+    before = set(RuleSet.objects.filter(category="*").values_list("pk", flat=True))
+    try:
+        RuleSet.ensure_catchall_rules()
+        result = process_notification(
+            _envelope("default-policy", _payload("ALARM", "OK", timezone.now()))
+        )
+        event = Event.objects.get(category="aws:cloudwatch:alarm")
+        transition = CloudWatchAlarmTransition.objects.get(pk=result["transition_id"])
+        assert event.incident_id is None, "CloudWatch must not fall through to the seeded wildcard RuleSet"
+        assert transition.dispatch_status == "complete", "No-policy alarm must need no handler dispatch"
+        assert not Incident.objects.filter(category="aws:cloudwatch:alarm").exists(), \
+            "Enabling the receiver alone must not create an incident"
+    finally:
+        RuleSet.objects.filter(category="*").exclude(pk__in=before).delete()
