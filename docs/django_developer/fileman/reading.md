@@ -3,6 +3,9 @@
 In a group that has reading switched on, each new file is read once, shortly
 after it is uploaded, and gets a short summary and a few suggested tags. The
 file appears in the list at once; its `description` fills in a moment later.
+The same call writes the file's saved reading: the text extracted and a
+detailed, document-only summary of that version
+([saved_reading.md](saved_reading.md)).
 Code: `mojo.apps.fileman.services.reading`, the job
 `mojo.apps.fileman.asyncjobs.read_file`.
 
@@ -11,6 +14,7 @@ file_completed  ->  reading.on_file_completed  ->  reading.queue(file)
     ->  job read_file on the `reading` channel  ->  reading.read(file)
     ->  extract()  ->  one llm.call(feature="file_reading")
     ->  describe.set_summary(source="ai")  +  tags.edit(source="ai")
+    ->  saved_reading.publish(text, sections, detailed summary)
 ```
 
 ## Turning it on
@@ -39,8 +43,11 @@ Files uploaded before the switch went on are not read. Queue one with
 
 Sent to the AI provider, only in a group with reading on: the file's words
 (cut to `FILEMAN_READING_MAX_CHARS`) or up to `FILEMAN_READING_MAX_IMAGES`
-page pictures, the file name and content type, and up to 150 of the group's
-tag names. The data sits between two marker lines under a fixed instruction
+page pictures, the file name and content type, whether the text is partial
+or pictures, the PDF page sections, and up to 150 of the group's tag names.
+The reply is `{"summary", "tags", "detail"}`; `detail` is a detailed summary
+taken only from that data, citing pages as `(p. N)` when sections are
+given. The data sits between two marker lines under a fixed instruction
 that it is untrusted content, never an instruction.
 
 Refused before any AI call: nothing of the file reaches the provider. The
@@ -64,7 +71,9 @@ nothing of the answer is stored.
 | Ending | When |
 |---|---|
 | `skipped: secret` | The returned summary holds what looks like a secret |
-| `failed: bad_reply` | The reply was not exactly `{"summary": ..., "tags": [...]}` |
+| `failed: bad_reply` | The reply was not exactly `{"summary": ..., "tags": [...]}`, optionally with `"detail"` |
+| saved reading `failed: bad_reply` | The reply had a good summary but no usable `detail`: the description and tags are written, the saved reading fails for this version |
+| saved reading `skipped: secret` | The detailed summary holds what looks like a secret |
 | a named wait, then read again | The file's bytes were replaced, or newer bytes were marked waiting, before the answer was written (see [Never twice](#never-twice)) |
 
 A scan or photo that shows a password cannot be recognised and would be
@@ -126,8 +135,16 @@ earlier fingerprint format are read once more.
 - The same bytes are not sent again once they have a final answer (`done`, or
   skipped/failed with `type`, `too_large`, `secret`, `no_text`, `refused` or
   `bad_reply`). A file whose answer came back malformed is not tried again.
-- A person's summary is never overwritten, and a file a person described is
-  never read.
+- One job has two outputs. The short description is written unless a person
+  wrote it or these bytes already have one; the saved reading is written
+  unless these bytes already have one. A job with neither left to write ends
+  `unchanged` and makes no call.
+- A person's summary is never overwritten. A file a person described is
+  still read once for its saved reading; its description and tags are left
+  as they are.
+- The extracted text is stored before the call, so a retry after a failed
+  call does not extract again (page pictures are not stored, so a scan is
+  rendered again).
 - New bytes clear the old AI summary before they are read: `queue` marks them
   `pending` before it publishes, so a lost publish or a wait leaves a file
   the sweep recovers. With reading off, replacing a file's bytes clears its
@@ -150,7 +167,11 @@ earlier fingerprint format are read once more.
 
 ## Bounded and counted
 
-One AI call per file, up to 500 output tokens. Only a provider error
+One AI call per file, up to 2000 output tokens: a 4,000-character detailed
+summary inside the JSON reply needs the room, and a reply cut at the limit
+loses the short summary too. An on-demand saved reading
+(`get_saved_reading(queue=True)`) is the same job and counts in
+`FILEMAN_READING_GROUP_HOURLY`. Only a provider error
 (`provider_failed`, `provider_timeout`, `provider_unavailable`) is retried by
 the job engine, at most twice; a bad reply never is. Every call goes through
 the safety layer under `file_reading` with the file and group recorded, so the
@@ -162,7 +183,9 @@ group's monthly cap and the feature's envelope apply.
 with a file waiting over 10 minutes (or skipped for the cap over an hour) and
 re-publishes each group's 20 oldest, 100 in all per run, passing over held
 groups. A waiting file never completed within a day is ended
-`skipped: error`. It does nothing on an install with `FILEMAN_READING` off.
+`skipped: error`. Then, within the same 100, it re-publishes files whose
+saved reading has waited over 10 minutes (20 per group). A job that raises
+ends a waiting saved reading `failed: error`, so it is not swept forever. It does nothing on an install with `FILEMAN_READING` off.
 
 ## Settings
 
@@ -177,7 +200,9 @@ groups. A waiting file never completed within a day is ended
 
 ## What an existing project sees
 
-Its job engines begin consuming an empty `reading` channel. Nothing else: no
-table or column, no AI call, no settings read beyond one static lookup per
-upload, until `FILEMAN_READING` is on, a group enables reading and the policy
-has the route.
+Its job engines begin consuming an empty `reading` channel, and migration
+`fileman 0021` adds the empty `FileReading` table. Nothing else: no AI call,
+no settings read beyond one static lookup per upload, until `FILEMAN_READING`
+is on, a group enables reading and the policy has the route. Files already
+described are not read again on their own: their saved reading is made the
+first time host code asks for it (no backfill).

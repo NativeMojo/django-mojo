@@ -209,6 +209,29 @@ def test_clean_text(opts):
     assert_eq(clean_text(" \n\x01\n ", 10)[0], "", "nothing but whitespace cleans to empty")
 
 
+@th.unit_test("join_pages: pages cleaned one by one, joined by a blank line, with their offsets")
+def test_join_pages(opts):
+    from mojo.apps.fileman.services.extract import join_pages
+
+    text, cut, sections = join_pages("Page one\n\n\n\nmore\fPage two  \f\fFour\f", 1000)
+    assert_eq(text, "Page one\n\nmore\n\nPage two\n\nFour", "pages are joined with one blank line")
+    assert_true(not cut, "short text is not cut")
+    assert_eq([s["page"] for s in sections], [1, 2, 4], "an empty page has no section; numbers keep their place")
+    for section in sections:
+        piece = text[section["start"]:section["end"]]
+        assert_true(piece and "\n\n\n" not in piece and piece == piece.strip(),
+                    f"page {section['page']} offsets frame its text, got {piece!r}")
+    assert_eq(text[sections[2]["start"]:sections[2]["end"]], "Four", "the last page is framed exactly")
+
+    text, cut, sections = join_pages("aaaa bbbb\fcccc dddd\feeee", 12)
+    assert_true(cut, "a join past max_chars is cut")
+    assert_eq(text, "aaaa bbbb", "the cut falls on a whitespace boundary")
+    assert_eq(sections, [{"page": 1, "start": 0, "end": 9}], "sections past the cut are dropped")
+    text, cut, sections = join_pages("aaaa bbbb\fcccc dddd eeee ffff", 22)
+    assert_eq(sections[-1], {"page": 2, "start": 11, "end": len(text)},
+              "a section the cut falls inside is shortened to the text kept")
+
+
 @th.unit_test("pdftotext output: pages counted from raw form feeds, first pages kept")
 def test_scan_pdftotext(opts):
     from mojo.apps.fileman.services.extract import is_scan, scan_pdftotext
@@ -421,6 +444,9 @@ def test_real_pdf_text(opts):
                   "one page read of two must be text, one page, truncated")
         assert_true("first page" in result.text and "second page" not in result.text,
                     "only the first page's words come back")
+        assert_eq(result.sections, [{"page": 1, "start": 0, "end": len(result.text)}],
+                  "the page read has its section")
+        assert_eq(result.pages_total, 0, "a document going on past the cap has no known total")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 

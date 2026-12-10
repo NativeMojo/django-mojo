@@ -345,7 +345,9 @@ class File(models.Model, MojoModel):
             "file_size", "checksum", "category",
             # The summary row is written only by services.describe, through
             # the `description` key; never as a nested related save.
-            "file_description"]
+            "file_description",
+            # The saved reading is written only by the reading job.
+            "file_reading"]
         CAN_CREATE = True
         CAN_DELETE = True
         DEFAULT_SORT = "-created"

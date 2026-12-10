@@ -76,7 +76,8 @@ class Extracted:
     """What extract() found. ``not_ready`` is the only reason to ask again."""
 
     def __init__(self, kind="none", text="", truncated=False, images=None,
-                 pages=0, reason=None, source="original"):
+                 pages=0, reason=None, source="original", sections=None,
+                 pages_total=0):
         self.kind = kind            # "text" | "images" | "none"
         self.text = text
         self.truncated = truncated
@@ -84,6 +85,9 @@ class Extracted:
         self.pages = pages
         self.reason = reason
         self.source = source        # "original" | "document_pdf" | "document_preview"
+        # PDF text only: [{"page": n, "start": i, "end": j}] offsets into text.
+        self.sections = sections or []
+        self.pages_total = pages_total  # 0 when unknown
 
     def __repr__(self):
         return "Extracted(kind=%s, reason=%s, pages=%s, truncated=%s, chars=%s, images=%s)" % (
@@ -219,6 +223,33 @@ def clean_text(text, max_chars):
     if space > max_chars // 2:
         head = head[:space]
     return head.rstrip(), True
+
+
+def join_pages(decoded, max_chars):
+    """PDF text page by page. Returns (text, cut, sections).
+
+    pdftotext ends every page with a form feed. Each page is cleaned on its
+    own and pages are joined with one blank line; ``sections`` holds each
+    page's offsets in the joined text. The join is cut like ``clean_text``,
+    and sections past the cut are dropped or shortened.
+    """
+    pages, sections, pos = [], [], 0
+    for number, page in enumerate(decoded.split("\f"), 1):
+        page, _ = clean_text(page, len(page) + 1)
+        if not page:
+            continue
+        if pages:
+            pos += 2
+        sections.append({"page": number, "start": pos, "end": pos + len(page)})
+        pages.append(page)
+        pos += len(page)
+    text, cut = clean_text("\n\n".join(pages), max_chars)
+    kept = []
+    for section in sections:
+        if section["start"] >= len(text):
+            break
+        kept.append(dict(section, end=min(section["end"], len(text))))
+    return text, cut, kept
 
 
 def _read_head(backend, storage_path, budget):
@@ -446,12 +477,14 @@ def _pdf(workdir, source, tools, limits, log, copy_cut=False):
     capped = size >= OUTPUT_MAX_BYTES
     pages_read = min(page_ends, pages) or (1 if raw.strip() else 0)
     decoded = codecs.getincrementaldecoder("utf-8")("replace").decode(raw)
-    text, cut = clean_text(decoded, limits["max_chars"])
+    text, cut, sections = join_pages(decoded, limits["max_chars"])
     partial = page_ends > pages or capped or over or cut or copy_cut
+    # Known only when the document ended within the pages read.
+    total = page_ends if page_ends <= pages and not capped else 0
     chars = len("".join(decoded.split()))
     if not is_scan(chars, pages_read):
         return Extracted(kind="text", text=text, pages=pages_read, source=source,
-                         truncated=partial)
+                         truncated=partial, sections=sections, pages_total=total)
     if not tools.get("pdftoppm"):
         _tool_missing(log)
     # Pictures are bounded by the page cap as well as the picture cap.
@@ -460,7 +493,8 @@ def _pdf(workdir, source, tools, limits, log, copy_cut=False):
     if not images:
         raise _Skip("no_text")
     return Extracted(kind="images", text=text, images=images, pages=len(images),
-                     source=source, truncated=partial or max(page_ends, 1) > len(images))
+                     source=source, truncated=partial or max(page_ends, 1) > len(images),
+                     sections=sections, pages_total=total)
 
 
 # ---------------------------------------------------------------------------

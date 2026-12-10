@@ -108,8 +108,12 @@ class FakeLog:
     error = warning = info = debug = exception = _add
 
 
-def _reply(summary="Monthly sales for a small shop.", tags=(), stop_reason="end_turn"):
-    text = json.dumps({"summary": summary, "tags": list(tags)})
+def _reply(summary="Monthly sales for a small shop.", tags=(), stop_reason="end_turn",
+           detail=None):
+    value = {"summary": summary, "tags": list(tags)}
+    if detail is not None:
+        value["detail"] = detail
+    text = json.dumps(value)
     return {"content": [{"type": "text", "text": text}], "stop_reason": stop_reason}
 
 
@@ -327,6 +331,29 @@ def test_parse_reply(opts):
         raise AssertionError("a reply cut at max_tokens must be refused")
 
 
+@th.django_unit_test("parse_reading_reply: the detailed summary is optional, cleaned and capped")
+def test_parse_reading_reply(opts):
+    from mojo.apps.fileman.services import reading, saved_reading
+
+    assert_eq(reading.OUTPUT_TOKENS, 2000, "the reply has room for a 4000-character detail")
+    with_detail = json.dumps({"summary": "S.", "tags": ["A"], "detail": "Page one says hello (p. 1)."})
+    assert_eq(reading.parse_reading_reply(with_detail, []), ("S.", ["A"], "Page one says hello (p. 1)."),
+              "the three-key shape gives the detail")
+    assert_eq(reading.parse_reply(with_detail, []), ("S.", ["A"]),
+              "parse_reply accepts the three-key shape")
+    assert_eq(reading.parse_reading_reply(json.dumps({"summary": "S.", "tags": []}), []),
+              ("S.", [], None), "the two-key shape has no detail")
+    for detail in (3, "   ", None, ["x"]):
+        got = reading.parse_reading_reply(
+            json.dumps({"summary": "S.", "tags": [], "detail": detail}), [])
+        assert_eq(got, ("S.", [], None),
+                  f"an unusable detail {detail!r} keeps the summary and fails only the reading")
+    long = reading.parse_reading_reply(
+        json.dumps({"summary": "S.", "tags": [], "detail": "word " * 2000}), [])[2]
+    assert_true(len(long) <= saved_reading.DETAIL_LIMIT and not long.endswith(" "),
+                f"a long detail is cut at a word boundary, got {len(long)} characters")
+
+
 @th.django_unit_test("build_messages: the file's data and pictures sit between the two markers")
 def test_build_messages(opts):
     from mojo.apps.fileman.services import reading
@@ -485,26 +512,41 @@ def test_describe_expected_checksum(opts):
 # read(): the checks before the call, one test each
 # ---------------------------------------------------------------------------
 
-@th.django_unit_test("read: gone, no group, not completed and a person's row end with nothing written")
+@th.django_unit_test("read: gone, no group and not completed end with nothing written")
 def test_read_early_endings(opts):
     from mojo.apps.fileman.models import File
-    from mojo.apps.fileman.services import describe
 
     gone = _file(opts, "gone")
     File.objects.filter(pk=gone.pk).update(is_active=False)
     gone.refresh_from_db()
     no_group = _file(opts, "nogroup", group=None)
     waiting = _file(opts, "waiting", status=File.UPLOADING)
-    person = _file(opts, "person")
-    describe.set_summary(person, "Written by hand.", source="user")
-    for f, word in ((gone, "gone"), (no_group, "no_group"), (waiting, "not_completed"),
-                    (person, "person")):
+    for f, word in ((gone, "gone"), (no_group, "no_group"), (waiting, "not_completed")):
         ending, llm, _ = _read(opts, f)
         assert_eq(ending, word, f"{f.filename} ends {word}")
         assert_eq(llm.calls, [], f"{word} makes no call")
-    for f in (gone, no_group, waiting):
         assert_true(_row(f) is None, f"{f.filename}: nothing written")
-    assert_eq(_row(person).summary, "Written by hand.", "a person's summary stands")
+
+
+@th.django_unit_test("read: a person's description stops only the description; the saved reading is still made once")
+def test_read_person_row(opts):
+    from mojo.apps.fileman.models import FileReading, FileTagLink
+    from mojo.apps.fileman.services import describe
+
+    person = _file(opts, "person")
+    describe.set_summary(person, "Written by hand.", source="user")
+    llm = FakeLlm(_reply("A model summary.", ["Sales"], detail="Monthly sales, in detail."))
+    ending, llm, _ = _read(opts, person, llm=llm)
+    assert_eq((ending, len(llm.calls)), ("done", 1), "the file is read once for its saved reading")
+    row = _row(person)
+    assert_eq((row.summary, row.source), ("Written by hand.", "user"), "a person's summary stands")
+    assert_eq(FileTagLink.objects.filter(file=person).count(), 0,
+              "no tags are suggested on an upgrade of a person's file")
+    saved = FileReading.objects.get(file=person)
+    assert_eq((saved.summary_state, saved.summary), ("done", "Monthly sales, in detail."),
+              "the detailed summary is saved")
+    ending, llm, _ = _read(opts, person)
+    assert_eq((ending, llm.calls), ("unchanged", []), "a second read of the same bytes makes no call")
 
 
 @th.django_unit_test("read: reading off writes skipped off, except over a done row of the same bytes")
@@ -527,9 +569,12 @@ def test_read_unchanged(opts):
     from mojo.apps.fileman.services import describe, reading
 
     done = _file(opts, "same_done")
-    describe.set_summary(done, "Done before.", source="ai", checksum=reading.fingerprint(done))
     bad = _file(opts, "same_bad")
-    describe.mark_failed(bad, "bad_reply", checksum=reading.fingerprint(bad))
+    ending, _, _ = _read(opts, done, llm=FakeLlm(_reply(detail="All of it.")))
+    assert_eq(ending, "done", "the first read writes both answers")
+    ending, _, _ = _read(opts, bad, llm=FakeLlm({"content": [{"type": "text", "text": "No."}],
+                                                 "stop_reason": "end_turn"}))
+    assert_eq(ending, "bad_reply", "a bad reply is a final answer for these bytes")
     for f in (done, bad):
         ending, llm, _ = _read(opts, f)
         assert_eq((ending, llm.calls), ("unchanged", []), f"{f.filename}: no second call")
