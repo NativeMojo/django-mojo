@@ -12,8 +12,9 @@ standard envelope with the value under `data`.
 |---|---|---|
 | `GET /project` | `scope=personal` by default, or `scope=group&group_id=<id>`; optional `q`, `limit`, `offset` | `{projects, next_offset}` |
 | `POST /project` | `{"name":"Summer promo","kind":"image"}`, optional integer `group_id` | Project summary |
-| `GET /project/<id>` | | Summary plus `head_revision`, `sources`, `renders` |
+| `GET /project/<id>` | | Summary plus `head_revision`, `sources`, `renders`, `can_draft_walkthrough` |
 | `POST /project/<id>` | One action from the table below | Action result |
+| `POST /walkthrough/<id>` | `{source_id, consent, request_id}` | Review-only `{project_id, source_id, manifest}` |
 | `GET /revision` | `project_id=<id>`; optional `limit`, `offset` | `{revisions, next_offset}` |
 | `GET /revision/<id>` | | Revision |
 | `GET /render/<id>` | | Render |
@@ -62,3 +63,29 @@ change before calling the copy action. The new project has only the copied
 revision and the explicitly selected assets. The original remains in the
 personal list. See [Media composition](media-composition.md) for the version
 1 manifest and worked recipes.
+
+## Draft a screenshot walkthrough
+
+Show the option when a video project's detail has
+`can_draft_walkthrough: true`. Ask the person to choose one screenshot
+already attached to the project and explicitly agree to send that
+screenshot to the installation's paid vision provider. Explain that a
+screenshot may contain private information. This operation accepts the
+current user's interactive session.
+
+Submit one synchronous POST to `/walkthrough/<project_id>` with
+`source_id` set to the project's source ID, `consent` set to
+`"screenshot-walkthrough-v1"`, and a new UUIDv4 `request_id`.
+A success contains a v1 video manifest with one to five still scenes,
+short captions, and optional highlights drawn over the original screenshot.
+Load the manifest into the editor as an unsaved draft. Keep normal stale-head
+checks when the user chooses Save. Composing or returning the draft does
+not queue an export.
+
+A 404 covers unavailable or unauthorized projects and sources. HTTP 400
+covers invalid selection, consent, or request ID, and 413 covers an
+oversized source. HTTP 409 means that request ID was already submitted.
+HTTP 429 means a usage limit is active. An unusable provider response
+returns 502 and an unavailable dependency returns 503. There is no
+automatic replay after an ambiguous or failed submission. Preserve the
+user's prior draft until a replacement is ready for review.

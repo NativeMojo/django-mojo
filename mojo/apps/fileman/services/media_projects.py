@@ -196,11 +196,13 @@ def list_projects(request):
 
 def get_project(request, project_id):
     from .media_renders import render_list
+    from .media_walkthrough import can_draft
 
     project = _lookup(request, project_id)
     can_write = project.file.group_id is None or _group_allowed(request, project.file.group, write=True)
     return {
         **project_data(project, can_write=can_write, can_delete=_can_delete(request, project, can_write)),
+        "can_draft_walkthrough": can_draft(request, project, can_write=can_write),
         "head_revision": revision_data(project.head) if project.head_id else None,
         "sources": [source_data(source) for source in project.sources.order_by("pk")],
         "renders": render_list(project),

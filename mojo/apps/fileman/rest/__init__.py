@@ -11,3 +11,4 @@ from .media_revision import on_media_revision
 from .media_render import on_media_render
 from .media_source_content import on_media_source_content
 from .media_render_content import on_media_render_content
+from .media_walkthrough import on_media_walkthrough
