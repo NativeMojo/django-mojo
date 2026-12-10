@@ -7,11 +7,13 @@ import re
 import textwrap
 import time
 import unicodedata
+from copy import copy
 
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
 from mojo import errors
+from mojo.db.pinning import use_primary
 from mojo.helpers import llm, secret_scan
 from mojo.helpers.redis import get_bounded_connection
 from mojo.helpers.request import credential_kind
@@ -223,15 +225,33 @@ def _project(request, project_id, feature, feature_reader, entitled):
     return project
 
 
+def _revalidate(request, project_id, source, feature, feature_reader, entitled):
+    # The original request retains the identity and signing key authenticated
+    # at admission. A shallow copy preserves its credential and host context
+    # while giving scope and entitlement checks a current actor.
+    original = request.user
+    with use_primary():
+        user = type(original).objects.filter(pk=original.pk, is_active=True).first()
+        if user is None or user.auth_key != original.auth_key:
+            raise media_projects.unavailable()
+        current_request = copy(request)
+        current_request.user = user
+        project = _project(current_request, project_id, feature, feature_reader, entitled)
+        current = media_projects._visible_source(current_request, source.pk, project_id=project.pk)
+        if (current.sha256, current.size, current.content_type) != (source.sha256, source.size, source.content_type):
+            raise media_projects.unavailable()
+    return project
+
+
 def draft_walkthrough(request, project_id, *, source_id, consent, request_id):
     """Return a bounded Media Project draft. No project or render writes."""
     return _draft(
         request, project_id, source_id=source_id, consent=consent, request_id=request_id,
-        feature_reader=_feature, entitled=_entitled, call_vision=llm.call,
+        feature_reader=_feature, entitled=_entitled, call_vision=llm.call, read_source=media_projects.read_source_bytes,
     )
 
 
-def _draft(request, project_id, *, source_id, consent, request_id, feature_reader, entitled, call_vision):
+def _draft(request, project_id, *, source_id, consent, request_id, feature_reader, entitled, call_vision, read_source):
     user = media_projects.actor(request)
     feature = feature_reader()
     if feature is None or credential_kind(request) != "user":
@@ -244,13 +264,14 @@ def _draft(request, project_id, *, source_id, consent, request_id, feature_reade
     source = media_projects._visible_source(request, source_id, project_id=project.pk)
     if source.content_type not in IMAGE_TYPES:
         raise errors.ValueException("Choose a PNG, JPEG or WebP screenshot from this project")
-    content_type, data = media_projects.read_source_bytes(
+    content_type, data = read_source(
         request, project.pk, source.pk, max_bytes=MAX_SCREENSHOT_BYTES,
     )
     block, width, height = _screenshot(data, content_type)
     # Permissions or a host entitlement may change while private bytes are read.
-    project = _project(request, project.pk, feature, feature_reader, entitled)
+    _revalidate(request, project.pk, source, feature, feature_reader, entitled)
     _reserve(user.pk, request_id)
+    project = _revalidate(request, project.pk, source, feature, feature_reader, entitled)
     try:
         reply = call_vision(
             [{"role": "user", "content": [block]}], system=SYSTEM, feature=feature,
@@ -266,12 +287,7 @@ def _draft(request, project_id, *, source_id, consent, request_id, feature_reade
         raise errors.ValueException("The walkthrough provider is unavailable", 503, 503) from None
     # This request's actor was loaded before the paid call. Check current
     # activity and authorization before returning anything derived from pixels.
-    if not type(user).objects.filter(pk=user.pk, is_active=True).exists():
-        raise media_projects.unavailable()
-    project = _project(request, project.pk, feature, feature_reader, entitled)
-    current = media_projects._visible_source(request, source.pk, project_id=project.pk)
-    if (current.sha256, current.size, current.content_type) != (source.sha256, source.size, source.content_type):
-        raise media_projects.unavailable()
+    project = _revalidate(request, project.pk, source, feature, feature_reader, entitled)
     try:
         manifest = _recipe(_steps(reply), source.pk, width, height)
     except InvalidWalkthrough:

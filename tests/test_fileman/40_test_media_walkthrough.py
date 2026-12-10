@@ -157,10 +157,11 @@ def test_draft_walkthrough(opts):
     valid = _reply([{"caption": "Open the account menu.", "highlight": [0, 100, 500, 200]}])
     calls = []
 
-    def request_draft(actor=request, source_id=source["id"], approval=consent, identifier=None):
+    def request_draft(actor=request, source_id=source["id"], approval=consent, identifier=None,
+                      read_source=media_projects.read_source_bytes):
         return guide._draft(
             actor, pk, source_id=source_id, consent=approval, request_id=identifier or str(uuid4()),
-            feature_reader=feature, entitled=entitlement, call_vision=provider,
+            feature_reader=feature, entitled=entitlement, call_vision=provider, read_source=read_source,
         )
 
     def vision(messages, **options):
@@ -189,6 +190,19 @@ def test_draft_walkthrough(opts):
     _status(lambda: request_draft(approval="not-consent"), 400)
     _status(lambda: request_draft(identifier="non-uuid"), 400)
     assert provider.call_count == 0, "Invalid or unauthorized requests must never dispatch"
+
+    def deactivate_during_read(*args, **kwargs):
+        result = media_projects.read_source_bytes(*args, **kwargs)
+        User.objects.filter(pk=owner.pk).update(is_active=False)
+        return result
+
+    try:
+        _status(lambda: request_draft(read_source=deactivate_during_read), 404)
+        assert request.user.is_active, "The in-memory actor should remain stale in the race fixture"
+        assert provider.call_count == 0, "A deactivated actor must not send screenshot bytes to the provider"
+    finally:
+        User.objects.filter(pk=owner.pk).update(is_active=True)
+
     receipt = str(uuid4())
     result = request_draft(identifier=receipt)
     assert result["manifest"]["segments"][0]["source_id"] == source["id"], "Draft must retain the selected source"
