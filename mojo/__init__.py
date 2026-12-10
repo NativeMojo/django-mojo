@@ -1,4 +1,4 @@
-__version__ = "1.43.1"
+__version__ = "1.44.0"
 
 # THIS LINE IS ON THE NODE-BOOTSTRAP PATH AND MUST STAY SETTINGS-FREE.
 # `python3 -m mojo.deploy.config_sync` imports this package before it can parse
