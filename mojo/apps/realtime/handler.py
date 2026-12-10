@@ -623,8 +623,11 @@ class WebSocketHandler:
 
     @staticmethod
     def _session_id(prefix, token):
-        """The `sid` claim of an already validated session token, or None."""
-        if prefix != "bearer":
+        """The `sid` claim of an already validated session token, or None.
+
+        The prefix is matched the way `resolve_bearer_handler` matches it, so
+        every form authentication accepts records its session id."""
+        if (prefix or "").lower() != "bearer":
             return None
         try:
             from mojo.apps.account.utils.jwtoken import JWToken

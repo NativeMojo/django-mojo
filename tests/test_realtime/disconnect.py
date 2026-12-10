@@ -120,15 +120,15 @@ def test_ws_manager_disconnect_user(opts):
         User.objects.filter(username__in=usernames).delete()
 
 
-@th.django_unit_test("ws session revoke closes that session's socket only (#13119)")
-def test_ws_session_revoke_closes_one_session(opts):
+def _revoke_one_session(opts, username, prefixes):
+    """Sign in twice, open one socket per session with the given bearer
+    prefixes, revoke the first session and check only its socket closes."""
     import uuid
 
     from testit.client import RestClient
     from mojo.apps import realtime
     from mojo.apps.account.models import User
 
-    username = "ws_session_revoke_13119"
     User.objects.filter(username=username).delete()
     ws_url = WsClient.build_url_from_host(opts.host, path="ws/realtime/")
     ws_a = WsClient(ws_url, logger=opts.logger)
@@ -154,9 +154,9 @@ def test_ws_session_revoke_closes_one_session(opts):
         user.save_password(TEST_PWORD)
         topic = f"user:{user.id}"
         a, b = sign_in(), sign_in()
-        for ws, pair in ((ws_a, a), (ws_b, b)):
+        for ws, pair, prefix in ((ws_a, a, prefixes[0]), (ws_b, b, prefixes[1])):
             ws.connect(timeout=10.0)
-            auth = ws.authenticate(pair.access_token, timeout=10.0)
+            auth = ws.authenticate(pair.access_token, prefix=prefix, timeout=10.0)
             assert auth.get("user_id") == user.id, "wrong socket identity"
             ws.send_json({"type": "subscribe", "topic": topic})
             subscribed = ws.wait_for_type("subscribed", timeout=5.0)
@@ -194,3 +194,15 @@ def test_ws_session_revoke_closes_one_session(opts):
         for ws in sockets:
             ws.close()
         User.objects.filter(username=username).delete()
+
+
+@th.django_unit_test("ws session revoke closes that session's socket only (#13119)")
+def test_ws_session_revoke_closes_one_session(opts):
+    _revoke_one_session(opts, "ws_session_revoke_13119", ("bearer", "bearer"))
+
+
+@th.django_unit_test("ws session revoke honours any accepted bearer prefix case (#13119)")
+def test_ws_session_revoke_prefix_case(opts):
+    # Authentication accepts the prefix in any case, so the socket must record
+    # its session id the same way, or a revoked session's socket stays open.
+    _revoke_one_session(opts, "ws_session_revoke_case_13119", ("Bearer", "BEARER"))

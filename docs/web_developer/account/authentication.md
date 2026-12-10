@@ -530,7 +530,9 @@ Content-Type: application/json
 - A second call with the revoked token gets **401**. Treat it as "already
   signed out".
 - Other sessions, per-user API keys and connected OAuth apps are untouched.
-  `POST /api/auth/sessions/revoke` ends them all.
+  `POST /api/auth/sessions/revoke` signs out every session (the caller gets a
+  fresh token) and every connected OAuth app; it does not revoke per-user API
+  keys, which are revoked one by one.
 - A per-user API key, a group API key or an OAuth-server token is refused
   (403/401). A group-scoped token (`gt1.`) minted from the session is not ended
   with it; it expires within the hour.
