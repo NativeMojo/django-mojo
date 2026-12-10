@@ -6,6 +6,14 @@ from objict import objict
 
 from mojo.helpers.settings import settings
 
+
+def new_session_id():
+    """A random 128-bit session id (`sid` claim). Stamped on both tokens of a
+    sign-in and carried across refreshes, so one session can be revoked
+    without ending the account's others (maestro #13119)."""
+    return secrets.token_hex(16)
+
+
 class JWToken:
     def __init__(self, key=None, access_token_expiry=None, refresh_token_expiry=None, alg=None, token=None):
         if key is None:

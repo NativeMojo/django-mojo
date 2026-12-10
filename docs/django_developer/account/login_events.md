@@ -116,9 +116,10 @@ query string can reach it:
 | `scope` | `account` |
 | `source_ip` | `request.ip` (may be `None`) |
 
-`sessions:logout` (`Browser sign-out requested`) is the same shape, written only
-by `POST /api/account/security-events/logout` — an audit-only endpoint that
-records history and has no session side effects at all.
+`sessions:logout` (`Browser sign-out requested`) is the same shape, written by
+`POST /api/account/security-events/logout` — an audit-only endpoint that
+records history and has no session side effects at all — and by
+`POST /api/auth/session/revoke`, which also signs that one session out.
 
 ### Exempt sources
 

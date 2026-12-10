@@ -495,6 +495,53 @@ that library actually uses — `access_token`, `refresh_token`, `token_type` and
 [group-scoped token](#group-scoped-tokens-grouptoken); a stale marker or
 deadline left behind outlives the session it described.
 
+### Sign out this session on the server
+
+Clearing storage forgets the tokens on this device; a copy of them elsewhere
+keeps working until it expires. To end the session on the server — and only
+this session; the account's other devices stay signed in — call:
+
+```
+POST /api/auth/session/revoke
+Authorization: Bearer <access_token>
+```
+
+If the access token has expired, send **no** `Authorization` header (an expired
+bearer is refused before the endpoint runs) and name the session by its
+refresh token instead:
+
+```
+POST /api/auth/session/revoke
+Content-Type: application/json
+
+{"refresh_token": "<refresh_token>"}
+```
+
+```json
+{"status": true, "data": {"revoked": true}}
+```
+
+- Both tokens of the session stop working: the access token, the refresh token
+  (as a bearer and on `/api/auth/token/refresh`), and every pair refreshed from
+  them. Its open websockets are closed with reason `session_revoked`.
+- `revoked: false` means the tokens were issued before session ids existed (or
+  another call revoked them first). Such a session can be revoked after its
+  next refresh or a fresh sign-in.
+- A second call with the revoked token gets **401**. Treat it as "already
+  signed out".
+- Other sessions, per-user API keys and connected OAuth apps are untouched.
+  `POST /api/auth/sessions/revoke` signs out every session (the caller gets a
+  fresh token) and every connected OAuth app; it does not revoke per-user API
+  keys, which are revoked one by one.
+- A per-user API key, a group API key or an OAuth-server token is refused
+  (403/401). A group-scoped token (`gt1.`) minted from the session is not ended
+  with it; it expires within the hour.
+- It writes one `sessions:logout` row in the security history, so do not also
+  post the audit call below.
+
+Call it, then clear storage regardless of the answer — the local sign-out must
+never depend on the call succeeding.
+
 ### Optional: make the sign-out show up in security history
 
 Clearing local storage leaves no server-side record, so an ordinary sign-out
@@ -507,8 +554,9 @@ Authorization: Bearer <access_token>
 
 **This is a record, not a revocation.** It writes one `sessions:logout` row and
 nothing else — no token is invalidated, `auth_key` is not rotated, and no other
-device is affected. Use `POST /api/auth/sessions/revoke` when you actually need
-to invalidate other sessions.
+device is affected. Use [`POST /api/auth/session/revoke`](#sign-out-this-session-on-the-server)
+to end this session on the server, or `POST /api/auth/sessions/revoke` to end
+every session.
 
 Fire it *before* clearing storage (it needs the token), ignore the result, and
 clear regardless — the local sign-out must never depend on the call succeeding.
@@ -521,12 +569,13 @@ See [User Self-Management § Record a browser sign-out](user_self_management.md#
   - strict CSP
   - output escaping/sanitization
   - dependency hygiene
+- **Sign out one session:** `POST /api/auth/session/revoke` ends only the calling session's tokens and sockets; the account's other sessions keep working. See [Sign out this session on the server](#sign-out-this-session-on-the-server).
 - **Revoke all sessions:** `POST /api/auth/sessions/revoke` rotates `auth_key`, immediately invalidating every outstanding JWT. No `current_password` required — ownership is the authenticated session; when `FRESH_AUTH_WINDOW` is enabled a recent login is required instead (see [Step-Up Auth](step_up_auth.md)). Returns a fresh JWT for the calling session so the user stays logged in. See [User Self-Management § Sessions & Devices](user_self_management.md#8-sessions--devices).
 - **Email change also rotates `auth_key`** — after a successful email change confirm, all other sessions are invalidated as a side effect.
 - **A new password signs the account out everywhere else.** A password reset (by code or by link) and a password change both end every other session: old access and refresh tokens are refused, connected apps authorised through the OAuth server must be authorised again, and any unopened emailed link for the account (reset, magic login, email verify, invite) stops working. The device that did it stays signed in with the tokens in the response. See [A new password ends other sessions](#a-new-password-ends-other-sessions).
 - **Security events feed:** `GET /api/account/security-events` returns auth-relevant audit events (logins, failed passwords, MFA events, email/phone changes, session revokes, etc.) scoped to the authenticated user. No special permission required. See [User Self-Management § Security Events](user_self_management.md#15-security-events).
 - **`login`** — written for every real authentication, for the account whose credentials were verified. A blocked, unfinished or refused attempt writes nothing, and neither does a silent refresh or a re-issue from session revoke / email change.
-- **`sessions:logout`** — written only when a client posts `/api/account/security-events/logout`. It is a note in the history, not a revocation.
+- **`sessions:logout`** — written when a client posts `/api/account/security-events/logout` (a note in the history, not a revocation) or signs its session out with `/api/auth/session/revoke` (which also revokes it).
 
 ## Get Current User
 

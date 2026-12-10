@@ -139,6 +139,10 @@ accepted. An access token or a user API-key token cannot be exchanged for a
 new access/refresh pair, even when it is otherwise valid and signed by the
 same server.
 
+The new pair carries the session's `sid` (a legacy refresh token without one
+gets a new one), and a refresh token of a [signed-out session](#signing-out-one-session)
+is refused with 401.
+
 For authenticated requests, user API-key provenance is server-derived. The
 request is marked as using a user API key only after the corresponding
 database row, expiry, signature, and IP restriction have all passed. Code
@@ -203,6 +207,17 @@ return jwt_login(request, user, source="password_reset")   # signed with the new
 ```
 
 Not routed through the helper: the email-change confirm, and disabling or closing an account. Each replaces the key itself. A disabled account's grants are refused because the account is inactive.
+
+## Signing Out One Session
+
+`end_sessions` ends every session at once. To end only one, each session carries its own id (maestro #13119):
+
+- **`sid` claim.** `jwt_login` stamps a random 128-bit hex `sid` (`utils.jwtoken.new_session_id()`) on both tokens of every sign-in. The refresh exchange and a password change's re-issue (`User._own_session_tokens`) carry it forward; `generate_jwt` stamps one if `extra` gives none. A token minted before the upgrade has none and gets one on its next refresh. Per-user API keys and OAuth-server (`mcp`) tokens carry none: they are revoked by their own rows.
+- **`RevokedSession`** (`account.models.RevokedSession`, migration `0061`): `user`, `sid` (unique), `expires`. `RevokedSession.revoke(user, sid, expires)` lists a session and purges expired rows; `is_revoked(sid)` reads on the primary. No REST route; `sid` is never shown.
+- **The check.** `User.validate_jwt` refuses a token whose `sid` is listed with `"Invalid token"`, after the signature, expiry and `allowed_ips` checks. It is the one function behind the bearer middleware, the refresh exchange and realtime auth, so all three honour it. Never `"Token expired"`: a client would refresh on that.
+- **The endpoint.** `POST /api/auth/session/revoke` (`rest/user.on_session_revoke`) lists the caller's own session, named by its bearer access token or a `refresh_token` in the body; closes that session's websockets with `manager.disconnect_session()` after commit; writes the `sessions:logout` history row. Refuses per-user API keys, group ApiKeys, OAuth-server tokens and anonymous callers. See [Sign out this session on the server](../../web_developer/account/authentication.md#sign-out-this-session-on-the-server).
+- **Retention.** A row is kept until the later of now + the longest of the organisation's and the settings' access/refresh lifetimes (the refresh exchange mints with the settings, #13120) and the presented token's `exp`, plus 300 s for a refresh in flight. If an organisation shortens its refresh lifetime inside that window, a sibling token can outlive its row by the reduction (known limit).
+- **Not covered.** A group token (`gt1.`) minted from the session is not a session and is not ended with it; it expires within the hour. A socket authenticating in the same instant as the revoke may stay open until it drops; its token is still refused everywhere.
 
 ## Magic Login
 
@@ -807,6 +822,8 @@ app running its own token manager will keep trading its stale refresh token for
 fresh pairs until that token dies. The levers that actually evict are
 `POST /api/auth/sessions/revoke` (rotates `auth_key`, killing every JWT and
 group token that user holds) and letting `JWT_REFRESH_TOKEN_EXPIRY` run out.
+`POST /api/auth/session/revoke` ends only one session's JWTs and leaves its
+group tokens.
 Plan for one of those when you flip a live destination.
 
 #### What gating is, and is not

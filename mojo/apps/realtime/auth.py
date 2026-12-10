@@ -127,8 +127,18 @@ async def async_validate_bearer_token(
     handler runs and returns the connection after it; without it the one
     long-lived sync thread reuses a dead connection forever (#5736).
     """
-    return await sync_to_async(database_thread_target(validate_bearer_token))(
+    return await sync_to_async(database_thread_target(_validate_on_primary))(
         prefix, token, request)
+
+
+def _validate_on_primary(prefix, token, request=None):
+    """validate_bearer_token on the primary database, as the HTTP middleware
+    does, so a socket never authenticates against a lagging replica just
+    after a revoke or a disable (#13119)."""
+    from mojo.db import use_primary
+
+    with use_primary():
+        return validate_bearer_token(prefix, token, request)
 
 
 def attach_identity_to_scope(

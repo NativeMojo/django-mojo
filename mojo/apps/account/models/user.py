@@ -9,7 +9,7 @@ from mojo.helpers import crypto
 from mojo.helpers import logit
 from mojo.helpers.perms import implied_perms
 from mojo.helpers.request import is_signed_in_user
-from mojo.apps.account.utils.jwtoken import JWToken
+from mojo.apps.account.utils.jwtoken import JWToken, new_session_id
 from mojo.apps import metrics
 from .device import UserDevice
 from objict import objict
@@ -722,6 +722,8 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         claims = {key: value for key, value in prior.items()
                   if key not in ("exp", "iat", "jti", "token_type")}
         claims["uid"] = self.pk
+        # The same session keeps its id; one without gets one (#13119).
+        claims.setdefault("sid", new_session_id())
         access, refresh = User.session_token_expiries(self)
         package = JWToken(
             self.get_auth_key(),
@@ -2222,5 +2224,13 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         if isinstance(jwt_data.get("allowed_ips"), list):
             if request and request.ip not in jwt_data.allowed_ips:
                 return user, "Not allowed from location"
+        # A session signed out on its own (#13119): both of its tokens are
+        # refused, the account's other sessions are not. Never "Token
+        # expired": a client would refresh on that.
+        sid = jwt_data.get("sid")
+        if sid:
+            from mojo.apps.account.models.revoked_session import RevokedSession
+            if RevokedSession.is_revoked(sid):
+                return None, "Invalid token"
         user.touch()
         return user, None

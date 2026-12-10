@@ -1598,6 +1598,40 @@ Unknown `kind` values fall back to the `kind` string itself as the summary
   `sessions:logout`
 - Show `ip` with a "not you?" prompt linking to the session revoke flow
 
+### Sign out this session
+
+```
+POST /api/auth/session/revoke
+Authorization: Bearer <access_token>
+```
+
+or, when the access token has expired, with **no** `Authorization` header:
+
+```
+POST /api/auth/session/revoke
+{"refresh_token": "<refresh_token>"}
+```
+
+```json
+{ "status": true, "data": { "revoked": true } }
+```
+
+Ends the calling session on the server and nothing else: its access and
+refresh tokens (and every pair refreshed from them) are refused, and its open
+websockets are closed with reason `session_revoked`. The account's other
+sessions, per-user API keys and OAuth connections keep working. Writes one
+`sessions:logout` row to the caller's history.
+
+- `revoked: false` — the tokens predate session ids, or another call revoked
+  them first. A pre-upgrade session can be revoked after one refresh.
+- A repeat call with the revoked token is a `401`: already signed out.
+- Per-user API keys and group API keys get `403`; OAuth-server tokens and
+  anonymous calls are refused. A `refresh_token` of another account than the
+  attached bearer is `403`.
+- Not geofenced and not step-up gated: signing out always works.
+
+Clear local credentials regardless of the answer.
+
 ### Record a browser sign-out
 
 ```
@@ -1621,8 +1655,10 @@ row to the caller's own history and does nothing else. It does **not**:
 - update `last_login`
 - end a session anywhere
 
-A JWT already copied elsewhere keeps working. To actually invalidate other
-sessions, use `POST /api/auth/sessions/revoke`.
+A JWT already copied elsewhere keeps working. To end this session on the
+server, use [`POST /api/auth/session/revoke`](#sign-out-this-session) (it
+writes the same row, so do not call both); to invalidate every session, use
+`POST /api/auth/sessions/revoke`.
 
 **Clear your own credentials regardless of the response.** The local sign-out
 must never depend on this call succeeding — fire it, then clear storage.
@@ -1918,6 +1954,7 @@ Refresh the user profile to pick up the updated `is_email_verified` or
 | Regenerate recovery codes | POST | `/api/account/totp/recovery-codes/regenerate` | Required |
 | Recovery login (lost device) | POST | `/api/auth/totp/recover` | Public |
 | Disable TOTP | DELETE | `/api/account/totp` | Required |
+| Sign out this session | POST | `/api/auth/session/revoke` | This session's access token, or its `refresh_token` in the body |
 | Revoke all sessions | POST | `/api/auth/sessions/revoke` | Required |
 | List devices | GET | `/api/user/device` | Required |
 | Register push device | POST | `/api/account/devices/push/register` | Required |
