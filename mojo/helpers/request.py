@@ -153,6 +153,10 @@ def is_key_backed_session(request):
     return restricted_identity(request) is not None
 
 
+def _is_media_project_path(path):
+    return path.startswith(f"{API_ROOT}/fileman/media/")
+
+
 def sensitive_body_label(request):
     """Return a fixed log marker for credential-bearing API requests.
 
@@ -163,6 +167,8 @@ def sensitive_body_label(request):
     """
     path = str(getattr(request, "path", "") or "").rstrip("/")
     method = str(getattr(request, "method", "") or "").upper()
+    if _is_media_project_path(path):
+        return "media_project"
     if path.startswith(f"{API_ROOT}/auth/"):
         return "account_auth"
     if path == f"{API_ROOT}/account/bouncer/assess":
@@ -234,7 +240,7 @@ def sensitive_body_label(request):
 # MOJO_SENSITIVE_BODY_PATHS: opt-in path prefixes a host app lists so error
 # incidents on them keep no request body, query string or exception message.
 # Static (get_static) so a database Setting cannot weaken it. Only the listed
-# host paths are masked in incidents; framework labels keep today's behaviour.
+# host paths and FileMan private Media Project paths are masked in incidents.
 # See docs/django_developer/security/README.md "Sensitive request bodies".
 HOST_SENSITIVE_LABEL = "host_sensitive"
 HOST_SENSITIVE_MARKER = {"sensitive_body": HOST_SENSITIVE_LABEL}
@@ -325,17 +331,16 @@ def _host_label_or_closed(path):
 
 
 def is_host_sensitive(request):
-    """True when the request is under a MOJO_SENSITIVE_BODY_PATHS prefix.
+    """True for a configured sensitive host path or a private Media Project.
 
-    Checked on its own, not through sensitive_body_label(), so a listed host
-    prefix under a framework-labelled path is still masked and a framework
-    label alone never is. Cached on request._host_sensitive; fails closed.
+    Checked independently of regular log labels so a listed host prefix under
+    a framework-labelled path is also masked. Cached on request._host_sensitive.
     """
     cached = getattr(request, "_host_sensitive", None)
     if cached is not None:
         return cached
     path = str(getattr(request, "path", "") or "").rstrip("/")
-    result = _host_label_or_closed(path) is not None
+    result = _is_media_project_path(path) or _host_label_or_closed(path) is not None
     try:
         request._host_sensitive = result
     except AttributeError:

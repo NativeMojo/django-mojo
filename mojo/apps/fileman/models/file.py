@@ -15,6 +15,8 @@ from mojo.apps.fileman.models import FileManager
 from mojo import errors as me
 from mojo.helpers import logit
 
+from .media_project import MediaProject
+
 logger = logit.get_logger("fileman", "fileman.log")
 
 # Marks a one-argument File.set_metadata call (the REST save hook).
@@ -581,7 +583,36 @@ class File(models.Model, MojoModel):
             if not self.storage_filename:
                 self.generate_storage_filename()
 
+    @property
+    def is_media_project(self):
+        return self.category == MediaProject.FILE_CATEGORY
+
+    @classmethod
+    def on_rest_handle_get(cls, request, instance):
+        if instance.is_media_project:
+            request._sensitive_body_label = "media_project"
+            from ..services.media_projects import require_file_scope
+            require_file_scope(request, instance)
+            return instance.on_rest_get(request)
+        return super().on_rest_handle_get(request, instance)
+
+    @classmethod
+    def on_rest_list_filter(cls, request, queryset):
+        # Projects have an explicit audience-aware list and discovery contract.
+        queryset = queryset.exclude(category=MediaProject.FILE_CATEGORY)
+        return super().on_rest_list_filter(request, queryset)
+
+    @classmethod
+    def on_rest_handle_delete(cls, request, instance):
+        instance._require_ordinary_file()
+        return super().on_rest_handle_delete(request, instance)
+
+    def _require_ordinary_file(self):
+        if self.is_media_project:
+            raise me.PermissionDeniedException("Use the Media Project endpoint")
+
     def on_rest_pre_delete(self):
+        self._require_ordinary_file()
         # Remove every rendition's storage object (each row knows its own
         # storage_path — rows made before maestro #12694 use an older layout,
         # so walking rows is the only layout-agnostic way to clean up). An
@@ -808,6 +839,9 @@ class File(models.Model, MojoModel):
             _restore_request_graph(request, caller_graph)
 
     def on_rest_save(self, request, data_dict):
+        self._require_ordinary_file()
+        if data_dict.get("content_type") == MediaProject.FILE_MIME:
+            raise me.ValueException("Use the Media Project endpoint")
         # Refuse a bad `metadata` before the field loop starts. The loop saves
         # a related object in the body (a `user` dict, say) as it reaches that
         # key, so the check in set_metadata alone comes too late for any key
@@ -1077,6 +1111,8 @@ class File(models.Model, MojoModel):
         link only. Public and CDN links ignore them — the header stored on the
         object at upload is what covers those.
         """
+        if self.is_media_project:
+            return None
         manager = self.file_manager
         if manager.uses_cdn:
             # CDN mode never reads or writes the download_url cache: a raw S3
@@ -1114,6 +1150,8 @@ class File(models.Model, MojoModel):
         by a tier-1 ShortLink row tied to this file. Otherwise returns the
         raw backend URL (identical to pre-shortlink behavior).
         """
+        if self.is_media_project:
+            return None
         if not _shortlinks_enabled(self.file_manager):
             return self.get_direct_download_url()
         return _get_or_create_shortlink_url(self, rendition=None)
@@ -1355,7 +1393,7 @@ class File(models.Model, MojoModel):
 
     def can_be_accessed_by(self, user=None, group=None):
         """Check if file can be accessed by user/group"""
-        if not self.is_active:
+        if not self.is_active or self.is_media_project:
             return False
 
         if self.is_public:
@@ -1370,6 +1408,7 @@ class File(models.Model, MojoModel):
         return False
 
     def on_rest_save_file(self, name, file):
+        self._require_ordinary_file()
         req = self.active_request
         if (req and self.pk and getattr(self, "file_manager", None)
                 and not getattr(self, "_created_from_file", False)):
@@ -1503,6 +1542,7 @@ class File(models.Model, MojoModel):
                     "File unavailable", branch="file_relation_missing",
                     model_name="File", event_type="fk_attach_denied")
 
+            candidate._require_ordinary_file()
             original_group = getattr(request, "group", None)
             try:
                 allowed = cls.rest_check_permission(

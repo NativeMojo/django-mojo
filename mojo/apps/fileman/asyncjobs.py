@@ -270,3 +270,17 @@ def sweep_reading(job):
     from mojo.apps.fileman.services import reading
 
     return f"completed:published={reading.sweep()}"
+
+
+def render_media_project(job):
+    """Export an immutable Media Project revision on the rendition worker."""
+    from mojo.apps.fileman.services.media_renders import run_render
+
+    return run_render(job)
+
+
+def sweep_media_renders(job):
+    """Remove reserved outputs from terminated render jobs."""
+    from mojo.apps.fileman.services.media_renders import sweep_incomplete_outputs
+
+    return sweep_incomplete_outputs()

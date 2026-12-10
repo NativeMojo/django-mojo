@@ -6,3 +6,5 @@
 - [FileManager API](manager.md) — Creating and managing storage backends
 - [Rendition Options](renditions.md) — Reading and changing thumbnail, preview and transcode options (sizes, formats, H.264/H.265), and which run on upload
 - [QR Code API](qrcode.md) — Generating QR codes
+- [Media Projects](media-projects.md) — editable private or group-scoped image and video files
+- [Media composition](media-composition.md) — the versioned recipe and local export engine

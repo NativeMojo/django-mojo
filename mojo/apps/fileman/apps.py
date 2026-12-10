@@ -39,3 +39,12 @@ class FilemanConfig(AppConfig):
         from mojo.apps.fileman.services import reading
         signals.file_completed.connect(
             reading.on_file_completed, dispatch_uid="fileman.reading")
+
+        from django.db.models.signals import post_delete
+        from mojo.apps.fileman.models import MediaSource, MediaRender
+        from mojo.apps.fileman.services.media_storage import remove_deleted_object
+        for model in (MediaSource, MediaRender):
+            post_delete.connect(
+                remove_deleted_object, sender=model,
+                dispatch_uid=f"fileman.private-media-delete.{model._meta.label_lower}",
+            )

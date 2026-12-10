@@ -14,6 +14,8 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 - [search.md](search.md) — search by meaning: the optional app `mojo.apps.fileman_search`, one fingerprint per file, `GET /api/fileman/file/search`, the gates and the sweep.
 - [saved_reading.md](saved_reading.md) — the saved reading: the text the reader extracted and a detailed, document-only summary per file version, read by host code with `services.saved_reading.get_saved_reading` (access-checked, bounded, never stale).
 - [extract.md](extract.md) — `services.extract.extract(file)`: a document's words, page pictures for scans and photos, or a coded reason; bounded tool runs (`FILEMAN_EXTRACT_*`), nothing stored.
+- [Media Projects](media-projects.md) — editable private or group-scoped image and video files
+- [Media composition](media-composition.md) — the versioned recipe and local export engine
 
 ## Models
 

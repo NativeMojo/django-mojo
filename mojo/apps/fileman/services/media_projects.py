@@ -1,0 +1,429 @@
+"""FileMan Media Project scope, snapshots and revision operations."""
+
+import io
+from pathlib import Path
+
+from django.db import transaction
+from django.db.models import Count, Sum
+from django.utils.module_loading import import_string
+
+from mojo import errors
+from mojo.apps.account.models import Group
+from mojo.helpers.request import API_ROOT, is_request_user, restricted_identity
+from mojo.helpers.settings import settings
+from ..models import File, FileManager, MediaProject, MediaRevision, MediaSource
+from ..renderer.media_composition import remap_source_ids, source_ids, validate_manifest
+from . import media_storage
+
+
+API_PATH = f"{API_ROOT}/fileman/media"
+MAX_PROJECTS = 50
+MAX_SOURCES = 24
+MAX_SOURCE_BYTES = 512 * 1024 * 1024
+MAX_REVISIONS = 32
+MAX_ID = (1 << 53) - 1
+
+
+class RevisionConflict(Exception):
+    """The submitted expected revision no longer matches the project head."""
+
+    def __init__(self, head_revision_id):
+        super().__init__("Media Project revision conflict")
+        self.head_revision_id = head_revision_id
+
+
+def unavailable():
+    return errors.ValueException("Media Project resource unavailable", 404, 404)
+
+
+def actor(request):
+    if (not is_request_user(request) or restricted_identity(request) is not None
+            or not request.user.is_active):
+        raise errors.PermissionDeniedException("An active user session is required")
+    return request.user
+
+
+def integer(value, *, label, minimum=1, maximum=MAX_ID, query=False):
+    if query and isinstance(value, str) and value.isascii() and value.isdigit() and len(value) < 20:
+        value = int(value)
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise errors.ValueException(f"Invalid {label}")
+    return value
+
+
+def _name(value):
+    if not isinstance(value, str):
+        raise errors.ValueException("A media name is required")
+    clean = value.strip()
+    if not clean or len(clean) > 255 or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        raise errors.ValueException("Invalid media name")
+    return clean
+
+
+def _label(value):
+    return _name(str(value).replace("\\", "/").rsplit("/", 1)[-1])
+
+
+def _policy(key):
+    path = settings.get_static(key)
+    return import_string(path) if path else None
+
+
+def _group_allowed(request, group, *, write):
+    user = actor(request)
+    if group is None or not group.is_effectively_active():
+        return False
+    authorize = _policy("FILEMAN_MEDIA_GROUP_AUTHORIZER")
+    if authorize is not None:
+        return authorize(request, group, write) is True
+    member = group.get_member_for_user(user)
+    return member is not None and (not write or member.has_permission("full_member"))
+
+
+def require_group(request, group, *, write):
+    if not _group_allowed(request, group, write=write):
+        raise unavailable()
+
+
+def _load_group(request, group_id, *, write):
+    group = Group.objects.filter(pk=integer(group_id, label="group ID")).first()
+    require_group(request, group, write=write)
+    return group
+
+
+def require_file_scope(request, file, *, write=False):
+    """Require the current audience of a project marker File."""
+    user = actor(request)
+    if not file.is_active:
+        raise unavailable()
+    if file.group_id is not None:
+        require_group(request, file.group, write=write)
+    elif file.user_id != user.pk:
+        raise unavailable()
+
+
+def _lookup(request, project_id, *, write=False, lock=False):
+    queryset = MediaProject.objects.select_related("file", "file__group", "head")
+    if lock:
+        queryset = queryset.select_for_update(of=("self", "file"))
+    project = queryset.filter(pk=integer(project_id, label="project ID")).first()
+    if project is None:
+        raise unavailable()
+    require_file_scope(request, project.file, write=write)
+    return project
+
+
+def project_data(project, *, can_write=True):
+    return {
+        "id": project.pk, "file_id": project.file_id, "name": project.file.filename,
+        "kind": project.kind, "group_id": project.file.group_id, "head_revision_id": project.head_id,
+        "can_write": can_write,
+    }
+
+
+def revision_data(revision):
+    return {
+        "id": revision.pk, "project_id": revision.project_id, "number": revision.number,
+        "manifest": revision.manifest, "created": revision.created.isoformat(),
+    }
+
+
+def source_data(source):
+    return {
+        "id": source.pk, "file_id": source.file_id, "name": source.name,
+        "content_type": source.content_type, "size": source.size,
+        "content_url": f"{API_PATH}/source-content/{source.pk}",
+    }
+
+
+def _page(queryset, request, serialize, key):
+    offset = integer(request.DATA.get("offset", 0), label="offset", minimum=0, maximum=10000, query=True)
+    limit = integer(request.DATA.get("limit", 25), label="limit", maximum=50, query=True)
+    rows = list(queryset[offset:offset + limit + 1])
+    return {key: [serialize(row) for row in rows[:limit]],
+            "next_offset": offset + limit if len(rows) > limit else None}
+
+
+def list_projects(request):
+    user = actor(request)
+    scope = request.DATA.get("scope", "personal")
+    queryset = MediaProject.objects.select_related("file").filter(file__is_active=True)
+    can_write = True
+    if scope == "group":
+        group_id = integer(request.DATA.get("group_id"), label="group ID", query=True)
+        group = _load_group(request, group_id, write=False)
+        queryset = queryset.filter(file__group=group)
+        can_write = _group_allowed(request, group, write=True)
+    elif scope == "personal" and "group_id" not in request.DATA:
+        queryset = queryset.filter(file__group__isnull=True, file__user=user)
+    else:
+        raise errors.ValueException("Invalid Media Project scope")
+    query = request.DATA.get("q", "")
+    if not isinstance(query, str) or len(query) > 120:
+        raise errors.ValueException("Invalid Media Project search")
+    if query.strip():
+        queryset = queryset.filter(file__filename__icontains=query.strip())
+    return _page(
+        queryset.order_by("-modified", "-pk"), request,
+        lambda project: project_data(project, can_write=can_write), "projects",
+    )
+
+
+def get_project(request, project_id):
+    from .media_renders import render_list
+
+    project = _lookup(request, project_id)
+    can_write = project.file.group_id is None or _group_allowed(request, project.file.group, write=True)
+    return {
+        **project_data(project, can_write=can_write),
+        "head_revision": revision_data(project.head) if project.head_id else None,
+        "sources": [source_data(source) for source in project.sources.order_by("pk")],
+        "renders": render_list(project),
+    }
+
+
+def list_revisions(request):
+    project_id = integer(request.DATA.get("project_id"), label="project ID", query=True)
+    project = _lookup(request, project_id)
+    return _page(project.revisions.order_by("-number"), request, revision_data, "revisions")
+
+
+def get_revision(request, revision_id):
+    revision = MediaRevision.objects.select_related("project__file__group").filter(
+        pk=integer(revision_id, label="revision ID"),
+    ).first()
+    if revision is None:
+        raise unavailable()
+    require_file_scope(request, revision.project.file)
+    return revision_data(revision)
+
+
+def _create(request, group, name, kind):
+    user = actor(request)
+    if kind not in (MediaProject.IMAGE, MediaProject.VIDEO):
+        raise errors.ValueException("Media Project kind must be image or video")
+    if group is not None:
+        group = Group.objects.select_for_update().get(pk=group.pk)
+        require_group(request, group, write=True)
+        scope = {"file__group": group}
+        manager = FileManager._existing_for_group(group)
+    else:
+        type(user).objects.select_for_update().get(pk=user.pk)
+        scope = {"file__user": user, "file__group__isnull": True}
+        manager = FileManager._existing_for_user(user)
+    if MediaProject.objects.filter(**scope).count() >= MAX_PROJECTS:
+        raise errors.ValueException("Media Project limit reached for this scope", 409, 409)
+    # The File row is an identity only. Its file manager never stores the
+    # project document or its private objects.
+    manager = manager or FileManager._system_default()
+    if manager is None:
+        raise errors.ValueException("FileMan needs a storage manager for the project identity", 503, 503)
+    file = File.objects.create(
+        filename=_name(name), user=user, group=group, file_manager=manager,
+        content_type=MediaProject.FILE_MIME, category=MediaProject.FILE_CATEGORY,
+        upload_status=File.COMPLETED, is_public=False,
+    )
+    return MediaProject.objects.create(file=file, kind=kind)
+
+
+def create_project(request, *, name, kind, group_id=None):
+    """Create an editable project and return its public summary."""
+    group = _load_group(request, group_id, write=True) if group_id is not None else None
+    with transaction.atomic():
+        return project_data(_create(request, group, name, kind))
+
+
+def rename_project(request, project_id, *, name):
+    with transaction.atomic():
+        project = _lookup(request, project_id, write=True, lock=True)
+        project.file.filename = _name(name)
+        project.file.save(update_fields=["filename", "modified"])
+        project.save(update_fields=["modified"])
+        return project_data(project)
+
+
+def _attach(project, *, key, size, sha256, name, content_type, file=None):
+    usage = project.sources.aggregate(count=Count("pk"), size=Sum("size"))
+    if usage["count"] >= MAX_SOURCES or (usage["size"] or 0) + size > MAX_SOURCE_BYTES:
+        raise errors.ValueException("Media Project source limit reached", 409, 409)
+    source = project.sources.create(
+        key=key, size=size, sha256=sha256, name=name, content_type=content_type, file=file,
+    )
+    project.save(update_fields=["modified"])
+    return source_data(source)
+
+
+def _pin(request, project_id, stream, *, name, content_type, file=None):
+    name = _label(name)
+    _lookup(request, project_id, write=True)
+    storage = media_storage.PrivateStorage()
+    key = media_storage.object_key()
+    try:
+        with media_storage.fs_temp_directory() as directory:
+            path = Path(directory) / "source"
+            with path.open("wb") as destination:
+                size, sha256 = media_storage.transfer(stream, destination)
+            detected_type = media_storage.identify(path, content_type)
+            storage.put(key, path, detected_type)
+        with transaction.atomic():
+            project = _lookup(request, project_id, write=True, lock=True)
+            if file is not None:
+                # Read fresh metadata and recheck the source audience, policy
+                # and storage location after the captured bytes were fetched.
+                prev = (file.file_manager_id, file.storage_file_path)
+                file = _get_file_source(request, project, file.pk)
+                if (file.file_manager_id, file.storage_file_path) != prev:
+                    raise errors.ValueException("The source file changed during import", 409, 409)
+            return _attach(project, key=key, size=size, sha256=sha256, name=name,
+                           content_type=detected_type, file=file)
+    except Exception:
+        media_storage.discard(storage, key)
+        raise
+
+
+def import_source(request, project_id, stream, *, name, content_type):
+    """Pin a stream already authorized by the host; no original ID or URL is retained."""
+    return _pin(request, project_id, stream, name=name, content_type=content_type)
+
+
+def _get_file_source(request, project, file_id):
+    from mojo.models.rest import _GRAPH_UNSET, _restore_request_graph
+
+    file = File.objects.select_related("file_manager").filter(
+        pk=integer(file_id, label="file ID"), is_active=True, upload_status=File.COMPLETED,
+        file_manager__is_active=True,
+    ).exclude(category=MediaProject.FILE_CATEGORY).first()
+    if file is None or not file.storage_file_path or file.group_id != project.file.group_id:
+        raise unavailable()
+    if file.group_id is None and file.user_id != request.user.pk:
+        raise unavailable()
+    if file.file_size is not None and file.file_size > media_storage.MAX_OBJECT_BYTES:
+        raise errors.ValueException("Media exceeds the allowed size", 413, 413)
+    if file.file_manager.group_id not in (None, file.group_id):
+        raise unavailable()
+    if file.file_manager.user_id not in (None, request.user.pk):
+        raise unavailable()
+
+    original_group = getattr(request, "group", None)
+    original_graph = getattr(request, "DATA", {}).get("graph", _GRAPH_UNSET)
+    try:
+        allowed = File.rest_check_permission(request, "VIEW_PERMS", file)
+    finally:
+        request.group = original_group
+        _restore_request_graph(request, original_graph)
+    authorize = _policy("FILEMAN_MEDIA_FILE_AUTHORIZER")
+    if not allowed or (authorize is not None and authorize(request, file, project) is not True):
+        raise unavailable()
+    return file
+
+
+def add_file_source(request, project_id, *, file_id):
+    project = _lookup(request, project_id, write=True)
+    file = _get_file_source(request, project, file_id)
+    try:
+        stream = file.file_manager.backend.open(file.storage_file_path)
+    except Exception:
+        raise unavailable() from None
+    with stream:
+        return _pin(
+            request, project_id, stream, name=file.filename, content_type=file.content_type, file=file,
+        )
+
+
+def save_revision(request, project_id, *, base_revision_id, manifest):
+    """Append an immutable manifest if the supplied base is still current."""
+    if base_revision_id is not None:
+        integer(base_revision_id, label="base revision ID")
+    with transaction.atomic():
+        project = _lookup(request, project_id, write=True, lock=True)
+        if project.head_id != base_revision_id:
+            raise RevisionConflict(project.head_id)
+        try:
+            manifest = validate_manifest(manifest, project.kind)
+        except ValueError as exc:
+            raise errors.ValueException(str(exc)) from None
+        refs = source_ids(manifest)
+        if refs and project.sources.filter(pk__in=refs).count() != len(refs):
+            raise unavailable()
+        number = project.head.number + 1 if project.head_id else 1
+        if number > MAX_REVISIONS:
+            raise errors.ValueException("Media Project revision limit reached", 409, 409)
+        revision = project.revisions.create(number=number, manifest=manifest)
+        project.head = revision
+        project.save(update_fields=["head", "modified"])
+        return revision_data(revision)
+
+
+def copy_revision(request, project_id, *, revision_id, name, group_id=None):
+    original = _lookup(request, project_id)
+    target_group = _load_group(request, group_id, write=True) if group_id is not None else None
+    if original.file.group_id is not None and original.file.group_id != group_id:
+        raise unavailable()
+    revision = original.revisions.filter(pk=integer(revision_id, label="revision ID")).first()
+    if revision is None:
+        raise unavailable()
+    sources = list(original.sources.filter(pk__in=source_ids(revision.manifest)).order_by("pk"))
+    storage = media_storage.PrivateStorage()
+    keys = []
+    try:
+        with transaction.atomic(), media_storage.fs_temp_directory() as directory:
+            require_file_scope(request, original.file)
+            copy = _create(request, target_group, name, original.kind)
+            mapping = {}
+            for source in sources:
+                path = Path(directory) / "source"
+                with storage.open(source.key) as stream, path.open("wb") as target:
+                    size, sha256 = media_storage.transfer(stream, target, byte_limit=source.size)
+                if (size, sha256) != (source.size, source.sha256):
+                    raise unavailable()
+                key = media_storage.object_key()
+                keys.append(key)
+                storage.put(key, path, source.content_type)
+                mapping[source.pk] = _attach(
+                    copy, key=key, size=size, sha256=sha256, name=source.name,
+                    content_type=source.content_type,
+                )["id"]
+            manifest = remap_source_ids(revision.manifest, mapping)
+            copy.head = copy.revisions.create(number=1, manifest=manifest)
+            copy.save(update_fields=["head", "modified"])
+            return project_data(copy)
+    except Exception:
+        for key in keys:
+            media_storage.discard(storage, key)
+        raise
+
+
+def _visible_source(request, source_id, *, project_id=None):
+    source = MediaSource.objects.select_related("project__file__group").filter(
+        pk=integer(source_id, label="source ID"),
+    ).first()
+    if source is None or (project_id is not None and source.project_id != project_id):
+        raise unavailable()
+    require_file_scope(request, source.project.file)
+    return source
+
+
+def read_source_bytes(request, project_id, source_id, *, max_bytes):
+    """Return a checked, size-limited source to an already authorized host operation."""
+    project_id = integer(project_id, label="project ID")
+    limit = integer(max_bytes, label="source byte limit", maximum=media_storage.MAX_OBJECT_BYTES)
+    source = _visible_source(request, source_id, project_id=project_id)
+    if source.content_type not in media_storage.MEDIA_TYPES:
+        raise unavailable()
+    if source.size > limit:
+        raise errors.ValueException("Media exceeds the allowed size", 413, 413)
+    output = io.BytesIO()
+    with media_storage.PrivateStorage().open(source.key) as stream:
+        size, sha256 = media_storage.transfer(stream, output, byte_limit=limit)
+    if (size, sha256) != (source.size, source.sha256):
+        raise unavailable()
+    _lookup(request, project_id)
+    return source.content_type, output.getvalue()
+
+
+def source_content(request, source_id):
+    source = _visible_source(request, source_id)
+    return media_storage.response(
+        request, key=source.key, size=source.size,
+        name=source.name, content_type=source.content_type,
+    )

@@ -1,0 +1,57 @@
+# Media Projects API
+
+A project keeps its FileMan ID across all edits. Open a File with category
+`media_project` using that ID. A project stores an editable recipe and private
+inputs. Render outputs are ordinary PNG or MP4 downloads. Use the host's
+normal authenticated requests on every route, including binary requests.
+
+Paths below start at `/api/fileman/media`. JSON success responses use the
+standard envelope with the value under `data`.
+
+| Method and path | Body or query | Data |
+|---|---|---|
+| `GET /project` | `scope=personal` by default, or `scope=group&group_id=<id>`; optional `q`, `limit`, `offset` | `{projects, next_offset}` |
+| `POST /project` | `{"name":"Summer promo","kind":"image"}`, optional integer `group_id` | Project summary |
+| `GET /project/<id>` | | Summary plus `head_revision`, `sources`, `renders` |
+| `POST /project/<id>` | One action from the table below | Action result |
+| `GET /revision` | `project_id=<id>`; optional `limit`, `offset` | `{revisions, next_offset}` |
+| `GET /revision/<id>` | | Revision |
+| `GET /render/<id>` | | Render |
+| `GET`, `HEAD /source-content/<id>` | Optional single HTTP `Range` | Authorized original snapshot bytes |
+| `GET`, `HEAD /render-content/<id>` | Optional `download=1` and single HTTP `Range` | Authorized PNG or MP4 bytes |
+
+| Action | Body | Data |
+|---|---|---|
+| Attach a FileMan file | `{"add_source":{"file_id":31}}` | Source |
+| Upload a local file | Multipart field `upload_source=1` and multipart `file` | Source |
+| Save a recipe | `{"save_revision":{"base_revision_id":null,"manifest":{...}}}` | Revision |
+| Rename | `{"rename":{"name":"Holiday promo"}}` | Project summary |
+| Copy a revision | `{"copy_revision":{"revision_id":21,"name":"Team promo","group_id":7}}` | New project summary |
+| Request local export | `{"request_render":{"revision_id":21,"preset":"image_png_v1"}}` | Render |
+
+A summary contains `id`, `file_id`, `name`, `kind`, `group_id`,
+`head_revision_id` and `can_write`. The IDs `id` and `file_id` are equal.
+A revision contains `id`, `project_id`, `number`, `manifest` and `created`.
+A source contains `id`, nullable original `file_id`, `name`, `content_type`,
+`size` and `content_url`. Source IDs in the recipe describe this project's
+snapshots. They are not ordinary File IDs. An export contains `id`,
+`project_id`, `revision_id`, `preset`, `status`, `error`, `content_type`,
+`size` and `content_url`. Pending sizes and URLs are null.
+Use `video_mp4_v1` for a video project. Render status is `queued`,
+`rendering`, `ready` or `failed`; an identical export request returns the
+same render. Download through the returned path after it is ready.
+Media links expire with current access and carry no credential.
+A single satisfiable range returns 206; an invalid range returns 416.
+
+Pass the most recently opened `head_revision_id` when saving; only the
+first revision uses a null base. If another edit commits first, the response
+is HTTP 409 with `error: "revision_conflict"` and the current
+`head_revision_id`. Keep the user's unsaved draft and let them reload or
+create a copy. A group guest can read eligible content with `can_write: false`.
+
+Copying a selected personal revision to a workspace shares its recipe and
+the source bytes it references with that group's audience. Explain that
+change before calling the copy action. The new project has only the copied
+revision and the explicitly selected assets. The original remains in the
+personal list. See [Media composition](media-composition.md) for the version
+1 manifest and worked recipes.

@@ -8,3 +8,7 @@ from .tag import FileTag
 from .tag_link import FileTagLink
 from .description import FileDescription
 from .reading import FileReading
+from .media_project import MediaProject
+from .media_revision import MediaRevision
+from .media_source import MediaSource
+from .media_render import MediaRender

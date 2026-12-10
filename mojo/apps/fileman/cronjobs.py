@@ -32,3 +32,13 @@ def sweep_reading():
         channel="cleanup",
         payload={},
     )
+
+
+@schedule(minutes="45", hours="4")
+def sweep_media_renders():
+    """Daily cleanup for uploads abandoned by terminated render workers."""
+    jobs.publish(
+        func="mojo.apps.fileman.asyncjobs.sweep_media_renders",
+        channel="cleanup",
+        payload={},
+    )
