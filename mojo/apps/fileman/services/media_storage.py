@@ -1,26 +1,29 @@
 """Server-only storage for immutable Media Project sources and exports."""
 
-import asyncio
 import hashlib
 import re
 import shutil
 import tempfile
 import uuid
 from datetime import timedelta
+from io import BufferedReader
 from pathlib import Path
 
 import magic
+from asgiref.sync import sync_to_async
 from botocore.exceptions import ClientError
 from django.conf import settings as django_settings
 from django.core.handlers.asgi import ASGIRequest
 from django.db import transaction
 from django.http import HttpResponse, StreamingHttpResponse
 from django.utils import timezone
+from django.utils.functional import cached_property
 
 from mojo import errors
 from mojo.helpers import logit, paths
 from mojo.helpers.settings import settings
 from ..utils.disposition import content_disposition
+from . import media_database
 
 
 MAX_OBJECT_BYTES = 128 * 1024 * 1024
@@ -34,7 +37,8 @@ MEDIA_TYPES = {
 MIME_ALIASES = {"audio/x-wav": "audio/wav", "audio/x-flac": "audio/flac",
                 "application/ogg": "audio/ogg", "image/jpg": "image/jpeg"}
 RANGE = re.compile(r"bytes=([0-9]{0,20})-([0-9]{0,20})")
-OBJECT_KEY = re.compile(r"[0-9a-f]{32}")
+EXTERNAL_KEY = re.compile(r"[0-9a-f]{32}")
+DATABASE_KEY = re.compile(r"g[0-9a-f]{31}")
 BLOCK_SETTINGS = ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy",
                   "RestrictPublicBuckets")
 
@@ -44,7 +48,13 @@ def unavailable():
 
 
 def object_key():
-    return uuid.uuid4().hex
+    key = uuid.uuid4().hex
+    if (settings.get_static("FILEMAN_MEDIA_STORAGE_MANAGER_ID")
+            or settings.get_static("FILEMAN_MEDIA_STORAGE_ROOT")):
+        return key
+    # Historic keys are all hexadecimal. Keep the destination in the key so
+    # retries and lease cleanup still know the store after an object is gone.
+    return "g" + key[1:]
 
 
 def transfer(stream, destination, *, byte_limit=MAX_OBJECT_BYTES):
@@ -99,10 +109,38 @@ def require_private_unversioned_bucket(client, bucket):
 
 
 class PrivateStorage:
-    def __init__(self):
+    @cached_property
+    def override(self):
+        return ConfiguredStorage(
+            settings.get_static("FILEMAN_MEDIA_STORAGE_MANAGER_ID"),
+            settings.get_static("FILEMAN_MEDIA_STORAGE_ROOT"),
+        )
+
+    def put(self, key, path, content_type):
+        if DATABASE_KEY.fullmatch(key or ""):
+            media_database.put(key, path)
+        else:
+            self.override.put(key, path, content_type)
+
+    def open(self, key, start=0, end=None):
+        if not DATABASE_KEY.fullmatch(key or ""):
+            return self.override.open(key, start, end)
+        stream = media_database.open_blob(key, start, end)
+        if stream is None:
+            raise errors.ValueException("Media content unavailable", 404, 404)
+        return BufferedReader(stream, buffer_size=CHUNK_BYTES)
+
+    def remove(self, key):
+        if DATABASE_KEY.fullmatch(key or ""):
+            media_database.remove(key)
+        else:
+            self.override.remove(key)
+
+
+class ConfiguredStorage:
+    def __init__(self, manager_id, root):
         from ..models import FileManager
 
-        manager_id = settings.get_static("FILEMAN_MEDIA_STORAGE_MANAGER_ID")
         self.backend = None
         self.root = None
         if manager_id:
@@ -121,9 +159,6 @@ class PrivateStorage:
             except Exception:
                 raise unavailable() from None
             return
-        root = settings.get_static("FILEMAN_MEDIA_STORAGE_ROOT")
-        if not root and django_settings.DEBUG:
-            root = paths.VAR_ROOT / "private-media-projects"
         if not root:
             raise unavailable()
         self.root = Path(root).resolve()
@@ -133,7 +168,7 @@ class PrivateStorage:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def _location(self, key):
-        if not OBJECT_KEY.fullmatch(key or ""):
+        if not EXTERNAL_KEY.fullmatch(key or ""):
             raise unavailable()
         if self.backend is not None:
             return f"{self.prefix}/{key}"
@@ -261,7 +296,8 @@ def purge_deleted_objects():
             if entry is None or MediaBlobLease.objects.filter(pk=key).exists():
                 continue
             try:
-                storage.remove(key)
+                with transaction.atomic():
+                    storage.remove(key)
             except Exception:
                 entry.attempts += 1
                 entry.next_attempt = timezone.now() + timedelta(minutes=2 ** min(10, entry.attempts))
@@ -314,8 +350,9 @@ def response(request, *, key, size, name, content_type, attachment=False):
 
             async def async_chunks():
                 remaining = count
+                read = sync_to_async(stream.read)
                 while remaining:
-                    chunk = await asyncio.to_thread(stream.read, min(CHUNK_BYTES, remaining))
+                    chunk = await read(min(CHUNK_BYTES, remaining))
                     if not chunk:
                         break
                     remaining -= len(chunk)

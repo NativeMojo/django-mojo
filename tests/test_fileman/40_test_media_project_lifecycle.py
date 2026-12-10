@@ -51,7 +51,7 @@ def _age_leases(*keys):
 @th.django_unit_test("Media lifecycle: publication rollback and interrupted writes retain recoverable blobs")
 def test_interrupted_promotion(opts):
     from django.db import transaction
-    from mojo.apps.fileman.models import MediaBlobDeletion, MediaBlobLease
+    from mojo.apps.fileman.models import MediaBlob, MediaBlobDeletion, MediaBlobLease
     from mojo.apps.fileman.services import media_storage
 
     blob = media_storage.reserve(MediaBlobLease.SOURCE, scope="test-rollback", size=256)
@@ -71,7 +71,7 @@ def test_interrupted_promotion(opts):
     assert MediaBlobLease.objects.filter(pk=blob.pk).exists(), "rolling back publication must restore its lease"
     assert MediaBlobLease.objects.filter(pk=copy.pk).exists(), "an abandoned copy must still have durable cleanup"
     media_storage.expire_leases()
-    assert storage._location(blob.pk).exists(), "an active lease must not be swept early"
+    assert MediaBlob.objects.filter(pk=blob.pk).exists(), "an active lease must not be swept early"
 
     _age_leases(blob.pk, copy.pk)
     media_storage.expire_leases()
@@ -79,13 +79,13 @@ def test_interrupted_promotion(opts):
         "expired interrupted objects must transition to the deletion ledger"
     )
     media_storage.purge_deleted_objects()
-    assert not storage._location(blob.pk).exists(), "cleanup must erase the interrupted source"
-    assert not storage._location(copy.pk).exists(), "cleanup must erase the interrupted copy"
+    assert not MediaBlob.objects.filter(pk=blob.pk).exists(), "cleanup must erase the interrupted source"
+    assert not MediaBlob.objects.filter(pk=copy.pk).exists(), "cleanup must erase the interrupted copy"
 
 
 @th.django_unit_test("Media lifecycle: superseded and deleted renders fence late storage writes")
 def test_render_delete_late_put(opts):
-    from mojo.apps.fileman.models import MediaBlobDeletion, MediaBlobLease, MediaRender
+    from mojo.apps.fileman.models import MediaBlob, MediaBlobDeletion, MediaBlobLease, MediaRender
     from mojo.apps.fileman.services import media_projects, media_renders, media_storage
     from mojo.apps.jobs.models import Job
 
@@ -129,8 +129,8 @@ def test_render_delete_late_put(opts):
         _age_leases(current.pk, stale.pk)
         media_storage.expire_leases()
         media_storage.purge_deleted_objects()
-        assert not storage._location(current.pk).exists(), "cleanup must erase the late write"
-        assert not storage._location(stale.pk).exists(), "cleanup must erase the superseded write"
+        assert not MediaBlob.objects.filter(pk=current.pk).exists(), "cleanup must erase the late write"
+        assert not MediaBlob.objects.filter(pk=stale.pk).exists(), "cleanup must erase the superseded write"
     finally:
         user.delete()
 
@@ -210,7 +210,7 @@ def test_quota_checks_before_external_work(opts):
 @th.django_unit_test("Media lifecycle: account deletion removes personal projects while retaining group access")
 def test_account_removes_only_personal_media(opts):
     from mojo.apps.account.models import Group
-    from mojo.apps.fileman.models import File, FileManager, MediaBlobDeletion, MediaProject, MediaSource
+    from mojo.apps.fileman.models import File, FileManager, MediaBlobChunk, MediaBlobDeletion, MediaProject, MediaSource
     from mojo.apps.fileman.services import media_projects, media_storage
 
     user = _create_user("account")
@@ -268,7 +268,7 @@ def test_account_removes_only_personal_media(opts):
             "normal FileMan uploader anonymization must keep working"
         )
         media_storage.purge_deleted_objects()
-        assert not media_storage.PrivateStorage()._location(key).exists(), "personal data must be physically removed"
+        assert not MediaBlobChunk.objects.filter(blob_id=key).exists(), "cleanup must delete the personal object chunks"
     finally:
         File.objects.filter(filename="ordinary.txt", file_manager=manager).delete()
         group.delete()
@@ -311,3 +311,39 @@ def test_s3_bucket_retention(opts):
             assert exc.status == 503, f"{label} must make private storage unavailable"
         else:
             raise AssertionError(f"{label} was accepted as deletable private storage")
+
+
+@th.django_unit_test("Media lifecycle: database and legacy filesystem keys keep their destinations")
+def test_storage_key_routing(opts):
+    from uuid import uuid4
+
+    from django.db import IntegrityError
+
+    from mojo.apps.fileman.services import media_storage
+
+    legacy_key = uuid4().hex
+    database_key = "g" + uuid4().hex[1:]
+    with media_storage.fs_temp_directory() as directory:
+        source = Path(directory) / "upload"
+        source.write_bytes(b"media storage")
+        writer = media_storage.PrivateStorage()
+        reader = media_storage.PrivateStorage()
+        reader.override = media_storage.ConfiguredStorage(None, Path(directory) / "private")
+
+        try:
+            reader.put(legacy_key, source, "image/png")
+            writer.put(database_key, source, "image/png")
+            try:
+                writer.put(database_key, source, "image/png")
+            except IntegrityError:
+                pass
+            else:
+                raise AssertionError("database objects must refuse key reuse")
+            for key in (legacy_key, database_key):
+                with reader.open(key, 2, 5) as stream:
+                    assert stream.read(4) == b"dia ", f"key {key[0]} must remain readable from its original store"
+            assert not (reader.override.root / database_key).exists(), "a database key must never hit the legacy directory"
+        finally:
+            reader.remove(legacy_key)
+            reader.remove(database_key)
+        assert not (reader.override.root / legacy_key).exists(), "legacy deletion must use the original path"

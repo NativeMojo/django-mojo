@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from random import Random
 from unittest import SkipTest
 
 from testit import helpers as th
@@ -103,9 +104,12 @@ def setup_media_project(opts):
 
 @th.django_unit_test("Media Project: typed File, immutable pins, group copy, and live access")
 def test_project_storage_and_access(opts):
-    from mojo.apps.fileman.models import File, MediaBlobDeletion, MediaSource
+    from PIL import Image
+
+    from mojo.apps.fileman.models import File, MediaBlob, MediaBlobChunk, MediaBlobDeletion, MediaSource
     from mojo.apps.fileman.models.media_project import MediaProject
-    from mojo.apps.fileman.services.media_storage import PrivateStorage, purge_deleted_objects
+    from mojo.apps.fileman.services.media_database import BLOCK_BYTES
+    from mojo.apps.fileman.services.media_storage import purge_deleted_objects
 
     owner = _client(opts, "owner")
     editor = _client(opts, "editor")
@@ -123,7 +127,9 @@ def test_project_storage_and_access(opts):
               "generic deletion must refuse before touching project data")
 
     original_path = Path(opts.folder.name) / "fixture.png"
-    expected = _png((16, 32, 48))
+    png = io.BytesIO()
+    Image.frombytes("RGB", (1024, 420), Random(42).randbytes(1024 * 420 * 3)).save(png, format="PNG")
+    expected = png.getvalue()
     original_path.write_bytes(expected)
     original = File.objects.create(
         file_manager_id=opts.manager_id, user_id=opts.owner_id, filename="fixture.png",
@@ -139,10 +145,11 @@ def test_project_storage_and_access(opts):
     original_path.write_bytes(_png((200, 0, 0)))
     original.delete()
 
+    start, end = BLOCK_BYTES - 3, BLOCK_BYTES + 3
     partial = owner.session.get(owner.host.rstrip("/") + media.content_url,
-                                headers={**owner.get_headers(), "Range": "bytes=3-9"})
+                                headers={**owner.get_headers(), "Range": f"bytes={start}-{end}"})
     assert_eq(partial.status_code, 206, "authorized media content must support a single byte range")
-    assert_eq(partial.content, expected[3:10], "the pin preserves exact bytes after replacement and deletion")
+    assert_eq(partial.content, expected[start:end + 1], "the pin preserves exact bytes after replacement and deletion")
     assert_true("no-store" in partial.headers.get("Cache-Control", ""),
                 "private binary responses must prohibit caching")
     assert_eq(outsider.get(media.content_url).status_code, 404, "unrelated users must not read private pixels")
@@ -194,6 +201,8 @@ def test_project_storage_and_access(opts):
     assert_eq(_data(editor.get(shared_path)).can_delete, False, "group edit rights alone cannot delete the project")
     assert_eq(editor.post(shared_path, {"delete": True}).status_code, 404, "only a creator or group manager may delete")
     key = MediaSource.objects.get(pk=media.id).key
+    assert_eq(list(MediaBlobChunk.objects.filter(blob_id=key).order_by("index").values_list("index", flat=True)),
+              [0, 1], "API uploads should store bounded blocks in the shared database")
     original_path.write_bytes(expected)
     assert_true(_data(owner.post(path, {"delete": True})).deleted, "owner can delete a personal project")
     assert_eq(owner.get(media.content_url).status_code, 404, "deletion immediately revokes its binary paths")
@@ -201,7 +210,8 @@ def test_project_storage_and_access(opts):
     assert_true(MediaBlobDeletion.objects.filter(pk=key).exists(), "private bytes must have durable cleanup work")
     assert_eq(editor.get(source.content_url).status_code, 200, "the group copy must survive deleting the original")
     purge_deleted_objects()
-    assert_true(not PrivateStorage()._location(key).exists(), "cleanup removes the committed private object")
+    assert_true(not MediaBlob.objects.filter(pk=key).exists(), "cleanup removes the committed private object")
+    assert_true(not MediaBlobChunk.objects.filter(blob_id=key).exists(), "cleanup removes all original chunks")
     assert_true(original_path.exists(), "project cleanup may not delete an ordinary File's original object")
 
 

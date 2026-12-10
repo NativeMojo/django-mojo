@@ -12,7 +12,15 @@ Files surface and use the same numeric File ID to open its editor.
 
 ## Storage and workers
 
-Set `FILEMAN_MEDIA_STORAGE_MANAGER_ID` to an existing active, ownerless,
+Media Projects store sources and exports in the shared Fileman database by
+default. Apply the Fileman migrations before starting the updated API and
+workers. They use the same database connection settings as the other Fileman
+models. The default requires no media bucket or shared filesystem. Authorized
+endpoints stream full content and byte ranges from bounded chunks. The
+existing cleanup job removes the stored bytes after project deletion or an
+expired upload. Include this content in database capacity and backup planning.
+
+To use S3 instead, set `FILEMAN_MEDIA_STORAGE_MANAGER_ID` to an existing active, ownerless,
 group-less, parent-less, non-CDN S3 FileManager configured as private. Use a
 dedicated bucket with all four S3 Block Public Access flags enabled.
 Versioning must never have been enabled, including buckets where versioning
@@ -31,11 +39,13 @@ remote URL cases are outside the v1 import surface.
 For local or shared POSIX storage, set the absolute
 `FILEMAN_MEDIA_STORAGE_ROOT` to a server-only directory outside all web
 media roots. Mount it at the same path wherever the API and workers run and
-give both service processes access. A local `DEBUG` checkout defaults to
-`VAR_ROOT/private-media-projects`. Production needs an explicit storage
-configuration. Use an existing default personal or group FileManager, or the
-system default FileManager, to hold the ordinary File identity. It is separate
-from the selected project content store.
+give both service processes access. Keep an existing S3 or filesystem
+override configured to retain access and cleanup for keys written there.
+For bytes from the old implicit DEBUG directory, explicitly set
+`FILEMAN_MEDIA_STORAGE_ROOT` to `VAR_ROOT/private-media-projects` in that
+checkout. Keys already stored in the database stay there if you later add
+an override. The ordinary File identity still uses an existing default
+personal, group, or system FileManager.
 
 The existing jobs engine runs `mojo.apps.fileman.asyncjobs.render_media_project`
 on `renditions` by default. Use `FILEMAN_MEDIA_RENDER_CHANNEL` to select a
