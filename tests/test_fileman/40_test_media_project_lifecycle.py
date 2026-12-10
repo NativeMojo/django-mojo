@@ -237,7 +237,27 @@ def test_account_removes_only_personal_media(opts):
         ordinary = File.objects.create(
             file_manager=manager, user=user, filename="ordinary.txt", content_type="text/plain",
         )
-        user.delete()
+        from django.db import connection
+        from mojo import errors
+        old_user = type(user).objects.get(pk=user.pk)
+        sql = []
+        def record(execute, stmt, params, many, context):
+            sql.append(stmt)
+            return execute(stmt, params, many, context)
+        with connection.execute_wrapper(record):
+            user.delete()
+        locks = [i for i, statement in enumerate(sql) if "FOR UPDATE" in statement and
+                 type(user)._meta.db_table in statement]
+        writes = [i for i, statement in enumerate(sql) if statement.startswith("DELETE") and
+                  File._meta.db_table in statement]
+        assert locks and writes and min(locks) < min(writes), (
+            "account closure must acquire the same person lock as creation before deleting markers")
+        try:
+            media_projects.create_project(_request(old_user), name="Too late", kind="image")
+        except errors.ValueException:
+            pass
+        else:
+            raise AssertionError("a stale account cannot create a new project after closure")
         assert not MediaProject.objects.filter(pk=personal["id"]).exists(), "personal project must cascade"
         assert not File.objects.filter(pk=personal["file_id"]).exists(), "private project marker must cascade"
         assert MediaBlobDeletion.objects.filter(pk=key).exists(), "personal bytes must have durable cleanup"

@@ -528,6 +528,9 @@ def source_content(request, source_id):
 
 def remove_personal_projects(sender, instance, using, **kwargs):
     """Preserve ordinary File retention and projects shared to an active group."""
+    # Collector runs pre_delete inside its transaction. Serialize with all
+    # personal creators before discovering the markers to remove.
+    sender.objects.using(using).select_for_update().filter(pk=instance.pk).exists()
     File.objects.using(using).filter(
         category=MediaProject.FILE_CATEGORY, user_id=instance.pk, group__isnull=True,
     ).delete()
