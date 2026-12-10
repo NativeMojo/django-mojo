@@ -181,8 +181,8 @@ def source_ids(manifest):
 def remap_source_ids(manifest, mapping):
     """Copy a validated recipe and replace the source IDs using a complete mapping."""
     copied = deepcopy(manifest)
-    for node in _source_nodes(copied):
-        node["source_id"] = mapping[node["source_id"]]
+    for node, new_id in [(node, mapping[node["source_id"]]) for node in _source_nodes(copied)]:
+        node["source_id"] = new_id
     return copied
 
 
