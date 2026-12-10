@@ -65,6 +65,11 @@ workspace or File policy requires additional context:
   It adds a restriction to ordinary File imports while preserving the base
   FileMan view, matching scope, and active completed-file gates. Allow only
   files selected under the source host's policy.
+- `FILEMAN_MEDIA_GROUP_DELETE_AUTHORIZER` calls `(request, group) -> bool`.
+  It selects which group managers may delete a group project created by
+  someone else. FileMan always also requires current group write authority.
+  Without this callback, direct members with `manage_files` or `manage_groups`
+  can delete group projects independently of the creator.
 
 Use the application-scoped request in these Python entry points:
 
@@ -90,5 +95,7 @@ Personal-to-group copy creates a separate project from the selected revision.
 It physically copies only sources used by that recipe and remaps the references.
 It omits previous revisions, past exports, original File references and
 unselected assets. Original source replacement or deletion cannot change a
-pin. Use the [REST contract](../../web_developer/fileman/media-projects.md)
+pin. The authorized delete action removes database access immediately and
+records blob deletions in the same transaction. The cleanup worker retries
+storage failures and the daily sweep recovers interrupted cleanup. Use the [REST contract](../../web_developer/fileman/media-projects.md)
 for client workflows.

@@ -282,5 +282,7 @@ def render_media_project(job):
 def sweep_media_renders(job):
     """Remove reserved outputs from terminated render jobs."""
     from mojo.apps.fileman.services.media_renders import sweep_incomplete_outputs
+    from mojo.apps.fileman.services.media_storage import purge_deleted_objects
 
-    return sweep_incomplete_outputs()
+    sweep_incomplete_outputs()
+    return purge_deleted_objects()

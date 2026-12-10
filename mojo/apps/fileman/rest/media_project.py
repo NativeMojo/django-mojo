@@ -37,8 +37,8 @@ def on_media_project(request, pk=None):
     if "upload_source" in data:
         files = data.get("files", {})
         upload = files.get("file") if isinstance(files, dict) else None
-        if (data.keys() != {"upload_source", "files"} or files.keys() != {"file"}
-                or not isinstance(upload, UploadedFile)):
+        if (data.keys() != {"upload_source", "files"} or not isinstance(files, dict)
+                or files.keys() != {"file"} or not isinstance(upload, UploadedFile)):
             raise errors.ValueException("A single multipart file is required")
         return media_projects.import_source(
             request, pk, upload, name=upload.name, content_type=upload.content_type,
@@ -46,6 +46,8 @@ def on_media_project(request, pk=None):
     if len(data) != 1:
         raise errors.ValueException("Send one Media Project action")
     action = next(iter(data))
+    if action == "delete" and data[action] is True:
+        return media_projects.delete_project(request, pk)
     for_action = ACTIONS.get(action)
     if for_action is None:
         raise errors.ValueException("Unsupported Media Project action")

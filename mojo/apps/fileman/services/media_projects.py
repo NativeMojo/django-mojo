@@ -8,6 +8,7 @@ from django.db.models import Count, Sum
 from django.utils.module_loading import import_string
 
 from mojo import errors
+from mojo.apps import jobs
 from mojo.apps.account.models import Group
 from mojo.helpers.request import API_ROOT, is_request_user, restricted_identity
 from mojo.helpers.settings import settings
@@ -57,11 +58,15 @@ def _name(value):
     clean = value.strip()
     if not clean or len(clean) > 255 or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
         raise errors.ValueException("Invalid media name")
+    try:
+        clean.encode("utf-8")
+    except UnicodeEncodeError:
+        raise errors.ValueException("Invalid media name") from None
     return clean
 
 
 def _label(value):
-    return _name(str(value).replace("\\", "/").rsplit("/", 1)[-1])
+    return _name(_name(value).replace("\\", "/").rsplit("/", 1)[-1])
 
 
 def _policy(key):
@@ -113,11 +118,26 @@ def _lookup(request, project_id, *, write=False, lock=False):
     return project
 
 
-def project_data(project, *, can_write=True):
+def _group_manager(request, group):
+    authorize = _policy("FILEMAN_MEDIA_GROUP_DELETE_AUTHORIZER")
+    if authorize is not None:
+        return authorize(request, group) is True
+    member = group.get_member_for_user(request.user)
+    return member is not None and member.has_permission(["manage_files", "manage_groups"])
+
+
+def _can_delete(request, project, can_write):
+    return can_write and (
+        project.file.user_id == request.user.pk
+        or (project.file.group_id is not None and _group_manager(request, project.file.group))
+    )
+
+
+def project_data(project, *, can_write=True, can_delete=True):
     return {
         "id": project.pk, "file_id": project.file_id, "name": project.file.filename,
         "kind": project.kind, "group_id": project.file.group_id, "head_revision_id": project.head_id,
-        "can_write": can_write,
+        "can_write": can_write, "can_delete": can_delete,
     }
 
 
@@ -149,11 +169,13 @@ def list_projects(request):
     scope = request.DATA.get("scope", "personal")
     queryset = MediaProject.objects.select_related("file").filter(file__is_active=True)
     can_write = True
+    group_manager = False
     if scope == "group":
         group_id = integer(request.DATA.get("group_id"), label="group ID", query=True)
         group = _load_group(request, group_id, write=False)
         queryset = queryset.filter(file__group=group)
         can_write = _group_allowed(request, group, write=True)
+        group_manager = can_write and _group_manager(request, group)
     elif scope == "personal" and "group_id" not in request.DATA:
         queryset = queryset.filter(file__group__isnull=True, file__user=user)
     else:
@@ -165,7 +187,10 @@ def list_projects(request):
         queryset = queryset.filter(file__filename__icontains=query.strip())
     return _page(
         queryset.order_by("-modified", "-pk"), request,
-        lambda project: project_data(project, can_write=can_write), "projects",
+        lambda project: project_data(
+            project, can_write=can_write,
+            can_delete=can_write and (group_manager or project.file.user_id == user.pk),
+        ), "projects",
     )
 
 
@@ -175,7 +200,7 @@ def get_project(request, project_id):
     project = _lookup(request, project_id)
     can_write = project.file.group_id is None or _group_allowed(request, project.file.group, write=True)
     return {
-        **project_data(project, can_write=can_write),
+        **project_data(project, can_write=can_write, can_delete=_can_delete(request, project, can_write)),
         "head_revision": revision_data(project.head) if project.head_id else None,
         "sources": [source_data(source) for source in project.sources.order_by("pk")],
         "renders": render_list(project),
@@ -239,7 +264,21 @@ def rename_project(request, project_id, *, name):
         project.file.filename = _name(name)
         project.file.save(update_fields=["filename", "modified"])
         project.save(update_fields=["modified"])
-        return project_data(project)
+        return project_data(project, can_delete=_can_delete(request, project, True))
+
+
+def delete_project(request, project_id):
+    """Revoke the project immediately and enqueue durable deletion of its private bytes."""
+    with transaction.atomic():
+        project = _lookup(request, project_id, write=True, lock=True)
+        if not _can_delete(request, project, True):
+            raise unavailable()
+        project.file.delete()
+        jobs.publish(
+            "mojo.apps.fileman.asyncjobs.sweep_media_renders", {}, channel="cleanup",
+            idempotency_key=f"media-project-delete:{project_id}", max_retries=1,
+        )
+    return {"id": project_id, "deleted": True}
 
 
 def _attach(project, *, key, size, sha256, name, content_type, file=None):
@@ -364,31 +403,36 @@ def copy_revision(request, project_id, *, revision_id, name, group_id=None):
         raise unavailable()
     sources = list(original.sources.filter(pk__in=source_ids(revision.manifest)).order_by("pk"))
     storage = media_storage.PrivateStorage()
-    keys = []
+    copies = []
     try:
-        with transaction.atomic(), media_storage.fs_temp_directory() as directory:
-            require_file_scope(request, original.file)
-            copy = _create(request, target_group, name, original.kind)
-            mapping = {}
+        with media_storage.fs_temp_directory() as directory:
+            path = Path(directory) / "source"
             for source in sources:
-                path = Path(directory) / "source"
                 with storage.open(source.key) as stream, path.open("wb") as target:
                     size, sha256 = media_storage.transfer(stream, target, byte_limit=source.size)
                 if (size, sha256) != (source.size, source.sha256):
                     raise unavailable()
                 key = media_storage.object_key()
-                keys.append(key)
+                copies.append((source, key))
                 storage.put(key, path, source.content_type)
-                mapping[source.pk] = _attach(
-                    copy, key=key, size=size, sha256=sha256, name=source.name,
-                    content_type=source.content_type,
+        with transaction.atomic():
+            original = _lookup(request, project_id, lock=True)
+            if original.file.group_id is not None and original.file.group_id != group_id:
+                raise unavailable()
+            copy = _create(request, target_group, name, original.kind)
+            mapping = {
+                source.pk: _attach(
+                    copy, key=key, size=source.size, sha256=source.sha256,
+                    name=source.name, content_type=source.content_type,
                 )["id"]
+                for source, key in copies
+            }
             manifest = remap_source_ids(revision.manifest, mapping)
             copy.head = copy.revisions.create(number=1, manifest=manifest)
             copy.save(update_fields=["head", "modified"])
             return project_data(copy)
     except Exception:
-        for key in keys:
+        for _, key in copies:
             media_storage.discard(storage, key)
         raise
 
