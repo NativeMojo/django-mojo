@@ -137,6 +137,9 @@ class WebSocketHandler:
         self.authenticated = False
         self.user = None
         self.user_type = None
+        # The session id (`sid` claim) of the token this socket authenticated
+        # with, so one session's sockets can be closed alone (#13119).
+        self.session_id = None
         # The credential prefix this socket actually authenticated with, stamped
         # onto every message the user hook receives. See handle_custom_message.
         self.bearer_prefix = None
@@ -406,6 +409,7 @@ class WebSocketHandler:
             "connection_id": self.connection_id,
             "user_id": self.user.id if self.user else None,
             "user_type": self.user_type,
+            "sid": self.session_id,
             "authenticated": True,
             "connected_at": time.time(),
             "last_ping": time.time(),
@@ -617,6 +621,17 @@ class WebSocketHandler:
             else:
                 await self.send_error("Authentication required")
 
+    @staticmethod
+    def _session_id(prefix, token):
+        """The `sid` claim of an already validated session token, or None."""
+        if prefix != "bearer":
+            return None
+        try:
+            from mojo.apps.account.utils.jwtoken import JWToken
+            return JWToken().decode(token, validate=False).get("sid") or None
+        except Exception:
+            return None
+
     async def handle_authenticate(self, data):
         """Handle authentication request"""
         if self.authenticated:
@@ -643,6 +658,7 @@ class WebSocketHandler:
         # cleanup can leave a member behind that cleanup does not know.
         self.user = user
         self.user_type = key_name
+        self.session_id = self._session_id(prefix, token)
         online_key = self.user_online_key()
 
         # Per-identity concurrency cap (DM-042): a reconnect loop that leaks
@@ -687,6 +703,7 @@ class WebSocketHandler:
         if not admitted:
             self.user = None
             self.user_type = None
+            self.session_id = None
             self._online_key = None
             # One incident event per identity per minute — never one per
             # rejected attempt.
@@ -1154,6 +1171,7 @@ class WebSocketHandler:
             "connection_id": self.connection_id,
             "user_id": self.user.id if self.user else None,
             "user_type": self.user_type,
+            "sid": self.session_id,
             "authenticated": self.authenticated,
             "connected_at": self.connected_at,
             "last_ping": time.time(),

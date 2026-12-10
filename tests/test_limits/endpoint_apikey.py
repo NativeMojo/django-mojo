@@ -313,6 +313,7 @@ def test_audited_safety_routes_use_strict_limits(opts):
         (user.on_refresh_token, "refresh_token"),
         (user.on_auth_handoff, "auth_handoff"),
         (user.on_sessions_revoke, "sessions_revoke"),
+        (user.on_session_revoke, "session_revoke"),
         (user.on_account_deactivate, "account_deactivate"),
         (assess.on_bouncer_assess, "bouncer_assess"),
         (bouncer_event.on_bouncer_event, "bouncer_event"),

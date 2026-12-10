@@ -3,7 +3,7 @@ import uuid
 from copy import copy
 from django.db import transaction
 from mojo import decorators as md
-from mojo.apps.account.utils.jwtoken import JWToken
+from mojo.apps.account.utils.jwtoken import JWToken, new_session_id
 # from django.http import JsonResponse
 from mojo.helpers.response import JsonResponse
 from mojo.apps.account.models.user import User
@@ -169,6 +169,9 @@ def on_refresh_token(request):
     # it would force a needless re-auth. Absent on legacy refresh tokens => omit.
     if prior.get("auth_time") is not None:
         keys["auth_time"] = prior.get("auth_time")
+    # The same session carries its id; a legacy token gets one here, so it
+    # can be revoked from its next refresh on (#13119).
+    keys["sid"] = prior.get("sid") or new_session_id()
     token_package = JWToken(user.get_auth_key()).create(**keys)
     return JsonResponse(dict(status=True, data=token_package))
 
@@ -1044,6 +1047,8 @@ def jwt_login(request, user, legacy=False, source=None, extra=None, is_new_user=
     keys = dict(uid=user.id, ip=request.ip, auth_time=int(time.time()))
     if request.device:
         keys['device'] = request.device.id
+    # A new session: its own id, so it can be signed out alone (#13119).
+    keys["sid"] = new_session_id()
     access_token_expiry, refresh_token_expiry = User.session_token_expiries(user)
     if legacy:
         keys.update(dict(user_id=user.id, device_id=request.DATA.get(["device_id", "deviceID"], request.device.id)))
@@ -2585,6 +2590,127 @@ def on_sessions_revoke(request):
 
     # Issue fresh JWT signed with the new key
     return jwt_login(request, user, source="sessions_revoke")
+
+
+# -----------------------------------------------------------------
+# Session revoke (sign out this session only, #13119)
+# -----------------------------------------------------------------
+
+# A refresh may be in flight when the session is revoked; its new pair's
+# expiry can land just past the presented token's.
+SESSION_REVOKE_MARGIN = 300
+
+
+@md.POST("auth/session/revoke")
+@md.custom_security("the caller's own session: its bearer token, or a refresh_token in the body")
+@md.denies_key_backed_session(deny_user_api_keys=True)
+@md.strict_rate_limit("session_revoke", ip_limit=30,
+                      muid_limit=10, muid_window=300)
+def on_session_revoke(request):
+    """
+    Sign out the calling session on the server, and only it.
+
+    The session is named by the token that calls: the bearer access token,
+    or a `refresh_token` in the body (send no Authorization header when the
+    access token has expired — the middleware refuses an expired bearer before
+    this view runs). Both of that session's tokens stop working and its live
+    websockets are closed; the account's other sessions, API keys and OAuth
+    grants are untouched. POST /api/auth/sessions/revoke ends them all.
+
+    Returns 200 {"status": true, "data": {"revoked": <bool>}}. `revoked: false`
+    means the token predates session ids (it can be revoked after one refresh)
+    or another call revoked it first. A later call with the revoked token is a
+    401, which a client treats as "already signed out". The client clears its
+    own credentials regardless.
+
+    Not geofenced and not fresh-auth gated: signing out must always work.
+    """
+    from mojo.apps.account.models.revoked_session import RevokedSession
+
+    refresh = request.DATA.get("refresh_token")
+    if refresh:
+        try:
+            claims = JWToken().decode(refresh, validate=False)
+        except Exception:
+            raise merrors.PermissionDeniedException("Invalid refresh token", 401, 401)
+        if claims.get("token_type") != "refresh":
+            raise merrors.PermissionDeniedException("Invalid refresh token", 401, 401)
+        user, error = User.validate_jwt(refresh)
+        if error is not None or user is None:
+            raise merrors.PermissionDeniedException("Invalid refresh token", 401, 401)
+        if request_helpers.is_request_user(request) and request.user.pk != user.pk:
+            raise merrors.PermissionDeniedException("Not your session", 403, 403)
+    else:
+        if request_helpers.credential_kind(request) != "user":
+            if getattr(request, "bearer", None) is None and not request_helpers.is_request_user(request):
+                raise merrors.PermissionDeniedException("Authentication required", 401, 401)
+            raise merrors.PermissionDeniedException()
+        user = request.user
+        try:
+            claims = JWToken().decode(request.auth_token.token, validate=False)
+        except Exception:
+            raise merrors.PermissionDeniedException("Invalid token", 401, 401)
+
+    sid = claims.get("sid")
+    revoked = False
+    if sid:
+        revoked = RevokedSession.revoke(user, sid, expires=_revocation_expiry(user, claims))
+        if revoked:
+            transaction.on_commit(lambda: _drop_session_sockets(user, sid, request))
+
+    _record_session_activity(
+        request, user, LOGOUT_EVENT_CATEGORY, LOGOUT_EVENT_TITLE,
+        LOGOUT_EVENT_DETAILS, group=_attributable_login_group(request, user))
+    return JsonResponse({"status": True, "data": {"revoked": bool(revoked)}})
+
+
+def _revocation_expiry(user, claims):
+    """Until when a revoked session's tokens could still verify: the longest
+    of the organisation's and the settings' lifetimes from now (the refresh
+    exchange mints with the settings, #13120), the presented token's own
+    expiry, plus a margin for a refresh in flight."""
+    import datetime
+
+    lifetimes = list(User.session_token_expiries(user))
+    lifetimes += [settings.get("JWT_TOKEN_EXPIRY", 21600, kind="int"),
+                  settings.get("JWT_REFRESH_TOKEN_EXPIRY", 604800, kind="int")]
+    longest = 0
+    for value in lifetimes:
+        try:
+            longest = max(longest, int(value))
+        except (TypeError, ValueError):
+            continue
+    now = dates.utcnow()
+    until = now + datetime.timedelta(seconds=longest)
+    try:
+        exp = datetime.datetime.fromtimestamp(int(claims.get("exp")), tz=datetime.timezone.utc)
+        if now.tzinfo is None:
+            exp = exp.replace(tzinfo=None)
+        until = max(until, exp)
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return until + datetime.timedelta(seconds=SESSION_REVOKE_MARGIN)
+
+
+def _drop_session_sockets(user, sid, request=None):
+    """Best effort: close the revoked session's live websockets. The token
+    refusal is the guarantee; a failed drop undoes nothing."""
+    try:
+        from mojo.apps.realtime import manager
+        manager.disconnect_session("user", user.pk, sid)
+    except Exception as exc:
+        from mojo.apps.incident import report_event_suppressed
+        report_event_suppressed(
+            f"Realtime disconnect failed for a revoked session of user pk={user.pk}: "
+            f"{type(exc).__name__}: {str(exc)[:200]}. Its tokens are refused; an "
+            f"open websocket may persist until it drops.",
+            key=f"account:session_revoke:realtime_alerted:{user.pk}",
+            title=f"Realtime disconnect failed for user {user.pk}",
+            category="account:realtime_disconnect_failed",
+            level=6,
+            request=request,
+            model_name="account.User",
+            model_id=user.pk)
 
 
 # -----------------------------------------------------------------

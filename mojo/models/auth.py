@@ -19,7 +19,7 @@ Provides:
 """
 import uuid as _uuid
 
-from mojo.apps.account.utils.jwtoken import JWToken
+from mojo.apps.account.utils.jwtoken import JWToken, new_session_id
 from mojo.helpers.settings import settings
 
 
@@ -55,6 +55,9 @@ class MojoAuthMixin:
                 keys["device"] = device.id
         if extra:
             keys.update(extra)
+        # A session id, so a User session minted here can be revoked alone
+        # (#13119). Unused by other models' validators.
+        keys.setdefault("sid", new_session_id())
         token_package = JWToken(
             self.get_auth_key(),
             access_token_expiry=settings.get("JWT_TOKEN_EXPIRY", 21600),
