@@ -40,7 +40,7 @@ class FilemanConfig(AppConfig):
         signals.file_completed.connect(
             reading.on_file_completed, dispatch_uid="fileman.reading")
 
-        from django.db.models.signals import post_delete
+        from django.db.models.signals import post_delete, pre_delete
         from mojo.apps.fileman.models import MediaSource, MediaRender
         from mojo.apps.fileman.services.media_storage import remember_deleted_object
         for model in (MediaSource, MediaRender):
@@ -48,3 +48,10 @@ class FilemanConfig(AppConfig):
                 remember_deleted_object, sender=model,
                 dispatch_uid=f"fileman.private-media-delete.{model._meta.label_lower}",
             )
+
+        from mojo.apps.account.models import User
+        from mojo.apps.fileman.services.media_projects import remove_personal_projects
+        pre_delete.connect(
+            remove_personal_projects, sender=User,
+            dispatch_uid="fileman.remove-personal-projects",
+        )

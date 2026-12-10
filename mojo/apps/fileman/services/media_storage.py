@@ -10,6 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import magic
+from botocore.exceptions import ClientError
 from django.conf import settings as django_settings
 from django.core.handlers.asgi import ASGIRequest
 from django.db import transaction
@@ -24,6 +25,7 @@ from ..utils.disposition import content_disposition
 
 MAX_OBJECT_BYTES = 128 * 1024 * 1024
 CHUNK_BYTES = 256 * 1024
+UPLOAD_LEASE = timedelta(hours=2)
 MEDIA_TYPES = {
     "image/png", "image/jpeg", "image/webp", "video/mp4", "video/quicktime",
     "video/webm", "audio/wav", "audio/mpeg", "audio/mp4", "audio/aac",
@@ -75,6 +77,27 @@ def identify(path, declared_type):
     return declared if matching_container else detected
 
 
+def require_private_unversioned_bucket(client, bucket):
+    """A successful delete-by-key must erase the only supported object version."""
+    try:
+        block = client.get_public_access_block(Bucket=bucket)["PublicAccessBlockConfiguration"]
+        versioning = client.get_bucket_versioning(Bucket=bucket)
+        try:
+            client.get_object_lock_configuration(Bucket=bucket)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "ObjectLockConfigurationNotFoundError":
+                raise
+        else:
+            raise unavailable()
+    except errors.MojoException:
+        raise
+    except Exception:
+        logit.warning("Could not verify Media Project S3 retention settings")
+        raise unavailable() from None
+    if not all(block.get(key) is True for key in BLOCK_SETTINGS) or versioning.get("Status"):
+        raise unavailable()
+
+
 class PrivateStorage:
     def __init__(self):
         from ..models import FileManager
@@ -92,13 +115,11 @@ class PrivateStorage:
             try:
                 self.backend = manager.backend
                 self.prefix = "/".join(part for part in (manager.root_path.strip("/"), "media-projects-v1") if part)
-                block = self.backend.client.get_public_access_block(
-                    Bucket=self.backend.bucket_name)["PublicAccessBlockConfiguration"]
+                require_private_unversioned_bucket(self.backend.client, self.backend.bucket_name)
+            except errors.MojoException:
+                raise
             except Exception:
-                logit.warning("Could not verify the Media Project S3 public access block")
                 raise unavailable() from None
-            if not all(block.get(key) is True for key in BLOCK_SETTINGS):
-                raise unavailable()
             return
         root = settings.get_static("FILEMAN_MEDIA_STORAGE_ROOT")
         if not root and django_settings.DEBUG:
@@ -152,29 +173,80 @@ class PrivateStorage:
             location.unlink(missing_ok=True)
 
 
-def queue_deletion(key, *, using=None):
-    from ..models import MediaBlobDeletion
+def active_leases(purpose, scope):
+    from ..models import MediaBlobLease
 
-    if key:
+    return MediaBlobLease.objects.filter(purpose=purpose, scope=scope, expires__gt=timezone.now())
+
+
+def reserve(purpose, *, scope="", size=0):
+    from ..models import MediaBlobLease
+
+    return MediaBlobLease.objects.create(
+        key=object_key(), purpose=purpose, scope=scope, reserved_bytes=size,
+        expires=timezone.now() + UPLOAD_LEASE,
+    )
+
+
+def _lock_lease(key):
+    from ..models import MediaBlobLease
+
+    return MediaBlobLease.objects.select_for_update().filter(pk=key).first()
+
+
+def put_reserved(storage, reservation, path, content_type):
+    """Exclude cleanup during PUT, and leave a committed recovery window on death."""
+    with transaction.atomic(durable=True):
+        held = _lock_lease(reservation.pk)
+        if held is None or held.expires <= timezone.now() or held.purpose == held.COPY_SLOT:
+            raise unavailable()
+        if held.reserved_bytes < path.stat().st_size:
+            raise errors.ValueException("Media exceeds the reserved size", 413, 413)
+        held.expires = timezone.now() + UPLOAD_LEASE
+        held.save(update_fields=["expires", "modified"])
+    with transaction.atomic(durable=True):
+        held = _lock_lease(reservation.pk)
+        if held is None or held.expires <= timezone.now():
+            raise unavailable()
+        storage.put(held.pk, path, content_type)
+
+
+def consume(reservation):
+    """Remove a lease in the same transaction that publishes its new owner."""
+    held = _lock_lease(reservation.pk)
+    if held is None or held.expires <= timezone.now():
+        raise unavailable()
+    held.delete()
+
+
+def queue_deletion(key, *, using=None):
+    from ..models import MediaBlobDeletion, MediaBlobLease
+
+    if key and not MediaBlobLease.objects.using(using).filter(pk=key).exists():
         MediaBlobDeletion.objects.using(using).get_or_create(key=key)
 
 
-def discard(storage, key):
-    try:
-        storage.remove(key)
-    except Exception:
-        logit.warning("Private Media Project storage deletion will be retried")
-        queue_deletion(key)
-
-
 def remember_deleted_object(sender, instance, using, **kwargs):
-    # Django runs post_delete inside its collector's transaction. An outer
-    # rollback restores the owner and removes the deletion record together.
+    # Active writers keep their own lease. Its expiry job owns cleanup in
+    # that case, even when deletion removes the project and render rows first.
     queue_deletion(instance.key, using=using)
 
 
+def expire_leases():
+    from ..models import MediaBlobDeletion, MediaBlobLease
+
+    with transaction.atomic():
+        stale = list(MediaBlobLease.objects.select_for_update(skip_locked=True).filter(
+            expires__lte=timezone.now(),
+        ).order_by("expires")[:100])
+        for reservation in stale:
+            if reservation.purpose != MediaBlobLease.COPY_SLOT:
+                MediaBlobDeletion.objects.get_or_create(key=reservation.pk)
+        MediaBlobLease.objects.filter(pk__in=[row.pk for row in stale]).delete()
+
+
 def purge_deleted_objects():
-    from ..models import MediaBlobDeletion
+    from ..models import MediaBlobDeletion, MediaBlobLease
 
     candidates = list(MediaBlobDeletion.objects.filter(next_attempt__lte=timezone.now())
                       .order_by("next_attempt").values_list("pk", flat=True)[:100])
@@ -186,7 +258,7 @@ def purge_deleted_objects():
             entry = MediaBlobDeletion.objects.select_for_update(skip_locked=True).filter(
                 key=key, next_attempt__lte=timezone.now(),
             ).first()
-            if entry is None:
+            if entry is None or MediaBlobLease.objects.filter(pk=key).exists():
                 continue
             try:
                 storage.remove(key)

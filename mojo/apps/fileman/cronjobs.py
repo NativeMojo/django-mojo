@@ -34,9 +34,9 @@ def sweep_reading():
     )
 
 
-@schedule(minutes="45", hours="4")
+@schedule(minutes="45")
 def sweep_media_renders():
-    """Daily cleanup for uploads abandoned by terminated render workers."""
+    """Hourly cleanup for uploads abandoned by terminated render workers."""
     jobs.publish(
         func="mojo.apps.fileman.asyncjobs.sweep_media_renders",
         channel="cleanup",

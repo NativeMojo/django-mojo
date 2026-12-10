@@ -13,3 +13,4 @@ from .media_revision import MediaRevision
 from .media_source import MediaSource
 from .media_render import MediaRender
 from .media_blob_deletion import MediaBlobDeletion
+from .media_blob_lease import MediaBlobLease
