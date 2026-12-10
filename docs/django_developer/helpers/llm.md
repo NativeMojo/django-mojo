@@ -531,6 +531,8 @@ or other approved location. A result without measured usage has `usage=None`
 and consumes its full reservation. `MediaExecutionError.code` is a stable
 failure code. `retry_after` can describe a pre-dispatch budget refusal.
 
+A host can set the static `LLM_GOOGLE_MEDIA_RESOLVER` to the import path of a trusted, zero-argument server function returning `(media_config, api_key)`. This can connect an existing encrypted installation secret and operator switch to the provider. A failed resolver disables media. Settings and credentials are checked again immediately before dispatch. Without a resolver the static configuration and existing environment variable still work. An explicit media `max_output_tokens` can set the per-call output allowance independently of text. Shared rolling token quotas, the provider maximum, emergency stop and currency ceiling still apply.
+
 Images use `gemini-nano-banana-3`. The edit source may be one still JPEG, PNG,
 or WebP of at most 5 MiB and 8 megapixels. Pass one such still to
 `generate_video(..., reference=(mime_type, data))` to animate it. Image responses are one cleaned

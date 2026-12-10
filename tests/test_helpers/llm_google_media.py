@@ -390,3 +390,40 @@ def test_stop_after_admission(opts):
     receipt = LLMRequest.objects.get(job_id=marker)
     assert (receipt.status, receipt.input_tokens, receipt.output_tokens) == ("failed", 0, 0), (
         "The persisted receipt must settle and reconstruct a zero-token charge")
+
+@th.django_unit_test("Media-specific output budget keeps shared limits and rechecks the installed secret before dispatch")
+def test_installation_rotation_and_media_ceiling(opts):
+    from unittest.mock import patch
+    from mojo.apps.account.models import LLMRequest
+    from mojo.apps.account.services import llm_google_media as service
+    from mojo.apps.account.services import llm_safety as safety
+
+    marker = uuid.uuid4().hex
+    policy = _policy()
+    policy["shared"]["max_output_tokens"] = 2048
+    policy["features"][FEATURE]["max_output_tokens"] = 1024
+    for cfg, check, expected in [
+        (_config(), lambda: True, "output_too_large"),
+        (dict(_config(), max_output_tokens=True), lambda: True, "policy_invalid"),
+        (dict(_config(), max_output_tokens=65536), lambda: False, "media_disabled"),
+    ]:
+        try:
+            _invoke("generate_image", marker, _no_send, policy_raw=policy, config=cfg, installation_current=check)
+        except safety.LLMSafetyError as error:
+            assert error.code == expected, f"Expected {expected} before dispatch, got {error.code}"
+        else:
+            raise AssertionError("Invalid or rotated installation must not dispatch a paid request")
+    receipt = LLMRequest.objects.get(job_id=marker)
+    assert (receipt.status, receipt.error_code, receipt.output_tokens) == ("failed", "media_disabled", 0), (
+        "A switch or credential change after admission must settle the request with zero tokens")
+    with patch.object(service.settings, "get_static", return_value="trusted.host.resolver"), \
+         patch.object(service, "import_string", return_value=lambda: (_config(), "fixture")):
+        assert service._installation_config() == (_config(), "fixture"), "Only trusted server configuration provides the installation pair"
+    with patch.object(service.settings, "get_static", return_value="broken.path"), \
+         patch.object(service, "import_string", side_effect=RuntimeError("sensitive fixture")):
+        try:
+            service._installation_config()
+        except safety.LLMSafetyError as error:
+            assert error.code == "media_disabled", "A broken resolver must fail closed without leaking details"
+        else:
+            raise AssertionError("A broken resolver must never fall back to an ambient credential")

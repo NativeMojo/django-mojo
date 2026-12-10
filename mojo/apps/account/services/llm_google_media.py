@@ -5,6 +5,7 @@ import time
 
 from django.db import transaction
 from django.utils import timezone
+from django.utils.module_loading import import_string
 
 from mojo.apps.account.services import llm_safety as safety
 from mojo.helpers.llm_providers import google_media as google
@@ -49,7 +50,13 @@ def _admit(policy, feature, operation, model, context, credential, input_bytes,
         safety._deny("input_too_large")
     # Google cannot enforce the policy's output limit per request. Assume the
     # entire documented output allowance, including thought tokens.
-    if google.OUTPUT_TOKENS > min(shared["max_output_tokens"], limits["max_output_tokens"]):
+    # An installation may explicitly budget generated images/video separately
+    # from text output. Shared rolling token permits still reserve the complete
+    # provider maximum, and the per-request currency limit remains mandatory.
+    max_output = config.get("max_output_tokens", min(shared["max_output_tokens"], limits["max_output_tokens"]))
+    if type(max_output) is not int or max_output < 1:
+        safety._deny("policy_invalid")
+    if google.OUTPUT_TOKENS > max_output:
         safety._deny("output_too_large")
     input_rate, highest_output_rate = MODEL_RATES[model]
     cost = google.INPUT_TOKENS * input_rate + google.OUTPUT_TOKENS * highest_output_rate
@@ -194,7 +201,7 @@ def _safe_code(error):
 
 def _execute(operation, prompt, reference, *, feature, context, transparent, duration,
              config, credential, send, probe=None, policy_raw=None, agreement=None,
-             stopped=None, pool_credential=None, redis=None):
+             stopped=None, pool_credential=None, redis=None, installation_current=None):
     """The injected boundaries are used by fixture tests. invoke uses live controls."""
     metric_feature = ""
     try:
@@ -233,6 +240,14 @@ def _execute(operation, prompt, reference, *, feature, context, transparent, dur
     if halted:
         _finish(admission, "emergency_stopped", dispatched=False)
         safety._deny("emergency_stopped")
+    if installation_current is not None:
+        try:
+            permitted = installation_current()
+        except Exception:
+            permitted = False
+        if permitted is not True:
+            _finish(admission, "media_disabled", dispatched=False)
+            safety._deny("media_disabled")
     try:
         mime, media, usage = decode(send(credential, body, admission["seconds"]))
     except BaseException as error:
@@ -248,10 +263,27 @@ def _execute(operation, prompt, reference, *, feature, context, transparent, dur
         dict(zip(("input_tokens", "output_tokens", "thought_tokens"), usage)) if usage is not None else None)}
 
 
+def _installation_config():
+    """Resolve only an installation-owned callable, never a request parameter."""
+    path = settings.get_static("LLM_GOOGLE_MEDIA_RESOLVER", None)
+    if path is None:
+        return settings.get_static("LLM_GOOGLE_MEDIA", None), os.environ.get("LLM_GOOGLE_MEDIA_API_KEY", "")
+    try:
+        if not isinstance(path, str) or not path:
+            raise ValueError()
+        pair = import_string(path)()
+        if not isinstance(pair, tuple) or len(pair) != 2 or not isinstance(pair[0], dict):
+            raise ValueError()
+        return pair
+    except Exception:
+        safety._deny("media_disabled")
+
+
 def invoke(operation, prompt, reference=None, *, feature, context=None, transparent=False, duration=5):
-    """Execute a single guarded, paid request from synchronous application code."""
+    """Execute one guarded, paid request using the current installation settings."""
+    config, credential = _installation_config()
     return _execute(
         operation, prompt, reference, feature=feature, context=context,
-        transparent=transparent, duration=duration, config=settings.get_static("LLM_GOOGLE_MEDIA", None),
-        credential=os.environ.get("LLM_GOOGLE_MEDIA_API_KEY", ""), send=google._post,
+        transparent=transparent, duration=duration, config=config, credential=credential, send=google._post,
+        installation_current=lambda: _installation_config() == (config, credential),
     )
