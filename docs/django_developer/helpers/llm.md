@@ -496,3 +496,61 @@ good re-save whenever the cache has lapsed and the API is down.
 | `LLM_AUTONOMOUS_INCIDENT_TRIAGE_ENABLED` | Protected owner switch, default off |
 
 If no model setting is pinned, `get_model()` auto-detects from the API.
+
+## Google image and video generation
+
+`mojo.helpers.llm_media` provides an optional, synchronous API for generating
+and editing image or short video assets. Call it from a job or other synchronous
+service after the application authorizes the user, reserves any product
+allowance, and commits its attempt record.
+
+```python
+from mojo.helpers import llm_media
+
+asset = llm_media.generate_image(
+    "A red teapot on a white table",
+    feature="project_media",
+    context={"job_id": job.id, "group_id": group.id, "user_id": user.id},
+    transparent=False,
+)
+```
+
+| Operation | Positional arguments | Optional keyword |
+| --- | --- | --- |
+| `generate_image` | `prompt` | `transparent=False` |
+| `edit_image` | `prompt, data, mime_type` | `transparent=False` |
+| `generate_video` | `prompt` | `duration=5, reference=None` |
+| `edit_video` | `prompt, data, mime_type` | `duration=5` |
+
+Supply the registered `feature` keyword for every call. `context` may hold the
+same scalar attribution IDs as the text guard. All operations return a dict
+containing the fixed Google `model`, validated `mime_type` and `data` bytes, and
+`usage` with `input_tokens`, `output_tokens`, and `thought_tokens` when Google
+reports complete counts. Store the bytes in an application-owned private file
+or other approved location. A result without measured usage has `usage=None`
+and consumes its full reservation. `MediaExecutionError.code` is a stable
+failure code. `retry_after` can describe a pre-dispatch budget refusal.
+
+Images use `gemini-nano-banana-3`. The edit source may be one still JPEG, PNG,
+or WebP of at most 5 MiB and 8 megapixels. Pass one such still to
+`generate_video(..., reference=(mime_type, data))` to animate it. Image responses are one cleaned
+1K PNG. Transparent requests require real alpha and refuse fully opaque or
+fully transparent results. Videos use `gemini-omni-1.2-flash`, with one local
+MP4 source of at most 4 MiB and 15 seconds for an edit and a single inline
+360p MP4 result, from 3 to 10 seconds. Install `ffprobe` on video workers.
+Video edits are subject to Google's regional restrictions on uploaded clips.
+
+The transport sends only the submitted prompt and bounded reference bytes.
+It uses Google Interactions with `store=false` and inline results. Google
+may retain paid requests temporarily for abuse monitoring. Every ambiguous
+or unsuccessful dispatched attempt keeps its reservation. There is no paid
+retry or output storage in the helper. Application jobs should disable
+automatic retries for dispatched media operations and use their own durable
+request receipt to prevent duplicate submissions. Pass the stable attempt ID
+as `context['operation_id']` to additionally refuse replays for 24 hours when
+the framework Redis state survives. Keep the receipt authoritative across
+Redis resets and beyond that window.
+
+See [Google media deployment and budgets](../security/llm_safety.md#google-media-deployment)
+for configuration and [Google's media retention guidance](https://aistudio.google.com/docs/zdr)
+for provider data handling.
