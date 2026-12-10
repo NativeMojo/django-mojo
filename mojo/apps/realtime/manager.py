@@ -331,6 +331,35 @@ def disconnect_user(user_type, user_id):
         redis_client.publish(messages_channel(conn_id), message)
 
 
+def disconnect_session(user_type, user_id, sid):
+    """
+    Force disconnect one session's connections, leaving the user's others.
+
+    A connection belongs to the session whose token authenticated it (the
+    `sid` on its connection record, #13119).
+
+    Args:
+        user_type: Type of user (e.g., "user")
+        user_id: User's ID
+        sid: The session id
+    """
+    if not sid:
+        return 0
+    connections = get_user_connections(user_type, user_id)
+    if not connections:
+        return 0
+    redis_client = get_redis()
+    message = json.dumps({"type": "disconnect", "reason": "session_revoked"})
+    dropped = 0
+    for conn_id in connections:
+        info = get_redis_info(conn_id) or {}
+        if info.get("sid") != sid:
+            continue
+        redis_client.publish(messages_channel(conn_id), message)
+        dropped += 1
+    return dropped
+
+
 def request(user_type, user_id, data, timeout=30):
     """
     Send a message to a user over realtime and wait for their response.

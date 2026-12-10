@@ -1026,6 +1026,7 @@ REFUSES_USER_API_KEYS = {
     "mojo.apps.account.rest.user.on_phone_change_confirm",
     "mojo.apps.account.rest.user.on_username_change",
     "mojo.apps.account.rest.user.on_sessions_revoke",
+    "mojo.apps.account.rest.user.on_session_revoke",
     "mojo.apps.account.rest.user.on_account_security_events_logout",
     "mojo.apps.account.rest.oauth.on_oauth_connection",
     "mojo.apps.account.rest.oauth_server.on_approve",

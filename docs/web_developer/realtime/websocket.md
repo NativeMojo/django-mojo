@@ -213,6 +213,14 @@ The server then closes the socket without requiring the client to reply or close
 
 This is a best-effort action delivered through Redis pub/sub to the user's currently registered connections. It does not persistently revoke credentials or prevent a new connection from authenticating; connections opened after the backend's lookup are not covered.
 
+When a session is signed out with `POST /api/auth/session/revoke`, only that session's sockets (the ones authenticated with its tokens) receive:
+
+```json
+{"type": "disconnect", "reason": "session_revoked"}
+```
+
+and are closed; the same user's other sessions stay connected. The revoked session's token is refused if it tries to authenticate a new socket.
+
 Ordinary direct messages retain their `{"type": "message", "data": ...}` envelope. A `disconnect` type nested inside `data` is application data, not this server control frame.
 
 ---
@@ -244,7 +252,7 @@ The server routes it to a registered handler or the model's `on_realtime_message
 | `notification` | Push message from server |
 | `ping` | Server keep-alive (every 20 s by default) — answer with `pong` |
 | `pong` | Response to your ping |
-| `disconnect` | Server closes the socket (`reason: "forced_disconnect"`) |
+| `disconnect` | Server closes the socket (`reason: "forced_disconnect"`, or `"session_revoked"` when the socket's session was signed out) |
 
 ### Client → Server
 

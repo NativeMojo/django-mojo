@@ -117,6 +117,18 @@ Delivery is best-effort via Redis pub/sub; the call does not wait for confirmati
 
 Ordinary `send_to_connection(connection_id, message_data)` behavior is unchanged: payloads are delivered inside `{"type": "message", "data": ...}` with a timestamp. A `"type": "disconnect"` inside that payload remains application data and does not trigger server-side closure; use `disconnect_user()` for this control action.
 
+## disconnect_session()
+
+Close only one session's sockets, leaving the user's others (maestro #13119):
+
+```python
+from mojo.apps.realtime.manager import disconnect_session
+
+disconnect_session("user", 42, sid)   # returns how many connections were told
+```
+
+A socket records the `sid` claim of the token it authenticated with on its connection record (`realtime:connections:{id}`). Matching connections receive `{"type": "disconnect", "reason": "session_revoked"}` and are closed. `POST /api/auth/session/revoke` calls it after commit; the same best-effort limits as `disconnect_user()` apply. Socket authentication validates on the primary database, so a socket opened just after a revoke cannot pass on a lagging replica.
+
 ## Group Broadcast
 
 Broadcast to all members of a group:
