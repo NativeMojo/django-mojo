@@ -122,7 +122,7 @@ served; nothing is queued.
 ## Who writes it
 
 Only the reading job, through `saved_reading` (`begin`, `publish_text`,
-`publish`, `mark`, `queue_wait`, `reset`, `fail_pending`). The model's only
+`publish`, `mark`, `queue_wait`, `reset`). The model's only
 input is the file's own data (name, type, partial flag, pages, page sections,
 known tags, the text or pictures). `get_saved_reading` takes no free text, so
 meeting prompts, transcripts and chat replies have no path into the row.

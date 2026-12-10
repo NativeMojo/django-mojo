@@ -555,10 +555,10 @@ def test_source_guard(opts):
             if re.search(r"FileReading\.objects\.(create|update|get_or_create|bulk)", source) \
                     or re.search(r"FileReading\.objects\.[^\n]*\.update\(", source):
                 writers.append(rel)
-            if re.search(r"saved_reading\.(publish|publish_text|mark|begin|reset|queue_wait|fail_pending)\(", source):
+            if re.search(r"saved_reading\.(publish|publish_text|mark|begin|reset|queue_wait)\(", source):
                 callers.append(rel)
     assert_eq(sorted(writers), ["services/saved_reading.py"], f"FileReading writers: {writers}")
-    assert_eq(sorted(callers), ["asyncjobs.py", "services/reading.py"],
+    assert_eq(sorted(callers), ["services/reading.py"],
               f"saved_reading's writes are called only by the job: {callers}")
 
 
@@ -695,7 +695,7 @@ class _Job:
 def test_late_worker_error_keeps_newer(opts):
     from datetime import timedelta
     from mojo.apps.fileman import asyncjobs
-    from mojo.apps.fileman.services import describe, reading
+    from mojo.apps.fileman.services import describe, reading, saved_reading
     from mojo.helpers import dates
 
     f = _file(opts, "late_error", data=b"before")
@@ -726,15 +726,33 @@ def test_late_worker_error_keeps_newer(opts):
         reading.sweep(now=later, redis=FakeRedis(), groups=[group.id], installed=True)
     assert_eq([c["payload"]["file_id"] for c in calls], [f.pk], "the sweep still recovers the newer version")
 
-    # The same version's own failure still ends its wait.
-    def explode(file, **kwargs):
-        exc = KeyError("unexpected")
-        exc.reading_version = new_fp
-        raise exc
+    # A job that raises on the version it read ends that version's wait.
+    def read_current(file, **kwargs):
+        return reading.read(file, llm_call=FakeLlm(error=KeyError("unexpected")),
+                            extract_fn=lambda file, **kw: _text_result(), veto=lambda file: None,
+                            redis=FakeRedis(), installed=True, **kwargs)
 
-    asyncjobs.read_file(_Job({"file_id": f.pk}), read_fn=explode)
-    assert_eq((_saved(f).summary_state, _saved(f).summary_reason), ("failed", "error"),
+    with th.capture_publishes(_mine(opts)):
+        result = asyncjobs.read_file(_Job({"file_id": f.pk}), read_fn=read_current)
+    row = _saved(f)
+    assert_eq((result, row.version, row.summary_state, row.summary_reason),
+              ("completed:error", new_fp, "failed", "error"),
               "a job failing on the version it read ends that version's wait")
+
+    def retry(file, **kwargs):
+        return reading.read(file, llm_call=FakeLlm(error=reading.Retry("provider_unavailable")),
+                            extract_fn=lambda file, **kw: _text_result(), veto=lambda file: None,
+                            redis=FakeRedis(), installed=True, **kwargs)
+
+    saved_reading.queue_wait(_fresh(f), new_fp)
+    try:
+        with th.capture_publishes(_mine(opts)):
+            asyncjobs.read_file(_Job({"file_id": f.pk}), read_fn=retry)
+    except reading.Retry:
+        pass
+    else:
+        raise AssertionError("Retry must reach the job engine")
+    assert_eq(_saved(f).summary_state, "pending", "a Retry leaves the wait for the next attempt")
 
 
 @th.django_unit_test("saved reading: paging through one page ends at that page's end, and every cursor advances")

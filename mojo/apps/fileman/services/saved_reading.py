@@ -225,20 +225,6 @@ def mark(file, fp, state, reason, *, text=False):
     return publish(file, fp, **values)
 
 
-def fail_pending(file, fp):
-    """The job reading version `fp` raised: its waiting summary step ends
-    `failed: error`, so the sweep does not re-publish it for ever. Only while
-    the row is still about `fp`: a newer version's wait (and its sweep
-    recovery) stays. Nothing without a version."""
-    from mojo.apps.fileman.models import FileReading
-
-    if not fp:
-        return False
-    return bool(FileReading.objects.filter(
-        file_id=file.pk, version=fp, summary_state=FileReading.PENDING).update(
-        summary_state=FileReading.FAILED, summary_reason="error"))
-
-
 def publish_text(file, fp, result):
     """Store what extraction returned for version `fp`, before the call."""
     if result.kind == "images":

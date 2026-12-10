@@ -322,12 +322,8 @@ def read(file, *, tries=0, last_attempt=True, llm_call=None, extract_fn=None,
             fp = fingerprint(file)
             ending, needs = _admit(file, fp, installed)
             if not ending:
-                ending = _read_locked(file, fp, needs, tries, last_attempt,
-                                      llm_call, extract_fn, veto, redis, log)
-    except Exception as exc:
-        # The job's failure handler ends only this version's wait.
-        exc.reading_version = fp
-        raise
+                ending = _read_locked_or_fail(file, fp, needs, tries, last_attempt,
+                                              llm_call, extract_fn, veto, redis, log)
     finally:
         try:
             _release(redis, lock, token)
@@ -377,6 +373,28 @@ def _admit(file, fp, installed):
 def _release(redis, lock, token):
     """Delete `lock` only while it still holds `token`; True when deleted."""
     return redis.eval(_RELEASE_LUA, 1, lock, token) == 1
+
+
+def _read_locked_or_fail(file, fp, needs, tries, last_attempt, llm_call, extract_fn,
+                         veto, redis, log):
+    """`_read_locked`; an unexpected error ends this version's saved reading
+    `failed: error` (a compare-and-set, so a newer version's wait stays for
+    the sweep) and is raised again. `Retry` passes straight through."""
+    from mojo.apps.fileman.services import saved_reading
+
+    try:
+        return _read_locked(file, fp, needs, tries, last_attempt, llm_call,
+                            extract_fn, veto, redis, log)
+    except Retry:
+        raise
+    except Exception:
+        if needs.reading:
+            try:
+                saved_reading.mark(file, fp, "failed", "error")
+            except Exception as inner:
+                log.error("fileman reading: file %s state not written: %s",
+                          file.pk, type(inner).__name__)
+        raise
 
 
 def _read_locked(file, fp, needs, tries, last_attempt, llm_call, extract_fn, veto, redis, log):

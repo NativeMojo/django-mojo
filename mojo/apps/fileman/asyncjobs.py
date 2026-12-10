@@ -257,9 +257,7 @@ def read_file(job, *, read_fn=None):
     except Exception as exc:
         logger.error("read_file: file %s failed: %s", f.pk, type(exc).__name__)
         try:
-            from mojo.apps.fileman.services import saved_reading
             describe.mark_failed(f, "error")
-            saved_reading.fail_pending(f, getattr(exc, "reading_version", ""))
         except Exception as inner:
             logger.error("read_file: file %s state not written: %s",
                          f.pk, type(inner).__name__)
