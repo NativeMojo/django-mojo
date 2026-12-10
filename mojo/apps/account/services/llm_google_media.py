@@ -112,7 +112,7 @@ def _admit(policy, feature, operation, model, context, credential, input_bytes,
     }
 
 
-def _finish(admission, code, usage=None):
+def _finish(admission, code, usage=None, *, dispatched=True):
     from mojo.apps.account.models import LLMRequest
 
     provider = google.PROVIDER
@@ -124,7 +124,10 @@ def _finish(admission, code, usage=None):
         "duration_ms": int((time.monotonic() - admission["started"]) * 1000),
     }
     actual = ledger.reserved_tokens
-    if usage is not None:
+    if not dispatched:
+        actual = 0
+        fields.update(status="failed", input_tokens=0, output_tokens=0)
+    elif usage is not None:
         inputs, outputs, thoughts = usage
         actual = inputs + outputs + thoughts
         fields.update(status="succeeded", error_code="", input_tokens=inputs, output_tokens=outputs + thoughts)
@@ -220,6 +223,16 @@ def _execute(operation, prompt, reference, *, feature, context, transparent, dur
     except Exception:
         safety._blocked(google.PROVIDER, metric_feature, "safety_unavailable")
 
+    # Permit acquisition and validating a video may take time. Fail closed if
+    # operators stopped dispatch while that work was running.
+    try:
+        halted = (stopped or safety.emergency_stopped)()
+    except Exception:
+        _finish(admission, "safety_unavailable", dispatched=False)
+        safety._deny("safety_unavailable")
+    if halted:
+        _finish(admission, "emergency_stopped", dispatched=False)
+        safety._deny("emergency_stopped")
     try:
         mime, media, usage = decode(send(credential, body, admission["seconds"]))
     except BaseException as error:

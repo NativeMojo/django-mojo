@@ -372,3 +372,21 @@ def test_media_only_budget(opts):
         assert error.code == "budget_exhausted", "Google credential rotation must not refresh the shared spend window"
     else:
         assert False, "A second credential reset the installation's exhausted Google budget"
+
+
+@th.django_unit_test("A stop between admission and dispatch releases the full paid reservation")
+def test_stop_after_admission(opts):
+    from mojo.apps.account.models import LLMRequest
+    from mojo.apps.account.services import llm_safety as safety
+
+    marker = uuid.uuid4().hex
+    switches = iter((False, True))
+    try:
+        _invoke("generate_image", marker, _no_send, stopped=lambda: next(switches))
+    except safety.LLMSafetyError as error:
+        assert error.code == "emergency_stopped", "The second stop check must prevent all dispatch"
+    else:
+        raise AssertionError("The stop arrived before dispatch but the request succeeded")
+    receipt = LLMRequest.objects.get(job_id=marker)
+    assert (receipt.status, receipt.input_tokens, receipt.output_tokens) == ("failed", 0, 0), (
+        "The persisted receipt must settle and reconstruct a zero-token charge")
