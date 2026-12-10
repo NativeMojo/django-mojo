@@ -24,6 +24,8 @@ result = extract(file, max_chars=4000)    # may only lower the setting
 | `pages` | Pages covered; 0 for files without pages |
 | `reason` | Why `kind` is `"none"`; see below |
 | `source` | `"original"`, or `"document_pdf"` / `"document_preview"` when an office file was read through its PDF copy |
+| `sections` | PDF text only: `[{"page": n, "start": i, "end": j}]`, each page's offsets in `text`. Pages past the character cut are dropped; a page the cut falls inside is shortened. `[]` for other files |
+| `pages_total` | The document's page count when it ended within the pages read; 0 when unknown |
 
 ### Reasons
 
@@ -47,7 +49,7 @@ a transient `error` is the caller's call.
 | File | How |
 |---|---|
 | Text: `text/*`, JSON, XML, YAML, CSV, source code, or a text extension sent as a generic or office type (a Windows CSV arrives as `application/vnd.ms-excel`) | Only the first `4 × max_chars + 4096` bytes are read, and never more than `FILEMAN_EXTRACT_MAX_BYTES`; a longer file is read as that prefix and marked `truncated`. UTF-8 and UTF-16 BOMs are honoured; otherwise strict UTF-8, then cp1252. A NUL byte or over 30% control characters is `type` |
-| PDF | `pdftotext`, up to `FILEMAN_EXTRACT_MAX_PAGES` pages. It asks for one page more, to learn whether the document goes on |
+| PDF | `pdftotext`, up to `FILEMAN_EXTRACT_MAX_PAGES` pages. It asks for one page more, to learn whether the document goes on. Each page is cleaned on its own and pages are joined with one blank line (`join_pages`), so every page keeps its offsets in `sections` |
 | Word, Excel | The finished PDF copy fileman already made (`document_pdf`, else `document_preview`), then the PDF path. LibreOffice is never run here. Text read from a `document_preview` is always reported `truncated`: a stored preview does not record the page cap it was cut with, so it can never be shown to hold the whole document |
 | A PDF with fewer than 40 non-space characters per page (a scan) | `pdftoppm` page pictures, at most `FILEMAN_EXTRACT_MAX_IMAGES` and never past `FILEMAN_EXTRACT_MAX_PAGES` |
 | An image (not SVG) | Pillow, in process: first frame, EXIF rotation, transparency on white, long side within `FILEMAN_EXTRACT_IMAGE_SIDE`, JPEG |

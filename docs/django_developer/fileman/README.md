@@ -12,6 +12,7 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 - [describing.md](describing.md) — `FileDescription` (a file's summary and its state), `services.describe`, the three signals, and the reading switch (`FILEMAN_READING`, `FILEMAN_READING_ENABLED`).
 - [reading.md](reading.md) — the reading job: a summary and suggested tags for each new file in a group with reading on (`services.reading`, the `reading` channel, the `file_reading` AI feature).
 - [search.md](search.md) — search by meaning: the optional app `mojo.apps.fileman_search`, one fingerprint per file, `GET /api/fileman/file/search`, the gates and the sweep.
+- [saved_reading.md](saved_reading.md) — the saved reading: the text the reader extracted and a detailed, document-only summary per file version, read by host code with `services.saved_reading.get_saved_reading` (access-checked, bounded, never stale).
 - [extract.md](extract.md) — `services.extract.extract(file)`: a document's words, page pictures for scans and photos, or a coded reason; bounded tool runs (`FILEMAN_EXTRACT_*`), nothing stored.
 
 ## Models
@@ -24,6 +25,7 @@ File management with multiple storage backends (file system, S3, Azure, GCS), di
 | `FileTag` | A group's tag: name as typed, casefolded key unique in the group. See [tags.md](tags.md) |
 | `FileTagLink` | One tag on one file: state (suggested / kept / removed), source, who added it. No REST route |
 | `FileDescription` | A file's summary and its state, source and checksum. No REST route; shown as the file payload's `description`. See [describing.md](describing.md) |
+| `FileReading` | The text the reader extracted from a file's current version, its page sections and coverage, and a detailed summary. No REST route, in no graph. See [saved_reading.md](saved_reading.md) |
 | `CdnDistribution` | CloudFront delivery for one S3 bucket: distribution, OAC, key group, active signing key, status (maestro #8250) |
 | `CdnSigningKey` | A CloudFront signing key pair; the private half KMS-encrypted, never serialized |
 

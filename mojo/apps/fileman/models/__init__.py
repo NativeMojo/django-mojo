@@ -7,3 +7,4 @@ from .cdn_distribution import CdnDistribution
 from .tag import FileTag
 from .tag_link import FileTagLink
 from .description import FileDescription
+from .reading import FileReading

@@ -9,6 +9,12 @@ says whether a group's files should be read.
 
 In a group with reading on, the reading job ([reading.md](reading.md)) writes
 a summary and suggested tags for each new file, once, shortly after upload.
+
+The short description is not the detailed reading. The detailed summary and
+the text the reader extracted are kept apart, in the saved reading
+([saved_reading.md](saved_reading.md)), so long text never rides a file
+listing; a file that has only a short description has no detailed reading
+yet.
 With reading off nothing is read: a summary is there only where a person or
 host code wrote one.
 
