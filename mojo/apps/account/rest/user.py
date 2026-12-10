@@ -2615,7 +2615,8 @@ def on_session_revoke(request):
     access token has expired — the middleware refuses an expired bearer before
     this view runs). Both of that session's tokens stop working and its live
     websockets are closed; the account's other sessions, API keys and OAuth
-    grants are untouched. POST /api/auth/sessions/revoke ends them all.
+    grants are untouched. POST /api/auth/sessions/revoke ends every session
+    token and OAuth-server grant; per-user API keys are revoked one by one.
 
     Returns 200 {"status": true, "data": {"revoked": <bool>}}. `revoked: false`
     means the token predates session ids (it can be revoked after one refresh)
