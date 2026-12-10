@@ -638,3 +638,152 @@ def test_detail_at_cap(opts):
     detail = ("word " * 2000)[:saved_reading.DETAIL_LIMIT].strip()
     ending, _ = _read(opts, f, llm=FakeLlm(_reply(detail=detail)))
     assert_eq((ending, len(_saved(f).summary)), ("done", len(detail)), "a detail at the cap is stored")
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (verdict 266176): version state, page cursor, sweep cap
+# ---------------------------------------------------------------------------
+
+def _own_group(opts, key, f_list=()):
+    """A test-owned group with reading on; moves `f_list` into it."""
+    from mojo.apps.account.models import Group, Setting
+    from mojo.apps.fileman.models import File
+
+    Group.objects.filter(name=f"{PREFIX}{key}").delete()
+    group = Group(name=f"{PREFIX}{key}")
+    group.save()
+    Setting.set("FILEMAN_READING_ENABLED", True, group=group)
+    File.objects.filter(pk__in=[f.pk for f in f_list]).update(group_id=group.id)
+    return group
+
+
+@th.django_unit_test("saved reading: a delayed queue or reset for older bytes leaves a newer finished reading")
+def test_delayed_queue_keeps_newer(opts):
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    from mojo.apps.fileman.services import reading, saved_reading
+
+    f = _file(opts, "delayed", data=b"first words")
+    old = _fresh(f)
+    old_fp = reading.fingerprint(old)
+    f.on_rest_save_file("file", SimpleUploadedFile(
+        f"{PREFIX}delayed.txt", b"the replacement words", content_type="text/plain"))
+    f = _fresh(f)
+    ending, _ = _read(opts, f)
+    new_fp = reading.fingerprint(f)
+    assert_eq(ending, "done", "the replacement is read")
+    before = _saved(f)
+
+    # The queueing that computed the old version resumes now.
+    assert_eq(saved_reading.queue_wait(old, old_fp), False, "a delayed queue for older bytes writes nothing")
+    assert_eq(saved_reading.reset(old, old_fp), False, "a delayed reset for older bytes writes nothing")
+    row = _saved(f)
+    assert_eq((row.version, row.summary_state, row.text, row.summary),
+              (new_fp, "done", before.text, before.summary),
+              "the newer version's finished reading is kept whole")
+    result, calls = _get(opts, f)
+    assert_eq((result.status, calls), ("ready", []), "it is still served, and nothing is queued again")
+
+
+class _Job:
+    def __init__(self, payload, attempt=1, max_retries=2):
+        self.payload = payload
+        self.attempt = attempt
+        self.max_retries = max_retries
+
+
+@th.django_unit_test("saved reading: an old worker that raises after newer bytes were queued leaves their wait to the sweep")
+def test_late_worker_error_keeps_newer(opts):
+    from datetime import timedelta
+    from mojo.apps.fileman import asyncjobs
+    from mojo.apps.fileman.services import describe, reading
+    from mojo.helpers import dates
+
+    f = _file(opts, "late_error", data=b"before")
+    group = _own_group(opts, "late_error", [f])
+    f = _fresh(f)
+    # A person's description keeps the description path out of the way.
+    describe.set_summary(f, "From a person.", source=describe.USER)
+
+    def replace():
+        _write(opts, f, b"replaced while the old worker waits")
+        reading.queue(_fresh(f), installed=True)
+
+    def read_fn(file, **kwargs):
+        return reading.read(file, llm_call=FakeLlm(error=KeyError("unexpected"), during=replace),
+                            extract_fn=lambda file, **kw: _text_result(), veto=lambda file: None,
+                            redis=FakeRedis(), installed=True, **kwargs)
+
+    with th.capture_publishes(_mine(opts)):
+        result = asyncjobs.read_file(_Job({"file_id": f.pk}), read_fn=read_fn)
+    new_fp = reading.fingerprint(_fresh(f))
+    row = _saved(f)
+    assert_eq(result, "completed:error", "the old worker's error completes the job")
+    assert_eq((row.version, row.summary_state, row.summary_reason), (new_fp, "pending", ""),
+              "the newer version stays waiting, not failed")
+
+    later = dates.utcnow() + timedelta(hours=2)
+    with th.capture_publishes(_mine(opts)) as calls:
+        reading.sweep(now=later, redis=FakeRedis(), groups=[group.id], installed=True)
+    assert_eq([c["payload"]["file_id"] for c in calls], [f.pk], "the sweep still recovers the newer version")
+
+    # The same version's own failure still ends its wait.
+    def explode(file, **kwargs):
+        exc = KeyError("unexpected")
+        exc.reading_version = new_fp
+        raise exc
+
+    asyncjobs.read_file(_Job({"file_id": f.pk}), read_fn=explode)
+    assert_eq((_saved(f).summary_state, _saved(f).summary_reason), ("failed", "error"),
+              "a job failing on the version it read ends that version's wait")
+
+
+@th.django_unit_test("saved reading: paging through one page ends at that page's end, and every cursor advances")
+def test_page_cursor_ends(opts):
+    f = _file(opts, "page_cursor")
+    _read(opts, f)
+    page_end = SECTIONS[0]["end"]
+
+    seen, offset, steps = "", 0, 0
+    while offset is not None and steps < 10:
+        result, _ = _get(opts, f, page=1, offset=offset, limit=10)
+        assert_true(result.next_offset is None or result.next_offset > offset,
+                    f"a cursor must advance: {offset} -> {result.next_offset}")
+        seen += result.text
+        offset = result.next_offset
+        steps += 1
+    assert_eq((seen, steps), (TEXT[:page_end], 3),
+              "page 1 is served whole in three windows, the last one short, then the cursor ends")
+
+    whole, _ = _get(opts, f, page=1, limit=1000)
+    assert_eq((whole.text, whole.next_offset), (TEXT[:page_end], None), "one window covering the page ends it")
+    past, _ = _get(opts, f, page=1, offset=page_end, limit=10)
+    assert_eq((past.text, past.next_offset), ("", None), "a cursor at the page's end serves nothing and ends")
+    last, _ = _get(opts, f, page=2, offset=SECTIONS[1]["start"], limit=1000)
+    assert_eq((last.text, last.next_offset), (TEXT[SECTIONS[1]["start"]:], None), "the final page ends too")
+
+
+@th.django_unit_test("saved reading: the sweep's 20 per group are shared by the description and reading steps")
+def test_sweep_shared_group_cap(opts):
+    from datetime import timedelta
+    from mojo.apps.fileman.services import describe, reading, saved_reading
+    from mojo.helpers import dates
+
+    described = [_file(opts, f"cap_d{index}") for index in range(15)]
+    readings = [_file(opts, f"cap_r{index}") for index in range(15)]
+    group = _own_group(opts, "sweep_cap", described + readings)
+    for f in described:
+        f = _fresh(f)
+        describe.mark_pending(f)
+        saved_reading.queue_wait(f, reading.fingerprint(f))
+    for f in readings:
+        f = _fresh(f)
+        describe.set_summary(f, "From a person.", source=describe.USER)
+        saved_reading.queue_wait(f, reading.fingerprint(f))
+
+    later = dates.utcnow() + timedelta(hours=2)
+    with th.capture_publishes(_mine(opts)) as calls:
+        count = reading.sweep(now=later, redis=FakeRedis(), groups=[group.id], installed=True)
+    ids = {c["payload"]["file_id"] for c in calls}
+    assert_eq((count, len(ids)), (reading.SWEEP_PER_GROUP, reading.SWEEP_PER_GROUP),
+              f"one group gets at most {reading.SWEEP_PER_GROUP} across both steps, got {count}")
+    assert_true({f.pk for f in described} <= ids, "the description step's rows come first")

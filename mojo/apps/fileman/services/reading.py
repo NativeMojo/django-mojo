@@ -324,6 +324,10 @@ def read(file, *, tries=0, last_attempt=True, llm_call=None, extract_fn=None,
             if not ending:
                 ending = _read_locked(file, fp, needs, tries, last_attempt,
                                       llm_call, extract_fn, veto, redis, log)
+    except Exception as exc:
+        # The job's failure handler ends only this version's wait.
+        exc.reading_version = fp
+        raise
     finally:
         try:
             _release(redis, lock, token)
@@ -793,6 +797,7 @@ def sweep(*, now=None, redis=None, groups=None, installed=None):
     slot = int(now.timestamp()) // 900
     published = 0
     seen = set()
+    per_group = {}
     for group_id in group_ids:
         if published >= SWEEP_TOTAL:
             break
@@ -811,14 +816,16 @@ def sweep(*, now=None, redis=None, groups=None, installed=None):
             if _publish(file.pk, 0, delay=None, key=f"reading:{file.pk}:s{slot}"):
                 published += 1
                 seen.add(file.pk)
+                per_group[group_id] = per_group.get(group_id, 0) + 1
     return published + _sweep_readings(now, redis, groups, slot, seen,
-                                       SWEEP_TOTAL - published)
+                                       SWEEP_TOTAL - published, per_group)
 
 
-def _sweep_readings(now, redis, groups, slot, seen, budget):
+def _sweep_readings(now, redis, groups, slot, seen, budget, per_group):
     """Re-publish files whose saved reading was left waiting (a person's
     description is never pending, so step one never finds those), within
-    what is left of SWEEP_TOTAL and SWEEP_PER_GROUP per group."""
+    what is left of SWEEP_TOTAL and SWEEP_PER_GROUP per group: `per_group`
+    holds step one's counts and is updated here."""
     from mojo.apps.fileman.models import File, FileReading
 
     if budget <= 0:
@@ -831,7 +838,7 @@ def _sweep_readings(now, redis, groups, slot, seen, budget):
             .exclude(file_id__in=seen))
     if groups is not None:
         rows = rows.filter(file__group_id__in=list(groups))
-    published, per_group = 0, {}
+    published = 0
     for file_id, group_id in rows.order_by("modified").values_list(
             "file_id", "file__group_id")[:SWEEP_TOTAL * 2]:
         if published >= budget:

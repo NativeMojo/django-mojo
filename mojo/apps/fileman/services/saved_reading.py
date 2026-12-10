@@ -107,16 +107,30 @@ def _clear(row, version):
         setattr(row, name, value)
 
 
+def _rebind(row, file, fp):
+    """Bind a locked `row` to `fp`, clearing other bytes' reading, only while
+    the file still has that version; False when it moved on (a newer row
+    stays as it is)."""
+    from mojo.apps.fileman.services import reading
+
+    if row.version == fp:
+        return True
+    if reading.fingerprint(_fresh(file)) != fp:
+        return False
+    _clear(row, fp)
+    return True
+
+
 def reset(file, fp, *, create=True):
     """A new version: clear what was stored about other bytes and bind the
-    row to `fp`. Nothing for an unverified version (`fp == ""`)."""
+    row to `fp`. Nothing for an unverified version (`fp == ""`), or when the
+    file has moved on past `fp`."""
     if not fp or getattr(file, "pk", None) is None:
         return False
     with transaction.atomic():
         row = _locked(file.pk, create)
-        if row is None or row.version == fp:
+        if row is None or row.version == fp or not _rebind(row, file, fp):
             return False
-        _clear(row, fp)
         row.save()
         return True
 
@@ -128,9 +142,7 @@ def queue_wait(file, fp):
         return False
     with transaction.atomic():
         row = _locked(file.pk)
-        if row.version != fp:
-            _clear(row, fp)
-        elif is_final(row, fp):
+        if is_final(row, fp) or not _rebind(row, file, fp):
             return False
         row.summary_state = row.PENDING
         row.summary_reason = ""
@@ -170,14 +182,10 @@ def begin(file, fp):
     """The job starts on version `fp`: bind the row to it (clearing other
     bytes' reading) only while the file still has that version. Marks the
     summary step waiting. False when the file moved on."""
-    from mojo.apps.fileman.services import reading
-
     with transaction.atomic():
         row = _locked(file.pk)
-        if row.version != fp:
-            if reading.fingerprint(_fresh(file)) != fp:
-                return False
-            _clear(row, fp)
+        if not _rebind(row, file, fp):
+            return False
         row.summary_state = row.PENDING
         row.summary_reason = ""
         row.save()
@@ -217,13 +225,17 @@ def mark(file, fp, state, reason, *, text=False):
     return publish(file, fp, **values)
 
 
-def fail_pending(file):
-    """The job raised: a waiting summary step ends `failed: error`, so the
-    sweep does not re-publish it for ever."""
+def fail_pending(file, fp):
+    """The job reading version `fp` raised: its waiting summary step ends
+    `failed: error`, so the sweep does not re-publish it for ever. Only while
+    the row is still about `fp`: a newer version's wait (and its sweep
+    recovery) stays. Nothing without a version."""
     from mojo.apps.fileman.models import FileReading
 
+    if not fp:
+        return False
     return bool(FileReading.objects.filter(
-        file_id=file.pk, summary_state=FileReading.PENDING).update(
+        file_id=file.pk, version=fp, summary_state=FileReading.PENDING).update(
         summary_state=FileReading.FAILED, summary_reason="error"))
 
 
@@ -404,12 +416,13 @@ def _fill_text(result, row, offset, limit, page):
             result.text = ""
             result.next_offset = None
             return
-        start, end = match[0]["start"], match[0]["end"]
+        start, stop = match[0]["start"], min(match[0]["end"], len(text))
         offset = max(offset, start)
-        end = min(end, offset + limit)
     else:
-        end = min(len(text), offset + limit)
+        stop = len(text)
+    end = max(offset, min(stop, offset + limit))
     result.offset = offset
     result.text = text[offset:end]
-    result.next_offset = end if end < len(text) else None
+    # The window ends at the page's (or the text's) end; a cursor always advances.
+    result.next_offset = end if end < stop else None
     result.sections = [s for s in sections if s["start"] < end and s["end"] > offset]

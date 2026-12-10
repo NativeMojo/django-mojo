@@ -35,7 +35,7 @@ include_text=True, include_summary=True, queue=True) -> SavedReading`
 | `request` | The caller's request, or a stand-in with `.user` (and optional `.group`) built per call like `mojo.models.rest.system_request()` |
 | `version` | An opaque version from an earlier result. If the file no longer has that version, nothing is served (`unavailable`, `version_changed`) |
 | `offset`, `limit` | A character window over `text`. `limit` is capped at 20,000 |
-| `page` | Serve only that page's section of the text, still capped by `limit`. A page with no section serves no text |
+| `page` | Serve only that page's section of the text, still capped by `limit`. `next_offset` is `None` at the end of that page's section. A page with no section serves no text |
 | `include_text`, `include_summary` | Leave the long parts out |
 | `queue` | When this version has no finished reading and the file is eligible, publish the reading job and report `pending`. The model is never called inline |
 
@@ -110,7 +110,9 @@ fingerprint (one storage metadata request) and compares it with the row's.
   served as the new file's, even under the same name.
 - Every write is a compare-and-set on the version, under a row lock, and
   checks the file's fingerprint again. A job that was reading older bytes
-  writes nothing.
+  writes nothing, and its failure ends only that version's wait. Clearing
+  the row for a new version happens only while the file still has that
+  version, so a delayed queue or reset never rebinds a newer reading.
 - When storage gives no metadata, nothing is stored and nothing is served.
 
 Deleting a file deletes its reading. An inactive file's reading is never

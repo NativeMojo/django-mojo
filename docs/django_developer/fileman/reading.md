@@ -184,8 +184,10 @@ with a file waiting over 10 minutes (or skipped for the cap over an hour) and
 re-publishes each group's 20 oldest, 100 in all per run, passing over held
 groups. A waiting file never completed within a day is ended
 `skipped: error`. Then, within the same 100, it re-publishes files whose
-saved reading has waited over 10 minutes (20 per group). A job that raises
-ends a waiting saved reading `failed: error`, so it is not swept forever. It does nothing on an install with `FILEMAN_READING` off.
+saved reading has waited over 10 minutes; the 20 per group are shared by
+both steps. A job that raises ends the waiting saved reading of the version
+it was reading `failed: error`, so it is not swept forever; a newer
+version's wait is left for the sweep. It does nothing on an install with `FILEMAN_READING` off.
 
 ## Settings
 
