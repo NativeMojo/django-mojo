@@ -110,3 +110,41 @@ waits for the leased write to finish or expire. Deleting an account removes
 its personal projects and records private blob cleanup. Projects shared to
 a group stay with that group. Use the [REST contract](../../web_developer/fileman/media-projects.md)
 for client workflows.
+
+## Optional screenshot walkthrough drafts
+
+A host can set `FILEMAN_MEDIA_WALKTHROUGH_FEATURE` to a dedicated name
+registered in the static `LLM_HOST_FEATURES` list, such as
+`media_walkthrough`. Install an explicit image-capable route and feature
+limits for that name in the [LLM safety policy](../security/llm_safety.md).
+The route must have usable provider credentials and an input allowance large
+enough for the base64 image and message. Set the feature output budget to at
+least 900 tokens. The ordinary safety guard meters the exact route, logs
+server-derived attribution, and applies installation and feature limits plus
+any configured workspace cap. The feature is unavailable by default.
+
+Set `FILEMAN_MEDIA_WALKTHROUGH_AUTHORIZER` to an optional dotted callable
+`(request, project) -> bool`. Returning exactly `True` admits an eligible
+signed-in writer. Use it to enforce host entitlement or organization policy.
+FileMan also requires active current project and source access. Other
+credential types cannot request this paid operation. An invalid callback
+denies access. Project detail exposes the editorial capability through
+`can_draft_walkthrough`.
+
+Python hosts can call
+`services.media_walkthrough.draft_walkthrough(request, project_id, *, source_id, consent, request_id)`.
+The service sends only the selected project-local screenshot bytes to
+the configured vision provider. The source must be an upright, still PNG,
+JPEG or WebP up to 5 MiB and within the image dimension and pixel limits.
+Access and source identity are checked again after the provider returns.
+The provider's reply is treated as data and validated. The service returns a
+video recipe for review. Saving a revision and exporting it each require the
+ordinary project operation.
+
+The existing Redis connection must be available. A per-user Redis receipt
+rejects an already admitted UUID for 24 hours, and four submissions per
+person per UTC hour bound access to paid work before the separate LLM guard.
+An admitted request holds its receipt even when the provider fails or the
+client disconnects. Redis retains the receipt and counters, with no pixels,
+caption text, or proposed recipe. Neither this service nor the renderer
+publishes or shares the selected screenshot.
