@@ -365,7 +365,7 @@ The request runs with the user's full permissions. If `allowed_ips` was set, req
 - `POST /api/auth/generate_api_key`
 - `POST`, `PUT` and `DELETE` on `/api/account/api_keys/<id>` (revoke, `is_active`, `allowed_ips`, `label`); listing the tokens still works
 - passkey registration and passkey changes, the authenticator app (setup, confirm, disable, recovery codes)
-- email, phone and username changes, the sign-in hand-off, `POST /api/auth/sessions/revoke`, `POST /api/account/security-events/logout`
+- email, phone and username changes, the sign-in hand-off, `POST /api/auth/sessions/revoke`, `POST /api/auth/session/revoke`, `POST /api/account/security-events/logout`
 - writes to linked sign-in accounts (`/api/account/oauth_connection`) and OAuth consent approval
 
 So the holder of a leaked token cannot mint a replacement for themselves before it is revoked.
