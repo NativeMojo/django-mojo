@@ -1,6 +1,7 @@
 """FileMan Media Project scope, snapshots and revision operations."""
 
 import io
+from contextlib import nullcontext
 from pathlib import Path
 
 from django.db import transaction
@@ -12,7 +13,7 @@ from mojo.apps import jobs
 from mojo.apps.account.models import Group
 from mojo.helpers.request import API_ROOT, is_request_user, restricted_identity
 from mojo.helpers.settings import settings
-from ..models import File, FileManager, MediaProject, MediaRevision, MediaSource
+from ..models import File, FileManager, MediaBlobLease, MediaProject, MediaRevision, MediaSource
 from ..renderer.media_composition import remap_source_ids, source_ids, validate_manifest
 from . import media_storage
 
@@ -223,21 +224,32 @@ def get_revision(request, revision_id):
     return revision_data(revision)
 
 
-def _create(request, group, name, kind):
+def _lock_scope(request, group):
+    user = actor(request)
+    if group is not None:
+        group = Group.objects.select_for_update().filter(pk=group.pk).first()
+        require_group(request, group, write=True)
+        return group, {"file__group": group}, f"group:{group.pk}"
+    if not type(user).objects.select_for_update().filter(pk=user.pk, is_active=True).exists():
+        raise unavailable()
+    return None, {"file__user": user, "file__group__isnull": True}, f"user:{user.pk}"
+
+
+def _check_scope_quota(filters, scope, *, copy_slot=None):
+    pending = media_storage.active_leases(MediaBlobLease.COPY_SLOT, scope)
+    if copy_slot is not None:
+        pending = pending.exclude(pk=copy_slot.pk)
+    if MediaProject.objects.filter(**filters).count() + pending.count() >= MAX_PROJECTS:
+        raise errors.ValueException("Media Project limit reached for this scope", 409, 409)
+
+
+def _create(request, group, name, kind, *, copy_slot=None):
     user = actor(request)
     if kind not in (MediaProject.IMAGE, MediaProject.VIDEO):
         raise errors.ValueException("Media Project kind must be image or video")
-    if group is not None:
-        group = Group.objects.select_for_update().get(pk=group.pk)
-        require_group(request, group, write=True)
-        scope = {"file__group": group}
-        manager = FileManager._existing_for_group(group)
-    else:
-        type(user).objects.select_for_update().get(pk=user.pk)
-        scope = {"file__user": user, "file__group__isnull": True}
-        manager = FileManager._existing_for_user(user)
-    if MediaProject.objects.filter(**scope).count() >= MAX_PROJECTS:
-        raise errors.ValueException("Media Project limit reached for this scope", 409, 409)
+    group, filters, scope = _lock_scope(request, group)
+    _check_scope_quota(filters, scope, copy_slot=copy_slot)
+    manager = FileManager._existing_for_group(group) if group else FileManager._existing_for_user(user)
     # The File row is an identity only. Its file manager never stores the
     # project document or its private objects.
     manager = manager or FileManager._system_default()
@@ -292,37 +304,65 @@ def _attach(project, *, key, size, sha256, name, content_type, file=None):
     return source_data(source)
 
 
-def _pin(request, project_id, stream, *, name, content_type, file=None):
+def _reserve_source(request, project_id, size_hint):
+    with transaction.atomic(durable=True):
+        project = _lookup(request, project_id, write=True, lock=True)
+        scope = f"project:{project.pk}"
+        current = project.sources.aggregate(count=Count("pk"), size=Sum("size"))
+        pending = media_storage.active_leases(MediaBlobLease.SOURCE, scope).aggregate(
+            count=Count("pk"), size=Sum("reserved_bytes"),
+        )
+        remaining = MAX_SOURCE_BYTES - (current["size"] or 0) - (pending["size"] or 0)
+        if (current["count"] + pending["count"] >= MAX_SOURCES or remaining <= 0
+                or (size_hint and size_hint > remaining)):
+            raise errors.ValueException("Media Project source limit reached", 409, 409)
+        size = min(remaining, media_storage.MAX_OBJECT_BYTES)
+        if size_hint is not None:
+            if size_hint > media_storage.MAX_OBJECT_BYTES:
+                raise errors.ValueException("Media exceeds the allowed size", 413, 413)
+            size = min(size, size_hint)
+        return media_storage.reserve(MediaBlobLease.SOURCE, scope=scope, size=size)
+
+
+def _pin(request, project_id, open_source, *, name, content_type, file=None, size_hint=None):
+    if type(size_hint) is not int or size_hint <= 0:
+        size_hint = None
     name = _label(name)
-    _lookup(request, project_id, write=True)
-    storage = media_storage.PrivateStorage()
-    key = media_storage.object_key()
+    reservation = _reserve_source(request, project_id, size_hint)
+    upload_started = False
     try:
+        storage = media_storage.PrivateStorage()
         with media_storage.fs_temp_directory() as directory:
             path = Path(directory) / "source"
-            with path.open("wb") as destination:
-                size, sha256 = media_storage.transfer(stream, destination)
+            with open_source() as stream, path.open("wb") as destination:
+                size, sha256 = media_storage.transfer(
+                    stream, destination, byte_limit=reservation.reserved_bytes,
+                )
             detected_type = media_storage.identify(path, content_type)
-            storage.put(key, path, detected_type)
-        with transaction.atomic():
-            project = _lookup(request, project_id, write=True, lock=True)
-            if file is not None:
-                # Read fresh metadata and recheck the source audience, policy
-                # and storage location after the captured bytes were fetched.
-                prev = (file.file_manager_id, file.storage_file_path)
-                file = _get_file_source(request, project, file.pk)
-                if (file.file_manager_id, file.storage_file_path) != prev:
-                    raise errors.ValueException("The source file changed during import", 409, 409)
-            return _attach(project, key=key, size=size, sha256=sha256, name=name,
-                           content_type=detected_type, file=file)
+            upload_started = True
+            media_storage.put_reserved(storage, reservation, path, detected_type)
     except Exception:
-        media_storage.discard(storage, key)
+        if not upload_started:
+            MediaBlobLease.objects.filter(pk=reservation.pk).delete()
         raise
+    with transaction.atomic():
+        project = _lookup(request, project_id, write=True, lock=True)
+        if file is not None:
+            # Read fresh metadata and recheck the source audience, policy
+            # and storage location after the captured bytes were fetched.
+            previous = (file.file_manager_id, file.storage_file_path)
+            file = _get_file_source(request, project, file.pk)
+            if (file.file_manager_id, file.storage_file_path) != previous:
+                raise errors.ValueException("The source file changed during import", 409, 409)
+        media_storage.consume(reservation)
+        return _attach(project, key=reservation.pk, size=size, sha256=sha256, name=name,
+                       content_type=detected_type, file=file)
 
 
 def import_source(request, project_id, stream, *, name, content_type):
-    """Pin a stream already authorized by the host; no original ID or URL is retained."""
-    return _pin(request, project_id, stream, name=name, content_type=content_type)
+    """Pin an already authorized stream outside any caller database transaction."""
+    return _pin(request, project_id, lambda: nullcontext(stream), name=name,
+                content_type=content_type, size_hint=getattr(stream, "size", None))
 
 
 def _get_file_source(request, project, file_id):
@@ -359,14 +399,15 @@ def _get_file_source(request, project, file_id):
 def add_file_source(request, project_id, *, file_id):
     project = _lookup(request, project_id, write=True)
     file = _get_file_source(request, project, file_id)
-    try:
-        stream = file.file_manager.backend.open(file.storage_file_path)
-    except Exception:
-        raise unavailable() from None
-    with stream:
-        return _pin(
-            request, project_id, stream, name=file.filename, content_type=file.content_type, file=file,
-        )
+
+    def open_source():
+        try:
+            return file.file_manager.backend.open(file.storage_file_path)
+        except Exception:
+            raise unavailable() from None
+
+    return _pin(request, project_id, open_source, name=file.filename,
+                content_type=file.content_type, file=file, size_hint=file.file_size)
 
 
 def save_revision(request, project_id, *, base_revision_id, manifest):
@@ -401,39 +442,48 @@ def copy_revision(request, project_id, *, revision_id, name, group_id=None):
     revision = original.revisions.filter(pk=integer(revision_id, label="revision ID")).first()
     if revision is None:
         raise unavailable()
-    sources = list(original.sources.filter(pk__in=source_ids(revision.manifest)).order_by("pk"))
-    storage = media_storage.PrivateStorage()
-    copies = []
+    refs = source_ids(revision.manifest)
+    sources = list(original.sources.filter(pk__in=refs).order_by("pk"))
+    if len(sources) != len(refs):
+        raise unavailable()
+    if len(sources) > MAX_SOURCES or sum(source.size for source in sources) > MAX_SOURCE_BYTES:
+        raise errors.ValueException("Media Project source limit reached", 409, 409)
+    name = _name(name)
+    with transaction.atomic(durable=True):
+        target_group, filters, scope = _lock_scope(request, target_group)
+        _check_scope_quota(filters, scope)
+        slot = media_storage.reserve(MediaBlobLease.COPY_SLOT, scope=scope)
+        copies = [(source, media_storage.reserve(MediaBlobLease.COPY, size=source.size))
+                  for source in sources]
     try:
+        storage = media_storage.PrivateStorage()
         with media_storage.fs_temp_directory() as directory:
             path = Path(directory) / "source"
-            for source in sources:
+            for source, reservation in copies:
                 with storage.open(source.key) as stream, path.open("wb") as target:
                     size, sha256 = media_storage.transfer(stream, target, byte_limit=source.size)
                 if (size, sha256) != (source.size, source.sha256):
                     raise unavailable()
-                key = media_storage.object_key()
-                copies.append((source, key))
-                storage.put(key, path, source.content_type)
+                media_storage.put_reserved(storage, reservation, path, source.content_type)
         with transaction.atomic():
             original = _lookup(request, project_id, lock=True)
             if original.file.group_id is not None and original.file.group_id != group_id:
                 raise unavailable()
-            copy = _create(request, target_group, name, original.kind)
-            mapping = {
-                source.pk: _attach(
-                    copy, key=key, size=source.size, sha256=source.sha256,
+            copy = _create(request, target_group, name, original.kind, copy_slot=slot)
+            media_storage.consume(slot)
+            mapping = {}
+            for source, reservation in copies:
+                media_storage.consume(reservation)
+                mapping[source.pk] = _attach(
+                    copy, key=reservation.pk, size=source.size, sha256=source.sha256,
                     name=source.name, content_type=source.content_type,
                 )["id"]
-                for source, key in copies
-            }
             manifest = remap_source_ids(revision.manifest, mapping)
             copy.head = copy.revisions.create(number=1, manifest=manifest)
             copy.save(update_fields=["head", "modified"])
             return project_data(copy)
     except Exception:
-        for _, key in copies:
-            media_storage.discard(storage, key)
+        MediaBlobLease.objects.filter(pk=slot.pk).delete()
         raise
 
 
@@ -471,3 +521,11 @@ def source_content(request, source_id):
         request, key=source.key, size=source.size,
         name=source.name, content_type=source.content_type,
     )
+
+
+
+def remove_personal_projects(sender, instance, using, **kwargs):
+    """Preserve ordinary File retention and projects shared to an active group."""
+    File.objects.using(using).filter(
+        category=MediaProject.FILE_CATEGORY, user_id=instance.pk, group__isnull=True,
+    ).delete()

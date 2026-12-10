@@ -14,10 +14,16 @@ Files surface and use the same numeric File ID to open its editor.
 
 Set `FILEMAN_MEDIA_STORAGE_MANAGER_ID` to an existing active, ownerless,
 group-less, parent-less, non-CDN S3 FileManager configured as private. Use a
-dedicated bucket with all four S3 Block Public Access flags enabled. The API
-and workers both need the same setting and object read/write/delete plus
-`s3:GetBucketPublicAccessBlock`. Keep bucket and prefix stable across
-deployments. FileMan uses generated object keys below `media-projects-v1/`
+dedicated bucket with all four S3 Block Public Access flags enabled.
+Versioning must never have been enabled, including buckets where versioning
+was later suspended. Object Lock must be absent. The API and workers need
+the same setting, object read/write/delete, and permission to read the
+bucket public access block, versioning and Object Lock configuration
+(`s3:GetBucketPublicAccessBlock`, `s3:GetBucketVersioning`, and
+`s3:GetBucketObjectLockConfiguration`). Keep bucket and prefix stable across
+deployments. See AWS's [versioning API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html)
+and [Object Lock API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html)
+for the bucket checks. FileMan uses generated object keys below `media-projects-v1/`
 at the configured prefix. It streams authorized downloads, including byte
 ranges, through application endpoints. The XML/SVG/text and arbitrary
 remote URL cases are outside the v1 import surface.
@@ -79,7 +85,8 @@ Use the application-scoped request in these Python entry points:
   pins an already-authorized stream without recording its upstream ID or URL.
   The host authorizes the exact source before opening the stream. This is how
   private chat results and host-owned workspace Files become explicit project
-  assets. The caller closes the incoming stream.
+  assets. The caller closes the incoming stream. Call this outside a surrounding
+  database transaction so FileMan can commit its storage lease before upload.
 - `services.media_projects.save_revision(request, project_id, *, base_revision_id, manifest)`
   returns the new revision. `RevisionConflict.head_revision_id` identifies a
   newer head. `get_project(request, project_id)` returns its public detail.
@@ -97,5 +104,9 @@ It omits previous revisions, past exports, original File references and
 unselected assets. Original source replacement or deletion cannot change a
 pin. The authorized delete action removes database access immediately and
 records blob deletions in the same transaction. The cleanup worker retries
-storage failures and the daily sweep recovers interrupted cleanup. Use the [REST contract](../../web_developer/fileman/media-projects.md)
+storage failures and the hourly sweep recovers interrupted cleanup. Upload
+leases also cover abandoned source, copy, and render attempts, so cleanup
+waits for the leased write to finish or expire. Deleting an account removes
+its personal projects and records private blob cleanup. Projects shared to
+a group stay with that group. Use the [REST contract](../../web_developer/fileman/media-projects.md)
 for client workflows.

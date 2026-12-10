@@ -12,7 +12,7 @@ from mojo import errors
 from mojo.apps import jobs
 from mojo.apps.jobs.models import Job
 from mojo.helpers.settings import settings
-from ..models import MediaProject, MediaRender
+from ..models import MediaBlobLease, MediaProject, MediaRender
 from ..renderer import media_composition
 from . import media_projects, media_storage
 
@@ -146,21 +146,51 @@ def _still_running(job):
     ).exists()
 
 
+def _retained_export_bytes(project):
+    return MediaRender.objects.filter(revision__project=project, state="ready").aggregate(
+        size=Sum("size"),
+    )["size"] or 0
+
+
 def _claim(job):
     render_id = job.payload.get("render_id")
-    with transaction.atomic():
+    project_id = MediaRender.objects.filter(pk=render_id, job_id=job.pk).values_list(
+        "revision__project_id", flat=True,
+    ).first()
+    if project_id is None:
+        return None
+    with transaction.atomic(durable=True):
+        project = MediaProject.objects.select_for_update(of=("self",)).select_related(
+            "file", "file__group",
+        ).filter(pk=project_id).first()
         row = MediaRender.objects.select_for_update(of=("self",)).select_related(
             "revision__project__file__group",
         ).filter(pk=render_id, job_id=job.pk).first()
-        if (row is None or row.state in ("failed", "ready") or row.attempt >= job.attempt
-                or not _still_running(job)):
+        if (project is None or row is None or row.state in ("failed", "ready")
+                or row.attempt >= job.attempt or not _still_running(job)):
             return None
-        old_key = row.key
-        row.state = "rendering"
-        row.attempt = job.attempt
-        row.key = media_storage.object_key()
+
+        scope = f"project:{project.pk}"
+        pending = media_storage.active_leases(MediaBlobLease.EXPORT, scope).exclude(pk=row.key).aggregate(
+            size=Sum("reserved_bytes"),
+        )["size"] or 0
+        remaining = MAX_EXPORT_BYTES - _retained_export_bytes(project) - pending
+        if remaining <= 0 or not _allowed_project(project):
+            problem = "quota_exceeded" if remaining <= 0 else "project_unavailable"
+            media_storage.queue_deletion(row.key)
+            row.state, row.problem, row.key = "failed", problem, None
+            row.save(update_fields=["state", "problem", "key", "modified"])
+            return None
+
+        # Never delete the previous attempt's object here. Its independent
+        # lease still fences any in-flight writer after this attempt takes over.
+        media_storage.queue_deletion(row.key)
+        reservation = media_storage.reserve(
+            MediaBlobLease.EXPORT, scope=scope, size=min(media_storage.MAX_OBJECT_BYTES, remaining),
+        )
+        row.state, row.attempt, row.key = "rendering", job.attempt, reservation.pk
         row.save(update_fields=["state", "attempt", "key", "modified"])
-        return row, old_key
+        return row, reservation
 
 
 def _allowed_project(project):
@@ -169,7 +199,7 @@ def _allowed_project(project):
     )
 
 
-def _end(job, row, *, problem="", key=None, size=0, sha256=""):
+def _end(job, row, reservation, *, problem="", size=0, sha256=""):
     with transaction.atomic():
         # The same project lock guards every successful output against the
         # retained bytes quota even if several different revisions finish together.
@@ -185,17 +215,15 @@ def _end(job, row, *, problem="", key=None, size=0, sha256=""):
             return False
         if not problem and not _allowed_project(project):
             problem = "project_unavailable"
-        if not problem:
-            usage = MediaRender.objects.filter(revision__project=project, state="ready").aggregate(
-                size=Sum("size"),
-            )["size"] or 0
-            if usage + size > MAX_EXPORT_BYTES:
-                problem = "quota_exceeded"
+        if not problem and _retained_export_bytes(project) + size > MAX_EXPORT_BYTES:
+            problem = "quota_exceeded"
         if problem:
-            key, size, sha256 = None, 0, ""
+            size, sha256 = 0, ""
+        else:
+            media_storage.consume(reservation)
         active.state = "failed" if problem else "ready"
         active.problem = problem
-        active.key = key
+        active.key = None if problem else reservation.pk
         active.size = size
         active.sha256 = sha256
         active.save(update_fields=["state", "problem", "key", "size", "sha256", "modified"])
@@ -224,29 +252,25 @@ def run_render(job):
     claim = _claim(job)
     if claim is None:
         return
-    row, old_key = claim
-    storage = None
-    accepted = False
+    row, reservation = claim
     try:
         storage = media_storage.PrivateStorage()
-        if old_key:
-            media_storage.discard(storage, old_key)
-        if not _allowed_project(row.revision.project):
-            _end(job, row, problem="project_unavailable")
-            return
         _, mime, suffix = PRESETS[row.preset]
         with media_storage.fs_temp_directory() as folder:
             directory = Path(folder)
             try:
                 inputs = _inputs(storage, row, directory)
             except errors.MojoException:
-                _end(job, row, problem="source_unavailable")
+                _end(job, row, reservation, problem="source_unavailable")
                 return
             output = directory / f"export{suffix}"
             media_composition.render(row.revision.manifest, inputs, output)
             size = output.stat().st_size
             if size > media_storage.MAX_OBJECT_BYTES:
-                _end(job, row, problem="output_too_large")
+                _end(job, row, reservation, problem="output_too_large")
+                return
+            if size > reservation.reserved_bytes:
+                _end(job, row, reservation, problem="quota_exceeded")
                 return
             if not size:
                 raise ValueError("Empty media render")
@@ -255,15 +279,12 @@ def run_render(job):
                 while chunk := stream.read(media_storage.CHUNK_BYTES):
                     digest.update(chunk)
                 sha256 = digest.hexdigest()
-            storage.put(row.key, output, mime)
-        accepted = _end(job, row, key=row.key, size=size, sha256=sha256)
+            media_storage.put_reserved(storage, reservation, output, mime)
+        _end(job, row, reservation, size=size, sha256=sha256)
     except Exception:
-        # The jobs retry/expiry lifecycle remains authoritative. Do not put
-        # converter arguments, source locations or backend errors in Job logs.
+        # A write with an uncertain outcome keeps its independent lease.
+        # The jobs lifecycle controls retry; conversion details are private.
         raise RuntimeError("Media Project render failed") from None
-    finally:
-        if storage and not accepted:
-            media_storage.discard(storage, row.key)
 
 
 def sweep_incomplete_outputs():

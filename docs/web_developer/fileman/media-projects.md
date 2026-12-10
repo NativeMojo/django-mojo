@@ -55,6 +55,8 @@ creator with current write access, or an authorized group manager can delete
 the project. Deletion immediately revokes its revisions and downloads. The
 worker removes its private objects. Previously shared project copies and
 the original imported files stay available to their own audiences.
+Deleting a user account removes the account's personal projects. Shared
+group projects continue to follow group permissions.
 
 Copying a selected personal revision to a workspace shares its recipe and
 the source bytes it references with that group's audience. Explain that
