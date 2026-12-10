@@ -263,15 +263,16 @@ def _execute(operation, prompt, reference, *, feature, context, transparent, dur
         dict(zip(("input_tokens", "output_tokens", "thought_tokens"), usage)) if usage is not None else None)}
 
 
-def _installation_config():
+def _installation_config(*, read_static=None, lookup=None):
     """Resolve only an installation-owned callable, never a request parameter."""
-    path = settings.get_static("LLM_GOOGLE_MEDIA_RESOLVER", None)
+    read_static = read_static or settings.get_static
+    path = read_static("LLM_GOOGLE_MEDIA_RESOLVER", None)
     if path is None:
-        return settings.get_static("LLM_GOOGLE_MEDIA", None), os.environ.get("LLM_GOOGLE_MEDIA_API_KEY", "")
+        return read_static("LLM_GOOGLE_MEDIA", None), os.environ.get("LLM_GOOGLE_MEDIA_API_KEY", "")
     try:
         if not isinstance(path, str) or not path:
             raise ValueError()
-        pair = import_string(path)()
+        pair = (lookup or import_string)(path)()
         if not isinstance(pair, tuple) or len(pair) != 2 or not isinstance(pair[0], dict):
             raise ValueError()
         return pair
