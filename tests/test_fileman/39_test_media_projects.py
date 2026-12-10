@@ -1,9 +1,13 @@
 """Media Projects retain private source bytes and serialize edits by revision."""
 
 import io
+import json
+import shutil
+import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import SkipTest
 
 from testit import helpers as th
 from testit.client import RestClient
@@ -99,8 +103,9 @@ def setup_media_project(opts):
 
 @th.django_unit_test("Media Project: typed File, immutable pins, group copy, and live access")
 def test_project_storage_and_access(opts):
-    from mojo.apps.fileman.models import File
+    from mojo.apps.fileman.models import File, MediaBlobDeletion, MediaSource
     from mojo.apps.fileman.models.media_project import MediaProject
+    from mojo.apps.fileman.services.media_storage import PrivateStorage, purge_deleted_objects
 
     owner = _client(opts, "owner")
     editor = _client(opts, "editor")
@@ -186,6 +191,19 @@ def test_project_storage_and_access(opts):
     assert_eq(guest.get(source.content_url).status_code, 404, "revoked membership must remove media access")
     assert_eq(guest.get(f"{API}/revision/{winner.id}").status_code, 404, "revocation must cover revision history")
 
+    assert_eq(_data(editor.get(shared_path)).can_delete, False, "group edit rights alone cannot delete the project")
+    assert_eq(editor.post(shared_path, {"delete": True}).status_code, 404, "only a creator or group manager may delete")
+    key = MediaSource.objects.get(pk=media.id).key
+    original_path.write_bytes(expected)
+    assert_true(_data(owner.post(path, {"delete": True})).deleted, "owner can delete a personal project")
+    assert_eq(owner.get(media.content_url).status_code, 404, "deletion immediately revokes its binary paths")
+    assert_eq(owner.get(f"{API}/revision/{revision.id}").status_code, 404, "deletion revokes its revisions")
+    assert_true(MediaBlobDeletion.objects.filter(pk=key).exists(), "private bytes must have durable cleanup work")
+    assert_eq(editor.get(source.content_url).status_code, 200, "the group copy must survive deleting the original")
+    purge_deleted_objects()
+    assert_true(not PrivateStorage()._location(key).exists(), "cleanup removes the committed private object")
+    assert_true(original_path.exists(), "project cleanup may not delete an ordinary File's original object")
+
 
 @th.django_unit_test("Media Project: idempotent queued export serves real PNG")
 def test_project_export(opts):
@@ -219,6 +237,51 @@ def test_project_export(opts):
               "download access must match the project audience")
     assert_eq(MediaRender.objects.filter(revision_id=revision.id).count(), 1, "worker redelivery may not add rows")
 
-    _remove_rows()
-    if getattr(opts, "folder", None):
+
+
+@th.django_unit_test("Media Project: queued video returns a playable MP4")
+def test_project_video(opts):
+    from mojo.apps.fileman.asyncjobs import render_media_project
+    from mojo.apps.fileman.models import MediaRender
+    from mojo.apps.fileman.services.media_storage import purge_deleted_objects
+    from mojo.apps.jobs.models import Job
+
+    try:
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            raise SkipTest("local video export requires FFmpeg and ffprobe")
+        owner = _client(opts, "owner")
+        project = _data(owner.post(PROJECT, {"name": "Video Test", "kind": "video"}))
+        path = f"{PROJECT}/{project.id}"
+        source = _data(owner.post(
+            path, data={"upload_source": "1"},
+            files={"file": ("image.png", _png((44, 88, 132)), "image/png")},
+        ))
+        recipe = {
+            "version": 1, "kind": "video", "width": 64, "height": 64,
+            "segments": [{"type": "image", "source_id": source.id, "duration_ms": 500}],
+        }
+        revision = _data(owner.post(path, {"save_revision": {"base_revision_id": None, "manifest": recipe}}))
+        render = _data(owner.post(path, {"request_render": {"revision_id": revision.id, "preset": "video_mp4_v1"}}))
+        row = MediaRender.objects.get(pk=render.id)
+        job = Job.objects.get(pk=row.job_id)
+        job.status, job.attempt = "running", 1
+        job.save(update_fields=["status", "attempt"])
+        render_media_project(job)
+        ready = _data(owner.get(f"{API}/render/{row.pk}"))
+        response = owner.session.get(owner.host.rstrip("/") + ready.content_url, headers=owner.get_headers())
+        assert_eq(response.headers.get("Content-Type"), "video/mp4", "queued video type must be MP4")
+        output = Path(opts.folder.name) / "verified.mp4"
+        output.write_bytes(response.content)
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(output)],
+            capture_output=True, check=True, timeout=10,
+        )
+        media = json.loads(probe.stdout)
+        assert_eq([stream["codec_name"] for stream in media["streams"]], ["h264", "aac"],
+                  "queued MP4 must contain browser-compatible streams")
+        assert_true(abs(float(media["format"]["duration"]) - 0.5) <= 1 / 30,
+                    "queued MP4 must match its saved timeline")
+    finally:
+        _remove_rows()
+        purge_deleted_objects()
         opts.folder.cleanup()

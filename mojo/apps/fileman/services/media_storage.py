@@ -6,12 +6,15 @@ import re
 import shutil
 import tempfile
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 import magic
 from django.conf import settings as django_settings
 from django.core.handlers.asgi import ASGIRequest
+from django.db import transaction
 from django.http import HttpResponse, StreamingHttpResponse
+from django.utils import timezone
 
 from mojo import errors
 from mojo.helpers import logit, paths
@@ -143,32 +146,56 @@ class PrivateStorage:
     def remove(self, key):
         location = self._location(key)
         if self.backend is not None:
-            self.backend.delete(location)
+            if not self.backend.delete(location):
+                raise unavailable()
         else:
             location.unlink(missing_ok=True)
+
+
+def queue_deletion(key, *, using=None):
+    from ..models import MediaBlobDeletion
+
+    if key:
+        MediaBlobDeletion.objects.using(using).get_or_create(key=key)
 
 
 def discard(storage, key):
     try:
         storage.remove(key)
     except Exception:
-        logit.warning("Could not remove a private Media Project object")
+        logit.warning("Private Media Project storage deletion will be retried")
+        queue_deletion(key)
 
 
-def remove_deleted_object(sender, instance, using, **kwargs):
-    from django.db import transaction
+def remember_deleted_object(sender, instance, using, **kwargs):
+    # Django runs post_delete inside its collector's transaction. An outer
+    # rollback restores the owner and removes the deletion record together.
+    queue_deletion(instance.key, using=using)
 
-    key = instance.key
-    if not key:
+
+def purge_deleted_objects():
+    from ..models import MediaBlobDeletion
+
+    candidates = list(MediaBlobDeletion.objects.filter(next_attempt__lte=timezone.now())
+                      .order_by("next_attempt").values_list("pk", flat=True)[:100])
+    if not candidates:
         return
-
-    def remove():
-        try:
-            discard(PrivateStorage(), key)
-        except errors.MojoException:
-            logit.warning("Private Media Project storage unavailable for cleanup")
-
-    transaction.on_commit(remove, using=using)
+    storage = PrivateStorage()
+    for key in candidates:
+        with transaction.atomic():
+            entry = MediaBlobDeletion.objects.select_for_update(skip_locked=True).filter(
+                key=key, next_attempt__lte=timezone.now(),
+            ).first()
+            if entry is None:
+                continue
+            try:
+                storage.remove(key)
+            except Exception:
+                entry.attempts += 1
+                entry.next_attempt = timezone.now() + timedelta(minutes=2 ** min(10, entry.attempts))
+                entry.save(update_fields=["attempts", "next_attempt", "modified"])
+            else:
+                entry.delete()
 
 
 def fs_temp_directory():

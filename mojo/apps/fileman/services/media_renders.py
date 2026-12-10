@@ -276,14 +276,11 @@ def sweep_incomplete_outputs():
     candidates = list(stale.order_by("modified").values_list("pk", flat=True)[:100])
     if not candidates:
         return
-    storage = media_storage.PrivateStorage()
     for pk in candidates:
         with transaction.atomic():
             row = stale.select_for_update().filter(pk=pk).first()
             if row is None:
                 continue
-            # Clear the reservation only after the retained key is removed.
-            # On storage failure keep it for the next cleanup job.
-            storage.remove(row.key)
+            media_storage.queue_deletion(row.key)
             row.key = None
             row.save(update_fields=["key", "modified"])

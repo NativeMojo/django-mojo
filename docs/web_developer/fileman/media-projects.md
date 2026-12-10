@@ -26,11 +26,12 @@ standard envelope with the value under `data`.
 | Upload a local file | Multipart field `upload_source=1` and multipart `file` | Source |
 | Save a recipe | `{"save_revision":{"base_revision_id":null,"manifest":{...}}}` | Revision |
 | Rename | `{"rename":{"name":"Holiday promo"}}` | Project summary |
+| Delete project | `{"delete":true}` | `{id, deleted: true}` |
 | Copy a revision | `{"copy_revision":{"revision_id":21,"name":"Team promo","group_id":7}}` | New project summary |
 | Request local export | `{"request_render":{"revision_id":21,"preset":"image_png_v1"}}` | Render |
 
 A summary contains `id`, `file_id`, `name`, `kind`, `group_id`,
-`head_revision_id` and `can_write`. The IDs `id` and `file_id` are equal.
+`head_revision_id`, `can_write` and `can_delete`. The IDs `id` and `file_id` are equal.
 A revision contains `id`, `project_id`, `number`, `manifest` and `created`.
 A source contains `id`, nullable original `file_id`, `name`, `content_type`,
 `size` and `content_url`. Source IDs in the recipe describe this project's
@@ -48,6 +49,12 @@ first revision uses a null base. If another edit commits first, the response
 is HTTP 409 with `error: "revision_conflict"` and the current
 `head_revision_id`. Keep the user's unsaved draft and let them reload or
 create a copy. A group guest can read eligible content with `can_write: false`.
+
+Confirm deletion before submitting it. The personal owner, a group project
+creator with current write access, or an authorized group manager can delete
+the project. Deletion immediately revokes its revisions and downloads. The
+worker removes its private objects. Previously shared project copies and
+the original imported files stay available to their own audiences.
 
 Copying a selected personal revision to a workspace shares its recipe and
 the source bytes it references with that group's audience. Explain that
