@@ -69,7 +69,7 @@ SAFE_CODES = frozenset({
     "safety_unavailable", "triage_incomplete", "credential_mismatch",
     "catalogue_unavailable", "catalogue_incomplete", "no_compatible_model",
     "refresh_in_progress", "refresh_throttled", "request_exceeds_budget",
-    "cancelled", "group_cap_reached",
+    "cancelled", "group_cap_reached", "media_disabled", "media_duplicate", "media_invalid_result", "video_invalid",
 })
 # Per-group monthly caps. One protected setting holds them: a row for the
 # whole install and, optionally, a row for one group (validate_group_caps,
@@ -2394,7 +2394,7 @@ def reset_breakers(actor, provider=None):
     system_settings.require_system_admin(actor)
     rows = LLMCircuitBreaker.objects.all()
     if provider is not None:
-        if provider not in {"anthropic", "bedrock"}:
+        if provider not in {"anthropic", "bedrock", "google"}:
             raise ValueError("Unsupported provider")
         rows = rows.filter(provider=provider)
     count = rows.update(

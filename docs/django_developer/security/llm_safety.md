@@ -969,3 +969,61 @@ reduce to `provider_authentication`; throttling to `provider_rate_limited`;
 timeouts to `provider_timeout`; service/5xx failures to `provider_unavailable`;
 validation or unusable output to `provider_rejected`; other failures to
 `provider_failed`. Raw SDK messages and response bodies never cross the boundary.
+
+## Google media deployment
+
+Google image and video operations require an explicit deployment allowlist
+and paid-service attestation. Keep the credential in the worker environment
+as `LLM_GOOGLE_MEDIA_API_KEY`. Register any new host feature in
+`LLM_HOST_FEATURES`, give it a route and limits in `LLM_SAFETY_POLICY`, and
+activate the policy through the existing process. The media call applies the
+activated shared and feature limits to a Google pool whose counters survive
+credential rotation. Set `share_text_budget=True` to use the feature's text
+route credential and share its permit counters with text calls. The Google
+circuit and ledger use the Google credential fingerprint in either mode.
+Media operations remain off when this configuration is absent.
+
+```python
+LLM_GOOGLE_MEDIA = {
+    "enabled": True,
+    "paid_service": True,
+    "features": {
+        "project_media": ["generate_image", "edit_image", "generate_video", "edit_video"],
+    },
+    "max_request_nano_usd": 2_162_688_000,
+}
+```
+
+Configure shared and feature limits for the intended workload. Both paths
+reserve 131,072 input tokens and 65,536 output tokens. The shared and feature
+`max_output_tokens` must each cover 65,536, and `tokens_minute` must each cover
+196,608. Media also counts toward the existing hourly, daily, concurrency and
+configured group monthly limits. The input byte limit caps the prompt.
+Independent binary limits cap the media sent to Google. The smaller of the
+shared timeout, feature timeout and 180 seconds bounds the network exchange.
+
+`max_request_nano_usd` must cover the worst-case request at the built-in
+standard paid rates reviewed December 10, 2026. An image request needs
+2,162,688,000 nano-USD ($2.162688) and a video request needs 983,040,000 nano-USD
+($0.98304) in the envelope. These reserves price the full model input limit
+and charge the highest output modality rate across the full output allowance.
+Actual paid usage will generally be lower. Use the request and token windows
+to limit aggregate spend and Google billing controls to manage the project
+budget. Recheck [Google pricing](https://aistudio.google.com/docs/pricing)
+before deployment and before raising limits.
+
+A started ledger row commits before any paid dispatch. Missing or invalid
+metering, timeouts and uncertain outcomes retain the full reservation.
+Applications calling media from jobs should use a durable attempt record and
+avoid resubmitting an attempt whose dispatch is uncertain. The helper
+requires a call outside a database transaction. An optional `context.operation_id`
+provides a Redis replay barrier for one day per feature, group and user. Existing
+emergency stop and policy-hash agreement apply to every operation.
+
+Existing hosts with their own paid admission, such as an image chat with
+user and platform allowances, can reuse the provider's byte validators.
+`mojo.helpers.llm_providers.google_media.request_image` is the trusted
+transport primitive for those services. Its caller must establish and
+retain the same authorization, stop, spend, durable attempt and no-replay
+controls before sending. The public `llm_media` entry points apply the
+framework guard directly.
