@@ -1,19 +1,18 @@
-"""Fixed FFmpeg video and audio pipeline for Media Project recipes."""
+"""Run the Media Project encoders in a worker without Django or provider credentials."""
 
 import json
 import math
 import subprocess
+import sys
 import time
 from fractions import Fraction
+from pathlib import Path
 
 from PIL import Image
 
-from .media_composition import (
-    MAX_OUTPUT_BYTES, MIB, RenderError, _check_dimensions, _crop_box, _layer_bitmap,
-    _still, _video_background,
-)
-from .media_recipe import MAX_SOURCE_PIXELS
-from .process import RendererProcessError, run
+from media_raster import _check_dimensions, _crop_box, _layer_bitmap, _render_image, _still, _video_background
+from media_recipe import MAX_OUTPUT_BYTES, MAX_RENDER_SECONDS, MAX_SOURCE_PIXELS, MIB, RenderError
+from process import RendererProcessError, run
 
 
 FPS = 30
@@ -232,7 +231,7 @@ class VideoComposition:
             "-c:v", "libx264", "-threads:v", "2", "-preset", "veryfast", "-crf", "20",
             "-maxrate", "6000k", "-bufsize", "6000k", "-bf", "0", "-g", str(FPS * 2),
             "-c:a", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", "2",
-            "-t", _seconds(duration), "-fs", str(byte_limit), "-f", "matroska", output,
+            "-t", _seconds(duration), "-fs", str(byte_limit), "-video_track_timescale", "30000", "-f", "mov", output,
         ], "a video segment could not be rendered")
         encoded = self._probe(output, _VIDEO_FORMATS)
         length = _media_duration(encoded.get("format", {}).get("duration"))
@@ -282,10 +281,48 @@ class VideoComposition:
             total_ms += segment["duration_ms"]
             end_frame = _fps_boundary(total_ms)
             frames = end_frame - start_frame
-            path = self.work / f"segment-{index}.mkv"
+            path = self.work / f"segment-{index}.mov"
             self._segment(segment, start_frame, frames, path)
             entries.append(f"file {path.name}\nduration {_seconds(frames / FPS)}\n")
             start_frame = end_frame
         playlist = self.work / "timeline.txt"
         playlist.write_text("".join(entries), encoding="ascii")
         self._finish(playlist, start_frame, output)
+
+
+def _set_worker_limits():
+    if sys.platform == "win32":
+        return
+    import resource
+
+    limits = [(resource.RLIMIT_FSIZE, MAX_OUTPUT_BYTES)]
+    if sys.platform.startswith("linux"):
+        limits.append((resource.RLIMIT_AS, 2 * 1024 * MIB))
+    for resource_kind, ceiling in limits:
+        current, hard = resource.getrlimit(resource_kind)
+        if current != resource.RLIM_INFINITY:
+            ceiling = min(current, ceiling)
+        resource.setrlimit(resource_kind, (ceiling, hard))
+
+
+def _main():
+    _set_worker_limits()
+    payload = json.load(sys.stdin)
+    manifest = payload["manifest"]
+    sources = {int(source_id): Path(path) for source_id, path in payload["sources"].items()}
+    work = Path.cwd()
+    output = work / "export"
+    try:
+        if manifest["kind"] == "image":
+            _render_image(manifest, sources, output)
+        else:
+            VideoComposition(manifest, sources, work, time.monotonic() + MAX_RENDER_SECONDS).render(output)
+    except RenderError as exc:
+        # Only application-generated errors cross the process boundary.
+        print(str(exc))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

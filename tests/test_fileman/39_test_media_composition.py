@@ -57,6 +57,7 @@ def _probe(path, frame_count):
     video, audio = probe["streams"]
     assert (video["codec_name"], audio["codec_name"]) == ("h264", "aac"), "browser MP4 must contain H.264 and AAC"
     assert (video["width"], video["height"]) == (128, 96), "output canvas must match the recipe"
+    assert video["avg_frame_rate"] == "30/1", "the exported timeline must have exact 30 fps timestamps"
     assert video["nb_frames"] == str(frame_count), "the ordered timeline must have the expected frame count"
     assert abs(float(probe["format"]["duration"]) - frame_count / 30) <= 1 / 30, "mux duration drifted from the timeline"
     assert "title" not in probe["format"].get("tags", {}), "source metadata must stay out of the export"
@@ -269,3 +270,23 @@ def test_real_screenshot_timed_highlight_crop_and_narration(opts):
         assert _audio_peak(output, "0.15") > 700, "narration must be audible over the screenshot at its start"
         assert _audio_peak(output, "0.75") < 40, "short narration must leave the remainder of the video silent"
         assert screenshot.read_bytes() == original, "callouts and crops must preserve the source screenshot"
+
+
+@th.django_unit_test()
+def test_source_playlist_cannot_reference_a_second_local_file(opts):
+    _video_tools()
+    from mojo.apps.fileman.renderer.media_composition import RenderError, render
+
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        second_source, playlist, output = [work / name for name in ("original.mp4", "input.txt", "output.mp4")]
+        _source_clip(second_source, "blue")
+        playlist.write_text("ffconcat version 1.0\nfile 'original.mp4'\n", encoding="ascii")
+        recipe = _video({"type": "video", "source_id": 1, "duration_ms": 300})
+        try:
+            render(recipe, {1: playlist}, output)
+        except RenderError:
+            pass
+        else:
+            assert False, "user-provided playlist bytes must not be able to read a second local file"
+        assert not output.exists(), "a disallowed media container must not publish an output"

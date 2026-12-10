@@ -1,31 +1,21 @@
 """Render a Fileman Media Project from trusted, locally staged source files."""
 
-import math
+import json
 import os
 import stat
+import subprocess
+import sys
 import tempfile
-import time
 from pathlib import Path
 
-from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
-
 from .media_recipe import (
-    MAX_SOURCE_EDGE, MAX_SOURCE_PIXELS, ManifestError, remap_source_ids, source_ids, validate_manifest,
+    MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_RENDER_SECONDS, MAX_SINGLE_INPUT_BYTES,
+    ManifestError, RenderError, remap_source_ids, source_ids, validate_manifest,
 )
+from .process import RendererProcessError, RendererProcessTimeout, run
 
 __all__ = ["ManifestError", "RenderError", "remap_source_ids", "render", "source_ids", "validate_manifest"]
-
-MIB = 1024 * 1024
-MAX_INPUT_BYTES = 256 * MIB
-MAX_SINGLE_INPUT_BYTES = 128 * MIB
-MAX_OUTPUT_BYTES = 128 * MIB
-MAX_RENDER_SECONDS = 480
-
-_STILL_FORMATS = ("PNG", "JPEG", "WEBP", "GIF", "BMP", "TIFF", "AVIF")
-
-
-class RenderError(ValueError):
-    """A source or local export could not be processed."""
+_WORKER = Path(__file__).with_name("media_composition_worker.py").resolve()
 
 
 def _local_sources(manifest, sources, output_path):
@@ -49,102 +39,32 @@ def _local_sources(manifest, sources, output_path):
     return local
 
 
-def _check_dimensions(width, height):
-    if not 0 < width <= MAX_SOURCE_EDGE or not 0 < height <= MAX_SOURCE_EDGE or width * height > MAX_SOURCE_PIXELS:
-        raise RenderError("a source exceeds the source dimension or pixel limit")
-
-
-def _crop_box(crop, width, height):
-    if not crop:
-        return 0, 0, width, height
-    right = crop["x"] + crop["width"]
-    bottom = crop["y"] + crop["height"]
-    if right > width or bottom > height:
-        raise RenderError("the requested crop exceeds its source dimensions")
-    return crop["x"], crop["y"], right, bottom
-
-
-def _still(path, recipe, size):
-    try:
-        with Image.open(path, formats=_STILL_FORMATS) as original:
-            _check_dimensions(*original.size)
-            oriented = ImageOps.exif_transpose(original)
-            crop = _crop_box(recipe.get("crop"), *oriented.size)
-            image = oriented.convert("RGBA").crop(crop)
-    except RenderError:
-        raise
-    except (OSError, SyntaxError, TypeError, ValueError, Image.DecompressionBombError):
-        raise RenderError("a still image could not be decoded") from None
-    if recipe.get("fit", "contain") == "cover":
-        return ImageOps.fit(image, size, Image.Resampling.LANCZOS)
-    scale = min(size[0] / image.width, size[1] / image.height)
-    fitted_size = max(1, round(image.width * scale)), max(1, round(image.height * scale))
-    return image.resize(fitted_size, Image.Resampling.LANCZOS)
-
-
-def _layer_bitmap(layer, sources, width, height):
-    """Return the layer bitmap and the top-left offset relative to the canvas."""
-    x, y = layer["x"], layer["y"]
-    layer_type = layer["type"]
-    if layer_type == "image":
-        size = layer["width"], layer["height"]
-        fitted = _still(sources[layer["source_id"]], layer, size)
-        return fitted, x + (size[0] - fitted.width) // 2, y + (size[1] - fitted.height) // 2
-    if layer_type == "rect":
-        size = layer["width"], layer["height"]
-        image = Image.new("RGBA", size)
-        bounds = (0, 0, size[0] - 1, size[1] - 1)
-        stroke_width = layer.get("stroke_width")
-        if stroke_width:
-            ImageDraw.Draw(image).rectangle(bounds, outline=layer["color"], width=stroke_width)
-        else:
-            ImageDraw.Draw(image).rectangle(bounds, fill=layer["color"])
-        return image, x, y
-
-    # Use Pillow's bundled font. x/y is the top-left of the text bounds.
-    font = ImageFont.load_default(size=layer.get("font_size", 32))
-    measure = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    text = layer["text"]
-    left, top, right, bottom = measure.multiline_textbbox((0, 0), text, font=font)
-    size = min(width - x, max(1, math.ceil(right - left))), min(height - y, max(1, math.ceil(bottom - top)))
-    image = Image.new("RGBA", size)
-    ImageDraw.Draw(image).multiline_text((-left, -top), text, fill=layer.get("color", "#FFFFFF"), font=font)
-    return image, x, y
-
-
-def _render_image(manifest, sources, output):
-    width, height = manifest["width"], manifest["height"]
-    canvas = Image.new("RGBA", (width, height), manifest.get("background", "#00000000"))
-    for layer in manifest.get("layers", []):
-        bitmap, x, y = _layer_bitmap(layer, sources, width, height)
-        canvas.alpha_composite(bitmap, (x, y))
-    canvas.save(output, format="PNG")
-
-
-def _video_background(manifest):
-    red, green, blue, alpha = ImageColor.getcolor(manifest.get("background", "#000000"), "RGBA")
-    return tuple(round(channel * alpha / 255) for channel in (red, green, blue))
-
-
 def render(manifest, sources, output_path):
-    """Validate a recipe and write its PNG/MP4 atomically to a caller-owned path.
-
-    Sources maps project IDs to the worker's staged local paths.
-    """
+    """Write the recipe's PNG or MP4 atomically from worker-staged files."""
     kind = manifest.get("kind") if isinstance(manifest, dict) else None
     validate_manifest(manifest, kind)
     output = Path(output_path).absolute()
     local = _local_sources(manifest, sources, output)
+    payload = json.dumps({
+        "manifest": manifest,
+        "sources": {source_id: str(path) for source_id, path in local.items()},
+    }).encode("utf-8")
     try:
         with tempfile.TemporaryDirectory(prefix=".media-project-", dir=output.parent) as directory:
-            work = Path(directory)
-            rendered = work / "export"
-            if kind == "image":
-                _render_image(manifest, local, rendered)
-            else:
-                from .media_video import VideoComposition
-
-                VideoComposition(manifest, local, work, time.monotonic() + MAX_RENDER_SECONDS).render(rendered)
+            rendered = Path(directory) / "export"
+            try:
+                result = run(
+                    [sys.executable, _WORKER], input=payload, timeout=MAX_RENDER_SECONDS,
+                    cwd=directory, env={"PATH": os.environ.get("PATH", os.defpath)},
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                )
+            except RendererProcessTimeout:
+                raise RenderError("local rendering exceeded the time limit") from None
+            except RendererProcessError:
+                raise RenderError("the local renderer could not start") from None
+            if result.returncode:
+                message = result.stdout.decode("utf-8", errors="replace")[:160].strip()
+                raise RenderError(message or "the local renderer failed")
             if not 0 < rendered.stat().st_size <= MAX_OUTPUT_BYTES:
                 raise RenderError("the export exceeded the output byte limit")
             os.replace(rendered, output)

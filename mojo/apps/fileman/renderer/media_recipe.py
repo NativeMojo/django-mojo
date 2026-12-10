@@ -16,11 +16,21 @@ MAX_LAYERS = 24
 MAX_SEGMENTS = 16
 MAX_TIMELINE_MS = 120_000
 MAX_SOURCE_END_MS = 600_000
+MIB = 1024 * 1024
+MAX_INPUT_BYTES = 256 * MIB
+MAX_SINGLE_INPUT_BYTES = 128 * MIB
+MAX_OUTPUT_BYTES = 128 * MIB
+MAX_RENDER_SECONDS = 480
+
 HEX_COLOR = re.compile(r"#[\da-fA-F]{6}(?:[\da-fA-F]{2})?", re.ASCII)
 
 
 class ManifestError(ValueError):
     """A recipe failed validation."""
+
+
+class RenderError(ValueError):
+    """A source or local export could not be processed."""
 
 
 def _fields(node, path, required, optional=()):
@@ -181,7 +191,8 @@ def source_ids(manifest):
 def remap_source_ids(manifest, mapping):
     """Copy a validated recipe and replace the source IDs using a complete mapping."""
     copied = deepcopy(manifest)
-    for node, new_id in [(node, mapping[node["source_id"]]) for node in _source_nodes(copied)]:
+    replacements = [(node, mapping[node["source_id"]]) for node in _source_nodes(copied)]
+    for node, new_id in replacements:
         node["source_id"] = new_id
     return copied
 
