@@ -2,7 +2,8 @@
 
 ## Recommended Approach: Initiated Upload
 
-**Always use the Initiated Upload flow unless you have a specific reason not to.**
+If you already have a download link, [import from HTTPS](#import-from-https).
+If the file is on the user's device, follow the client upload steps below.
 
 When a client uploads a file directly via multipart POST, the file must travel through the API server — which holds open a long-lived HTTP connection for the entire transfer duration. For large files or high concurrency, this exhausts server resources quickly and adds unnecessary latency.
 
@@ -17,7 +18,7 @@ supports provider-direct upload:
 
 ## Method 1 (Primary): Initiated Upload
 
-Use this for all uploads. It works for any file size, keeps the API server free, and gives you explicit upload tracking.
+Use these steps when the client has the file bytes.
 
 ### Step 1: Initiate Upload
 
@@ -162,6 +163,55 @@ You may only attach a file you can **see**: one you uploaded (own), or any file 
 
 ---
 
+## Import from HTTPS
+
+**POST** `/api/fileman/upload/initiate` with a signed-in user session and a
+[private FileManager](#selecting-a-filemanager) you can upload to. Send all
+fields in the JSON body. Leave the API request's query string empty.
+
+```json
+{
+  "source_url": "https://downloads.example.com/exports/clip.mp4",
+  "group": 7,
+  "file_manager": 3,
+  "idempotency_key": "clip-2026-12-11-01"
+}
+```
+
+- Use a link the worker can fetch over public HTTPS on port 443 without
+  cookies or extra headers. Omit credentials and fragments. A signed link
+  may include its own query string. Send it unchanged and keep it out of logs
+  and analytics.
+- `filename` defaults to the decoded last path segment. Supply a safe name
+  if that segment is empty or sensitive. `content_type` defaults to the type
+  inferred from the filename, falling back to `application/octet-stream`.
+- Omit `file_size` if unknown. A supplied value must match the exact byte
+  count. Imports accept 1 byte through 512 MiB, subject to the manager's
+  size, extension and MIME limits. The usual `file_manager`, `group`, `use`
+  and `idempotency_key` options apply.
+
+The response contains the file's lifecycle fields, including `data.id` and
+`data.upload_status`, without a source or upload URL. Poll
+`GET /api/fileman/file/<id>?graph=lifecycle` while the status is `pending`
+or `uploading`. The worker handles transfer and confirmation. Skip steps 2
+and 3. Attach the returned file id once the status is `completed`.
+
+An invalid URL format, public destination or query on the API request returns
+400. Insufficient upload rights return 403. An accepted request can still
+reach `failed`, for example if the signed link expires before the worker
+fetches it.
+
+- **Lost response** — repeat the identical request with the same key to
+  recover the same file and its current status. This does not queue another
+  transfer. Changing the URL, including its signature, with the same key
+  returns 409.
+- **Failed import** — start a new request with a fresh key and a valid
+  link. If the worker cannot fetch the file, obtain the bytes locally and
+  [initiate a client upload](#step-1-initiate-upload) with a new key,
+  `filename`, `content_type` and `file_size`. Omit `source_url` entirely.
+
+---
+
 ## Method 2 (Fallback): Multipart Form Upload
 
 **Use this only for small, one-off files where the initiated flow would be disproportionate overhead** — for example, a simple avatar upload in a low-traffic context.
@@ -259,21 +309,23 @@ where both constraints match. System-scoped managers require global
 `manage_files`/`files`. API keys and group-scoped tokens cannot initiate
 uploads. Inactive managers and effectively inactive groups fail closed.
 
-Group members may upload to their group's storage, **including public,
-CDN-served storage**. When a group has no storage yet for the default or for
-a `use`, only an active member (parents included) or a global file admin
-causes it to be created. A non-member gets 403 before anything is written.
+For client uploads, group members may use public or private group storage.
+HTTPS imports require private storage. When a group has no storage yet for
+the default or for a `use`, only an active member (parents included) or a
+global file admin causes it to be created. A non-member gets 403 before
+anything is written.
 
-On S3, `supports_direct_upload` does not change the transfer: without
-server-side encryption the target is a presigned `PUT` URL; with it, a
-presigned `POST` form (`upload_url` plus `fields`).
+For S3 client uploads, the target is a presigned `PUT` URL without server-side
+encryption or a presigned `POST` form (`upload_url` plus `fields`) with it.
+The `supports_direct_upload` flag has no effect on this choice.
 
 ## Retry behavior
 
-With an idempotency key, retrying the same initiation while `uploading`
+For client uploads, repeating the same keyed request while `uploading`
 returns the same file id and a refreshed target. Once the file is `completed`,
 `failed`, or `expired`, retry returns its lifecycle state without any writable
-target. Without a key, every initiation creates a new file.
+target. [HTTPS imports](#import-from-https) always return lifecycle state only.
+Without a key, every initiation creates a new file.
 
 ---
 

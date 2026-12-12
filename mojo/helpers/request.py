@@ -153,6 +153,10 @@ def is_key_backed_session(request):
     return restricted_identity(request) is not None
 
 
+def _is_upload_initiation(path):
+    return path == f"{API_ROOT}/fileman/upload/initiate"
+
+
 def _is_media_project_path(path):
     return path.startswith(f"{API_ROOT}/fileman/media/")
 
@@ -167,6 +171,8 @@ def sensitive_body_label(request):
     """
     path = str(getattr(request, "path", "") or "").rstrip("/")
     method = str(getattr(request, "method", "") or "").upper()
+    if _is_upload_initiation(path):
+        return "fileman_upload"
     if _is_media_project_path(path):
         return "media_project"
     if path.startswith(f"{API_ROOT}/auth/"):
@@ -340,7 +346,7 @@ def is_host_sensitive(request):
     if cached is not None:
         return cached
     path = str(getattr(request, "path", "") or "").rstrip("/")
-    result = _is_media_project_path(path) or _host_label_or_closed(path) is not None
+    result = _is_media_project_path(path) or _is_upload_initiation(path) or _host_label_or_closed(path) is not None
     try:
         request._host_sensitive = result
     except AttributeError:

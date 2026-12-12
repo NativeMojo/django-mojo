@@ -35,18 +35,19 @@ class File(models.Model, MojoModel):
 ## Upload Flow
 
 The public initiated-upload contract is `POST /api/fileman/upload/initiate`.
-It returns an explicit lifecycle projection plus a normalized transfer target;
-it never serializes `upload_token`, storage paths, metadata, backend settings,
-download URLs, or renditions. The shared `reference` graph remains exactly
+It returns the file's lifecycle state. Client uploads also receive a transfer
+target. [HTTPS imports](#import-from-https) run in a worker. Both responses
+omit `upload_token`, storage paths, metadata, backend settings, download URLs,
+and renditions. The shared `reference` graph remains exactly
 `id`, `filename`, `content_type`, and `category`.
 
 Incident `TicketNote.media` and `IncidentHistory.media` use this graph after
 their record-specific lifecycle and exact-group validation. See
 [Incident record media attachments](../logging/incidents.md#record-media-attachments).
 
-Transfer and completion are separate operations. Both a local multipart/raw
-transfer and a cloud-provider transfer leave the row `uploading`. The owner
-then invokes `mark_as_completed`; the method locks the row, verifies that the
+For client uploads, transfer and completion are separate operations. Local
+and cloud transfers leave the row `uploading`. The owner then invokes
+`mark_as_completed`. The method locks the row, verifies that the
 backend object exists with the declared size and content type, revokes the
 local token, and publishes rendition work once. A repeated completion returns
 the same completed lifecycle state without publishing again. `failed` and
@@ -80,6 +81,37 @@ caller's own storage is used (see `FileManager.get_from_request`).
 # Server-side callers use the same target normalizer after authorization.
 target = file.request_upload_target()
 ```
+
+### Import from HTTPS
+
+Send `source_url` in the JSON body of `POST /api/fileman/upload/initiate`.
+`FileManager.resolve_for_upload(request)` requires an authorized user session
+and the selected manager must be private. See the
+[REST guide](../../web_developer/fileman/upload.md#import-from-https) for
+optional file details and selectors. The response contains
+`File.lifecycle_dict()` without an upload target.
+
+`services.url_import.schedule(file, url)` runs inside the transaction creating
+the pending File. It queues `mojo.apps.fileman.asyncjobs.import_source` on
+`renditions` after commit. Run a worker on that channel. The job carries a
+15-minute encrypted ticket tied to the file and destination. Keep signed URLs
+out of logs and File metadata. Use a separate display filename if the URL's
+last path segment contains a token.
+
+The worker checks upload rights and private storage before transfer and again
+before completion. It allows up to three redirects to public HTTPS hosts on
+port 443 within a five-minute download window. It checks the detected MIME
+type against manager policy. For images, audio and video it must also match
+the declared type. The limit is 512 MiB or the manager's lower limit.
+For eligible AWS S3 objects with a known length and version, the backend can
+copy that exact version. Otherwise it streams the response, including when
+the storage role lacks copy access.
+
+Poll `GET /api/fileman/file/<id>?graph=lifecycle` while `upload_status` is
+`pending` or `uploading`. The worker calls `mark_as_completed` and triggers
+normal rendition processing. Repeating an identical request with the same
+`idempotency_key` recovers the same File. After `failed`, use a fresh key
+and a valid link or start a client upload without `source_url`.
 
 ### Option 3: Base64 Inline (in JSON payload)
 
@@ -173,8 +205,8 @@ target = file.request_upload_target()
 file.upload_content_disposition()  # the value that will be stored, or None
 ```
 
-The two server-side upload paths (`File` direct save and the local upload
-endpoint) store the same header through `backend.save(..., content_disposition=)`.
+Direct saves, local uploads and HTTPS imports apply the same disposition to
+the stored object.
 
 Per-link overrides for a private presigned S3 link:
 

@@ -57,7 +57,7 @@ Transitions are model methods:
 | GET / POST / DELETE | `/api/fileman/file[/<pk>]` | File CRUD |
 | GET | `/api/fileman/rendition[/<pk>]` | Read-only rendition list / detail (supports the `share` action) |
 | GET / POST / DELETE | `/api/fileman/tag[/<pk>]` | A group's tags, with `file_count` |
-| POST | `/api/fileman/upload/initiate` | Initiate an upload (returns File + `upload_url`) |
+| POST | `/api/fileman/upload/initiate` | Get an upload target or [import from HTTPS](file.md#import-from-https) into private storage |
 | POST / PUT | `/api/fileman/upload/<token>` | Direct upload body (non-S3 backends) |
 | GET | `/api/fileman/download/<token>` | Token-gated download URL |
 

@@ -696,7 +696,7 @@ class File(models.Model, MojoModel):
         and returned in `headers`; the client sends it as given. Without it,
         the manager's `force_download_unless_inline_safe` policy decides.
         """
-        if self.upload_status not in (self.PENDING, self.UPLOADING):
+        if self.upload_status not in (self.PENDING, self.UPLOADING) or self.get_metadata("fileman_import"):
             return None
         content_disposition = self.upload_content_disposition(content_disposition)
         # Filesystem uploads always converge on File.upload_token. The backend's
@@ -840,6 +840,10 @@ class File(models.Model, MojoModel):
 
     def on_rest_save(self, request, data_dict):
         self._require_ordinary_file()
+        # A worker owns the transfer and verifies the final size. The normal
+        # client upload actions must not race it or change its destination.
+        if self.pk and self.upload_status in (self.PENDING, self.UPLOADING) and self.get_metadata("fileman_import"):
+            raise me.ValueException("Wait for the file import to finish")
         if data_dict.get("content_type") == MediaProject.FILE_MIME:
             raise me.ValueException("Use the Media Project endpoint")
         # Refuse a bad `metadata` before the field loop starts. The loop saves

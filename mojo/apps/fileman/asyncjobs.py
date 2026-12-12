@@ -287,3 +287,9 @@ def sweep_media_renders(job):
     sweep_incomplete_outputs()
     expire_leases()
     return purge_deleted_objects()
+
+
+def import_source(job):
+    """Import an authorized remote file without logging its temporary URL."""
+    from mojo.apps.fileman.services.url_import import run
+    return "completed:" + run(job.payload)

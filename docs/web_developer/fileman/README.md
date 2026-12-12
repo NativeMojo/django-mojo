@@ -1,6 +1,6 @@
 # File Management — REST API Reference
 
-- [File Upload](upload.md) — Uploading files (multipart, presigned URL, base64)
+- [File Upload](upload.md) — Direct uploads, [HTTPS imports](upload.md#import-from-https), multipart and base64
 - [File API](files.md) — Listing, retrieving, and deleting files
 - [File Tags](tags.md) — A group's tags, tagging a file (`edit_tags`), listing by tag (`?tags=`, `?tags__in=`) and finding by tag name
 - [FileManager API](manager.md) — Creating and managing storage backends

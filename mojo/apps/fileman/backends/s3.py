@@ -230,29 +230,40 @@ class S3StorageBackend(StorageBackend):
         `content_disposition` (maestro #12345) is stored on the object, so
         every link that reaches it serves that header.
         """
-        # Prepare upload parameters
-        upload_params = {
-            'Bucket': self.bucket_name,
-            'Key': file_path,
-            'ContentType': content_type,
-            'Body': file_obj
-        }
-        if content_disposition:
-            upload_params['ContentDisposition'] = content_disposition
-
-        # Add server-side encryption if configured
-        if self.server_side_encryption:
-            upload_params['ServerSideEncryption'] = self.server_side_encryption
-            if self.kms_key_id:
-                upload_params['SSEKMSKeyId'] = self.kms_key_id
-
-        if metadata:
-            upload_params['Metadata'] = metadata
-
-        # Upload the file
-        self.client.put_object(**upload_params)
-
+        options = self._upload_options(content_type, content_disposition, metadata)
+        self.client.put_object(Bucket=self.bucket_name, Key=file_path, Body=file_obj, **options)
         return file_path
+
+    def _upload_options(self, content_type, disposition, metadata=None):
+        options = {"ContentType": content_type}
+        if disposition:
+            options["ContentDisposition"] = disposition
+        if metadata:
+            options["Metadata"] = metadata
+        if self.server_side_encryption:
+            options["ServerSideEncryption"] = self.server_side_encryption
+            if self.kms_key_id:
+                options["SSEKMSKeyId"] = self.kms_key_id
+        return options
+
+    def save_import(self, stream, path, content_type, disposition, source=None):
+        """Return True for a versioned server copy, False for a streamed transfer."""
+        from boto3.s3.transfer import TransferConfig
+        options = self._upload_options(content_type, disposition)
+        if source and self.endpoint_url == f"https://s3.{self.region_name}.amazonaws.com":
+            try:
+                self.client.copy_object(Bucket=self.bucket_name, Key=path, CopySource=source,
+                                        MetadataDirective="REPLACE", TaggingDirective="REPLACE", **options)
+                return True
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") not in ("AccessDenied", "InvalidRequest",
+                                                                       "NoSuchVersion", "NotImplemented"):
+                    raise
+                # A signed GET may grant read access to a version our storage
+                # role cannot copy. Continue from the same authorized response.
+        self.client.upload_fileobj(stream, self.bucket_name, path, ExtraArgs=options,
+                                   Config=TransferConfig(use_threads=False))
+        return False
 
     def delete(self, file_path: str) -> bool:
         """Delete a file from S3"""

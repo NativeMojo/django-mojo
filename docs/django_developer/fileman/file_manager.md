@@ -808,6 +808,10 @@ See `mojo/apps/fileman/backends/` — each backend inherits `BaseStorageBackend`
 
 ## Initiated Upload Flow
 
+With `source_url`, the endpoint requires private storage and queues an
+[HTTPS import](file.md#import-from-https). The worker handles completion.
+The following steps apply when the client supplies the bytes.
+
 ```python
 # The REST endpoint resolves and authorizes the manager, validates policy,
 # creates the File, and returns a normalized upload target.
@@ -832,9 +836,10 @@ and moves the row to `failed`.
 An optional idempotency key may contain 1–128 ASCII letters, digits, `.`, `_`,
 `:`, or `-`. The raw key is never stored: an internal `UploadInitiation` stores
 only a digest, fingerprint, actor, and `File`. Same actor/key/fingerprint
-replays the same file. Only `uploading` replays receive a refreshed target;
-`completed`, `failed`, and `expired` replays return lifecycle state without a
-writable capability. Omitting the key always creates a distinct file.
+replays the same file. For imports the fingerprint includes a digest of the
+full source URL, including its query string. Only client uploads in
+`uploading` receive a refreshed target. Omitting the key always creates a
+distinct file.
 
 ## Multiple FileManagers per Group
 

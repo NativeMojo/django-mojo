@@ -41,6 +41,8 @@ def _idempotency_material(request, file_manager, filename, content_type, file_si
         "group_id": file_manager.group_id,
         "use": file_manager.use,
     }
+    if "source_url" in request.DATA:
+        payload["source_digest"] = hashlib.sha256(request.DATA["source_url"].encode()).hexdigest()
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return (
         hashlib.sha256(key.encode("utf-8")).hexdigest(),
@@ -57,7 +59,7 @@ def _upload_response(file, include_target):
     return response
 
 
-def _new_upload_file(actor, file_manager, filename, content_type, file_size):
+def _new_upload_file(actor, file_manager, filename, content_type, file_size, source_url=None):
     file = File(
         filename=filename,
         content_type=content_type,
@@ -67,8 +69,12 @@ def _new_upload_file(actor, file_manager, filename, content_type, file_size):
         user=actor,
     )
     file.on_rest_pre_save({}, True)
-    file.mark_as_uploading()
+    if source_url is None:
+        file.mark_as_uploading()
     file.save()
+    if source_url is not None:
+        from mojo.apps.fileman.services.url_import import schedule
+        schedule(file, source_url)
     return file
 
 
@@ -77,19 +83,24 @@ def _new_upload_file(actor, file_manager, filename, content_type, file_size):
 def on_upload_initiate(request):
     """Initiate one upload from a flat singular request body.
 
-    Required: filename, content_type and file_size. Optional selectors are
-    file_manager, group and use. idempotency_key enables same-File recovery.
+    A source_url starts a private worker import. Otherwise return the
+    existing direct upload target for the declared file.
     """
+    data = request.DATA
     file_manager = FileManager.resolve_for_upload(request)
-    try:
-        filename = request.DATA["filename"]
-        content_type = request.DATA["content_type"]
-        file_size = request.DATA["file_size"]
-    except KeyError:
-        raise mojo.errors.ValueException("filename, content_type and file_size are required")
-    filename = FileManager.normalize_upload_filename(filename)
-    content_type = FileManager.normalize_upload_mime_type(content_type)
-    file_size = FileManager.normalize_upload_size(file_size)
+    remote = "source_url" in data
+    if remote:
+        from mojo.apps.fileman.services.url_import import describe
+        if file_manager.is_public or request.META.get("QUERY_STRING"):
+            raise mojo.errors.ValueException("Use a private file manager and a JSON body")
+        filename, content_type, file_size = describe(
+            data["source_url"], data.get("filename"), data.get("content_type"), data.get("file_size"))
+    else:
+        if not {"filename", "content_type", "file_size"}.issubset(data):
+            raise mojo.errors.ValueException("filename, content_type and file_size are required")
+        filename = FileManager.normalize_upload_filename(data["filename"])
+        content_type = FileManager.normalize_upload_mime_type(data["content_type"])
+        file_size = FileManager.normalize_upload_size(data["file_size"])
     allowed, reason = file_manager.can_upload_file(filename, file_size)
     if not allowed:
         raise mojo.errors.ValueException(reason)
@@ -100,8 +111,9 @@ def on_upload_initiate(request):
     key_digest, fingerprint = _idempotency_material(
         request, file_manager, filename, content_type, file_size)
     if key_digest is None:
-        file = _new_upload_file(actor, file_manager, filename, content_type, file_size)
-        return _upload_response(file, include_target=True)
+        with transaction.atomic():
+            file = _new_upload_file(actor, file_manager, filename, content_type, file_size, data.get("source_url"))
+        return _upload_response(file, include_target=not remote)
 
     with transaction.atomic():
         type(actor).objects.select_for_update().get(pk=actor.pk)
@@ -115,15 +127,17 @@ def on_upload_initiate(request):
                     "error": "idempotency_key was already used for a different upload",
                 }, status=409)
             file = attempt.file
-            return _upload_response(file, include_target=file.upload_status == File.UPLOADING)
-        file = _new_upload_file(actor, file_manager, filename, content_type, file_size)
+            return _upload_response(file, include_target=not remote and file.upload_status == File.UPLOADING)
+        file = _new_upload_file(actor, file_manager, filename, content_type, file_size, data.get("source_url"))
         UploadInitiation.objects.create(
             actor=actor,
             file=file,
             key_digest=key_digest,
             fingerprint=fingerprint,
         )
-        return _upload_response(file, include_target=True)
+        if not remote:
+            return _upload_response(file, include_target=True)
+    return _upload_response(file, include_target=False)
 
 
 @md.POST("upload/<str:upload_token>")
