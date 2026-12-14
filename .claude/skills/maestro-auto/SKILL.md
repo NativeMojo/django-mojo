@@ -1,15 +1,15 @@
 ---
 name: maestro-auto
 description: >-
-  Scope and build one or more maestro board items in one mostly-autonomous run:
+  Scope and build one or more maestro tasks in one mostly-autonomous run:
   parallel sub-agent scoping, a cross-item coherence pass, ONE consolidated
   authority assessment, then sub-agent builds — parallel across worktrees where the
   repo isolates checkouts and the items are independent, sequential otherwise —
   merged back with proportionate closing verification and valid evidence reuse.
   Validates the roster automatically and asks only for real missing decisions.
 user-invocable: true
-argument-hint: <item-ids, e.g. "431" or "431 432 438" (omit to pick from the board)>
-maestro-skill-version: 36
+argument-hint: <item-ids, e.g. "431" or "431 432 438" (omit to pick from the queue)>
+maestro-skill-version: 44
 ---
 
 # Maestro Auto — Scope + Build Within Existing Authority
@@ -95,19 +95,20 @@ on the current roster and actual decision authority, without a redundant yes. `/
 classifies them itself, derives its own build order, and asks only for real
 missing decisions.
 
-## Board Resolution
+## Workspace and project resolution
 
 Same as `maestro-task`: a session-stated workspace in the first message comes
 first, else read Maestro's `.claude/maestro.json` repo config; on any miss, resolve via
-`whoami()` / `list_workspaces()` / `list_boards()`, ask, offer to write the
-file. Maestro unreachable or unauthenticated → stop with an explicit notice;
-never fall back silently. Call `get_board(board, items=False)` once and keep the
-column schema; match stage/priority options **by value**. It returns columns,
+`whoami()` / `list_workspaces()` / `list_projects()`, ask, offer to write the
+file. Maestro unreachable or unauthenticated → stop with an
+explicit notice; never fall back silently. Call `get_board(board, items=False)`
+once per board you write to (each project has its own) and keep the column
+schema; match stage/priority options **by value**. It returns columns,
 roster, board name and `item_url_template` without the rows (~98% of a busy
 board's reply). An older server drops the argument silently and returns the whole
 board: no error, just no saving.
 
-Also from `maestro-task` — **step 5: name boards and items when you report them, never bare ids.** `board "Backlog" (Maestro workspace, id 8)`, `#586 "An agent cannot see what it deployed"`, with the item URL (format: "Naming an Item"); that lookup is far cheaper for you than for the user.
+Also from `maestro-task` — **step 6: name projects and items when you report them, never bare ids.** `project "Backlog" (Maestro workspace)`, `#586 "An agent cannot see what it deployed"`, with the item URL (format: "Naming an Item"); that lookup is far cheaper for you than for the user.
 
 **Step 7: pass `client=` (the client you are running in) and `model=` (your model id) on every `create_board_item`, `update_board_item` and `comment_on_item` call.** The server cannot observe either — a write that omits them lands in the trail under the default label, "via Claude", whoever wrote it.
 
@@ -154,19 +155,47 @@ each build lease after its final stage write or blocker comment, plus every
 failure, cancellation, or dropped-item terminal path. After an outage, reread
 before replaying queued board writes.
 
+Before claiming or dispatching, read Team focus, approvals, explicit waits
+and each task's effective work-for, including Plan inheritance in mixed work.
+When enabled, leave Person and Just filed work under human control. When
+disabled, explain the lack of automatic protection and coordinate around
+expressed intent. Team eligibility alone starts nothing.
+
+For Project Scoping, use Scoping Chat and the Use Case path in maestro-scope.
+A brief alone grants no build authority. For delivery, check accepted
+revisions and team focus. Task progress never selects Active.
+
+For related work compare open Projects and Goals across Products. Consolidate
+the scope recommendations into one named fit or proposed effort, human owner,
+observable outcome and evidence plan. Separate proposed, saved and started.
+Keep independent one-offs simple. At close reconcile proof gaps per criterion
+even for automatically achieved Goals and respect personal acceptance.
+
 ## Pre-Flight — admit the batch
 
 1. **Resolve the items.** Ids from the arguments; with none, call
    `workspace_queue(workspace, stage=["inbox", "planned"])` — it spans **every**
-   board in the workspace, where `get_board(board)` sees only the board
+   project and the Intake, where `get_board(board)` sees only the board
    `.claude/maestro.json` names and reports a short queue, no error, wherever a
-   team routes work across two. List candidates with **their board name** (id,
-   title, board, stage, priority) and choose within an explicit queue remit and report why; otherwise ask for the missing selection.
+   team routes work across two. The answer is a
+   page: follow `next` until it is null, or say how many of `total` you read
+   (`total_capped` true means more than `total`), and never call the queue
+   empty from one page. An open task on a closed
+   project is not in it: read that project with `project=` (the
+   `get_started()` guide has the whole queue sentence). List candidates with
+   **their project name** (id, title, project, stage, priority) and choose within an explicit queue remit and report why; otherwise ask for the missing selection.
    Read the reply's `boards` sidecar first: a board whose `unmatched_stages`
    names a requested stage does not carry it at all — re-ask that board with a
    value from its own `stage_values` rather than reporting it empty. If
    `workspace_queue` is unavailable (older server), fall back to
    `get_board(board)` and say so.
+   **Take only tasks for the team.** When the task rows carry `work_for`, a
+   row whose `work_for.kind` is `person` or `filed` is not the team's: leave it
+   alone. When a person asks for a just-filed or a person's task to be done
+   by the team, ask that person to set it to the team (the task's For menu,
+   or "Give it to the team"); an agent sets `"team"` only on a task it filed
+   itself that no person has answered. A sub-item with no answer of its own
+   follows its Plan.
 2. `get_work_packet(item)` for each — one call per item covers the roster card
    below, the classification here, and the rules each item names. (Older server
    without the tool: `get_board_item(item)` plus one `list_boards(<workspace>)`
@@ -219,7 +248,7 @@ bare `#123` to that repo's issue 123 — a live link to the wrong system.
 
 ## Validate the Batch — identity check
 
-Read `get_work_packet(item)` for each intended item before mutation. Match the title, board/workspace,
+Read `get_work_packet(item)` for each intended item before mutation. Match the title, project/workspace,
 parent, stage, owner, current scope and verification contract to the request.
 Name the linked task and briefly state the intended action; do not ask “Build
 this one?” or “Scope this one?” when the request already supplies that authority.
@@ -263,10 +292,11 @@ Also require, returned separately:
   behavior changes for existing callers.
 - **Premise check** — anything in the workspec that turned out false, already
   shipped, or impossible as written.
-- **Durable findings** — decisions with a rejected alternative, conventions
-  the code assumes, facts measured or discovered — as `{kind, slug, title,
-  content}` rows. You write them at the phase-4 push (see phase 5 step 4 for
-  the rule); a sub-agent holds no knowledge tool.
+- **Durable findings** — decisions with a rejected alternative and
+  conventions the code assumes go into the Approach it returns. A surprise
+  that meets `maestro-build` step 9's bar comes back as one sentence, and you
+  weigh it for the item's one lesson at phase 5 step 4; a sub-agent holds no
+  knowledge tool.
 
 Give each agent the workspec, the workspace rule docs, the packet's
 `knowledge.retrieved` entries (the workspace's memory nearest this item —
@@ -274,16 +304,17 @@ applied beside the rules, and the agent says when one changes the approach;
 `knowledge.reason` says why the set is empty), and read access to the repo.
 Forbid edits: phase 1 writes nothing but its own answer.
 
-**Project stamp is INHERIT-ONLY in this run.** An unattended run stamps
-what the parent already carries — the parent's Project column value goes
-into the item's phase-4 push `values` — and NOTHING else: never
+**The project is INHERIT-ONLY in this run** (`maestro-scope`'s "Project at
+the push", unattended). Keep each task in its Project. Children inherit
+their Plan's placement. Leave Intake work for the Maestro. Never
 `manage_project(create)`, never ask mid-run, never derive one from a due
 date (`maestro-scope`'s reuse-before-create rule is for interactive
 sessions; unattended creation is both a silent write the human never asked
 for and a duplicate-create race between parallel sub-agents scoping
-siblings of one dated Plan). Items with no parent signal stay unstamped;
-the phase-4 assessment lists each item's project (or "no project") so the
-report the unset project; ask only if a real decision is needed.
+siblings of one dated Plan). A parent's project that is finished
+(`closed_at` set in `list_projects`) is reported. In phase 4 list each
+item's Project or explain that it remains unplaced. Ask only if a real
+decision is needed.
 
 **Horizon stamp is inherit-or-default-`next`, never a question.** On a
 horizon-purpose board an item keeps the horizon value it has; one with none
@@ -347,15 +378,18 @@ produce here is the order phase 5 runs in.
 
 Push each finished plan to its item first, so the record exists before any
 approval: `update_board_item(item, description=<the agent's complete updated
-description>, solution=<the solution in plain words>, values={"stage":
-"planned"}, contract=<that item's verification contract, as phase 3 left
-it>)`, then `comment_on_item(item, <3-5 line plan summary>)`. `solution` is
+description>, solution=<the solution in plain words>, values={<the workflow
+column>: <its planned-role value>, <the resolved Risk column>: <its rating>,
+<the inherited Horizon stamp above>}, contract=<that item's
+verification contract, as phase 3 left it>)`, then `comment_on_item(item, <3-5 line plan summary>)`. `solution` is
 what the person reads at the gate: two to four plain sentences saying what
 will change, with no file names, code or commands. Human-facing approval asks
 require Problem, Desired outcome and this solution; routine stages do not. One call per item carries the plan, the stage and the tier — the
 contract is what phase 5's builds and the closing run read back. Push failures
 retry once, then keep the plan locally and report the exact manual sync call —
-never lose a plan.
+never lose a plan. **Risk rides on the push**: resolve the purpose-marked Risk
+column and rate each item exactly as `maestro-scope` step 8 does — High for
+sign-in, permissions, money or a migration — and never lower a High.
 
 **Where an agent superseded a premise, archive the original first.** If the item
 no longer says what it said — the bug was not a bug, the cause was something else
@@ -368,6 +402,9 @@ order, verification and reused evidence, changed premises, conflicts and actual
 missing decisions. Resolve routine choices and record why. Proceed within the
 existing request/standing authority; stop only dependent work for a material
 change, explicit wait or a missing decision required by enabled workspace policy.
+When a person's plan decision is required, route it by `maestro-scope` step 8's
+"Who decides" rule; otherwise report who each item waits on from its top-level
+`waiting_on`.
 Do not ask for a phase-4 yes merely because scoping finished. A partial approval
 limits scope to the authorized part; silence grants nothing new.
 
@@ -397,15 +434,15 @@ Past ~3 at once, the merge is where you spend what you saved.
 
 For each item — concurrently within a parallel group, otherwise in order:
 
-1. **Claim it** yourself: `update_board_item(item, values={"stage":
-   "building", "owner": [<the ids already on Owner>, <the user's id from whoami()>]})`.
+1. **Claim it** yourself: `update_board_item(item, values={<the workflow
+   column>: <its building-role value>, "owner": [<the ids already on Owner>, <the user's id from whoami()>]})`.
    Append to Owner, never replace it: the person already there decides the
    plan. Add your user id from
    `whoami()` to Owner only when `whoami()` says `is_runner: false`. A runner's
    agent is already on Owner from the hand-out, so its claim is the stage alone.
 2. Cache the approved description at `planning/.cache/<item-id>.md` for the
    session. `planning/` is ignored; never commit generated workspec snapshots.
-   The board item and its activity trail are the durable record.
+   The task and its activity trail are the durable record.
 3. **Spawn one build sub-agent** (Opus, high effort) with the approved plan, the
    repo's conventions, the packet's `knowledge.retrieved` entries (read beside
    the rules), and its batch context (build order, what earlier items in
@@ -414,7 +451,8 @@ For each item — concurrently within a parallel group, otherwise in order:
    at a time with tests written alongside the change, commit per the repo's git
    conventions, update docs and changelog. Returns commits (hash + one line), the
    tests it wrote, deviations from the plan, anything left open, and its
-   durable findings as `{kind, slug, title, content}` rows. **It does not
+   proposed lesson (one sentence that meets `maestro-build` step 9's bar, or
+   `none`). **It does not
    touch the board and does not run the default suite** (see below). In a parallel
    group, give each agent its own worktree and branch, set up the way the repo's
    rules say — a bare `git worktree add` skips steps (dependency install,
@@ -423,9 +461,11 @@ For each item — concurrently within a parallel group, otherwise in order:
    one worktree, and parallel work goes to teammates.
 4. **Post the commit trail yourself**: `comment_on_item(item, ...)` with the
    commits and any deviation from the plan. Leave the item at `building` — built,
-   not verified. **Then record what the item taught** — the agent's durable
-   findings and the deviations you accepted with a reason that binds the next
-   build: `upsert_workspace_doc(workspace, kind, slug, title, content)` with kind `decision` / `convention` / `fact`, one entry per fact, a stable slug, and a body a stranger can act on. Read the reply's `similar` before the next write — a near match means update that slug, not add a twin. Not recorded: transcripts, file dumps, tool logs, anything already in the repo's own docs.
+   not verified. **Then record what the item taught — at most one lesson per
+   item, and zero is the normal outcome**, by `maestro-build` step 9's bar: only
+   what a future session would have acted on (what the plan got wrong, what broke
+   unexpectedly, what was tried and abandoned, what not to retry), from the
+   agent's lesson and the deviations you accepted. Search first — `search_knowledge(<the lesson in one sentence>, project=<workspace>)`, and again with `include_deprecated=true`. An equivalent exists: write nothing and name it, or, when the lesson sharpens it and you have read the whole entry, `update_knowledge(id, content=...)`. None exists: `add_knowledge(workspace, title, content, kind="skill_learned")`, its body naming the item and its commit(s). Read the reply's `similar`; a twin the search missed means `deprecate_knowledge(<new id>, replacement=<old id>)`. Fail-open: a search or write that errors or is refused never holds the run — put the lesson in the report and say what failed. Not recorded: transcripts, file dumps, tool logs, anything already in the repo's own docs. Say `Lesson:` with the entry, the match or `none` for each item in the report.
 5. **Check the tree before moving on**: working tree clean, commits present,
    nothing staged from the next item. A build agent's report is a claim; the
    suite settles it, once, at the end.
@@ -469,6 +509,15 @@ Then:
 - **Green** → flip every built item in one pass: `review` if it was pushed or
   went to a PR, `done` if it was merged to the integration branch or went
   straight to the main branch. First moment any item may be called done.
+  **Before the flip, record each item's result** with `record_work_result`
+  (through `invoke_tool`; read `get_board_item(item).results` and pass its
+  `head` as `expected_head`, a fresh UUID `request_key` per write): a
+  `delivery` of that item's own last commit; a `verification` with the closing
+  run's totals, carrying `test_run` only on the item whose commit equals the
+  run's tip; an `integration` (`kind="integration"`) only when this run made
+  the merge and `results` shows none for that commit; and an `outcome` as
+  `maestro-build` step 10 records it. The final report names the goal
+  criteria the work touched, marked only as `maestro-build` step 10 allows.
   **Building**: an engineer is writing it. **Review**: the code is pushed, and agents review, test and merge it, with no person. **Done**: reviewed, passing and merged, or finished with its outcome recorded and no change. A person is asked only when a task is marked for a person's check, and then once.
 - **Red** → judge it under `maestro-build`'s "Judging a Red Run" (the recorded
   integration-branch run, the workspace's `known-flaky-tests` fact, then a

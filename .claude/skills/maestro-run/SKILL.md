@@ -7,12 +7,12 @@ description: >-
   the actual roster and outcomes at close-out.
 user-invocable: true
 argument-hint: <one Plan item id, e.g. "2900">
-maestro-skill-version: 21
+maestro-skill-version: 29
 ---
 
 # Maestro Run — Execute an Approved Plan
 
-A Plan is a board item whose sub-items form its roster. A clear request to run
+A Plan is a task whose sub-items form its roster. A clear request to run
 it authorizes ordinary execution within existing scope and current permissions;
 an already-approved roster needs no second “Run this roster?” confirmation.
 Validate what the request covers, record real decisions and honor selected
@@ -40,7 +40,8 @@ interchangeable:
   have no Maestro identity at all: they never write to the board, never hold a
   lease, and never see a checkout token.
 - **Named teammates** — named agents (a Lead, a Software Engineer, a QA
-  Engineer) a person or a Lead asks with `ask_agent`. They work in their
+  Engineer): a person asks one with `ask_agent_as_me`, a Lead with
+  `ask_agent`. They work in their
   OWN worktrees on `agent/<item id>-<role>` branches, push those branches, and
   write to the board under their own role's ceiling and their owner's
   supervision. A teammate reports to the Lead that asked it; the Lead reports
@@ -103,19 +104,19 @@ Given several ids, ask which one is the Plan; this skill takes exactly one.
 Given a roster task's id instead of the Plan's, name the parent and offer to run
 that.
 
-## Board Resolution
+## Workspace and project resolution
 
 Same as `maestro-task`: a session-stated workspace in the first message comes
 first, else read Maestro's `.claude/maestro.json` repo config; on any
-miss, resolve via `whoami()` / `list_workspaces()` / `list_boards()`, ask, offer
+miss, resolve via `whoami()` / `list_workspaces()` / `list_projects()`, ask, offer
 to write the file. Maestro unreachable or unauthenticated → stop with an explicit
 notice; never fall back silently. This run cannot read a roster approval it
 cannot reach, and one that assumes an approval it never saw is exactly the
-failure the gate exists to prevent. Call `get_board(board, items=False)` once and
-keep the column schema; match stage options **by value**.
+failure the gate exists to prevent. Read the Plan's board once with `get_board(board, items=False)` and keep the column
+schema; match stage options **by value**.
 
-Also from `maestro-task` — **step 5: name boards and items when you report them,
-never bare ids.** `board "Backlog" (Maestro workspace, id 8)`, `#586 "An agent
+Also from `maestro-task` — **step 6: name projects and items when you report them,
+never bare ids.** `project "Backlog" (Maestro workspace)`, `#586 "An agent
 cannot see what it deployed"`, with the item URL (format below); that lookup is
 far cheaper for you than for the user.
 
@@ -138,18 +139,37 @@ one; `get_board` returns an `item_url_template` with `{id}` to substitute. Never
 hand-assemble a host. In a repo with a GitHub remote the client auto-linkifies a
 bare `#123` to that repo's issue 123 — a live link to the wrong system.
 
+Before claiming or dispatching, read Team focus, approvals, explicit waits
+and each task's effective work-for, including Plan inheritance in mixed work.
+When enabled, leave Person and Just filed work under human control. When
+disabled, explain the lack of automatic protection and coordinate around
+expressed intent. Team eligibility alone starts nothing.
+
+Check the inherited Goal as well as task completion. Include closed Goals
+when reading back. Link actual proof per criterion or name the gap, next
+check and who can supply it. Check applicable Use Cases against the accepted
+revision and its observable outcomes. Unchecked criteria keep the Goal open.
+Automatic achievement requires no remaining work and evidence for every
+criterion, or at least one finished task if there are no criteria. Report
+missing proof even on historically closed Goals. Never invent evidence or
+edit a closed Goal to tidy the report. Where personal acceptance is required,
+resolve proof gaps first and leave acceptance to the human owner alone.
+
 ## Pre-Flight — validate scope and authority
 
 1. Read the Plan and every intended task with `get_work_packet`. Validate title,
    workspace, roster, current scope, comments and rules. A sub-item is not the
    Plan: resolve the requested target rather than silently choosing another.
 2. Read `plan.status` (`approved`, `unapproved`, `roster_changed`), `approval_version`, `tasks_changed`, `roster_drift`,
-   `can_decide`, `waiting_on`, `needs_owner` and `progress`. Check the actual
-   delta. Reuse a valid approval. A clear run instruction needs no repeat yes.
-   Changed scope within authority may be decided and recorded by the agent;
-   material expansion or an enabled human-only rule with a missing decision
-   needs the appropriate person. Never fabricate their approval or bypass a
-   refusal.
+   `decides`, the Plan's top-level `waiting_on` (people), `needs_owner` and
+   `progress` — never route on `can_decide`, which only says you are
+   permitted. Check the actual delta. Reuse a valid approval. A clear run
+   instruction needs no repeat yes. Changed scope within authority may be
+   decided and recorded by the agent; material expansion or an enabled
+   human-only rule with a missing decision needs the appropriate person, asked
+   by `maestro-scope` step 8's "Who decides" rule; otherwise report who the
+   Plan waits on from its top-level `waiting_on`. Never fabricate their
+   approval or bypass a refusal.
 3. If a decision is needed and is within authority, call
    `approve_board_item_plan(item, expected_version=plan.approval_version,
    client=..., model=...)`, then read back the actual result. Use the normal
@@ -162,7 +182,10 @@ bare `#123` to that repo's issue 123 — a live link to the wrong system.
    report a safe order for its `unscheduled` tasks, using actual shared files,
    dependencies and capacity; record waves when needed by selected policy.
    Do not ask the user to choose routine scheduling. Honor explicit exclusions;
-   do not silently add tasks outside the intended roster.
+   do not silently add tasks outside the intended roster. When the task rows
+   carry `work_for`, dispatch only tasks for the team: leave a task whose
+   `work_for.kind` is `person` or `filed`, and ask its person to set it to
+   the team when the team should do it.
 6. Read feedback, explicit waits, `plan_gate.blocked_by` and actual advisory prerequisite facts. Ordinary comments
    do not block work. Only `require_addressed_directives` makes unresolved
    directives block Done; acknowledge only feedback actually handled.
@@ -255,7 +278,10 @@ controls strict wave/merge ordering. Otherwise use `waiting_on`, `unmerged` and
 advisory prerequisites to assess real readiness and report sequencing choices.
 An empty blocker list does not prove a missing foundation exists; a review-stage
 item is not proof its code merged. Resolve those facts, not a rote human gate.
-Record actual integration and completion evidence. Person checks still go to the
+Record actual integration and completion evidence: record
+`record_work_result(item, kind="integration", …)` only when **this run** made
+the merge and the item's `results` shows none for that commit — whoever merges
+records it. Person checks still go to the
 named person only when their decision is required.
 
 **Within a wave, sequence by shared files.** Two tasks whose plans touch the same
@@ -309,17 +335,18 @@ Every brief carries, without exception:
 files they intend to touch, the verification contract in `{"tier", "run",
 "evidence"}` shape, schema and migration impact, contract changes for existing
 callers, a premise check naming anything in the workspec that turned out
-false or already shipped, and their durable findings as `{kind, slug, title,
-content}` rows — decisions with a rejected alternative, conventions the code
-assumes, facts measured or discovered — which you write at the scope
-checkpoint, because no agent holds a knowledge tool.
+false or already shipped, and their durable findings: decisions with a
+rejected alternative and conventions the code assumes go into the Approach they
+return, and a surprise that meets `maestro-build` step 9's bar comes back as one
+sentence for you to weigh for the task's one lesson at reconciliation, because
+no agent holds a knowledge tool.
 
 **Build agents** edit and commit per the repo's git conventions, run **no** suite
 — they write tests as part of the change and verification is yours — never `git
 push`, and never write to the board. The one exception is a bug's regression
 test, which the agent runs alone before the fix and after, because a regression
-test nobody saw fail proves nothing. They return durable findings the same way
-scoping agents do; you write them at reconciliation.
+test nobody saw fail proves nothing. They return a proposed lesson — one sentence that
+meets `maestro-build` step 9's bar, or `none` — and you record it at reconciliation.
 
 No **sub-agent** ever receives a checkout token or calls a board tool; a
 named teammate's board writes are its own role's, under its owner's
@@ -338,9 +365,9 @@ claimed files and unrelated staged work. Record and resolve failures honestly.
 Choose combined closing verification proportionate to the change; do not repeat
 unchanged checks merely because another agent ran them.
 
-## Human Checkpoints — plain English, on the board
+## Human Checkpoints — plain English, on the task
 
-Decisions that are the human's ride the board, not just the transcript:
+Decisions that are the human's ride the task, not just the transcript:
 
 - In an **interactive client chat** (including the Agent Tool), ask the human
   there and wait. Do not call `comment_on_item(question=...)` merely to mirror
@@ -348,7 +375,9 @@ Decisions that are the human's ride the board, not just the transcript:
   can outlive their chat answer.
 - For a true **async/background handoff**, use
   `ask_task_question(item, text, recipient, creation_key, blocking=true,
-  client=..., model=...)`; choose an eligible human and a fresh UUID. Read the
+  suggested_replies=..., client=..., model=...)` with an eligible person and
+  a fresh UUID. Give two to five concrete answers, or `[]` only for open
+  input such as a URL. Read the
   exact answer through `get_task_question(question)` before resuming work. Clarify
   does not resolve; `addresses="all"` excludes question roots.
 - Only the current human recipient may use `answer_task_question` with the
@@ -438,12 +467,21 @@ any deviation accepted. Then:
 
 - Compare `progress` against the run's opening scoreboard, naming the parked and
   `review` gap explicitly — `progress.shipped` counts `done` only.
+- **Reconcile the Plan's goal**, when it has one: read its tasks with
+  `goal_items` and its criteria with `list_goals(include_closed=true)`, and report each criterion
+  met, unmet or unverified. On an open Goal, if permitted, mark one met with `mark_criterion_met(workspace, goal,
+  criterion, evidence_url)` only when the work alone shows it and the link is
+  direct — a release, a recorded test run or a merged commit. When the Plan's
+  project has nothing left open, say so in the report; closing it is the
+  Team's Maestro's proposal, never this run's.
 - Name every task that is not `done` and what it needs.
 - Post that full-roster report as a `comment_on_item` on the **Plan item's
   trail** — that is the durable record, not this transcript.
-- Record what the run learned — every durable finding the agents returned and
-  every decision you took on the trail that will bind a later build (a seam,
-  an accepted deviation with its reason): `upsert_workspace_doc(workspace, kind, slug, title, content)` with kind `decision` / `convention` / `fact`, one entry per fact, a stable slug, and a body a stranger can act on. Read the reply's `similar` before the next write — a near match means update that slug, not add a twin. Not recorded: transcripts, file dumps, tool logs, anything already in the repo's own docs. Name the slugs in the report.
+- Record what the run learned — **at most one lesson per task, and zero is
+  the normal outcome**, by `maestro-build` step 9's bar: only what a future
+  session would have acted on (what the plan got wrong, what broke
+  unexpectedly, what was tried and abandoned, what not to retry), from the
+  lessons the agents proposed and the deviations you accepted. Search first — `search_knowledge(<the lesson in one sentence>, project=<workspace>)`, and again with `include_deprecated=true`. An equivalent exists: write nothing and name it, or, when the lesson sharpens it and you have read the whole entry, `update_knowledge(id, content=...)`. None exists: `add_knowledge(workspace, title, content, kind="skill_learned")`, its body naming the item and its commit(s). Read the reply's `similar`; a twin the search missed means `deprecate_knowledge(<new id>, replacement=<old id>)`. Fail-open: a search or write that errors or is refused never holds the run — put the lesson in the report and say what failed. Not recorded: transcripts, file dumps, tool logs, anything already in the repo's own docs. Name each task's `Lesson:` (the entry, the match or `none`) in the report.
 - Check in the Plan checkout.
 - **Before you end.** Stop the processes this session started that outlive a command, such as a dev server, a browser or a watcher. Never stop a process you did not start. A test server `bin/run_tests` started is the runner's, so leave it. Never stop a shared Redis or Postgres, even one you started, because other checkouts use it. Remove each worktree this session created once its branch is merged into the integration branch, or for a verification worktree once its verdict is recorded.
 - Give the user the same thing TL;DR-first, roughly 20 lines, every item a

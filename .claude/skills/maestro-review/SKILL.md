@@ -7,7 +7,7 @@ description: >-
   security, and the documentation the change leaves behind.
 user-invocable: true
 argument-hint: <item id, branch or commit (omit to review what this session just built)>
-maestro-skill-version: 11
+maestro-skill-version: 19
 ---
 
 # Maestro Review — Check a Change, Then Update Its Docs
@@ -46,7 +46,7 @@ release authority and native-host boundaries remain binding.
 ## The Repository's Own Checklist Wins
 
 Before using the lists below, look for the repository's own: `.claude/agents/`
-holds a project's review and docs checklists (`security-review.md`,
+holds the repository's review and docs checklists (`security-review.md`,
 `docs-updater.md`, or whatever it named them), and `AGENTS.md` / `CLAUDE.md` /
 `.claude/rules/` hold the conventions a finding is measured against. Where a
 repository has written its own, **follow it** — it knows its framework's
@@ -137,6 +137,17 @@ Behavior the change added with no test, and the test the plan promised and the
 diff does not hold. The tier decides which tests *run*; it never decides
 whether a behavior is covered.
 
+Check the inherited Goal as well as task completion. Include closed Goals
+when reading back. Link actual proof per criterion or name the gap, next
+check and who can supply it. Check applicable Use Cases against the accepted
+revision and its observable outcomes. Unchecked criteria keep the Goal open.
+Automatic achievement requires no remaining work and evidence for every
+criterion, or at least one finished task if there are no criteria. Report
+missing proof even on historically closed Goals. Never invent evidence or
+edit a closed Goal to tidy the report. Where personal acceptance is required,
+resolve proof gaps first and leave acceptance to the human owner alone.
+Return findings within review authority. A proposed criterion change goes to the person who decides it.
+
 ## The Verdict
 
 One comment on the item (`comment_on_item`), opening with exactly this line:
@@ -169,8 +180,9 @@ Then the findings, **most severe first**, one block each:
 Findings that are true but outside this item — a defect the change did not
 create, doc debt it only revealed — go last, one line each with file and line,
 under `Outside this item:`. They never block. On a Team the Maestro files each
-as its own item; in an interactive session you file them after posting the
-verdict (the incidental-findings rule).
+as its own task (a defect is a bug: its active project, otherwise Bugs). In an interactive
+session you file them after posting the verdict (the
+incidental-findings rule).
 
 Close the comment with **what you did not review and why** — a file you could
 not read, a runtime claim you did not execute, a repository you cannot see. A
@@ -278,7 +290,9 @@ composer — is interactive, and takes the closing-pass path below.
   re-acquire and re-read the packet — the change may have moved while you
   waited.
 - Answer in the shape the ask came in. A `ask_agent` answer is the asker's next
-  prompt, so the verdict text goes there too, not only on the item.
+  prompt, so the verdict text goes there too, not only on the item: post it
+  last, with `post_in_room`. Your last post is your reply; final text after a
+  post is never shown.
 - **Before you end.** Stop every process you started that outlives a command,
   such as a dev server, a browser or a watcher, by the pid you recorded or the
   command you used. Never stop a process you did not start. A test server `bin/run_tests` started is the runner's, so leave it. Never stop a shared Redis or Postgres, even one you started, because other checkouts use it.
@@ -332,7 +346,7 @@ a dependency bump. Only the inputs move:
 ## Record What The Review Learned
 
 A finding is about one change; what the reviews keep turning up is about the
-project. When a review establishes a durable truth — a convention the code now
+codebase. When a review establishes a durable truth — a convention the code now
 assumes, a decision with a rejected alternative, a measured fact a later change
 must respect — record it where your role may:
 `upsert_workspace_doc(workspace, kind, slug, title, content)`, kind `decision`
@@ -343,6 +357,10 @@ and who should record it, rather than skipping it silently.
 
 Not recorded: the findings themselves (they belong on the item), transcripts,
 diffs, file dumps, or anything the repository's own docs already say.
+
+When this review runs as a build's closing pass (`maestro-build` step 8), the
+build's step 9 decides what is recorded: at most one lesson for the item,
+written there, and nothing from this section on top of it.
 
 ## Forbidden
 

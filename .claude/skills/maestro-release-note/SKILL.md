@@ -8,7 +8,7 @@ description: >-
   over MCP. It never asks a person to write the words.
 user-invocable: true
 argument-hint: <version to cut (omit to use the next one the release process will mint)>
-maestro-skill-version: 6
+maestro-skill-version: 8
 ---
 
 # Release Note — write what shipped, for the people who use it
@@ -62,13 +62,13 @@ the file IS the mechanism.
 
 1. **Find the span to describe.** The last note is the highest-versioned file
    in the notes directory. Collect what shipped since it: `git log --oneline`
-   back to the commit that added that note, plus the board items finished in
+   back to the commit that added that note, plus the tasks finished in
    that span (their trails carry the deviations and decisions that never made
    it into a commit subject). Read the commits and diffs properly:
    **never write a note from commit subjects alone**. (There is no repo
    changelog; it was retired 2026-07-31.) The *why* behind a change often
    lives only in the workspace's knowledge: `search_knowledge(<the release's
-   themes>, project=<the project>, kind="decision")` before you draft.
+   themes>, project=<the Product>, kind="decision")` before you draft.
 2. **Pick the version — it must match what `publish.sh` will mint.** The
    script bumps the part it is TOLD to, defaulting to the patch, so the note
    for a plain "next publish" is `current + 0.0.1`; read current from
@@ -93,22 +93,22 @@ the file IS the mechanism.
 
 ## Mode B — any other repo (filed to Maestro over MCP)
 
-Nothing is written to disk. The note becomes a row in that project's own
+Nothing is written to disk. The note becomes a row in that Product's own
 release history, drafted by you and filed with `create_release(...)`.
 
-A brokered agent's role must explicitly include **Releases** (`releases`); project permissions and the existing supervision gate still apply, and workers never receive these tools.
+A brokered agent's role must explicitly include **Releases** (`releases`); Product permissions and the existing supervision gate still apply, and workers never receive these tools.
 
 1. **Resolve the product.** Read `.claude/maestro.json` at the repo root:
    `{"workspace": …, "board": …, "project": <product id>}`. `project` is the
    key you need: it names the Product (this repo). If it is absent, call
    `list_products()`, name the candidates to the user, ask which one this
    repo ships, and offer to write the key back into the file. (Not
-   `list_projects(workspace)`: that lists a workspace's Projects, the dated
-   efforts.) **Never infer the product from the directory name.** No config file at all → the standard Board Resolution path first,
+   `list_projects(workspace)`: that lists a workspace's projects, never
+   repos.) **Never infer the product from the directory name.** No config file at all → the standard workspace and project resolution (`maestro-task`) first,
    then ask.
 2. **Run the versioning gate** (next section). If it does not pass, **stop
    before drafting**.
-3. **Find the span.** `list_releases(project)` returns the last release and
+3. **Find the span.** `list_releases(<the Product>)` returns the last release and
    its `commit_ref`; that ref is the start of your `git log` span. No releases
    yet means this is the first one — agree the span start with the user (a
    tag, a ref, or the whole history) rather than assuming one.
@@ -117,7 +117,7 @@ A brokered agent's role must explicitly include **Releases** (`releases`); proje
    **never write a note from commit subjects alone** — a subject line says a
    file changed, not what a user will notice. Read the decisions recorded in
    the span too — `search_knowledge(<the release's themes>, project=<the
-   project>, kind="decision")` — the reason a change was made rarely reaches
+   Product>, kind="decision")` — the reason a change was made rarely reaches
    a commit subject.
 5. **Draft it.** A **TLDR**: one paragraph on what this release is about. Then
    **Key changes**: a bullet list of the handful of things people want to
@@ -130,20 +130,20 @@ A brokered agent's role must explicitly include **Releases** (`releases`); proje
    `list_releases` call instead of a second round trip. Skip it and you leave
    that cost for the next session.
    The note lands as a DRAFT. Nothing touches the filesystem.
-7. **Publishing is a separate yes — and on a public project it is a PUBLIC
+7. **Publishing is a separate yes — and on a public Product it is a PUBLIC
    yes.** Show the user the draft. Only on an explicit go-ahead call
    `publish_release(project, version)` — never as the tail of step 6.
-   If the project's visibility is public, publishing puts the note on its
+   If the Product's visibility is public, publishing puts the note on its
    public changelog immediately, with no second step. Say that when you ask
    for the go-ahead, so "publish it" is not a bigger yes than the user
    thought. The reply's `is_publicly_listed` is the confirmation; leave
-   `is_public` alone — it is a widening override for a PRIVATE project, not
+   `is_public` alone — it is a widening override for a PRIVATE Product, not
    the switch.
 
 ## The versioning gate (mode B)
 
 A release note is only meaningful attached to a release that actually
-happened. If a project's version number is typed in whenever somebody
+happened. If a Product's version number is typed in whenever somebody
 remembers, the notes end up filed against versions nobody ever shipped — and a
 history full of numbers that mean nothing is worse than no history at all.
 
@@ -258,7 +258,7 @@ Both modes, one voice.
 - Writing a release-note file into a repo that is not mode A. Mode B files to
   Maestro and writes nothing to disk.
 - Filing Maestro's own notes over MCP. Mode A is files in the package; the
-  project release tools are for other projects.
+  Product release tools are for other Products.
 - Writing a note from commit subjects without reading the diffs.
 - Asking the user to write the words. You draft; they approve.
 - Publishing as the tail of drafting — `publish_release` needs its own yes.

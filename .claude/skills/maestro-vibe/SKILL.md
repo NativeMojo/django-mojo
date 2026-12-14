@@ -2,21 +2,21 @@
 name: maestro-vibe
 description: >-
   Vibe-code one or more small changes in one session — explore, implement, test,
-  commit — with full build discipline but no board ceremony. The lightweight
+  commit — with full build discipline but no task ceremony. The lightweight
   alternative to the task→scope→build workflow for work too small to track;
-  leaves a born-done history item on the board at close-out.
+  leaves a born-done history task at close-out.
 user-invocable: true
 argument-hint: <small feature/bug/tweak description(s)>
-maestro-skill-version: 18
+maestro-skill-version: 25
 ---
 
-# Maestro Vibe — One Session, No Board Ceremony
+# Maestro Vibe — One Session, No Task Ceremony
 
 Same build discipline as `/maestro-build` — conventions, tests, commits,
-honest reporting — with no board ceremony: no workspec, no `## Approach`
+honest reporting — with no task ceremony: no workspec, no `## Approach`
 push, no
-stage flips, and no generated planning snapshot. The board hears about it once, at
-close-out (step 10).
+stage flips, and no generated planning snapshot. Maestro hears about it once, at
+close-out (step 9).
 
 For work that is small, single-session and low-risk: a one-file fix, a small
 bug, a typo, a config tweak, a tiny endpoint addition — where a workspec would
@@ -58,9 +58,15 @@ have to invoke this three times.
 - **Verify per change, at its own tier.** Where two changes cover the same
   module, one run of that module after both is enough. Anything needing `full`
   was never vibe-sized.
-- **One history item per separable change** at close-out (step 10); changes that
+- **One history item per separable change** at close-out (step 9); changes that
   are genuinely one sweep get one item naming them all.
 - **Report once**, one short block per change.
+
+Keep isolated fixes simple. If a request is about defining a Project,
+use the Scoping Chat and Use Case guidance in maestro-scope before filing or
+building. A task update never selects Active for a Project. If they reveal a shared outcome, check open work
+and recommend a fitting or new Project and human-owned Goal with an observable
+check and evidence source. A suggestion alone authorizes no placement or start.
 
 ## Size Gate — escalate if it isn't actually small
 
@@ -92,7 +98,7 @@ escalate.
      `/maestro-task` instead.
 
    No tier takes an up-front baseline. If a test goes red, judge it the way
-   `maestro-build`'s "Judging a Red Run" does: the project's recorded
+   `maestro-build`'s "Judging a Red Run" does: the Product's recorded
    integration-branch run (`test_status`), the workspace's `known-flaky-tests`
    fact, then that one test re-run alone (`git stash -u` on a tree holding only
    your work). A failure that predates you is reported, not silently fixed.
@@ -103,21 +109,17 @@ escalate.
    tests. Escalate a tier if the diff outgrew it; never quietly relax one.
 7. Update docs/changelog per the repo's conventions if behavior changed.
 8. Commit per the repo's git conventions (no push unless its rules say so).
-   If the ask arrived as a board comment, the closing comment answers it with
+   If the ask arrived as a task comment, the closing comment answers it with
    `comment_on_item(..., addresses=[<that note id>])` — the ack that clears
    the item's unaddressed flag (maestro-build's comment round-trip rule).
-9. **Record what the change taught.** A decision with a rejected alternative,
-   a rule the code now assumes, or a discovered truth:
-   `upsert_workspace_doc(workspace, kind, slug, title, content)` with kind
-   `decision` / `convention` / `fact`, one entry per fact, a stable slug, a
-   body a stranger can act on. Read the reply's `similar` first — a near
-   match means update that slug, not add a twin. Not recorded: transcripts,
-   file dumps, tool logs, anything already in the repo's own docs.
-10. **File the history item** — one board item on the repo's maestro board
-   (the session-stated board when the first message names one, else
-   `.claude/maestro.json`), born done:
+9. **File the history item** — one task, born done: in the project the
+   change belongs to (`create_board_item(project=<id>)`), else on
+   the session-stated board when the first message names one, else on
+   `.claude/maestro.json`'s board, else in the Intake
+   (`create_board_item(workspace=<id>)`). Filed Done, it never
+   reaches the Maestro's Intake review, which reads only open Intake tasks:
    - Title `Vibe: <what shipped>`, stage = the board's done value, owner = the
-     user, plus `project` from that same config when it carries one.
+     user, plus the Product (the config's `project` key) when it carries one.
    - `contract={"tier": <step 3's tier>, "run": [<what you actually ran>],
      "evidence": [<`tests` / `visual` / `manual` / `command`>]}` — the tier as
      data, and here declared equals actual by construction, which is what makes
@@ -140,27 +142,43 @@ escalate.
      `test_run` when the runner reported one on that commit), then an
      `outcome` of `shipped`. On an existing tracked item, record these on
      that item instead.
+10. **Record what the change taught — at most one lesson, and zero is the
+   normal outcome.** Record only what a future session would have acted on:
+   what the plan got wrong, what broke unexpectedly, what was tried and
+   abandoned, what not to retry. A change that went as expected records
+   nothing. Search first — `search_knowledge(<the lesson in one sentence>,
+   project=<workspace>)`, and again with `include_deprecated=true`. An
+   equivalent exists: write nothing and name it in the report, or, when the
+   lesson sharpens it and you have read the whole entry, `update_knowledge(id,
+   content=...)`. None exists: `add_knowledge(workspace, title, content,
+   kind="skill_learned")`, its body naming the history item from step 9 and
+   the commit(s). Read the reply's `similar`; a twin the search missed means
+   `deprecate_knowledge(<new id>, replacement=<old id>)`. Fail-open: a search
+   or write that errors or is refused never blocks the close-out — put the lesson in the
+   report and say what failed. Not recorded: transcripts, file dumps, tool
+   logs, anything already in the repo's own docs.
 11. Report back briefly: what changed (commits, one line each), how it was
     verified — the tier, what ran, and at `none` the plain statement that no
-    tests ran and what stood in for them — and anything left open. Keep the
-    report as small as the change.
+    tests ran and what stood in for them — anything left open, and one
+    `Lesson:` line (the entry step 10 wrote, the one it matched, or `none`).
+    Keep the report as small as the change.
 
 **Before you end.** Stop the processes this session started that outlive a command, such as a dev server, a browser or a watcher. Never stop a process you did not start. A test server `bin/run_tests` started is the runner's, so leave it. Never stop a shared Redis or Postgres, even one you started, because other checkouts use it. Remove each worktree this session created once its branch is merged into the integration branch, or for a verification worktree once its verdict is recorded.
 
-## Board Touchpoints
+## Task touchpoints
 
-- **During the build the board is not part of this flow.** No tracking items,
+- **During the build Maestro is not part of this flow.** No tracking items,
   no stage flips, no progress comments — the conversation is the work record
   until close-out.
-- The **only** item a vibe creates is step 10's. Work that deserves a live board
-  item deserves `/maestro-task` — hand off.
-- If the change closes an **existing** board item (you notice one, or the user
+- The **only** item a vibe creates is step 9's. Work that deserves a live
+  task deserves `/maestro-task` — hand off.
+- If the change closes an **existing** task (you notice one, or the user
   names one), do that item's close-out instead: comment the commits, flip its
   stage — any session that finishes a tracked item flips it. No separate
   history item then.
 - **Name what you touched.** The history item, or any item you closed, gets its
-  title and URL — not a bare `#588` — and the board by name (`board "Backlog"`,
-  not `board 8`). Ids are internal keys the reader has to look up.
+  title and URL — not a bare `#588` — and the project by name (`project
+  "Backlog"`, not `board 8`). Ids are internal keys the reader has to look up.
 - **Say who wrote it.** Pass `client=` (the client you are running in) and
   `model=` (your model id) on the `create_board_item`, `update_board_item` and
   `comment_on_item` calls a close-out makes. The server cannot observe either,

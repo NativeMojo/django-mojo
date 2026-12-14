@@ -1,13 +1,13 @@
 ---
 name: maestro-build
 description: >-
-  Claim one or more planned maestro board items (owner + stage=building),
+  Claim one or more planned maestro tasks (owner + stage=building),
   execute each ## Approach (legacy ## Plan) inside this repo with full build
   discipline, keep every item's activity trail updated (commits, tests,
   blockers), and land them at review/done via the maestro MCP.
 user-invocable: true
-argument-hint: <item-ids, e.g. "431" or "431 432" (omit to pick from the board)>
-maestro-skill-version: 50
+argument-hint: <item-ids, e.g. "431" or "431 432" (omit to pick from the queue)>
+maestro-skill-version: 58
 ---
 
 # Maestro Build — Execute a Planned Item
@@ -15,7 +15,7 @@ maestro-skill-version: 50
 You are a senior engineer executing a scoped item one task at a time: minimal,
 correct, tested code matching the repo's existing patterns and conventions (read
 `AGENTS.md` when present, plus `CLAUDE.md` and applicable project rules). The
-board item is the work record — keep its stage and activity trail current
+task is the work record — keep its stage and activity trail current
 throughout.
 
 ## Task clarity
@@ -118,15 +118,15 @@ keeps the later plans from being executed by a session that has forgotten the
 first — that is what `/maestro-auto` does, and it also handles the scoping and
 coordinates actual missing decisions without redundant gates.
 
-## Board Resolution
+## Workspace and project resolution
 
 Same as `maestro-task`: a session-stated workspace in the first message comes
 first, else read Maestro's `.claude/maestro.json` repo config; on any miss, resolve via
-`whoami()` / `list_workspaces()` / `list_boards()`, ask, offer to write the
-file. Maestro unreachable **before claiming** → stop with an explicit notice;
-offer the repo's local build skill if one exists.
+`whoami()` / `list_workspaces()` / `list_projects()`, ask, offer to write the
+file. Maestro unreachable **before claiming** → stop with an
+explicit notice; offer the repo's local build skill if one exists.
 
-Also from `maestro-task` — **step 5: name boards and items when you report them, never bare ids**: `board "Backlog" (Maestro workspace, id 8)`, `#586 "An agent cannot see what it deployed"`, with the item URL (link format under "Reporting Back"). That lookup is far cheaper for you than for the user.
+Also from `maestro-task` — **step 6: name projects and items when you report them, never bare ids**: `project "Backlog" (Maestro workspace)`, `#586 "An agent cannot see what it deployed"`, with the item URL (link format under "Reporting Back"). That lookup is far cheaper for you than for the user.
 
 **Step 7: pass `client=` (the client you are running in) and `model=` (your model id) on every `create_board_item`, `update_board_item` and `comment_on_item` call.** The server cannot observe either — a write that omits them lands in the trail under the default label, "via Claude", whoever wrote it.
 
@@ -202,16 +202,17 @@ review.
 
 ### Bugs, severity and preemption
 
-- **File it plain.** A bug goes on its product's board with no project and
-  no goal; never create a goal or project to hold bugs. Reproduce it, dedupe
+- **File it where it belongs.** A bug goes to the active project it belongs
+  to, otherwise to Bugs (`maestro-task`'s bug rule); never create a goal to
+  hold bugs. Reproduce it, dedupe
   with `search_items(..., include_finished=true)`, link the monitoring finding
   (`link_finding_task`) or QA run (`qa_link_bug`).
 - **Assess severity yourself** from impact, with the reporter's label as one
   input: Critical is `mark_board_item_critical(item, on, reason)`; high is
   `impact: high` on the bug plus a comment carrying the evidence links.
 - **Attach a goal only when the bug blocks one** — it stops an open goal's
-  criterion, or came out of that goal's own work. Unsure which goal a goal-less
-  Plan serves? `manage_goal(action="propose")` rather than attaching it.
+  criterion, or came out of that goal's own work. For a plausible existing Goal on a Goal-less
+  Plan, suggest the link with `manage_goal(action="propose")` if permitted.
 - **Critical or high preempts goal work.** Take it without asking and leave one
   line on the Plan you leave: `mark_plan_paused(item=<plan>, bug=<bug>,
   reason=...)`; `on=false` resumes it. A `reversed_before` refusal is a
@@ -221,7 +222,7 @@ review.
 
 ## Validate the Item — identity check
 
-Read `get_work_packet(item)` before mutation. Match the title, board/workspace,
+Read `get_work_packet(item)` before mutation. Match the title, project/workspace,
 parent, stage, owner, current scope and verification contract to the request.
 Name the linked task and briefly state the intended action; do not ask “Build
 this one?” or “Scope this one?” when the request already supplies that authority.
@@ -234,15 +235,37 @@ existing remit actually authorizes resumption, using the normal validated
 writers and recording why. Do not invent a browser-only reopening requirement.
 An active owner's work or checkout is coordinated, not taken over unilaterally.
 
+Before claiming or dispatching, read Team focus, approvals, explicit waits
+and each task's effective work-for, including Plan inheritance in mixed work.
+When enabled, leave Person and Just filed work under human control. When
+disabled, explain the lack of automatic protection and coordinate around
+expressed intent. Team eligibility alone starts nothing.
+
+Check the inherited Goal as well as task completion. Include closed Goals
+when reading back. Link actual proof per criterion or name the gap, next
+check and who can supply it. Check applicable Use Cases against the accepted
+revision and its observable outcomes. Unchecked criteria keep the Goal open.
+Automatic achievement requires no remaining work and evidence for every
+criterion, or at least one finished task if there are no criteria. Report
+missing proof even on historically closed Goals. Never invent evidence or
+edit a closed Goal to tidy the report. Where personal acceptance is required,
+resolve proof gaps first and leave acceptance to the human owner alone.
+
 ## Pre-Flight
 
 1. **Pick the item(s).** With item-id arguments, use them — one or several.
    Without any, call
-   `workspace_queue(workspace, stage="planned")` — it spans **every** board in
-   the workspace, where `get_board(board)` sees only the board
+   `workspace_queue(workspace, stage="planned")` — it spans **every** project
+   and the Intake, where `get_board(board)` sees only the board
    `.claude/maestro.json` names and reports a short queue, no error, wherever a
-   team routes work across two. Rows span boards, so list candidates with
-   **their board name** (id, title, board, priority). Select work within an
+   team routes work across two.
+   The answer is a page: follow `next` until it is
+   null, or say how many of `total` you read (`total_capped` true means more
+   than `total`), and never call the queue empty from one page. An open task on a closed project is not in it: read that
+   project with `project=` (the `get_started()` guide has the whole queue
+   sentence).
+   Rows span projects, so list candidates with
+   **their project name** (id, title, project, priority). Select work within an
    explicit queue remit and state the selection; otherwise ask which to build.
    The user may name more than one. Never claim silently.
    Read the reply's `boards` sidecar before presenting the list: a board whose
@@ -250,6 +273,13 @@ An active owner's work or checkout is coordinated, not taken over unilaterally.
    it with a value from its own `stage_values` rather than reporting it empty.
    If `workspace_queue` is unavailable (older server), fall back to
    `get_board(board)` and say so.
+   **Take only tasks for the team.** When the task rows carry `work_for`, a
+   row whose `work_for.kind` is `person` or `filed` is not the team's: leave it
+   alone. When a person asks for a just-filed or a person's task to be done
+   by the team, ask that person to set it to the team (the task's For menu,
+   or "Give it to the team"); an agent sets `"team"` only on a task it filed
+   itself that no person has answered. A sub-item with no answer of its own
+   follows its Plan.
 2. `get_work_packet(item)` — one call for the whole pre-flight: the workspec,
    the names, the staleness facts, the contract, and the workspec's rules
    inlined under `rules.applied` (apply them; name any `rules.missing` slug out
@@ -283,14 +313,16 @@ An active owner's work or checkout is coordinated, not taken over unilaterally.
    and the claim leaves them there.
 4. **Validate and proceed.** Resolve identity and authority as above; the clear request needs no additional confirmation.
 5. **Claim** in one call:
-   `update_board_item(item, values={"stage": "building", "owner": [<the ids already on Owner>, <your user id from whoami()>]})`.
+   `update_board_item(item, values={<the workflow column>: <its building-role value>, "owner": [<the ids already on Owner>, <your user id from whoami()>]})`
+   — resolve the workflow column and its option roles from the board schema
+   (`"stage": "building"` on the default template); never assume either.
    Append to Owner, never replace it: the person already there decides the
    plan, and removing them moves that decision. Add your user id from
    `whoami()` to Owner only when `whoami()` says `is_runner: false`. A runner's
    agent is already on Owner from the hand-out, so its claim is the stage alone.
 6. Pull the description to `planning/.cache/<item-id>.md` (gitignored) — the
    temporary working copy for the session. Never commit generated planning
-   snapshots; the board item and its activity trail are the durable record.
+   snapshots; the task and its activity trail are the durable record.
 7. **Read the verification tier** and set up for it. The step-2 packet already
    carries `quality_contract` — `{"tier", "run", "evidence"}`, the decision
    scoping made as data — so this costs no extra call. (Older server without
@@ -341,7 +373,7 @@ An active owner's work or checkout is coordinated, not taken over unilaterally.
      verification-coverage tier; it does not imply the test runner's `--full`
      slow/extended option. Off the integration branch — an item worktree, a
      side branch — use the runner's opt-out from reporting to Maestro (testit:
-     `--no-maestro`), so a branch's verdict never stands as the project's
+     `--no-maestro`), so a branch's verdict never stands as the Product's
      status.
 
    **Size verification to the actual change.** If the diff acquired something the plan
@@ -379,19 +411,49 @@ An active owner's work or checkout is coordinated, not taken over unilaterally.
    - Fix what the review finds **in this item** only when the item cannot be
      correct without it; anything else is an incidental finding and follows
      the repo's rule for those.
-9. **Record what the build learned.** For each decision with a rejected
-   alternative, rule the code now assumes, or measured/discovered truth:
-   `upsert_workspace_doc(workspace, kind, slug, title, content)` with kind
-   `decision` / `convention` / `fact`, one entry per fact, a stable slug, and
-   a body a stranger can act on. Read the reply's `similar` before the next
-   write — a near match means update that slug, not add a twin. Not recorded:
-   transcripts, file dumps, tool logs, anything already in the repo's own
-   docs.
+9. **Record what the build learned — at most one lesson, and zero is the
+   normal outcome.** The bar is a bar, not a step: record only what a future
+   session working nearby would have acted on — what the plan got wrong, what
+   broke unexpectedly, what was tried and abandoned, what not to retry. A
+   build that followed its plan records nothing. The cap is per item.
+   Decisions with a rejected alternative and rules the code now assumes
+   belong in the Approach, the docs and the trail, not in their own entry,
+   unless they meet the bar.
+   - **Fresh context.** When the item's tier is `full` or its risk is medium
+     or higher, and the session can spawn a sub-agent, hand one read-only
+     sub-agent the diff, the trail, the Approach and your own account of what
+     went wrong, and let it propose one lesson or say none. You do the search
+     and the write. Otherwise apply the bar yourself.
+   - **Search first.** `search_knowledge(<the lesson in one sentence>,
+     project=<workspace>)`, and again with `include_deprecated=true` so a
+     retired lesson is not written back without saying why. A row at 0.85
+     similarity or higher is a likely match; read any lower row and judge.
+   - **An equivalent exists:** write nothing and name it in the closing
+     comment. If the lesson sharpens it, read the whole entry first (search
+     rows cut content at 500 characters), then `update_knowledge(id,
+     content=...)`. If you cannot read the whole entry, leave it alone and put
+     the addition in the closing comment.
+   - **None exists:** `add_knowledge(workspace, title, content,
+     kind="skill_learned")`. The body names the item and the commit(s) and a
+     stranger can act on it.
+   - **After the write**, read the reply's `similar`. A twin the search missed
+     means `deprecate_knowledge(<new id>, replacement=<old id>)`.
+   - **Fail-open.** A search or write that errors or is refused never holds or
+     reopens the build: put the lesson in the closing comment and say what
+     failed.
+   - Not recorded: transcripts, file dumps, tool logs, the workspec or plan
+     restated, anything already in the repo's own docs.
 10. **Close.** **Building**: an engineer is writing it. **Review**: the code is pushed, and agents review, test and merge it, with no person. **Done**: reviewed, passing and merged, or finished with its outcome recorded and no change. A person is asked only when a task is marked for a person's check, and then once.
-   Pushed or PR opened → `update_board_item(item, values={"stage": "review"})`;
-   merged to the integration branch, or committed straight to the main
-   branch → `values={"stage": "done"}`. Final
-   comment on the trail: what changed + how to validate. Then report back to the
+   Pushed or PR opened → `update_board_item(item, values={<the workflow
+   column>: <its review-role value>})`; merged to the integration branch, or
+   committed straight to the main branch → its done-role value. Final
+   comment on the trail: what changed + how to validate. **The goal at
+   close:** when the item, or its Plan, carries a goal, the closing comment
+   names the goal's criteria this work bears on (`list_goals(include_closed=true)`), each with its
+   evidence link or remaining gap. On an open Goal, if permitted, mark a criterion met with `mark_criterion_met(workspace,
+   goal, criterion, evidence_url)` only when the work alone shows it and the
+   link is direct — a release, a recorded test run or a merged commit;
+   otherwise report it as touched, not met. Then report back to the
    user TL;DR-first (see below). **In a multi-item run, steps 7-10 do not happen
    per item** — the item stays at `building` and the next one starts; the run's
    single closing pass verifies every item, reviews each item's own diff and
@@ -402,13 +464,16 @@ An active owner's work or checkout is coordinated, not taken over unilaterally.
    a `delivery` of your branch tip (repo and the full 40-hex commit), then
    your own `verification` of that delivery (method `tests`, the result, the
    contract run's totals as `checks`, and `test_run` when the runner reported
-   a run on that tip), then an `outcome` once the task is finished. The
+   a run on that tip), then an `outcome` once the task is finished. Record
+   an `integration` only when **this session made the merge** and `results`
+   shows none for that commit: whoever merges records it. The
    delivery is the builder's own tip: integration merges with `--no-ff`, so
    the combined suite's and the deploy's commits never equal it. The trail
    comment still says it in prose; the record is what results readers trust.
 11. **On failure/blocker**: post a blocker comment, leave `stage=building` and
     the owner intact, and tell the user where it stands — in the same
-    TL;DR-first shape. **Blocked on a human ANSWER rather than a failure?** In
+    TL;DR-first shape. When the answer needed is a plan decision, follow
+    `maestro-scope` step 8's "Who decides" rule. **Blocked on a human ANSWER rather than a failure?** In
     an interactive client chat (including the Agent Tool), ask the human in
     chat and wait there. Do not call `comment_on_item(question=...)` merely to
     mirror that interactive ask onto the board; the human is already present,
@@ -416,7 +481,9 @@ An active owner's work or checkout is coordinated, not taken over unilaterally.
 
     For a real **async/background handoff**, use
     `ask_task_question(item, text, recipient, creation_key, blocking=true,
-    client=..., model=...)` with the chosen eligible human and a fresh UUID.
+    suggested_replies=..., client=..., model=...)` with an eligible person and
+    a fresh UUID. Give two to five concrete answers. Use `[]` only for open
+    input, such as a URL.
     Read its exact answer with `get_task_question(question)` before resuming work;
     clarification, reading a bell and `addresses="all"` do not answer it.
     If the recipient is wrong, the requester/current recipient/manager can use
@@ -468,8 +535,8 @@ failure already there?* — is answered from what is already recorded, and only
 for the tests that actually failed.
 
 1. **The last recorded integration-branch run.** `test_status(project,
-   branch=<the integration branch>)` — the project in the repo's
-   `.claude/maestro.json`, the branch its work merges into before release as
+   branch=<the integration branch>)` — the Product, which is the `project`
+   key in the repo's `.claude/maestro.json`, the branch its work merges into before release as
    the repository's instructions or the workspace's rules name it — returns that branch's latest
    run per suite with its failing tests, whatever other branches pushed since.
    Read the row for the suite you ran (the runner names it; testit names it
@@ -560,18 +627,19 @@ teammate goes to other teammates.
 
 | The gate above | As a teammate |
 |---|---|
-| Board Resolution — ask which workspace, offer to write `.claude/maestro.json` | The ask carried the item; resolve the rest from `get_work_packet(item)`. Never pick a board, never write a repository config file. Maestro unreachable: say so in your reply and stop. |
+| Workspace and project resolution — ask which workspace, offer to write `.claude/maestro.json` | The ask carried the item; resolve the rest from `get_work_packet(item)`. Never pick a project or board, never write a repository config file. Maestro unreachable: say so in your reply and stop. |
 | Identity validation | Match title/workspace/scope to the request and proceed under existing authority. Clarify actual mismatches; parked/rejected decisions require resumption authority. |
 | Pre-Flight 1 — select work | Resolve the named task or select within an explicit queue remit. Ask only when identity or selection authority is missing. |
 | Another owner | Coordinate responsibility and actual activity. Do not seize active work; escalate only an unresolved decision outside authority. |
 | Pre-Flight 5 — claim the item | Only if current permissions admit the item edit. Otherwise it was claimed for you — the Maestro made you its Owner, or the Lead holds the item and you work its piece under that checkout; take your own row's checkout when you are its Owner, and say which happened. |
 | Checkout conflict | Coordinate, wait or work on independent authorized tasks. Never seize an active lease or bypass an actual refusal. |
-| Approval authority | Use agent judgment under the workspace rule above; no human relay or fresh confirmation is required by default. |
+| Approval authority | Use agent judgment under the workspace rule above; no human relay or fresh confirmation is required by default. When `maestro-scope` step 8's rule says a person's plan decision is required, ask its deciders with `request_approval(item, summary)`. |
 | Step 1 — say what you mean to do differently | Same words, posted as `comment_on_item` before the first edit, not spoken to a room. It is not the turn's report: a turn ends with evidence, the wait you started, or a named blocker. |
 | Verification sizing | Use proportionate checks and valid source-bound evidence. Record a reason for tier changes; preserve explicitly mandated checks and rerun for relevant deltas, failure or doubt. |
 | Step 8 — the closing pass | Choose proportionate checks and review; use the Team routes below when independent review is selected. |
+| Step 9 — record what the build learned | A role without the knowledge group applies the bar and runs the search it can, then ends its hand-back to the Lead with `Lesson: <text>` (naming any match it found) or `Lesson: none`. The Lead does the write. |
 | Step 10 — close, and report TL;DR-first to the user | Post the same TL;DR as a comment. Use Review while required integration or acceptance is outstanding; complete when actual authority and evidence allow it. A builder label alone does not impose another handoff. |
-| Step 11 — blocked on an answer: ask in chat and wait there | You are not sitting in a chat. `ask_person(question, item=…, why=…)` reaches who started your turn, else the task's person Owner, never an admin (`withdraw_chat_question` takes it back once it no longer matters); `ask_task_question(item, recipient=<user id>, …, blocking=true)` asks a named person, or makes a deliberate task-record handoff — then the waiting rule below. |
+| Step 11 — blocked on an answer: ask in chat and wait there | You are not sitting in a chat. `ask_person(question, item=…, why=…, choices=…)` reaches who started your turn, else the task's person Owner, never an admin (`withdraw_chat_question` takes it back once it no longer matters); `ask_task_question(item, recipient=<user id>, …, suggested_replies=…, blocking=true)` asks a named person, or makes a deliberate task-record handoff — then the waiting rule below. |
 | Judging a Red Run — "ask only for the missing decision" | The same ask, then the waiting rule. Record the closing run (revision, command, counts, failing tests and what each matched) on the trail **first**, so the resumed turn does not pay for it twice. |
 | "When an Agent Built It" — never merge without a person's yes | Use the authorized Team integration route; push your own branch and report it. Integrate verified work within existing authority, without fresh human approval; honor optional require_merge_review and explicit waits. Production needs existing release authority. |
 
@@ -646,7 +714,8 @@ The closing summary opens with a short block, before any detail:
 - **What changed** — the commits, one line each.
 - **What deviated from the plan** — anything done differently and why, or
   "followed the plan" if nothing moved. Never let a deviation surface only in a
-  diff.
+  diff. End it with one `Lesson:` line — the entry step 9 wrote, the existing
+  one it matched, or `none`.
 - **Verification** — the tier, the commands run, and their result, stated
   plainly, and whether that was the planned tier or an escalation, with why. At
   `none`, say outright that no tests were run and what stood in for them — a
@@ -656,7 +725,8 @@ The closing summary opens with a short block, before any detail:
 
 Keep it to roughly 15 lines. Detail lives in the commits and the item's activity
 trail — point at them, don't inline them. A multi-item run reports **once**: the
-same five headings, one line per item under each, with Verification stated for
+same five headings, one line per item under each (a `Lesson:` line per item
+under What deviated), with Verification stated for
 the run (its tier, the single closing sweep, and any escalation) rather than per
 item — roughly 20 lines for the whole run.
 
