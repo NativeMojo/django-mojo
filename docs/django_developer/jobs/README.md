@@ -198,7 +198,8 @@ jobs.publish(
 )
 ```
 
-A second publish with the same key is silently ignored.
+A second publish with the same key is silently ignored. Keys are at most 64
+characters; a longer key raises `ValueError` before anything is written.
 
 ## Broadcast
 
@@ -213,6 +214,9 @@ jobs.publish(
 ```
 
 Every runner executes the job independently. Useful for cache invalidation, config reload, etc.
+If some live runners can't be given the job, the rest still get it and `publish()` raises
+`jobs.BroadcastIncomplete` (a `RuntimeError`) listing them; see
+[Per-runner keys and partial failure](publishing.md#per-runner-keys-and-partial-failure).
 
 ## Job Logging
 

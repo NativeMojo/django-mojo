@@ -115,6 +115,10 @@ kill work that is about to execute. `publish()` therefore no longer writes
   this error is at-least-once — that is the price of keeping the row executable.
 - The **deferred** path records the same evidence and returns. It never raises:
   Django abandons every remaining `on_commit` callback when one raises.
+- In a **broadcast**, this error for one runner does not stop the others: that
+  runner is listed in `BroadcastIncomplete.failed`, and its row may still exist
+  and run. Re-publishing with the same key reuses it (see
+  [Per-runner keys and partial failure](#per-runner-keys-and-partial-failure)).
 
 On the deferred path the marker is written *inside* the caller's transaction and
 cleared once the mirror is confirmed. So:
@@ -151,14 +155,14 @@ are removed by `prune_jobs` after 7 days.
 | `channel` | str | `"default"` | Queue channel — routes to specific workers |
 | `delay` | int | `None` | Seconds from now to execute |
 | `run_at` | datetime | `None` | Specific UTC time to execute |
-| `broadcast` | bool | `False` | Execute on ALL runners for this channel |
+| `broadcast` | bool | `False` | Execute on ALL runners for this channel. Returns a list of ids; raises `BroadcastIncomplete` if some live runners got no job (see [Per-runner keys and partial failure](#per-runner-keys-and-partial-failure)) |
 | `max_retries` | int | `0` | Max retry attempts on failure |
 | `backoff_base` | float | `2.0` | Exponential backoff base (delay = base^attempt) |
 | `backoff_max` | int | `3600` | Max seconds between retries |
 | `expires_in` | int | `None` | Seconds until job expires if not executed |
 | `expires_at` | datetime | `None` | Specific expiration time |
 | `max_exec_seconds` | int | `None` | Execution time limit (advisory — not enforced by engine) |
-| `idempotency_key` | str | `None` | Unique key — duplicate publishes are silently ignored |
+| `idempotency_key` | str | `None` | Unique key — duplicate publishes are silently ignored. At most 64 characters (`jobs.IDEMPOTENCY_KEY_MAX_LEN`, the column width); a longer key raises `ValueError` before anything is written |
 
 ### String Path (Preferred)
 
@@ -580,6 +584,46 @@ window ahead, and a runner that exited without deregistering.
 
 `edge`'s `convergence.publish_pool` hand-rolls the same fan-out for pool
 generations and shares this exact policy.
+
+### Per-runner keys and partial failure
+
+A broadcast with an `idempotency_key` gives each runner's job its own key,
+built by `jobs.runner_idempotency_key(key, runner_id)`:
+
+- `key:runner_id` when that is 64 characters or fewer (the form used before
+  #7480, so existing rows still de-duplicate);
+- otherwise the SHA-256 hex digest of that same text, which is exactly 64
+  characters. Runner ids can be up to 100 characters, so even a short key can
+  need the digest. The exact form always contains `:` and a digest never does,
+  so the two can't collide. This is the rule webhook fan-out uses (#7270).
+
+Both forms are deterministic, so re-publishing with the same key returns the
+existing jobs instead of adding rows.
+
+Every live runner is tried, even when one fails (for example an unusable
+runner id, or an insert error). If all succeed, `publish()` returns the list of
+ids as before. If any fail, it raises `jobs.BroadcastIncomplete` **after** the
+others have their jobs:
+
+```python
+try:
+    ids = jobs.publish("myapp.services.cache.rebuild_local", {"v": 5},
+                       broadcast=True, idempotency_key="rebuild-v5")
+except jobs.BroadcastIncomplete as err:
+    err.job_ids   # ids that were published, in sorted runner order
+    err.failed    # {runner_id: "ExceptionType: short message"}
+    # Re-publish with the same key to fill the gaps; existing jobs are reused.
+```
+
+`BroadcastIncomplete` is a `RuntimeError`, so code that already catches
+`RuntimeError` or `Exception` around `publish()` still catches it. Before
+#7480 the same failure raised the underlying error (often a `RuntimeError`,
+sometimes a `ValueError`) and the runners after it got nothing. It also files a
+suppressed `jobs:incomplete_broadcast` incident naming the channel, the
+publisher and the runners that were missed (at most one per channel per hour).
+This is a separate category from `jobs:degraded_broadcast`: that one means the
+roster couldn't be proven, this one means a known runner missed fleet-wide
+work.
 
 ### When nobody is listening
 
