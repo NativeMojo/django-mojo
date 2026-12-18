@@ -346,9 +346,12 @@ nothing is stored (maestro #8460):
 
 The message names only the bounded provider code, for example
 `network_unavailable`; never the endpoint, the key or the raw AWS text. The
-caller can retry the same request. Policy applied but the row then refused
-(a database error) is the one gap, and only a REST save that already passed
-every check can reach it. Updates that leave `is_public` alone, CDN managers and
+caller can retry the same request. Policy applied but the row then refused is
+the one gap: a database error, or a concurrent save of another manager with
+the same purpose that wins the locked check in `atomic_save` (the pre-save
+purpose check is advisory). Only a REST save that already passed every
+permission and storage check can reach it. A timeout after the policy write
+was sent answers 502 though the write may have landed; retrying converges. Updates that leave `is_public` alone, CDN managers and
 direct ORM use (`get_for_*`, clone, `save()`) write no bucket policy here.
 
 #### Credential resolution
