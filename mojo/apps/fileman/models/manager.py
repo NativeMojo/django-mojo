@@ -1338,8 +1338,10 @@ class FileManager(MojoSecrets, MojoModel):
         if not (created or "is_public" in (changed_fields or {})):
             return
         # This request's URL and settings, not a backend or CDN answer built
-        # from the values the row had before.
-        self._backend = None
+        # from the values the row had before (a settings change already
+        # resets both in set_secret/set_secrets).
+        if created or {"backend_type", "backend_url"}.intersection(changed_fields or {}):
+            self._backend = None
         self._cdn_distribution_cache = _CDN_UNRESOLVED
         if not self._bucket_policy_applies():
             return

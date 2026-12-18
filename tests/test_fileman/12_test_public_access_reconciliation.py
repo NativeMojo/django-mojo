@@ -626,6 +626,10 @@ def test_policy_mutation_reaudits(opts):
 
     try:
         manager.is_public = True
+        # The policy is written before the row (#8460); on_rest_saved audits.
+        manager._apply_bucket_policy_before_save(["is_public"], created=False)
+        assert_eq(backend.policy_mutations, ["public"],
+                  f"the pre-save step should apply the public policy, got {backend.policy_mutations}")
         manager.on_rest_saved(["is_public"], created=False)
         manager.refresh_from_db()
 
