@@ -108,6 +108,37 @@ def _truncate_rendered(value, max_bytes, marker=_OUTPUT_TRUNCATION_MARKER):
     return prefix + marker
 
 
+# One printf-style conversion: flags (no space flag), width, precision, type.
+_PLACEHOLDER = re.compile(r"%[#0+\-]*\d*(?:\.\d+)?[sdirfgeExXoc]")
+
+
+def _render_message(args):
+    """Fill `%s`-style placeholders in args[0] from the remaining args (#7533).
+
+    Only when it is unambiguous: a str template, no dict or list values (they
+    keep their pretty-printed lines), no `%(name)` or space-flag conversions,
+    exactly one strict conversion per value and no other `%` once `%%` is
+    discounted. Anything else, or any error while formatting, returns the args
+    unchanged so the line is joined exactly as before.
+    """
+    if len(args) < 2 or not isinstance(args[0], str):
+        return args
+    values = args[1:]
+    if any(isinstance(value, (dict, list)) for value in values):
+        return args
+    probe = args[0].replace("%%", "")
+    if "%(" in probe or "% " in probe:
+        return args
+    if len(_PLACEHOLDER.findall(probe)) != len(values):
+        return args
+    if "%" in _PLACEHOLDER.sub("", probe):
+        return args
+    try:
+        return (args[0] % tuple(values),)
+    except Exception:
+        return args
+
+
 def _truncate_scalar(value, max_bytes):
     """Clip scalar content and report the exact omitted UTF-8 byte count."""
     max_bytes = _normalize_byte_limit(max_bytes, MAX_LOG_VALUE_BYTES)
@@ -356,6 +387,11 @@ class Logger:
         self.logger = logger
 
     def _build_log(self, *args):
+        # The rendered message is one scalar: it is escaped and capped below
+        # like any other value.
+        return self._join(_render_message(args))
+
+    def _join(self, args):
         output = []
         for arg in args:
             if isinstance(arg, dict):
@@ -384,6 +420,9 @@ class Logger:
         self.logger.critical(self._build_log(*args))
 
     def exception(self, *args):
+        # Render the caller's message first: the trace prepended below can
+        # contain `%` and must never be treated as the template.
+        args = _render_message(args)
         exc_info = sys.exc_info()
         err = None
         if exc_info:
@@ -394,7 +433,7 @@ class Logger:
             }
             pretty_trace = PrettyLogger.pretty_format(err)
             args = (pretty_trace, *args)
-        self.logger.exception(self._build_log(*args))
+        self.logger.exception(self._join(args))
         return err
 
 # Log Formatting with Colors

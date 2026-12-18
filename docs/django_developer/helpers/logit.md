@@ -25,19 +25,43 @@ from mojo.helpers import logit
 ```python
 from mojo.helpers import logit
 
-logit.info("Processing order", order_id=42)
-logit.warn("Rate limit approaching", user_id=5)
-logit.error("Payment failed", order_id=42, reason="card_declined")
-logit.debug("Query result", count=100)
+logit.info("Processing order %s", 42)
+logit.warn("Rate limit approaching for user %s", 5)
+logit.error("Payment failed for order %s: %s", 42, "card_declined")
+logit.debug("Query result", {"count": 100})
 ```
+
+logit takes positional arguments only; keyword arguments raise `TypeError`.
 
 ## Multiple Arguments
 
-Pass additional values as positional args — they are appended to the message:
+Pass additional values as positional args — they are appended to the message,
+one per line:
 
 ```python
 logit.info("User action", user, action, extra_data)
 ```
+
+## Placeholders
+
+A message with printf-style placeholders is filled in and written as one line
+when it is unambiguous (maestro #7533):
+
+```python
+logger.warning("failed on file %s: %s", file.pk, err)   # failed on file 7: boom
+logger.info("%d files failed and were kept", 1)          # 1 files failed and were kept
+logger.info("%d%% done", 50)                             # 50% done
+```
+
+The rule is strict: the first argument is a string, there is exactly one
+conversion (`%s`, `%d`, `%r`, `%.2f`, …) per remaining argument, no `%(name)s`
+or space-flag conversions, and no other `%` once `%%` is discounted. Anything
+else — `"100% sure"`, a count mismatch, a value that cannot be formatted — is
+joined line by line exactly as before, and never raises. A `dict` or `list`
+argument keeps its pretty-printed form, so `logit.info("data %s", {...})` is
+not filled in. The rendered line is escaped and capped like any other value.
+`logit.exception()` renders the caller's message after the stack trace; the
+trace is never used as the template.
 
 ## Sensitive Data Masking
 
