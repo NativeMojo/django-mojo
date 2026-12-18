@@ -1049,6 +1049,15 @@ By default the key is derived from the row's own non-secret columns, so
 holding the database. A site can opt in to a server-held key (below), or use
 `KSMSecrets` for KMS-backed custody.
 
+**Saving with `update_fields`** (`MojoSecrets` and `KSMSecrets`):
+
+- An empty `update_fields` (`save(update_fields=[])`) writes nothing, for a new
+  row or an existing one, as in plain Django. A new row stays unsaved, and a
+  pending secrets change stays pending.
+- A non-empty `update_fields` narrows the write. A changed secret is stored
+  only when `mojo_secrets` is in the list, or when no `update_fields` is given:
+  `obj.save(update_fields=["mojo_secrets", "modified"])`.
+
 ### Server-held key (`MOJO_SECRETS_KEY`, opt-in)
 
 Setting `MOJO_SECRETS_KEY` is the whole opt-in. Without it every release

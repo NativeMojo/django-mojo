@@ -14,6 +14,26 @@ class SecretsUnavailableError(RuntimeError):
     """Stored secrets could not be loaded safely."""
 
 
+def _bind_update_fields(args, kwargs):
+    """
+    Bind save()'s update_fields the way Django's Model._parse_save_params does.
+
+    The keyword wins; the 4th positional argument is used when the keyword is
+    None. A generator is materialised once as a frozenset and written back where
+    it came from. Both given is left for super().save() to raise Django's
+    TypeError. Returns (args, kwargs, bound); bound is None when not given.
+    """
+    keyword = kwargs.get("update_fields")
+    positional = len(args) >= 4
+    if keyword is not None and not positional:
+        kwargs["update_fields"] = frozenset(keyword)
+        return args, kwargs, kwargs["update_fields"]
+    if keyword is None and positional and args[3] is not None:
+        args = args[:3] + (frozenset(args[3]),) + args[4:]
+        return args, kwargs, args[3]
+    return args, kwargs, None
+
+
 class MojoSecrets(models.Model):
     """Base model class for adding secrets to a model"""
     class Meta:
@@ -109,6 +129,12 @@ class MojoSecrets(models.Model):
         super().refresh_from_db(*args, **kwargs)
 
     def save(self, *args, **kwargs):
+        # An explicitly empty update_fields writes nothing, new row or not
+        # (#7740). Django already returns for it; without this the bare second
+        # save below would insert a new row in full.
+        args, kwargs, bound = _bind_update_fields(args, kwargs)
+        if bound is not None and not bound:
+            return
         if self.pk is not None:
             self.save_secrets()
             super().save(*args, **kwargs)
@@ -204,6 +230,10 @@ class KSMSecrets(models.Model):
         super().refresh_from_db(*args, **kwargs)
 
     def save(self, *args, **kwargs):
+        # Same as MojoSecrets.save: an empty update_fields writes nothing (#7740).
+        args, kwargs, bound = _bind_update_fields(args, kwargs)
+        if bound is not None and not bound:
+            return
         self._check_secrets_write()
         if self.pk is not None:
             self.save_secrets()
