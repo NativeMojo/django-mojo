@@ -595,7 +595,7 @@ built by `jobs.runner_idempotency_key(key, runner_id)`:
 - otherwise the SHA-256 hex digest of that same text, which is exactly 64
   characters. Runner ids can be up to 100 characters, so even a short key can
   need the digest. The exact form always contains `:` and a digest never does,
-  so the two can't collide. This is the rule webhook fan-out uses (#7270).
+  so the two can't collide with each other. This is the rule webhook fan-out uses (#7270).
 
 Both forms are deterministic, so re-publishing with the same key returns the
 existing jobs instead of adding rows.
@@ -614,6 +614,14 @@ except jobs.BroadcastIncomplete as err:
     err.failed    # {runner_id: "ExceptionType: short message"}
     # Re-publish with the same key to fill the gaps; existing jobs are reused.
 ```
+
+Inside an enclosing `transaction.atomic()` block the rows are only as durable
+as that transaction: if the `BroadcastIncomplete` propagates and rolls it back,
+no runner gets the job, and no incident is filed (it is filed on commit). A
+raw database error inside an enclosing transaction is not collected per runner:
+it is re-raised at once, because that transaction is already broken. A
+broadcast with no key gets no de-duplication, so re-publishing it runs the job
+again on every runner.
 
 `BroadcastIncomplete` is a `RuntimeError`, so code that already catches
 `RuntimeError` or `Exception` around `publish()` still catches it. Before

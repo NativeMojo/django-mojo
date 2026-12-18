@@ -565,3 +565,50 @@ def test_partial_broadcast_files_one_incident(opts):
         _clear(opts)
         _clear_7480_keys()
         _clear_incomplete_notices()
+
+
+@th.django_unit_test("#7480: inside a rolled-back transaction, no incident and no burned suppression")
+def test_partial_broadcast_in_rolled_back_transaction(opts):
+    """The incident is filed on commit. Filed at once, its Event row would roll
+    back with the caller's transaction while the one-hour suppression claim in
+    Redis stayed, hiding the next real incomplete broadcast."""
+    from django.db import transaction
+    from mojo.apps import jobs
+    from mojo.apps.incident.models import Event
+    from mojo.apps.jobs.models import Job
+
+    _clear(opts)
+    _clear_7480_keys()
+    _clear_incomplete_notices()
+    try:
+        raised = None
+        with _Roster([_alive(R7480_A), _alive(R7480_BAD), _alive(R7480_C)]):
+            try:
+                with transaction.atomic():
+                    jobs.publish(FUNC, {"n": 7490}, channel=CH,
+                                 broadcast=True, idempotency_key=K7480)
+            except jobs.BroadcastIncomplete as err:
+                raised = err
+
+            assert raised is not None, "the partial broadcast must still raise"
+            assert Job.objects.filter(channel__in=[R7480_A, R7480_C]).count() == 0, (
+                "the caller's rollback must remove the rows it wrote")
+            events = Event.objects.filter(
+                category=jobs.INCOMPLETE_BROADCAST_CATEGORY)
+            assert events.count() == 0, (
+                f"a rolled-back broadcast published nothing, so it must file no "
+                f"incident; found {events.count()}")
+
+            try:
+                jobs.publish(FUNC, {"n": 7491}, channel=CH, broadcast=True)
+            except jobs.BroadcastIncomplete:
+                pass
+
+        assert events.count() == 1, (
+            f"the next real incomplete broadcast must still file its incident: "
+            f"the rolled-back one must not have used up the suppression window; "
+            f"found {events.count()}")
+    finally:
+        _clear(opts)
+        _clear_7480_keys()
+        _clear_incomplete_notices()
