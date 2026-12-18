@@ -31,7 +31,13 @@ from testit import helpers as th
 CH = "t1771_broadcast"                 # declared in JOBS_ALLOWED_CHANNELS
 RUNNER_A = "t1771a-engine"             # box-direct: implicitly allowed
 RUNNER_B = "t1771b-engine"
-CHANNELS = [CH, RUNNER_A, RUNNER_B]
+# maestro #7480: a 64-character runner id overflows `key:runner_id`, and a
+# runner id with ':' fails the child publish's channel check.
+R7480_A = "t7480a-engine"
+R7480_C = "t7480c-engine"
+R7480_LONG = "t7480z" + "x" * 51 + "-engine"   # 64 characters
+R7480_BAD = "t7480b:bad"
+CHANNELS = [CH, RUNNER_A, RUNNER_B, R7480_A, R7480_C, R7480_LONG, R7480_BAD]
 
 CALLS = []
 
@@ -396,3 +402,213 @@ def test_convergence_publish_pool_reports_degraded_roster(opts):
         from mojo.apps.jobs.models import Job
         Job.objects.filter(channel__in=[RUNNER_A, convergence.EDGE_CHANNEL]).delete()
         _clear_degraded_notices([convergence.EDGE_CHANNEL])
+
+
+# ---------------------------------------------------------------------------
+# maestro #7480: the per-runner key must fit, and one runner's failure must not
+# stop the others.
+# ---------------------------------------------------------------------------
+
+K7480 = "k7480-broadcast"
+
+
+def _clear_incomplete_notices():
+    from mojo.apps import incident, jobs
+    from mojo.apps.incident.models import Event
+    from mojo.helpers.redis import get_connection
+
+    INCOMPLETE_BROADCAST_CATEGORY = getattr(
+        jobs, "INCOMPLETE_BROADCAST_CATEGORY", "jobs:incomplete_broadcast")
+
+    get_connection().delete(
+        incident.notice_key(INCOMPLETE_BROADCAST_CATEGORY, CH))
+    Event.objects.filter(category=INCOMPLETE_BROADCAST_CATEGORY).delete()
+
+
+def _clear_7480_keys():
+    from mojo.apps.jobs.models import Job
+    Job.objects.filter(idempotency_key__startswith=f"{K7480}:").delete()
+    for runner_id in (R7480_LONG,):
+        import hashlib
+        digest = hashlib.sha256(
+            f"{K7480}:{runner_id}".encode("utf-8")).hexdigest()
+        Job.objects.filter(idempotency_key=digest).delete()
+
+
+@th.django_unit_test("#7480: a keyed broadcast fits every runner's key, long ids included")
+def test_keyed_broadcast_long_runner_id(opts):
+    import hashlib
+    from mojo.apps import jobs
+    from mojo.apps.jobs.models import Job
+
+    _clear(opts)
+    _clear_7480_keys()
+    try:
+        with _Roster([_alive(R7480_A), _alive(R7480_LONG)]):
+            result = jobs.publish(FUNC, {"n": 7480}, channel=CH,
+                                  broadcast=True, idempotency_key=K7480)
+
+        assert isinstance(result, list) and len(result) == 2, (
+            f"both runners must get the job, got {result!r}")
+        rows = {r.channel: r for r in Job.objects.filter(id__in=result)}
+        assert sorted(rows) == sorted([R7480_A, R7480_LONG]), (
+            f"expected one row per runner, got channels {sorted(rows)}")
+        for row in rows.values():
+            assert len(row.idempotency_key) <= 64, (
+                f"the key stored for {row.channel} is {len(row.idempotency_key)} "
+                f"characters; the column holds 64")
+        assert rows[R7480_A].idempotency_key == f"{K7480}:{R7480_A}", (
+            f"a key that fits must keep its exact form, got "
+            f"{rows[R7480_A].idempotency_key!r}")
+        expected = hashlib.sha256(
+            f"{K7480}:{R7480_LONG}".encode("utf-8")).hexdigest()
+        assert rows[R7480_LONG].idempotency_key == expected, (
+            f"an overlong key must be the SHA-256 digest of the same text, got "
+            f"{rows[R7480_LONG].idempotency_key!r}")
+    finally:
+        _clear(opts)
+        _clear_7480_keys()
+
+
+@th.django_unit_test("#7480: re-publishing a keyed broadcast adds no rows")
+def test_keyed_broadcast_is_idempotent(opts):
+    from mojo.apps import jobs
+    from mojo.apps.jobs.models import Job
+
+    _clear(opts)
+    _clear_7480_keys()
+    try:
+        with _Roster([_alive(R7480_A), _alive(R7480_LONG)]):
+            first = jobs.publish(FUNC, {"n": 7481}, channel=CH,
+                                 broadcast=True, idempotency_key=K7480)
+            count = Job.objects.filter(channel__in=CHANNELS).count()
+            second = jobs.publish(FUNC, {"n": 7481}, channel=CH,
+                                  broadcast=True, idempotency_key=K7480)
+
+        assert sorted(first) == sorted(second), (
+            f"the same key must return the same jobs: {first!r} then {second!r}")
+        after = Job.objects.filter(channel__in=CHANNELS).count()
+        assert after == count, (
+            f"a repeat publish with the same key added {after - count} row(s)")
+    finally:
+        _clear(opts)
+        _clear_7480_keys()
+
+
+@th.django_unit_test("#7480: one runner failing does not stop the rest, and the caller is told")
+def test_partial_broadcast_failure_serves_the_rest(opts):
+    from mojo.apps import jobs
+    from mojo.apps.jobs.models import Job
+
+    _clear(opts)
+    _clear_7480_keys()
+    _clear_incomplete_notices()
+    try:
+        raised = None
+        with _Roster([_alive(R7480_A), _alive(R7480_BAD), _alive(R7480_C)]):
+            try:
+                jobs.publish(FUNC, {"n": 7482}, channel=CH,
+                             broadcast=True, idempotency_key=K7480)
+            except Exception as err:
+                raised = err
+
+        assert Job.objects.filter(channel=R7480_C).count() == 1, (
+            "the runner after the failing one got no job: one runner's failure "
+            "stopped the fan-out")
+        assert Job.objects.filter(channel=R7480_A).count() == 1, (
+            "the runner before the failing one must keep its job")
+        assert isinstance(raised, jobs.BroadcastIncomplete), (
+            f"the caller must be told the broadcast was incomplete, got "
+            f"{type(raised).__name__ if raised else 'no error'}: {raised!r}")
+        assert isinstance(raised, RuntimeError), (
+            "BroadcastIncomplete must stay a RuntimeError so existing handlers "
+            "still catch it")
+        assert list(raised.failed) == [R7480_BAD], (
+            f".failed must name only the failing runner, got {raised.failed!r}")
+        assert len(raised.job_ids) == 2, (
+            f".job_ids must list the two published jobs, got {raised.job_ids!r}")
+        channels = sorted(
+            Job.objects.filter(id__in=raised.job_ids).values_list(
+                "channel", flat=True))
+        assert channels == sorted([R7480_A, R7480_C]), (
+            f".job_ids must be the jobs for the runners that were served, got "
+            f"{channels}")
+    finally:
+        _clear(opts)
+        _clear_7480_keys()
+        _clear_incomplete_notices()
+
+
+@th.django_unit_test("#7480: an incomplete broadcast files one suppressed incident")
+def test_partial_broadcast_files_one_incident(opts):
+    from mojo.apps import jobs
+    from mojo.apps.incident.models import Event
+
+    _clear(opts)
+    _clear_7480_keys()
+    _clear_incomplete_notices()
+    try:
+        with _Roster([_alive(R7480_A), _alive(R7480_BAD)]):
+            for n in (1, 2):
+                try:
+                    jobs.publish(FUNC, {"n": 7483 + n}, channel=CH,
+                                 broadcast=True)
+                except Exception:
+                    pass
+
+        events = Event.objects.filter(
+            category=jobs.INCOMPLETE_BROADCAST_CATEGORY)
+        assert events.count() == 1, (
+            f"expected one jobs:incomplete_broadcast incident for two incomplete "
+            f"publishes on one channel, got {events.count()}")
+    finally:
+        _clear(opts)
+        _clear_7480_keys()
+        _clear_incomplete_notices()
+
+
+@th.django_unit_test("#7480: inside a rolled-back transaction, no incident and no burned suppression")
+def test_partial_broadcast_in_rolled_back_transaction(opts):
+    """The incident is filed on commit. Filed at once, its Event row would roll
+    back with the caller's transaction while the one-hour suppression claim in
+    Redis stayed, hiding the next real incomplete broadcast."""
+    from django.db import transaction
+    from mojo.apps import jobs
+    from mojo.apps.incident.models import Event
+    from mojo.apps.jobs.models import Job
+
+    _clear(opts)
+    _clear_7480_keys()
+    _clear_incomplete_notices()
+    try:
+        raised = None
+        with _Roster([_alive(R7480_A), _alive(R7480_BAD), _alive(R7480_C)]):
+            try:
+                with transaction.atomic():
+                    jobs.publish(FUNC, {"n": 7490}, channel=CH,
+                                 broadcast=True, idempotency_key=K7480)
+            except jobs.BroadcastIncomplete as err:
+                raised = err
+
+            assert raised is not None, "the partial broadcast must still raise"
+            assert Job.objects.filter(channel__in=[R7480_A, R7480_C]).count() == 0, (
+                "the caller's rollback must remove the rows it wrote")
+            events = Event.objects.filter(
+                category=jobs.INCOMPLETE_BROADCAST_CATEGORY)
+            assert events.count() == 0, (
+                f"a rolled-back broadcast published nothing, so it must file no "
+                f"incident; found {events.count()}")
+
+            try:
+                jobs.publish(FUNC, {"n": 7491}, channel=CH, broadcast=True)
+            except jobs.BroadcastIncomplete:
+                pass
+
+        assert events.count() == 1, (
+            f"the next real incomplete broadcast must still file its incident: "
+            f"the rolled-back one must not have used up the suppression window; "
+            f"found {events.count()}")
+    finally:
+        _clear(opts)
+        _clear_7480_keys()
+        _clear_incomplete_notices()

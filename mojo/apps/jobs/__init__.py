@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Optional, Union
 
 from django.utils import timezone
-from django.db import transaction
+from django.db import DatabaseError, router, transaction
 
 from mojo.helpers import logit
 from mojo.helpers.settings import settings
@@ -382,6 +382,96 @@ def broadcast_roster(channel, func_path):
         return [], False
 
 
+# ---------------------------------------------------------------------------
+# Keyed fan-out (maestro #7480)
+#
+# A keyed broadcast gives each runner its own job keyed `key:runner_id`. Both
+# halves can be 64 characters, so that text could overflow the column, fail the
+# insert part-way through the fan-out and leave the later runners with nothing.
+# ---------------------------------------------------------------------------
+
+# Job.idempotency_key's column width. publish() stores the caller's key itself
+# (the direct path, and a broadcast with no live runner), so a longer key can
+# never be stored and is refused before any write.
+IDEMPOTENCY_KEY_MAX_LEN = 64
+
+INCOMPLETE_BROADCAST_CATEGORY = "jobs:incomplete_broadcast"
+
+
+def runner_idempotency_key(key, runner_id):
+    """The idempotency key for one runner's job in a keyed broadcast.
+
+    Today's exact `key:runner_id` when it fits the column, otherwise the
+    SHA-256 hex digest of that same text (64 characters) — the rule #7270 uses
+    for webhook fan-out. Deterministic, so re-publishing with the same key
+    de-duplicates. The exact form always contains ':' and a hex digest never
+    does, so the two forms cannot collide with each other. (A key published
+    directly that happens to equal a derived key still wins that runner's
+    slot, as it always has.)
+    """
+    text = f"{key}:{runner_id}"
+    if len(text) <= IDEMPOTENCY_KEY_MAX_LEN:
+        return text
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class BroadcastIncomplete(RuntimeError):
+    """An immediate broadcast reached some live runners but not all of them.
+
+    Raised only after every runner has been tried. `job_ids` lists the jobs
+    that were published, in sorted-runner order; `failed` maps each runner id
+    that got nothing to a short error. Re-publishing with the same
+    idempotency_key fills the gaps without duplicating the jobs that exist.
+    A RuntimeError, so handlers written for publish()'s documented
+    RuntimeError still catch it.
+    """
+
+    def __init__(self, message, job_ids, failed):
+        super().__init__(message)
+        self.job_ids = list(job_ids)
+        self.failed = dict(failed)
+
+
+def _broadcast_retry_hint(keyed):
+    if keyed:
+        return "Re-publish with the same idempotency_key to fill the gaps."
+    return ("It had no idempotency_key, so re-publishing runs the job again on "
+            "every runner.")
+
+
+def _report_incomplete_broadcast(channel, func_path, failed, published,
+                                 keyed=False):
+    """File a suppressed incident for a broadcast some runners missed.
+
+    A separate category from jobs:degraded_broadcast: that one means the
+    roster could not be proven, this one means a known runner did not get
+    fleet-wide work. Never raises: a lost diagnostic must not mask the
+    BroadcastIncomplete the caller is about to receive.
+    """
+    try:
+        from mojo.apps import incident
+        runners = ", ".join(sorted(failed))
+        incident.report_event_suppressed(
+            f"jobs.publish(broadcast=True) on channel '{channel}' published to "
+            f"{published} of {published + len(failed)} live runner(s). No job "
+            f"for: {runners}. Publisher func: {func_path}. "
+            f"{_broadcast_retry_hint(keyed)}",
+            key=channel,
+            title=f"Incomplete broadcast: {channel}",
+            category=INCOMPLETE_BROADCAST_CATEGORY,
+            level=3,
+            window=REJECTED_RENOTIFY_SEC,
+            budget=8,
+            fail_open=False,
+            channel=channel,
+            func=func_path,
+            failed=runners[:200])
+    except Exception as e:
+        logit.error(
+            f"jobs: failed to report an incomplete broadcast on {channel}: {e}")
+
+
 def register_sched_channel(channel):
     """
     Record that `channel` has scheduled (delayed or retrying) work.
@@ -709,14 +799,20 @@ def publish(
             value is therefore a LIST of job ids, one per runner — not a single
             id. With no live runner on the channel it degrades to one queued
             job on the shared queue and returns a plain id. A DELAYED broadcast
-            (`delay`/`run_at`) is NOT fanned out and warns.
+            (`delay`/`run_at`) is NOT fanned out and warns. Every runner is
+            tried; if any get no job, BroadcastIncomplete is raised after the
+            rest are served (see Raises).
         max_retries: Maximum retry attempts (default from settings or 3)
         backoff_base: Base for exponential backoff (default 2.0)
         backoff_max: Maximum backoff in seconds (default 3600)
         expires_in: Seconds until job expires (default from settings)
         expires_at: Specific expiration time (overrides expires_in)
         max_exec_seconds: Maximum execution time before hard kill
-        idempotency_key: Optional key for exactly-once semantics
+        idempotency_key: Optional key for exactly-once semantics, at most
+            IDEMPOTENCY_KEY_MAX_LEN (64) characters; longer raises ValueError
+            before any write. On a broadcast each runner's job is keyed by
+            runner_idempotency_key(key, runner_id): `key:runner_id` when that
+            fits, otherwise its SHA-256 hex digest.
 
     Returns:
         Job ID (UUID string without dashes) — or, for an immediate broadcast
@@ -728,7 +824,14 @@ def publish(
         before the row it needs. Rollback (outer or savepoint) publishes nothing.
 
     Raises:
-        ValueError: If func is not registered or arguments are invalid
+        ValueError: If func is not registered or arguments are invalid,
+            including an idempotency_key longer than 64 characters
+        BroadcastIncomplete: (a RuntimeError) An immediate broadcast published
+            to some live runners but not all. Raised after every runner was
+            tried; `.job_ids` holds the published ids and `.failed` maps each
+            missed runner id to a short error. A suppressed
+            jobs:incomplete_broadcast incident is filed. Re-publish with the
+            same idempotency_key to fill the gaps.
         RuntimeError: If the immediate (autocommit) mirror cannot be confirmed.
             The row stays pending and executable, marked
             last_error=UNCONFIRMED_PUBLISH_ERROR — so retry ONLY with the same
@@ -757,6 +860,13 @@ def publish(
     # Fail before any DB write. A malformed channel would otherwise reach a
     # Redis key, a metric slug, and an incident title verbatim.
     validate_channel_name(channel)
+
+    # A key the column cannot hold would fail the insert anyway (Postgres
+    # rejects it); refuse it here, before any write or fan-out (#7480).
+    if idempotency_key and len(str(idempotency_key)) > IDEMPOTENCY_KEY_MAX_LEN:
+        raise ValueError(
+            f"idempotency_key is {len(str(idempotency_key))} characters; the "
+            f"limit is {IDEMPOTENCY_KEY_MAX_LEN}")
 
     # Gate undeclared channels. The pre-1.2.62 reroute-to-default hid typos by
     # running the job in the wrong place; routing-as-named alone let a typo
@@ -847,15 +957,55 @@ def publish(
                     expires_at=expires_at, max_exec_seconds=max_exec_seconds,
                 )
                 job_ids = []
+                failed = {}
+                first_err = None
                 for runner_id in sorted(targets):
                     # idempotency_key is deliberately NOT forwarded: it is
                     # unique per row, so reusing it would collapse the fan-out
-                    # back to a single job. Suffix it per runner instead.
-                    job_ids.append(publish(
-                        func_path, channel=runner_id,
-                        idempotency_key=(f"{idempotency_key}:{runner_id}"
-                                         if idempotency_key else None),
-                        **fan))
+                    # back to a single job. Derive one per runner instead,
+                    # sized to fit the column (#7480).
+                    try:
+                        job_ids.append(publish(
+                            func_path, channel=runner_id,
+                            idempotency_key=(
+                                runner_idempotency_key(idempotency_key, runner_id)
+                                if idempotency_key else None),
+                            **fan))
+                    except Exception as err:
+                        # A raw database error inside the caller's transaction
+                        # means that transaction is broken (each child insert
+                        # has its own savepoint), so every later runner would
+                        # fail too. Let the caller see the real error.
+                        if isinstance(err, DatabaseError) and transaction.get_connection(
+                                using=router.db_for_write(Job)).in_atomic_block:
+                            raise
+                        # One runner's failure must not cost the runners after
+                        # it their job: try them all, then tell the caller.
+                        failed[runner_id] = f"{type(err).__name__}: {str(err)[:200]}"
+                        if first_err is None:
+                            first_err = err
+                if failed:
+                    total = len(job_ids) + len(failed)
+                    logit.error(
+                        f"Broadcast {func_path} on {channel} published to "
+                        f"{len(job_ids)} of {total} runner(s); failed: "
+                        f"{sorted(failed)}")
+                    # Filed on commit: inside a caller's transaction that rolls
+                    # back on this raise, nothing was published, and an Event
+                    # written now would roll back while its one-hour
+                    # suppression claim in Redis stayed. In autocommit this
+                    # runs at once.
+                    transaction.on_commit(
+                        lambda: _report_incomplete_broadcast(
+                            channel, func_path, dict(failed), len(job_ids),
+                            keyed=bool(idempotency_key)),
+                        using=router.db_for_write(Job))
+                    raise BroadcastIncomplete(
+                        f"Broadcast {func_path} on {channel} published to "
+                        f"{len(job_ids)} of {total} runner(s); no job for "
+                        f"{', '.join(sorted(failed))}. "
+                        f"{_broadcast_retry_hint(bool(idempotency_key))}",
+                        job_ids, failed) from first_err
                 logit.info(
                     f"Broadcast {func_path} on {channel} fanned out to "
                     f"{len(job_ids)} runner(s): {sorted(targets)}")

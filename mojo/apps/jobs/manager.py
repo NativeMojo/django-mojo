@@ -1131,7 +1131,12 @@ class JobManager:
             **options: Additional job options
 
         Returns:
-            Job ID
+            A list of job ids, one per live runner; or one job id when no
+            runner is live (or the broadcast is delayed), as publish() does.
+
+        Raises:
+            BroadcastIncomplete: (a RuntimeError) some live runners got no
+                job; see publish().
         """
         from . import publish
 
