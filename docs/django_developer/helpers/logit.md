@@ -57,9 +57,9 @@ The rule is strict: the first argument is a string, there is exactly one
 conversion (`%s`, `%d`, `%r`, `%.2f`, …) per remaining argument, no `%(name)s`
 or space-flag conversions, and no other `%` once `%%` is discounted. Anything
 else — `"100% sure"`, a count mismatch, a value that cannot be formatted — is
-joined line by line exactly as before, and never raises. A `dict` or `list`
-argument keeps its pretty-printed form, so `logit.info("data %s", {...})` is
-not filled in. The rendered line is escaped and capped like any other value.
+joined line by line exactly as before, and never raises. A message with a
+`dict` or `list` argument is not filled in either, so `logit.info("data %s",
+{...})` is written as before and the dict keeps its pretty-printed form. The rendered line is escaped and capped like any other value.
 `logit.exception()` renders the caller's message after the stack trace; the
 trace is never used as the template.
 
