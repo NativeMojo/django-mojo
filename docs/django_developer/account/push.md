@@ -79,9 +79,11 @@ device_id       # App-provided stable device identifier
 platform        # "ios", "android", or "web"
 push_enabled    # Master on/off switch (default: True)
 push_preferences  # JSONField: {"orders": True, "marketing": False}
-is_active       # Soft-delete flag (False after unregister)
+is_active       # False after unregister, or after FCM answers UNREGISTERED for the current token; registration restores it
 last_seen       # Auto-updated on every registration
 ```
+
+**Dead registrations:** when an FCM send is rejected with `UNREGISTERED`, `_send_fcm` sets `is_active=False` on that device with one conditional update that only matches if the row still holds the exact token that was sent. A token refreshed while the send was in flight is left active. `push_enabled` (the owner's preference) is not changed, the row and its delivery history are kept, and the delivery's `platform_data` records `device_retired` (`True`, or `False` when the token had already changed). Fan-out skips the retired row until the app registers again. No other FCM error, and no `unknown` or `blocked` result, retires a device.
 
 **Sending to a device directly:**
 

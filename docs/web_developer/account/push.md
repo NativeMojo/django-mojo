@@ -44,6 +44,8 @@ The registration token is never returned by any device REST graph, including `fu
 
 Registers or updates a device for push notifications. Safe to call on every app launch — uses `device_id` as the stable identifier (upsert).
 
+Apps should register on every launch. If FCM reports the device's token as `UNREGISTERED`, the server marks that registration inactive (`is_active: false`) and sends it nothing more until the app registers again, which makes it active.
+
 **Request:**
 
 ```json

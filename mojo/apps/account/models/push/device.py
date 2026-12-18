@@ -177,8 +177,11 @@ class RegisteredDevice(models.Model, MojoModel):
 
     def _send_fcm(self, delivery, config, client_factory=None, collapse_id=None):
         """Send once and retain bounded evidence, including ambiguous acceptance."""
+        from mojo.helpers import dates
         from mojo.helpers.fcm import FCMv1Client
         from mojo.apps.account.services.push import provider_test_result
+        # The token that goes on the wire; only this exact token may be retired.
+        sent_token = self.device_token
         try:
             client = (client_factory or FCMv1Client)(config.get_fcm_service_account())
             data = dict(delivery.data_payload or {})
@@ -188,7 +191,7 @@ class RegisteredDevice(models.Model, MojoModel):
             result = {'success': False, 'outcome': 'blocked', 'error_code': 'invalid_credentials'}
         else:
             try:
-                result = client.send(token=self.device_token, title=delivery.title, body=delivery.body,
+                result = client.send(token=sent_token, title=delivery.title, body=delivery.body,
                                      data=data or None,
                                      sound=config.default_sound if (delivery.title or delivery.body) else None,
                                      collapse_id=collapse_id)
@@ -202,5 +205,16 @@ class RegisteredDevice(models.Model, MojoModel):
         }
         if collapse_id:
             delivery.platform_data['collapse_id'] = str(collapse_id)
+        if safe['outcome'] == 'rejected' and safe['error_code'] == 'UNREGISTERED':
+            # FCM says this token no longer exists: stop sending to it. One
+            # conditional write, so a token refreshed mid-send is left alone.
+            # push_enabled is the owner's preference and is not touched;
+            # registering again sets is_active back to True.
+            retired = RegisteredDevice.objects.filter(
+                pk=self.pk, device_token=sent_token, is_active=True,
+            ).update(is_active=False, modified=dates.utcnow())
+            delivery.platform_data['device_retired'] = bool(retired)
+            if retired:
+                self.is_active = False
         delivery.save(update_fields=['platform_data'])
         return safe['success']

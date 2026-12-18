@@ -132,19 +132,30 @@ def test_readiness_blocks_simulation_disabled_and_opted_out_devices(opts):
 @th.django_unit_test()
 def test_unknown_and_rejected_delivery_evidence(opts):
     from mojo.apps.account.services.push import test_registered_device
-    from mojo.apps.account.models import NotificationDelivery
+    from mojo.apps.account.models import NotificationDelivery, RegisteredDevice
     config = opts.push_config
     config.test_mode = False
     config.save()
+    # UNREGISTERED retires the device it was sent to, so it gets its own row
+    # and the shared fixture device stays active for the later tests.
+    dead = RegisteredDevice.objects.create(user=opts.push_owner, device_id=PREFIX + 'dead-device',
+                                           device_token=PREFIX + 'dead-token-secret', platform='android')
     try:
-        for outcome, code, status in [('unknown', 'acceptance_unknown', 'pending'), ('rejected', 'UNREGISTERED', 'failed')]:
-            result = test_registered_device(opts.push_device, 'Check', 'Message', Provider({
+        for device, outcome, code, status in [(opts.push_device, 'unknown', 'acceptance_unknown', 'pending'),
+                                              (dead, 'rejected', 'UNREGISTERED', 'failed')]:
+            result = test_registered_device(device, 'Check', 'Message', Provider({
                 'success': False, 'outcome': outcome, 'error_code': code,
             }).factory)
             delivery = NotificationDelivery.objects.get(pk=result['delivery_id'])
             assert result['success'] is False and result['outcome'] == outcome, 'Preserve ambiguous vs rejected outcome'
             assert delivery.status == status and delivery.push_outcome == outcome, 'Unknown acceptance must not become failed or sent'
+        opts.push_device.refresh_from_db()
+        dead.refresh_from_db()
+        assert opts.push_device.is_active is True, 'An ambiguous result must not retire the device'
+        assert dead.is_active is False and delivery.platform_data.get('device_retired') is True, \
+            'UNREGISTERED must retire the device it was sent to'
     finally:
+        dead.delete()
         config.test_mode = True
         config.save()
 
