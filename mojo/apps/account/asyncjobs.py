@@ -147,8 +147,8 @@ def push_abuse_signals(job, *, base_url=_CONFIG_FROM_SETTINGS,
         raise RuntimeError(f"push_abuse_signals network error for {ip}: {e}")
 
     if 200 <= response.status_code < 300:
-        # f-string, not printf: logit's _build_log newline-joins its args, so a
-        # "%s -> %s" template never interpolates (arg-0 is a cosmetic channel).
+        # f-string: `body` is a dict, and logit keeps dict args pretty-printed
+        # rather than filling them into a "%s" template (#7533).
         logit.info(f"push_abuse_signals: synced {ip} -> {body}")
         return
 
