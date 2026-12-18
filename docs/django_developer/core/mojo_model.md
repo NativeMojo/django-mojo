@@ -729,6 +729,15 @@ def set_status(self, value):
     self.status = value
 ```
 
+A `set_<key>` setter is called with exactly **one** value, the body's value for
+that key. Before any key is applied, the save checks each setter's signature: a
+key whose setter cannot take one value (for example a two-argument
+`set_secret(key, value)` or `set_protected_metadata(key, value)` reached by a
+body key `secret`) is refused with a 400 that names the key, and nothing in the
+body is saved. Setters with defaults or `*args` are unaffected. Don't name a
+two-argument helper `set_<field>` for a field clients send, unless that key is
+in `NO_SAVE_FIELDS`.
+
 ## POST_SAVE_ACTIONS
 
 `POST_SAVE_ACTIONS` lets you define request fields that trigger arbitrary methods **after** the model is saved, without being treated as model field updates. This is the standard pattern for operations that act on a saved instance — things like testing a connection, sending a notification, cloning a record, or kicking off a job.
