@@ -2607,6 +2607,60 @@ class MojoModel:
                 changes[key] = f"{value} -> {data.get(key, None)}"
         return changes
 
+    def _rest_save_disposition(self, key, value, no_save_fields, post_save_actions):
+        """How the REST save loop treats one body key: "skip", "action" (a
+        POST_SAVE_ACTION run after the save) or "field" (on_rest_save_field).
+        Shared by the loop and _rest_refuse_unsettable_keys so they agree."""
+        # Skip fields that shouldn't be saved
+        if key in no_save_fields:
+            return "skip"
+        # A foreign key answers to two names, `user` and its column
+        # `user_id`. get_model_field resolves either and the related save
+        # assigns the field itself, so a list that blocks one name blocks
+        # both: otherwise `{"user_id": 7}` re-owns a row whose `user` is
+        # declared unwritable.
+        aliased = self.get_model_field(key)
+        if aliased is not None and (
+                aliased.name in no_save_fields
+                or getattr(aliased, "attname", None) in no_save_fields):
+            return "skip"
+        if key in post_save_actions:
+            return "action"
+        if self._rest_transport_noop(key, value):
+            return "skip"
+        return "field"
+
+    def _rest_refuse_unsettable_keys(self, data_dict, no_save_fields, post_save_actions):
+        """Refuse, with a 400 naming the key, any body key whose `set_<key>`
+        cannot take the one value on_rest_save_field passes it (#7478).
+
+        Several models define a two-argument `set_<name>(key, value)` helper
+        (`set_secret`, `set_protected_metadata`, `set_twilio_credentials`, ...).
+        Called with one value it raised TypeError, a 500, after earlier keys in
+        the body were already applied. Binding the signature is exact: only a
+        call that would raise TypeError is refused, and a TypeError raised
+        inside a valid setter is not hidden. A setter whose signature cannot
+        be inspected keeps today's behaviour.
+        """
+        import inspect
+        for key, value in data_dict.items():
+            if not isinstance(key, str):
+                continue
+            setter = getattr(self, f"set_{key}", None)
+            if not callable(setter):
+                continue
+            if self._rest_save_disposition(
+                    key, value, no_save_fields, post_save_actions) != "field":
+                continue
+            try:
+                signature = inspect.signature(setter)
+            except (TypeError, ValueError):
+                continue
+            try:
+                signature.bind(value)
+            except TypeError:
+                raise me.ValueException(f"'{key}' cannot be saved here") from None
+
     def on_rest_save(self, request, data_dict):
         """
         Create a model instance from a dictionary.
@@ -2648,24 +2702,16 @@ class MojoModel:
         # Iterate a snapshot — perm checks (e.g. Group.check_view_permission)
         # legitimately mutate request.DATA mid-save (graph downgrade etc.), so a
         # live view trips CPython's dict-mutation guard.
+        # Refuse a key whose set_<key> needs more than one value before any
+        # key is applied (#7478), so a bad body changes nothing.
+        self._rest_refuse_unsettable_keys(data_dict, no_save_fields, post_save_actions)
         for key, value in list(data_dict.items()):
-            # Skip fields that shouldn't be saved
-            if key in no_save_fields:
+            disposition = self._rest_save_disposition(
+                key, value, no_save_fields, post_save_actions)
+            if disposition == "skip":
                 continue
-            # A foreign key answers to two names, `user` and its column
-            # `user_id`. get_model_field resolves either and the related save
-            # assigns the field itself, so a list that blocks one name blocks
-            # both: otherwise `{"user_id": 7}` re-owns a row whose `user` is
-            # declared unwritable.
-            aliased = self.get_model_field(key)
-            if aliased is not None and (
-                    aliased.name in no_save_fields
-                    or getattr(aliased, "attname", None) in no_save_fields):
-                continue
-            if key in post_save_actions:
+            if disposition == "action":
                 post_save_data[key] = value
-                continue
-            if self._rest_transport_noop(key, value):
                 continue
             actions_only = False
             # Related-model permission evaluation may bind request.group to the
