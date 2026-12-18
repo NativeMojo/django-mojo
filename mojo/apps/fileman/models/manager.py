@@ -1315,6 +1315,52 @@ class FileManager(MojoSecrets, MojoModel):
                 self.set_aws_key(settings.get("AWS_KEY", None))
             if not self.aws_secret:
                 self.set_aws_secret(settings.get("AWS_SECRET", None))
+        # Last: it reaches the provider, so only after every refusal above.
+        self._apply_bucket_policy_before_save(changed_fields, created)
+
+    def _bucket_policy_applies(self):
+        """An S3 manager with no CDN in front: its `is_public` is a bucket
+        policy. With a CDN the bucket stays private behind OAC and the edge
+        carries the setting instead."""
+        if not self.is_s3:
+            return False
+        return not (self.uses_cdn or self._cdn_distribution_row() is not None)
+
+    def _apply_bucket_policy_before_save(self, changed_fields, created):
+        """Apply the bucket's public/private policy BEFORE the row is written
+        (maestro #8460): if the provider is unreachable or refuses, the save
+        fails and nothing is stored. Never a row that says private while the
+        bucket still serves the prefix, and never a 500 with the row kept.
+
+        A retryable failure (network, timeout, throttling) answers 502; any
+        other refusal 400. The message carries the bounded provider code only.
+        """
+        if not (created or "is_public" in (changed_fields or {})):
+            return
+        # This request's URL and settings, not a backend or CDN answer built
+        # from the values the row had before.
+        self._backend = None
+        self._cdn_distribution_cache = _CDN_UNRESOLVED
+        if not self._bucket_policy_applies():
+            return
+        try:
+            if self.is_public:
+                self.backend.make_path_public()
+            else:
+                self.backend.make_path_private()
+        except Exception as exc:
+            from mojo.helpers.aws.provider_call import map_error
+            err = map_error(exc, "s3.bucket_policy", mutation=True)
+            logit.warning(
+                f"fileman: bucket policy not applied before save, manager not saved "
+                f"(provider_code={err.provider_code} retryable={err.retryable} "
+                f"created={bool(created)})")
+            what = "the manager was not saved" if created else "the change was not saved"
+            reason = (f"The storage provider could not apply this manager's public/private "
+                      f"setting ({err.provider_code}), so {what}.")
+            if err.retryable:
+                raise me.RestErrorException(reason, code=502, status=502) from None
+            raise me.ValueException(reason) from None
 
     def on_rest_saved(self, changed_fields, created):
         self._update_default()
@@ -1325,14 +1371,17 @@ class FileManager(MojoSecrets, MojoModel):
         if backend_changed or created:
             self._backend = None
             self._cdn_distribution_cache = _CDN_UNRESOLVED
-        if self.uses_cdn or (self.is_s3 and self._cdn_distribution_row() is not None):
+        if self.is_s3 and not self._bucket_policy_applies():
             # With a CDN, `is_public` means "deliverable unsigned through the
             # CDN"; the bucket stays private behind OAC. No bucket-policy
             # write (Block Public Access refuses it anyway) and no S3 audit,
             # which would read the private bucket and rewrite is_public.
             self._loosen_cdn_after_save(changed_fields, created)
             return
-        if policy_changed:
+        # An S3 bucket policy was applied in on_rest_pre_save, before the row
+        # (#8460). Other backends keep their hook here; the built-in
+        # filesystem backend's is a no-op.
+        if policy_changed and not self.is_s3:
             if self.is_public:
                 self.backend.make_path_public()
             else:
