@@ -328,6 +328,32 @@ AWS_SECRET = "..."
 AWS_REGION = "us-east-1"
 ```
 
+#### Bucket policy on a REST save
+
+A REST create of an S3 manager with no CDN in front, or a REST update that
+changes `is_public`, writes the bucket policy for the manager's prefix
+(`make_path_public()` / `make_path_private()`) as the **last step of
+`on_rest_pre_save`**, after every permission and storage check and before the
+row is written. The order is: checks, bucket policy, row (with the
+`is_default` switch), then the public-access audit in `on_rest_saved`. This
+mirrors the CDN tighten below. If the provider fails, the save is refused and
+nothing is stored (maestro #8460):
+
+- unreachable, timed out or throttled (a retryable provider error) →
+  `RestErrorException`, HTTP **502**;
+- any other refusal (access denied, Block Public Access, missing bucket,
+  credentials) → `ValueException`, HTTP **400**.
+
+The message names only the bounded provider code, for example
+`network_unavailable`; never the endpoint, the key or the raw AWS text. The
+caller can retry the same request. Policy applied but the row then refused is
+the one gap: a database error, or a concurrent save of another manager with
+the same purpose that wins the locked check in `atomic_save` (the pre-save
+purpose check is advisory). Only a REST save that already passed every
+permission and storage check can reach it. A timeout after the policy write
+was sent answers 502 though the write may have landed; retrying converges. Updates that leave `is_public` alone, CDN managers and
+direct ORM use (`get_for_*`, clone, `save()`) write no bucket policy here.
+
 #### Credential resolution
 
 All S3 calls a manager makes — uploads, downloads, CORS, the public-access

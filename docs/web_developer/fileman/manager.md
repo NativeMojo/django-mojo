@@ -72,6 +72,22 @@ that member's grant in the group. Updates that change none of those fields
 }
 ```
 
+### When the storage provider fails
+
+Creating an S3 manager with no CDN in front, or switching one between public
+and private (`is_public`), sets the bucket's access for the manager's folder
+**before** the manager is saved. If that fails, nothing is saved and the
+request can simply be retried:
+
+| HTTP | When | Body |
+|---|---|---|
+| `502` | The storage provider could not be reached, timed out or throttled the request. | `{"status": false, "code": 502, "error": "The storage provider could not apply this manager's public/private setting (network_unavailable), so the manager was not saved."}` |
+| `400` | The provider refused (for example access denied or Block Public Access). | Same shape; the code in parentheses names the refusal, for example `AccessDenied`. |
+
+On an update the message ends "so the change was not saved". Other updates (a
+rename, a description, a new `backend_url`) do not touch the bucket's access
+and answer as before. Managers delivered through a CDN are unaffected.
+
 ### S3 credential inputs and responses
 
 | Field | Direction | Description |
