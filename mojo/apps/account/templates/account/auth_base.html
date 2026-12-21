@@ -837,9 +837,10 @@
                 input.disabled = true;
                 verifyBtn.disabled = true;
                 toggleBtn.hidden = true;
-                window._mat.showMessage(!token ? MFA_SPENT
+                self.closed = !token ? MFA_SPENT
                     : "This account needs a verification method this page does not support. "
-                      + "Sign in from the app, or ask your administrator for help.", "error");
+                      + "Sign in from the app, or ask your administrator for help.";
+                window._mat.showMessage(self.closed, "error");
                 restartBtn.focus();
             } else {
                 setMfaMode("totp");
@@ -860,7 +861,14 @@
                 e.preventDefault();
                 if (mfa !== self || self.busy) return;
                 if (self.forcedToken) return submitForced(self);
-                if (!self.token) { restartSignIn(MFA_SPENT); return; }
+                // A closed challenge never restarts by itself (that would
+                // begin a provider round trip unasked): explain and point
+                // at Start over.
+                if (!self.token) {
+                    window._mat.showMessage(self.closed || MFA_SPENT, "error");
+                    restartBtn.focus();
+                    return;
+                }
                 var value = (input.value || "").trim();
                 if (!value) {
                     window._mat.showMessage(MFA_COPY[self.mode].empty, "error");
