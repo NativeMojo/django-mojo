@@ -63,7 +63,8 @@ def test_password_challenge(opts):
 
 @th.django_unit_test("#13060: failed envelopes are refused and store nothing")
 def test_failed_envelopes(opts):
-    for scenario in ("oauth-failed", "login-failed-envelope", "verify-failed-envelope", "verify-malformed", "verify-wrong"):
+    for scenario in ("oauth-failed", "login-failed-envelope", "verify-failed-envelope", "verify-malformed", "verify-wrong",
+                     "verify-object-token", "verify-blank-token", "verify-object-refresh", "verify-blank-refresh"):
         out = _run(scenario)
         assert out["error"], f"{scenario}: must reject, got {out['result']}"
         assert out["result"] is None, scenario
@@ -147,3 +148,12 @@ def test_late_answers_not_adopted(opts):
         assert out["calls"][0]["signal"], f"{kind}: the signal must reach fetch"
         assert out["error"], f"{kind}: an abandoned attempt must reject, got {out['result']}"
         _untouched(out, kind)
+
+
+@th.django_unit_test("#13060: a refresh answered with a challenge changes no stored session")
+def test_refresh_challenge_unsaved(opts):
+    for scenario, flag in (("refresh-mfa", "mfa_required"), ("refresh-forced", "requires_password_change")):
+        out = _run(scenario)
+        assert out["error"] is None and out["result"][flag] is True, out
+        assert "access_token" not in out["result"], f"{scenario}: a challenge is not a session"
+        _untouched(out, scenario)

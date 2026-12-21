@@ -38,12 +38,23 @@ function answer(url) {
     if (url.endsWith('/totp/verify') || url.endsWith('/totp/recover') || url.endsWith('/custom/verify') || url.endsWith('/custom/recover')) {
         if (s === 'verify-forced') return { body: { status: true, data: FORCED } };
         if (s === 'verify-malformed') return { body: { status: true, data: {} } };
+        // Review 314296 #5: a truthy non-string token, a blank one, and a
+        // valid access token paired with a malformed refresh token.
+        if (s === 'verify-object-token') return { body: { status: true, data: { access_token: { a: 1 }, refresh_token: 'new-refresh' } } };
+        if (s === 'verify-blank-token') return { body: { status: true, data: { access_token: '   ', refresh_token: 'new-refresh' } } };
+        if (s === 'verify-object-refresh') return { body: { status: true, data: { access_token: 'new-access', refresh_token: { r: 1 } } } };
+        if (s === 'verify-blank-refresh') return { body: { status: true, data: { access_token: 'new-access', refresh_token: ' ' } } };
         if (s === 'verify-failed-envelope') return { body: { status: false, error: 'Invalid code', code: 401 } };
         if (s === 'verify-wrong') return { ok: false, body: { status: false, error: 'Invalid code', code: 401 } };
         return { body: { status: true, data: SESSION } };
     }
     if (url.endsWith('/auth/password/forced')) return { body: { status: true, data: SESSION } };
-    if (url.endsWith('/refresh_token')) return { body: { status: true, data: SESSION } };
+    if (url.endsWith('/refresh_token')) {
+        // Review 314296 #4: a refresh answered with a challenge stores nothing.
+        if (s === 'refresh-mfa') return { body: { status: true, data: CHALLENGE } };
+        if (s === 'refresh-forced') return { body: { status: true, data: FORCED } };
+        return { body: { status: true, data: SESSION } };
+    }
     return { ok: false, body: { status: false, error: 'unexpected ' + url } };
 }
 
@@ -85,7 +96,10 @@ async function run(auth) {
     case 'login': case 'login-failed-envelope':
         return auth.login('test-user', 'pw', brand);
     case 'verify': case 'verify-forced': case 'verify-malformed': case 'verify-failed-envelope': case 'verify-wrong':
+    case 'verify-object-token': case 'verify-blank-token': case 'verify-object-refresh': case 'verify-blank-refresh':
         return auth.verifyTotp('synthetic-mfa', '123456', brand);
+    case 'refresh-mfa': case 'refresh-forced':
+        return auth.refreshToken();
     case 'verify-plain':
         return auth.verifyTotp('synthetic-mfa', '123456');
     case 'recover':
