@@ -1119,7 +1119,7 @@ to (a notification, a ticket, a block). It now names the real sender and a
 | `category` | Dot-namespaced event type: `"auth:failed"`, `"permission_denied"` |
 | `source_ip` | IP address of the originating request. `CharField(max_length=45)`, nullable — holds a full IPv6 address or `None` |
 | `hostname` | Server hostname (auto-populated from `socket.gethostname()`) |
-| `uid` | The attributed person: the signed-in user, or an API key's linked member; `None` for an unlinked reference-mode key. Never the key's own id. A key request also stores `metadata.api_key_id` and `metadata.api_key_name` |
+| `uid` | The person the event is about. An explicit `uid=` (including `uid=None` passed on purpose) always wins. Without one, it is the attributed person: the signed-in user, or an API key's linked member; `None` for an unlinked reference-mode key. Never the key's own id. When a signed-in requester differs from the stored `uid`, the requester's id is stored as `metadata.actor_uid` (server-set; a client-sent `actor_uid` on `POST /api/incident/event` becomes `claimed_actor_uid`), while `user_name`/`user_email` keep describing the requester. A key request also stores `metadata.api_key_id` and `metadata.api_key_name` |
 | `country_code` | ISO 3166-1 alpha-2 country code (auto-populated via GeoIP) |
 | `title` | Short human-readable summary |
 | `details` | Full description, stack trace, or structured message |
