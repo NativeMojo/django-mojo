@@ -872,9 +872,9 @@ What happens on a deferred call:
    metadata (emails, request bodies, stack traces) is `view_security` data.
 3. `report_event` returns `None` — there is no row yet.
 4. The job (`reporter.write_queued_event`) claims the facts with a MULTI
-   get+delete, re-resolves the group (a group deleted meanwhile becomes
-   `None`; the metadata snapshot keeps its id and name), geolocates the
-   source IP, then saves and `publish()`es — rules, incidents and handlers fire as they always did,
+   get+delete, geolocates the source IP, then reads and locks the group (a
+   group deleted meanwhile becomes `None`; the metadata snapshot keeps its id
+   and name), saves, and `publish()`es — rules, incidents and handlers fire as they always did,
    just from the job. A second run of the same job finds nothing and writes
    nothing.
 

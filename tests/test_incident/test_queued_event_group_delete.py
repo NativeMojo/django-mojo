@@ -369,14 +369,18 @@ def test_subtree_lock_depth_cap(opts):
 
 def _fresh_test_ip():
     """A benchmark-range (198.18.0.0/15) address with no GeoLocatedIP row for
-    it or its subnet, so the writer's lookup has to create one."""
+    the exact address or its subnet, so the writer's lookup has to create one.
+    `subnet` is nullable, so the exact address is checked too."""
     import random
     from mojo.apps.account.models import GeoLocatedIP
     for _ in range(50):
         ip = f"198.{random.randint(18, 19)}.{random.randint(0, 255)}.{random.randint(1, 254)}"
         subnet = ip[:ip.rfind('.')]
-        if not GeoLocatedIP.objects.filter(subnet=subnet).exists():
-            return ip
+        if GeoLocatedIP.objects.filter(subnet=subnet).exists():
+            continue
+        if GeoLocatedIP.objects.filter(ip_address=ip).exists():
+            continue
+        return ip
     raise AssertionError("no free test subnet in 198.18.0.0/15")
 
 
@@ -385,8 +389,9 @@ def _create_ip_elsewhere(create, ip, outcome):
     unpatched manager `create`."""
     from django.db import connection
     try:
-        create(
+        row = create(
             ip_address=ip, subnet=ip[:ip.rfind('.')], provider="internal")
+        outcome["rival_pk"] = row.pk
         outcome["rival"] = "ok"
     except Exception as exc:
         outcome["rival"] = exc
@@ -426,7 +431,9 @@ def test_ip_lookup_race_keeps_event(opts):
             event = exc
     finally:
         del manager.create
-        GeoLocatedIP.objects.filter(ip_address=ip).delete()
+        # Remove only the row the rival committed, by its own key.
+        if outcome.get("rival_pk") is not None:
+            GeoLocatedIP.objects.filter(pk=outcome["rival_pk"]).delete()
     assert outcome.get("rival") == "ok", f"the rival insert must commit: {outcome.get('rival')!r}"
     assert not isinstance(event, Exception), f"the write must not fail: {event!r}"
     stored = list(Event.objects.filter(category=CATEGORY, details=f"{PREFIX}f"))
