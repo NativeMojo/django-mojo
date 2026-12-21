@@ -357,14 +357,19 @@ def test_hosted_mfa_in_chrome(opts):
         target = path + ('?' + CALLBACK.split('?', 1)[1] if provider else '?redirect=%2Fdashboard')
         page.call('Page.navigate', {'url': origin + target})
 
-    def password_challenge():
+    def password_challenge(reveal=False):
         answer('/api/login', (200, CHALLENGE))
         open_page('/auth')
         page.wait("!!document.getElementById('form-signin') && document.getElementById('form-signin').getClientRects().length>0",
                   'the sign-in form')
         page.evaluate("document.getElementById('signin-username').value='mfa-person';"
-                      "document.getElementById('signin-password').value='first-factor';"
-                      "document.getElementById('form-signin').requestSubmit();true")
+                      "document.getElementById('signin-password').value='first-factor';true")
+        if reveal:
+            # Review 314296 #1: the person showed the password first.
+            page.evaluate("document.querySelector('.mat-eye[data-target=signin-password]').click();true")
+            assert page.evaluate("document.getElementById('signin-password').type==='text'"), \
+                "Show password must reveal the field"
+        page.evaluate("document.getElementById('form-signin').requestSubmit();true")
         page.wait("!!document.getElementById('view-mfa')", 'the MFA step')
 
     try:
@@ -381,7 +386,7 @@ def test_hosted_mfa_in_chrome(opts):
 
             # 1. Password sign-in at desktop width: the step opens, focused, nothing stored.
             viewport(1280, 860, False)
-            password_challenge()
+            password_challenge(reveal=True)
             assert page.evaluate("document.activeElement && document.activeElement.id==='mfa-code'"), \
                 "the code field must have focus"
             assert page.evaluate("document.getElementById('view-mfa').getClientRects().length>0 && "
@@ -394,15 +399,28 @@ def test_hosted_mfa_in_chrome(opts):
                 "the challenge token must stay in memory only"
             shot('login-desktop')
 
-            # 2. A wrong code ends the challenge; the person is told to sign in again.
+            # 2. A short code is refused locally; a wrong code closes the step in
+            # place; only Start over brings the form back, empty and masked.
             answer('/api/auth/totp/verify', (401, {'status': False, 'code': 401, 'error': 'Invalid code'}))
+            page.evaluate("document.getElementById('mfa-code').value='12345';"
+                          "document.getElementById('form-mfa').requestSubmit();true")
+            assert not posts('/api/auth/totp/verify'), "a five-digit code must not be sent"
             page.evaluate("document.getElementById('mfa-code').value='000000';"
                           "document.getElementById('form-mfa').requestSubmit();true")
-            page.wait("!document.getElementById('view-mfa')", 'the challenge to end')
+            page.wait("document.getElementById('btn-mfa-verify').disabled && "
+                      "document.activeElement && document.activeElement.id==='btn-mfa-restart'",
+                      'the challenge to close')
             assert page.evaluate("document.getElementById('mat-message').textContent.includes('sign in again')"), \
                 "a wrong code must say to sign in again"
+            page.evaluate("document.getElementById('btn-mfa-restart').click();true")
+            page.wait("!document.getElementById('view-mfa')", 'Start over to end the step')
             assert page.evaluate("document.getElementById('form-signin').getClientRects().length>0"), \
                 "the sign-in form must come back"
+            assert page.evaluate("var i=document.getElementById('signin-password');"
+                                 "i.value==='' && i.type==='password' && "
+                                 "document.querySelector('.mat-eye[data-target=signin-password]')"
+                                 ".getAttribute('aria-label')==='Show password'"), \
+                "the revealed password must come back empty and masked"
             assert len(posts('/api/auth/totp/verify')) == 1, "a wrong code is sent once and never retried"
             assert posts('/api/auth/totp/verify')[0]['mfa_token'] == MFA_TOKEN, "verify carries the challenge"
 

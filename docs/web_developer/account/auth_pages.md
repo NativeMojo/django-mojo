@@ -145,23 +145,38 @@ instead of tokens. The hosted `/auth` and `/register` pages then show a
 **Two-step verification** step in the same card, for password sign-in and for
 an OAuth landing alike:
 
-- The code field takes the 6-digit authenticator code. "Use a recovery code
-  instead" switches the same step to a recovery code. "Start over" abandons it.
+- The code field takes the 6-digit authenticator code. Spaces are ignored;
+  anything that is not exactly six digits is refused on the page and nothing is
+  sent, so the same challenge stays usable. "Use a recovery code instead"
+  switches the same step to a recovery code. "Start over" abandons it.
 - Nothing is stored until the code is verified. The `mfa_token` stays in page
   memory only, never in storage or the URL. The first-factor password field is
-  cleared. An earlier session already in storage is left exactly as it was.
+  cleared and masked again, even if "Show password" had revealed it. An earlier
+  session already in storage is left exactly as it was.
 - A submitted code always spends the challenge on the server, right or wrong
   (see [the TOTP reference](mfa_totp.md#2fa-login--step-2-submit-totp-code)).
   After a wrong code, an expired challenge or an unknown network outcome, the
-  step closes and asks the person to sign in again. It never retries a code, and
-  it never replays an OAuth provider code. Start over after an OAuth landing
-  begins a new provider sign-in, and only when the person clicks it.
+  step closes where it stands and asks the person to sign in again: the code
+  field and Verify are disabled and focus moves to Start over. Nothing is sent or
+  started by itself. It never retries a code, and it never replays an OAuth
+  provider code. Start over after an OAuth landing begins a new provider
+  sign-in, exactly once, and only when the person clicks it.
 - If the verified account must replace a temporary password, the step turns into
   the permanent-password form ([Temporary passwords](#temporary-passwords)), on
   `/register` as well as `/auth`.
 - A challenge that offers no authenticator method shows an explanation and
   Start over. It does not fall back to another factor.
-- Leaving the page (including the back/forward cache) drops the challenge.
+- Leaving the page (including the back/forward cache) drops the challenge and
+  ends any sign-in, verification or session check still in flight, along with a
+  scheduled redirect. A page restored from the back/forward cache shows usable
+  controls, and a late answer for the old attempt never stores, redirects or
+  changes the page.
+- The startup session check counts only a completed session. If the refresh is
+  answered with a challenge, the page shows the sign-in form; it neither says
+  "Signed in" nor logs the stored session out.
+- `saveTokens` checks every token before it writes anything: an access token,
+  and a refresh token when present, must be a non-empty string with no spaces.
+  A malformed answer is refused and leaves the stored session as it was.
 
 Custom pages using `mojo-auth.js`:
 
