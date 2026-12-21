@@ -62,20 +62,20 @@ PROBE = r"""
 """
 
 
-def _render(query):
+def _render(query, page_mode='login'):
     import objict
     from urllib.parse import parse_qsl, urlsplit
     from django.test import RequestFactory
     from mojo.apps.account.rest.bouncer.views import _serve_login
     params = dict(parse_qsl(urlsplit(query).query))
-    request = RequestFactory().get('/auth', params, HTTP_HOST='127.0.0.1', HTTP_USER_AGENT='Mozilla/5.0')
+    request = RequestFactory().get('/auth' if page_mode == 'login' else '/register', params, HTTP_HOST='127.0.0.1', HTTP_USER_AGENT='Mozilla/5.0')
     request.DATA = objict.objict(params)
     request.muid = 'oauth-pending-browser'
     request.msid = request.mtab = request.duid = ''
     request.ip = '127.0.0.1'
     request.user_agent = 'Mozilla/5.0'
 
-    response = _serve_login(request)
+    response = _serve_login(request, page_mode=page_mode)
     return response.content, response['Content-Security-Policy']
 
 
@@ -249,6 +249,210 @@ def test_callback_pending_in_chrome(opts):
             seen = probe()
             assert seen['formShown'] == 0 and seen['focusInForm'] == 0, \
                 f"the form must never paint while sign-in completes: {seen}"
+    finally:
+        if page:
+            page.close()
+        _stop(chrome)
+        server.shutdown()
+        server.server_close()
+
+
+MFA_SHOTS = Path(os.environ.get('MOJO_MFA_SHOTS', tempfile.gettempdir())) / 'hosted-mfa-13060'
+MFA_TOKEN = 'mfa-browser-' + 'c' * 24
+CHALLENGE = {'mfa_required': True, 'mfa_token': MFA_TOKEN, 'mfa_methods': ['totp'], 'expires_in': 300}
+SESSION = {'access_token': 'browser.mfa.access', 'refresh_token': 'browser-mfa-refresh',
+           'user': {'display_name': 'MFA Person'}}
+FORCED = {'requires_password_change': True, 'forced_password_token': 'tp:browser-13060',
+          'user': {'display_name': 'MFA Person'}}
+
+
+@th.django_unit_test("#13060 real Chrome: hosted MFA on login and registration, at desktop and phone widths")
+def test_hosted_mfa_in_chrome(opts):
+    """Synthetic responses only: no real provider, origin or credentials."""
+    from test_account.test_admin_security_browser import _port, _json, _new_page, _stop
+
+    executable = os.environ.get('MOJO_BOUNCER_CHROME', '')
+    assert executable and Path(executable).is_file(), \
+        "MOJO_BOUNCER_CHROME must select an installed Chrome executable"
+    pages = {
+        '/auth': _render('/auth?redirect=%2Fdashboard'),
+        '/register': _render(CALLBACK.replace('/auth', '/register'), page_mode='register'),
+    }
+    MFA_SHOTS.mkdir(parents=True, exist_ok=True)
+    # Each endpoint answers from a queue the test fills, so every request is counted.
+    state = {'posts': [], 'answers': {}}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, status, body, kind, csp=None):
+            self.send_response(status)
+            self.send_header('Content-Type', kind)
+            self.send_header('Cache-Control', 'no-store')
+            if csp:
+                self.send_header('Content-Security-Policy', csp)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split('?', 1)[0]
+            if path.startswith('/api/account/static/'):
+                asset = STATIC / path.rsplit('/', 1)[-1]
+                if not asset.is_file():
+                    return self._send(404, b'not found', 'text/plain')
+                kind = 'text/css' if asset.name.endswith('.css') else 'application/javascript'
+                return self._send(200, asset.read_bytes(), kind)
+            if path in pages:
+                html, csp = pages[path]
+                return self._send(200, html, 'text/html; charset=utf-8', csp)
+            if path == '/dashboard':
+                return self._send(200, b'<h1>Destination reached</h1>', 'text/html')
+            return self._send(404, b'not found', 'text/plain')
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'{}')
+            path = self.path.split('?', 1)[0]
+            state['posts'].append((path, body))
+            queue = state['answers'].get(path) or []
+            if not queue:
+                return self._send(404, b'{"status": false, "error": "unexpected"}', 'application/json')
+            status, payload = queue.pop(0)
+            wrapped = {'status': True, 'data': payload} if status == 200 else payload
+            return self._send(status, json.dumps(wrapped).encode(), 'application/json')
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    origin = f'http://127.0.0.1:{server.server_port}'
+    chrome = page = None
+
+    def answer(path, *replies):
+        state['answers'][path] = list(replies)
+
+    def posts(path):
+        return [b for p, b in state['posts'] if p == path]
+
+    def viewport(width, height, mobile):
+        page.call('Emulation.setDeviceMetricsOverride',
+                  {'width': width, 'height': height, 'deviceScaleFactor': 1, 'mobile': mobile})
+
+    def shot(name):
+        data = page.call('Page.captureScreenshot', {'format': 'png'})
+        (MFA_SHOTS / f'{name}.png').write_bytes(__import__('base64').b64decode(data['data']))
+
+    def stored_session():
+        return page.evaluate("localStorage.getItem('mojo_access_token') || localStorage.getItem('access_token') || "
+                             "Object.keys(localStorage).filter(k => /access/i.test(k)).map(k => localStorage.getItem(k))[0] || ''")
+
+    def no_overflow():
+        return page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+
+    def open_page(path, provider=None):
+        state['posts'].clear()
+        seed = ("sessionStorage.setItem('oauth_provider', %s);" % json.dumps(provider)) if provider else ''
+        # Storage is per origin: clear it from a plain page on the stub origin.
+        page.call('Page.navigate', {'url': origin + '/dashboard'})
+        page.wait("location.pathname==='/dashboard' && document.readyState==='complete'", 'a plain page')
+        page.evaluate(f"localStorage.clear();sessionStorage.clear();{seed}true")
+        target = path + ('?' + CALLBACK.split('?', 1)[1] if provider else '?redirect=%2Fdashboard')
+        page.call('Page.navigate', {'url': origin + target})
+
+    def password_challenge():
+        answer('/api/login', (200, CHALLENGE))
+        open_page('/auth')
+        page.wait("!!document.getElementById('form-signin') && document.getElementById('form-signin').getClientRects().length>0",
+                  'the sign-in form')
+        page.evaluate("document.getElementById('signin-username').value='mfa-person';"
+                      "document.getElementById('signin-password').value='first-factor';"
+                      "document.getElementById('form-signin').requestSubmit();true")
+        page.wait("!!document.getElementById('view-mfa')", 'the MFA step')
+
+    try:
+        with tempfile.TemporaryDirectory(prefix='hosted-mfa-') as profile:
+            port = _port()
+            chrome = subprocess.Popen([
+                executable, '--headless=new', '--no-first-run', '--no-default-browser-check',
+                '--disable-gpu', '--disable-background-networking',
+                '--remote-debugging-address=127.0.0.1', f'--remote-debugging-port={port}',
+                f'--user-data-dir={profile}', 'about:blank',
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _json(f'http://127.0.0.1:{port}/json/version', time.monotonic() + 10)
+            page = _new_page(port, 'about:blank')
+
+            # 1. Password sign-in at desktop width: the step opens, focused, nothing stored.
+            viewport(1280, 860, False)
+            password_challenge()
+            assert page.evaluate("document.activeElement && document.activeElement.id==='mfa-code'"), \
+                "the code field must have focus"
+            assert page.evaluate("document.getElementById('view-mfa').getClientRects().length>0 && "
+                                 "document.getElementById('form-signin').getClientRects().length===0"), \
+                "only the MFA step must show"
+            assert page.evaluate("document.getElementById('signin-password').value===''"), \
+                "the first-factor password must be cleared"
+            assert not stored_session(), "a challenge must not store a session"
+            assert MFA_TOKEN not in page.evaluate("JSON.stringify(localStorage)+JSON.stringify(sessionStorage)+location.href"), \
+                "the challenge token must stay in memory only"
+            shot('login-desktop')
+
+            # 2. A wrong code ends the challenge; the person is told to sign in again.
+            answer('/api/auth/totp/verify', (401, {'status': False, 'code': 401, 'error': 'Invalid code'}))
+            page.evaluate("document.getElementById('mfa-code').value='000000';"
+                          "document.getElementById('form-mfa').requestSubmit();true")
+            page.wait("!document.getElementById('view-mfa')", 'the challenge to end')
+            assert page.evaluate("document.getElementById('mat-message').textContent.includes('sign in again')"), \
+                "a wrong code must say to sign in again"
+            assert page.evaluate("document.getElementById('form-signin').getClientRects().length>0"), \
+                "the sign-in form must come back"
+            assert len(posts('/api/auth/totp/verify')) == 1, "a wrong code is sent once and never retried"
+            assert posts('/api/auth/totp/verify')[0]['mfa_token'] == MFA_TOKEN, "verify carries the challenge"
+
+            # 3. Phone width: sign in again, the step fits, the right code signs in.
+            viewport(390, 844, True)
+            password_challenge()
+            assert no_overflow(), "the MFA step must fit a 390px screen"
+            assert page.evaluate("document.activeElement && document.activeElement.id==='mfa-code'"), \
+                "the code field must have focus at phone width"
+            shot('login-phone')
+            answer('/api/auth/totp/verify', (200, SESSION))
+            page.evaluate("document.getElementById('mfa-code').value='123456';"
+                          "document.getElementById('form-mfa').requestSubmit();true")
+            page.wait("location.pathname==='/dashboard'", 'the destination after a verified code')
+            assert len(posts('/api/auth/totp/verify')) == 1, "the right code is sent once"
+            assert stored_session(), "a verified challenge must store the session"
+
+            # 4. Registration page, OAuth landing: recovery code, then a forced password change.
+            viewport(1280, 860, False)
+            answer('/api/auth/oauth/google/complete', (200, CHALLENGE))
+            open_page('/register', provider='google')
+            page.wait("!!document.getElementById('view-mfa')", 'the MFA step on registration')
+            assert page.evaluate("document.activeElement && document.activeElement.id==='mfa-code'"), \
+                "the code field must have focus on registration"
+            page.evaluate("document.getElementById('btn-mfa-mode').click();true")
+            assert page.evaluate("document.getElementById('mfa-code').getAttribute('autocomplete')==='off' && "
+                                 "document.activeElement.id==='mfa-code'"), \
+                "recovery mode must keep focus in the field"
+            answer('/api/auth/totp/recover', (200, FORCED))
+            page.evaluate("document.getElementById('mfa-code').value='abcd-efgh-ijkl';"
+                          "document.getElementById('form-mfa').requestSubmit();true")
+            page.wait("!!document.getElementById('mfa-new-password')", 'the password step')
+            assert page.evaluate("document.activeElement.id==='mfa-new-password'"), \
+                "focus must move to the new password"
+            assert not stored_session(), "a forced-password answer must not store a session"
+            assert posts('/api/auth/totp/recover')[0]['recovery_code'] == 'abcd-efgh-ijkl', \
+                "the recovery code is sent as typed"
+            shot('register-forced-desktop')
+            viewport(390, 844, True)
+            assert no_overflow(), "the password step must fit a 390px screen"
+            shot('register-forced-phone')
+            answer('/api/auth/password/forced', (200, SESSION))
+            page.evaluate("document.getElementById('mfa-new-password').value='Permanent-13060!';"
+                          "document.getElementById('mfa-confirm-password').value='Permanent-13060!';"
+                          "document.getElementById('form-mfa').requestSubmit();true")
+            page.wait("location.pathname==='/dashboard'", 'the destination after the new password')
+            forced = posts('/api/auth/password/forced')
+            assert len(forced) == 1, f"one forced-password request, got {forced}"
+            assert len(posts('/api/auth/oauth/google/complete')) == 1, "the provider code is used once"
+            assert stored_session(), "the completed sign-in must store the session"
     finally:
         if page:
             page.close()
