@@ -137,6 +137,57 @@ user to enter the temporary password again; it is never placed in
 must branch on `result.requires_password_change` and call
 `MojoAuth.completeForcedPassword(result.forced_password_token, newPassword)`.
 
+### Two-step verification
+
+When an account has an authenticator app (TOTP), the server answers the first
+factor with a challenge — `{ mfa_required: true, mfa_token, mfa_methods }` —
+instead of tokens. The hosted `/auth` and `/register` pages then show a
+**Two-step verification** step in the same card, for password sign-in and for
+an OAuth landing alike:
+
+- The code field takes the 6-digit authenticator code. "Use a recovery code
+  instead" switches the same step to a recovery code. "Start over" abandons it.
+- Nothing is stored until the code is verified. The `mfa_token` stays in page
+  memory only, never in storage or the URL. The first-factor password field is
+  cleared. An earlier session already in storage is left exactly as it was.
+- A submitted code always spends the challenge on the server, right or wrong
+  (see [the TOTP reference](mfa_totp.md#2fa-login--step-2-submit-totp-code)).
+  After a wrong code, an expired challenge or an unknown network outcome, the
+  step closes and asks the person to sign in again. It never retries a code, and
+  it never replays an OAuth provider code. Start over after an OAuth landing
+  begins a new provider sign-in, and only when the person clicks it.
+- If the verified account must replace a temporary password, the step turns into
+  the permanent-password form ([Temporary passwords](#temporary-passwords)), on
+  `/register` as well as `/auth`.
+- A challenge that offers no authenticator method shows an explanation and
+  Start over. It does not fall back to another factor.
+- Leaving the page (including the back/forward cache) drops the challenge.
+
+Custom pages using `mojo-auth.js`:
+
+```js
+const result = await MojoAuth.login(username, password, { signal });
+if (result.mfa_required) {
+  // result.mfa_token, result.mfa_methods — nothing has been stored.
+  await MojoAuth.verifyTotp(result.mfa_token, code, { signal });
+  // or: MojoAuth.recoverTotp(result.mfa_token, recoveryCode, { signal })
+}
+```
+
+`login`, `completeOAuthLogin`, `refreshToken`, `completeForcedPassword`,
+`verifyTotp` and `recoverTotp` accept an optional `signal` (an
+`AbortSignal`). Abort it when the person abandons the attempt. The request is
+cancelled, and an answer that arrives anyway is refused before anything is
+stored. `verifyTotp` and `recoverTotp` also take `group_uuid` and resolve like
+`login`: a session (stored), or a temporary-password challenge (not stored). An
+answer with `status: false` is rejected, never treated as a challenge.
+
+OAuth sign-in skips this step by default, because the framework treats the
+provider as a second factor
+([OAuth MFA behaviour](../../django_developer/account/oauth.md#mfa-behaviour)).
+The step appears after an OAuth landing only when a project's own
+`on_oauth_complete` returns an MFA challenge.
+
 ---
 
 ## Registration Page (`/register`)
