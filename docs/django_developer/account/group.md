@@ -162,6 +162,13 @@ group.metadata["feature_flags"] = {"new_ui": True}
 group.save()
 ```
 
+`metadata` is always an object. A REST save whose `metadata` is anything else
+(`0`, `false`, `[]`, `""`, `null`, or a JSON string that parses to one of these)
+is refused with `400 "metadata must be an object"`, and nothing is stored. An
+object merges into the existing keys as before. A row stored as a non-object
+before this check (#6365) reads as empty: `timezone` and `short_name` return
+their defaults, and the next object save replaces it.
+
 ### Keys that need a global permission
 
 Two metadata keys decide where a tenant's sign-in, password-reset and invite
