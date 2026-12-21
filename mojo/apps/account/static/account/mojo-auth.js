@@ -197,6 +197,10 @@
         return t.indexOf(GROUP_TOKEN_PREFIX) === 0 ? 'grouptoken' : 'bearer';
     }
 
+    function _isTokenString(t) {
+        return typeof t === 'string' && /^\S+$/.test(t);
+    }
+
     // A response the server marked as failed is an error even when it arrived
     // with a 2xx status. It is never a challenge or a session.
     function _checkEnvelope(data) {
@@ -229,13 +233,22 @@
         if (d && d.mfa_required) return d;
         if (d && d.requires_password_change) return d;
         if (!d || !d.access_token) throw new Error('No access_token in response');
+        // Validate everything before the first write (#13060 review): a
+        // malformed answer must leave the earlier session exactly as it was.
+        // A token is a non-empty string with no whitespace. A refresh token
+        // is either absent (null, undefined or "") or a valid token.
+        if (!_isTokenString(d.access_token)) throw new Error('Malformed access_token in response');
+        var hasRefresh = d.refresh_token != null && d.refresh_token !== '';
+        if (hasRefresh && !_isTokenString(d.refresh_token)) {
+            throw new Error('Malformed refresh_token in response');
+        }
         localStorage.setItem(KEYS.access, d.access_token);
         // CLEAR on absence, never leave the previous one behind. A response
         // that carries no refresh token is a deliberately non-refreshable
         // session; a stale refresh token from an earlier JWT session would let
         // any later refreshToken() trade it for a full platform pair — the
         // exact upgrade a group-scoped session exists to prevent.
-        if (d.refresh_token) localStorage.setItem(KEYS.refresh, d.refresh_token);
+        if (hasRefresh) localStorage.setItem(KEYS.refresh, d.refresh_token);
         else localStorage.removeItem(KEYS.refresh);
         localStorage.setItem(KEYS.type, _tokenType(d.access_token));
         // Absolute expiry, because a gt1. payload has no exp claim. Same

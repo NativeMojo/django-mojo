@@ -298,12 +298,15 @@
                     return;
                 }
 
+                var handoffGen = attemptGen;
                 MojoAuth.requestHandoffCode(target)
                     .then(function (d) {
+                        if (handoffGen !== attemptGen) return;
                         var sep = target.indexOf('?') === -1 ? '?' : '&';
                         window.location.href = target + sep + 'auth_code=' + encodeURIComponent(d.code);
                     })
                     .catch(function (err) {
+                        if (handoffGen !== attemptGen) return;
                         // The server refuses to mint a code for a destination it
                         // does not allow. Navigating anyway would defeat that
                         // check \u2014 it is the same crafted ?redirect= link, just
@@ -657,7 +660,26 @@
             return el;
         }
 
+        var EYE_OPEN_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+        var EYE_SHUT_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+        // Show or mask a password field and keep its eye control in step.
+        function setRevealed(eyeBtn, input, reveal) {
+            input.type = reveal ? "text" : "password";
+            eyeBtn.setAttribute("aria-label", reveal ? "Hide password" : "Show password");
+            eyeBtn.innerHTML = reveal ? EYE_SHUT_SVG : EYE_OPEN_SVG;
+        }
+
+        // Empty every password field and mask it again. "Show password"
+        // turns a field into type=text, so the fields are found through
+        // their eye controls as well as by type (#13060 review).
         function clearPasswordFields() {
+            document.querySelectorAll(".mat-eye").forEach(function (eyeBtn) {
+                var input = document.getElementById(eyeBtn.dataset.target);
+                if (!input) return;
+                input.value = "";
+                setRevealed(eyeBtn, input, false);
+            });
             document.querySelectorAll("input[type=password]").forEach(function (el) { el.value = ""; });
         }
 
@@ -682,15 +704,16 @@
             if (first) first.focus();
         }
 
-        // Start over: password sign-in needs the username and password again;
-        // OAuth sign-in starts a NEW provider round trip. A spent provider code
-        // or MFA token is never sent again.
-        function restartSignIn(message) {
+        // Start over, only ever from the person's click: password sign-in
+        // needs the username and password again; OAuth sign-in starts a NEW
+        // provider round trip. A spent provider code or MFA token is never
+        // sent again.
+        function restartSignIn() {
             abandonAttempt();
             var old = clearChallenge();
+            clearPasswordFields();
             window._mat.hideOverlay();
-            if (message) window._mat.showMessage(message, "error");
-            else window._mat.hideMessage();
+            window._mat.hideMessage();
             if (old && old.origin === "oauth" && old.provider) {
                 var begun;
                 try { begun = MojoAuth.startOAuthLogin(old.provider, undefined, { group_uuid: GROUP_UUID }); }
@@ -705,6 +728,24 @@
             focusForm();
         }
 
+        // A failure (wrong code, expired or unknown outcome, refused
+        // password credential) closes the step where it stands: nothing is
+        // sent or started by itself. The message says why, and Start over is
+        // the one way on (#13060 review).
+        function closeChallenge(self, message) {
+            abandonAttempt();
+            self.token = null;
+            self.forcedToken = null;
+            self.busy = false;
+            self.closed = message;
+            self.inputs.forEach(function (el) { el.value = ""; el.disabled = true; });
+            window._mat.setLoading(self.submit, false);
+            self.submit.disabled = true;
+            self.toggle.hidden = true;
+            window._mat.showMessage(message, "error");
+            self.restart.focus();
+        }
+
         var MFA_COPY = {
             totp: {
                 sub: "Enter the code from your authenticator app.",
@@ -714,6 +755,10 @@
                 maxlength: "6",
                 toggle: "Use a recovery code instead",
                 empty: "Enter the code from your authenticator app.",
+                // The server spends the challenge before it compares, so a
+                // value that cannot be a code is never sent.
+                invalid: "Authenticator codes are six digits. Check the code and enter it again.",
+                pattern: /^[0-9]{6}$/,
             },
             recovery: {
                 sub: "Enter one of the recovery codes you saved when you set up two-step verification.",
@@ -869,9 +914,16 @@
                     restartBtn.focus();
                     return;
                 }
+                var copy = MFA_COPY[self.mode];
                 var value = (input.value || "").trim();
+                if (self.mode === "totp") value = value.replace(/\s+/g, "");
                 if (!value) {
-                    window._mat.showMessage(MFA_COPY[self.mode].empty, "error");
+                    window._mat.showMessage(copy.empty, "error");
+                    input.focus();
+                    return;
+                }
+                if (copy.pattern && !copy.pattern.test(value)) {
+                    window._mat.showMessage(copy.invalid, "error");
                     input.focus();
                     return;
                 }
@@ -906,7 +958,7 @@
                     if (!attempt.live() || mfa !== self) return;
                     // Wrong code, expired challenge or unknown outcome: the
                     // challenge is gone either way. Offer a fresh sign-in.
-                    restartSignIn(againMessage(err, "We couldn't verify that code."));
+                    closeChallenge(self, againMessage(err, "We couldn't verify that code."));
                 });
             });
         }
@@ -916,7 +968,7 @@
         // keeps it for another try; anything else ends the attempt.
         function showForcedStep(self, data) {
             var forced = data && data.forced_password_token;
-            if (!forced) { restartSignIn("Could not start the required password change. Please sign in again."); return; }
+            if (!forced) { closeChallenge(self, "Could not start the required password change. Please sign in again."); return; }
             self.forcedToken = forced;
             self.mode = "forced";
             $("mfa-title").textContent = "Create a permanent password";
@@ -974,17 +1026,32 @@
                     self.newPassword.focus();
                     return;
                 }
-                restartSignIn(againMessage(err, "We couldn't set your password."));
+                closeChallenge(self, againMessage(err, "We couldn't set your password."));
             });
         }
 
         // A page leaving or restored from the back/forward cache must not
         // keep or revive an in-memory challenge.
+        // Every departure ends the live attempt, so a held login, refresh,
+        // verification or a scheduled redirect can never act on a restored
+        // page (#13060 review).
         window.addEventListener("pagehide", function () {
-            if (!mfa) return;
             abandonAttempt();
+            if (!mfa) return;
             clearChallenge();
+            clearPasswordFields();
             window._mat.showMessage("Sign-in was interrupted. Please sign in again.", "error");
+        });
+        window.addEventListener("pageshow", function (e) {
+            if (!e || !e.persisted) return;
+            // Restored from the back/forward cache: the abandoned attempt's
+            // spinner and "Signed in" overlay must not stay. (An unfinished
+            // OAuth pending view reloads instead; see below.)
+            var overlay = $("mat-overlay");
+            if (overlay) overlay.classList.remove("is-visible");
+            document.querySelectorAll(".mat-btn.is-loading").forEach(function (btn) {
+                window._mat.setLoading(btn, false);
+            });
         });
 
         // Override "Back to website" link when ?back= param is present.
@@ -1027,8 +1094,17 @@
                 var sessionAttempt = beginAttempt();
                 window._mat.showOverlay("Checking session\u2026", "Verifying your credentials");
                 MojoAuth.refreshToken({ signal: sessionAttempt.signal })
-                    .then(function () {
+                    .then(function (result) {
                         if (!sessionAttempt.live()) return;
+                        // Only a completed session counts. A challenge (MFA
+                        // or a required password change) stores nothing and
+                        // proves nothing: back to the form, the stored
+                        // session left as it was.
+                        if (!result || typeof result.access_token !== "string"
+                            || result.mfa_required || result.requires_password_change) {
+                            window._mat.hideOverlay();
+                            return;
+                        }
                         window._mat.showOverlay("Signed in!", "Taking you there now\u2026");
                         setTimeout(function () {
                             if (sessionAttempt.live()) window._mat.redirect();
@@ -1177,12 +1253,7 @@
                 e.stopPropagation();
                 var input = document.getElementById(eyeBtn.dataset.target);
                 if (!input) return;
-                var isHidden = input.type === "password";
-                input.type = isHidden ? "text" : "password";
-                eyeBtn.setAttribute("aria-label", isHidden ? "Hide password" : "Show password");
-                eyeBtn.innerHTML = isHidden
-                    ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
-                    : '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+                setRevealed(eyeBtn, input, input.type === "password");
             });
         });
 
