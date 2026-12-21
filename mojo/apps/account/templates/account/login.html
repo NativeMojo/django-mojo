@@ -342,16 +342,27 @@
     if (signinForm) {
         signinForm.addEventListener("submit", function (e) {
             e.preventDefault();
+            var btn = $("btn-signin");
+            // One sign-in in flight at a time: a repeated submit sends nothing.
+            if (btn.disabled) return;
             var u = $("signin-username").value.trim(), p = $("signin-password").value;
             if (!u || !p) { m.showMessage("Please enter your username and password.", "error"); return; }
-            var btn = $("btn-signin"); m.setLoading(btn, true); m.hideMessage();
-            MojoAuth.login(u, p, { group_uuid: cfg.groupUuid })
+            m.setLoading(btn, true); m.hideMessage();
+            // A new attempt: an older one (or the startup session check) can
+            // no longer store tokens or move the page (#13060).
+            var attempt = m.beginAttempt();
+            MojoAuth.login(u, p, { group_uuid: cfg.groupUuid, signal: attempt.signal })
                 .then(function (data) {
-                    if (data && data.mfa_required) { m.showMessage("MFA required — check your authenticator app or phone.", "info"); m.setLoading(btn, false); return; }
+                    if (!attempt.live()) return;
                     m.setLoading(btn, false);
-                    m.onAuthSuccess(data);
+                    // An MFA challenge goes to the shared authenticator step.
+                    m.onAuthSuccess(data, { type: "password" });
                 })
-                .catch(function (err) { m.setLoading(btn, false); m.showMessage(MojoAuth.getError(err) || "Invalid credentials.", "error"); });
+                .catch(function (err) {
+                    if (!attempt.live()) return;
+                    m.setLoading(btn, false);
+                    m.showMessage(MojoAuth.getError(err) || "Invalid credentials.", "error");
+                });
         });
     }
 

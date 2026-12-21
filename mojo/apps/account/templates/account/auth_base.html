@@ -127,7 +127,7 @@
     </div>
 
     {{ login_methods|json_script:"mat-login-methods" }}
-    <script nonce="{{ csp_nonce }}" src="{{ api_base }}/api/account/static/mojo-auth.js?v=6f1e65fad8"></script>
+    <script nonce="{{ csp_nonce }}" src="{{ api_base }}/api/account/static/mojo-auth.js?v=029e3f5196"></script>
     {% if hosted_bouncer %}
     {{ hosted_bouncer|json_script:"mat-hosted-bouncer" }}
     <script nonce="{{ csp_nonce }}" src="/api/account/static/mojo-hosted-bouncer.js?v=8555b72122"></script>
@@ -174,7 +174,8 @@
         SKIP_SESSION_CHECK = true;
         ['login', 'register', 'verifyPhoneRegister', 'resetWithCode', 'resetWithToken',
          'completeForcedPassword', 'loginWithMagicToken', 'loginWithPasskeyDiscoverable',
-         'loginWithPasskey', 'verifySmsLogin', 'completeOAuthLogin', 'verifyOAuthEmail'].forEach(function(name) {
+         'loginWithPasskey', 'verifySmsLogin', 'completeOAuthLogin', 'verifyOAuthEmail',
+         'verifyTotp', 'recoverTotp'].forEach(function(name) {
             var original = MojoAuth[name];
             if (typeof original !== 'function') return;
             MojoAuth[name] = function() {
@@ -322,7 +323,16 @@
                             "error");
                     });
             },
-            onAuthSuccess: function (data) {
+            // Start a sign-in attempt; a later one makes this one's answers
+            // late (see beginAttempt below). Page scripts use it around login().
+            beginAttempt: function () { return beginAttempt(); },
+            onAuthSuccess: function (data, origin) {
+                // An authenticator challenge (#13060) comes first: no session
+                // exists yet, and none of the success paths below may run.
+                if (data && data.mfa_required) {
+                    showMfaChallenge(data, origin);
+                    return;
+                }
                 // Back from a provider that did not confirm the email of a
                 // new account (#12255): no session yet, a code was emailed.
                 if (data && data.email_verification_required) {
@@ -346,10 +356,13 @@
                 }
                 // Back from a sign-in provider: the pending view plays the
                 // success and redirect states instead of the overlay.
+                // A delayed redirect belongs to the attempt that was live when
+                // it was scheduled; a newer attempt cancels it.
+                var redirectGen = attemptGen;
                 if (pending && !pending.ended) {
                     showPendingSuccess(data);
                     setTimeout(function () {
-                        if (pending.ended || pending.abandoned) return;
+                        if (pending.ended || pending.abandoned || redirectGen !== attemptGen) return;
                         var dest = pendingDestination();
                         setPendingState("redirect", null,
                             dest ? "Taking you to " + dest + "\u2026" : "Taking you there now\u2026");
@@ -358,7 +371,10 @@
                     return;
                 }
                 window._mat.showOverlay("Signed in!", "Taking you there now\u2026");
-                setTimeout(function () { window._mat.redirect(); }, 800);
+                setTimeout(function () {
+                    if (redirectGen !== attemptGen) return;
+                    window._mat.redirect();
+                }, 800);
             },
         };
 
@@ -602,6 +618,367 @@
             input.focus();
         }
 
+        // ---- Sign-in attempts and the MFA challenge (#13060) ----
+        // One attempt is live at a time. Starting a new one (a password
+        // submit, the OAuth completion, the startup session check) aborts the
+        // older one, and every late answer is checked against the generation
+        // it started with before it may change the page or store a token
+        // (MojoAuth re-checks the signal just before storage).
+        var attemptGen = 0;
+        var attemptController = null;
+        var oauthRestartProvider = null;
+        var mfa = null;
+
+        function beginAttempt() {
+            if (attemptController) {
+                try { attemptController.abort(); } catch (e) { /* already done */ }
+            }
+            attemptGen += 1;
+            var gen = attemptGen;
+            var controller = typeof AbortController === "function" ? new AbortController() : null;
+            attemptController = controller;
+            return {
+                gen: gen,
+                signal: controller ? controller.signal : undefined,
+                live: function () { return gen === attemptGen; },
+            };
+        }
+
+        // Ends the live attempt without starting another: the late answer of
+        // whatever was in flight is ignored.
+        function abandonAttempt() {
+            beginAttempt();
+        }
+
+        function makeEl(tag, cls, text) {
+            var el = document.createElement(tag);
+            if (cls) el.className = cls;
+            if (text) el.textContent = text;
+            return el;
+        }
+
+        function clearPasswordFields() {
+            document.querySelectorAll("input[type=password]").forEach(function (el) { el.value = ""; });
+        }
+
+        // Forget the challenge and its credentials (page memory only) and
+        // take its view down. Never touches a stored session.
+        function clearChallenge() {
+            if (!mfa) return null;
+            var old = mfa;
+            mfa = null;
+            old.token = null;
+            old.forcedToken = null;
+            old.inputs.forEach(function (el) { el.value = ""; });
+            if (old.view.parentNode) old.view.parentNode.removeChild(old.view);
+            old.hidden.forEach(function (pair) { pair[0].style.display = pair[1]; });
+            return old;
+        }
+
+        function focusForm() {
+            var main = document.querySelector(".mat-main") || $("mat-page");
+            var active = (main && main.querySelector(".mat-view.is-active")) || main;
+            var first = active && active.querySelector("input, select, textarea, button");
+            if (first) first.focus();
+        }
+
+        // Start over: password sign-in needs the username and password again;
+        // OAuth sign-in starts a NEW provider round trip. A spent provider code
+        // or MFA token is never sent again.
+        function restartSignIn(message) {
+            abandonAttempt();
+            var old = clearChallenge();
+            window._mat.hideOverlay();
+            if (message) window._mat.showMessage(message, "error");
+            else window._mat.hideMessage();
+            if (old && old.origin === "oauth" && old.provider) {
+                var begun;
+                try { begun = MojoAuth.startOAuthLogin(old.provider, undefined, { group_uuid: GROUP_UUID }); }
+                catch (e) { begun = Promise.reject(e); }
+                Promise.resolve(begun).catch(function (err) {
+                    window._mat.showMessage(MojoAuth.getError(err)
+                        || "Could not start " + (PROVIDER_LABELS[old.provider] || "provider") + " sign-in.", "error");
+                    focusForm();
+                });
+                return;
+            }
+            focusForm();
+        }
+
+        var MFA_COPY = {
+            totp: {
+                sub: "Enter the 6-digit code from your authenticator app.",
+                label: "Authentication code",
+                placeholder: "6-digit code",
+                inputmode: "numeric",
+                maxlength: "6",
+                toggle: "Use a recovery code instead",
+                empty: "Enter the code from your authenticator app.",
+            },
+            recovery: {
+                sub: "Enter one of the recovery codes you saved when you set up two-step verification.",
+                label: "Recovery code",
+                placeholder: "Recovery code",
+                inputmode: "text",
+                maxlength: "64",
+                toggle: "Use your authenticator app instead",
+                empty: "Enter one of your recovery codes.",
+            },
+        };
+        function againMessage(err, fallback) {
+            var text = (MojoAuth.getError(err) || fallback).replace(/[.!\s]*$/, "");
+            return text + ". Please sign in again.";
+        }
+
+        var MFA_SPENT = "That sign-in step has ended. Please sign in again.";
+
+        function setMfaMode(mode) {
+            var copy = MFA_COPY[mode];
+            mfa.mode = mode;
+            mfa.sub.textContent = copy.sub;
+            mfa.label.textContent = copy.label;
+            mfa.code.value = "";
+            mfa.code.setAttribute("placeholder", copy.placeholder);
+            mfa.code.setAttribute("inputmode", copy.inputmode);
+            mfa.code.setAttribute("maxlength", copy.maxlength);
+            mfa.code.setAttribute("autocomplete", mode === "totp" ? "one-time-code" : "off");
+            mfa.toggle.textContent = copy.toggle;
+        }
+
+        // The MFA challenge view. Built in script so every page extending
+        // this base (login and register) gets it; all text via textContent.
+        // `origin` says how the first factor was proven: "password" or
+        // "oauth" (with the provider), which decides what Start over does.
+        function showMfaChallenge(data, origin) {
+            endPending();
+            window._mat.hideOverlay();
+            clearChallenge();
+            clearPasswordFields();
+            var main = document.querySelector(".mat-main") || $("mat-page");
+            if (!main) return;
+            var methods = Array.isArray(data.mfa_methods) ? data.mfa_methods : [];
+            var token = typeof data.mfa_token === "string" ? data.mfa_token : "";
+
+            var hidden = [];
+            Array.prototype.forEach.call(main.children, function (el) {
+                if (el.id === "mat-message" || el.classList.contains("mat-header")) return;
+                hidden.push([el, el.style.display]);
+                el.style.display = "none";
+            });
+
+            var view = makeEl("div", "mat-view is-active");
+            view.setAttribute("id", "view-mfa");
+            var title = makeEl("p", "mat-view-title", "Two-step verification");
+            title.setAttribute("id", "mfa-title");
+            view.appendChild(title);
+            var sub = makeEl("p", "mat-view-sub");
+            sub.setAttribute("id", "mfa-sub");
+            view.appendChild(sub);
+
+            var form = makeEl("form");
+            form.setAttribute("novalidate", "");
+            form.setAttribute("id", "form-mfa");
+            form.setAttribute("aria-labelledby", "mfa-title");
+            var field = makeEl("div", "mat-field");
+            var lbl = makeEl("label", "mat-label");
+            lbl.setAttribute("for", "mfa-code");
+            var input = makeEl("input", "mat-input");
+            input.setAttribute("id", "mfa-code");
+            input.setAttribute("type", "text");
+            input.setAttribute("autocapitalize", "off");
+            input.setAttribute("spellcheck", "false");
+            input.setAttribute("aria-describedby", "mfa-sub");
+            field.appendChild(lbl);
+            field.appendChild(input);
+            form.appendChild(field);
+            var verifyBtn = makeEl("button", "mat-btn mat-btn-primary");
+            verifyBtn.setAttribute("type", "submit");
+            verifyBtn.setAttribute("id", "btn-mfa-verify");
+            verifyBtn.appendChild(makeEl("span", "mat-btn-text", "Verify"));
+            verifyBtn.appendChild(makeEl("span", "mat-spinner"));
+            form.appendChild(verifyBtn);
+            view.appendChild(form);
+
+            var links = makeEl("div", "mat-footer-links");
+            var toggleBtn = makeEl("button");
+            toggleBtn.setAttribute("type", "button");
+            toggleBtn.setAttribute("id", "btn-mfa-mode");
+            var restartBtn = makeEl("button", "", "Start over");
+            restartBtn.setAttribute("type", "button");
+            restartBtn.setAttribute("id", "btn-mfa-restart");
+            [toggleBtn, restartBtn].forEach(function (btn) {
+                var wrap = makeEl("span", "mat-footer-link");
+                wrap.appendChild(btn);
+                links.appendChild(wrap);
+            });
+            view.appendChild(links);
+            main.appendChild(view);
+            window._mat.hideMessage();
+
+            mfa = {
+                token: token,
+                forcedToken: null,
+                mode: "totp",
+                busy: false,
+                origin: origin && origin.type === "oauth" ? "oauth" : "password",
+                provider: origin && origin.provider || null,
+                view: view, hidden: hidden, form: form, sub: sub, label: lbl,
+                code: input, toggle: toggleBtn, submit: verifyBtn, restart: restartBtn,
+                inputs: [input],
+            };
+            var self = mfa;
+
+            // Only the authenticator (and its recovery codes) is implemented
+            // here. Anything else fails closed: never fall back to another
+            // factor the page does not offer.
+            if (!token || methods.indexOf("totp") === -1) {
+                self.token = null;
+                setMfaMode("totp");
+                input.disabled = true;
+                verifyBtn.disabled = true;
+                toggleBtn.hidden = true;
+                window._mat.showMessage(!token ? MFA_SPENT
+                    : "This account needs a verification method this page does not support. "
+                      + "Sign in from the app, or ask your administrator for help.", "error");
+                restartBtn.focus();
+            } else {
+                setMfaMode("totp");
+                input.focus();
+            }
+
+            toggleBtn.addEventListener("click", function () {
+                if (mfa !== self || self.busy || !self.token) return;
+                setMfaMode(self.mode === "totp" ? "recovery" : "totp");
+                window._mat.hideMessage();
+                input.focus();
+            });
+            restartBtn.addEventListener("click", function () {
+                if (mfa !== self) return;
+                restartSignIn();
+            });
+            form.addEventListener("submit", function (e) {
+                e.preventDefault();
+                if (mfa !== self || self.busy) return;
+                if (self.forcedToken) return submitForced(self);
+                if (!self.token) { restartSignIn(MFA_SPENT); return; }
+                var value = (input.value || "").trim();
+                if (!value) {
+                    window._mat.showMessage(MFA_COPY[self.mode].empty, "error");
+                    input.focus();
+                    return;
+                }
+                // Any submission spends the challenge on the server, whatever
+                // its outcome: never send this token again.
+                var mfaToken = self.token;
+                self.token = null;
+                self.busy = true;
+                toggleBtn.disabled = true;
+                window._mat.setLoading(verifyBtn, true);
+                window._mat.hideMessage();
+                var attempt = beginAttempt();
+                var opts = { group_uuid: GROUP_UUID, signal: attempt.signal };
+                var sent;
+                try {
+                    sent = self.mode === "recovery"
+                        ? MojoAuth.recoverTotp(mfaToken, value, opts)
+                        : MojoAuth.verifyTotp(mfaToken, value, opts);
+                } catch (err) { sent = Promise.reject(err); }
+                input.value = "";
+                Promise.resolve(sent).then(function (result) {
+                    if (!attempt.live() || mfa !== self) return;
+                    self.busy = false;
+                    window._mat.setLoading(verifyBtn, false);
+                    if (result && result.requires_password_change) {
+                        showForcedStep(self, result);
+                        return;
+                    }
+                    clearChallenge();
+                    window._mat.onAuthSuccess(result);
+                }, function (err) {
+                    if (!attempt.live() || mfa !== self) return;
+                    // Wrong code, expired challenge or unknown outcome: the
+                    // challenge is gone either way. Offer a fresh sign-in.
+                    restartSignIn(againMessage(err, "We couldn't verify that code."));
+                });
+            });
+        }
+
+        // After MFA the server can still require a permanent password. The
+        // tp: credential stays in this closure only. A weak password (400)
+        // keeps it for another try; anything else ends the attempt.
+        function showForcedStep(self, data) {
+            var forced = data && data.forced_password_token;
+            if (!forced) { restartSignIn("Could not start the required password change. Please sign in again."); return; }
+            self.forcedToken = forced;
+            self.mode = "forced";
+            $("mfa-title").textContent = "Create a permanent password";
+            self.sub.textContent = "Your temporary password worked. Choose a permanent password to finish signing in.";
+            self.toggle.hidden = true;
+            var field = self.code.parentNode;
+            field.parentNode.removeChild(field);
+            function pw(id, text) {
+                var f = makeEl("div", "mat-field");
+                var l = makeEl("label", "mat-label", text);
+                l.setAttribute("for", id);
+                var i = makeEl("input", "mat-input");
+                i.setAttribute("id", id);
+                i.setAttribute("type", "password");
+                i.setAttribute("autocomplete", "new-password");
+                f.appendChild(l);
+                f.appendChild(i);
+                if (typeof self.form.insertBefore === "function") self.form.insertBefore(f, self.submit);
+                else self.form.appendChild(f);
+                self.inputs.push(i);
+                return i;
+            }
+            self.newPassword = pw("mfa-new-password", "New password");
+            self.confirmPassword = pw("mfa-confirm-password", "Confirm new password");
+            self.submit.querySelector(".mat-btn-text").textContent = "Set password";
+            window._mat.showMessage("You need to replace your temporary password before continuing.", "info");
+            self.newPassword.focus();
+        }
+
+        function submitForced(self) {
+            var np = self.newPassword.value, cp = self.confirmPassword.value;
+            if (!np) { window._mat.showMessage("Please enter a new password.", "error"); self.newPassword.focus(); return; }
+            if (np !== cp) { window._mat.showMessage("Passwords do not match.", "error"); self.confirmPassword.focus(); return; }
+            self.busy = true;
+            window._mat.setLoading(self.submit, true);
+            window._mat.hideMessage();
+            var attempt = beginAttempt();
+            var sent;
+            try { sent = MojoAuth.completeForcedPassword(self.forcedToken, np, { signal: attempt.signal }); }
+            catch (err) { sent = Promise.reject(err); }
+            Promise.resolve(sent).then(function (result) {
+                if (!attempt.live() || mfa !== self) return;
+                clearChallenge();
+                window._mat.onAuthSuccess(result);
+            }, function (err) {
+                if (!attempt.live() || mfa !== self) return;
+                self.busy = false;
+                window._mat.setLoading(self.submit, false);
+                if (err && err.code === 400) {
+                    // A definite validation refusal: the credential was not
+                    // spent, so the person may choose another password.
+                    self.newPassword.value = "";
+                    self.confirmPassword.value = "";
+                    window._mat.showMessage(MojoAuth.getError(err) || "Choose a stronger password.", "error");
+                    self.newPassword.focus();
+                    return;
+                }
+                restartSignIn(againMessage(err, "We couldn't set your password."));
+            });
+        }
+
+        // A page leaving or restored from the back/forward cache must not
+        // keep or revive an in-memory challenge.
+        window.addEventListener("pagehide", function () {
+            if (!mfa) return;
+            abandonAttempt();
+            clearChallenge();
+            window._mat.showMessage("Sign-in was interrupted. Please sign in again.", "error");
+        });
+
         // Override "Back to website" link when ?back= param is present.
         if (paramBack) {
             var backHref = safeNavUrl(paramBack);
@@ -637,13 +1014,20 @@
             var isGroupSession = MojoAuth.getTokenType() === "grouptoken";
             var refreshToken = isGroupSession ? null : MojoAuth.getRefreshToken();
             if (refreshToken) {
+                // An explicit sign-in started meanwhile makes this check late:
+                // it then neither stores, redirects, nor logs anything out.
+                var sessionAttempt = beginAttempt();
                 window._mat.showOverlay("Checking session\u2026", "Verifying your credentials");
-                MojoAuth.refreshToken()
+                MojoAuth.refreshToken({ signal: sessionAttempt.signal })
                     .then(function () {
+                        if (!sessionAttempt.live()) return;
                         window._mat.showOverlay("Signed in!", "Taking you there now\u2026");
-                        setTimeout(function () { window._mat.redirect(); }, 800);
+                        setTimeout(function () {
+                            if (sessionAttempt.live()) window._mat.redirect();
+                        }, 800);
                     })
                     .catch(function () {
+                        if (!sessionAttempt.live()) return;
                         MojoAuth.logout();
                         window._mat.hideOverlay();
                     });
@@ -676,9 +1060,10 @@
                 sessionStorage.removeItem("oauth_provider");
             } catch (e) { storedProvider = null; }
             var provider = storedProvider || "google";
+            var oauthAttempt = beginAttempt();
             var oauthCompletion;
             try {
-                oauthCompletion = MojoAuth.completeOAuthLogin(provider);
+                oauthCompletion = MojoAuth.completeOAuthLogin(provider, { signal: oauthAttempt.signal });
             } catch (e) {
                 oauthCompletion = Promise.reject(e);
             }
@@ -701,6 +1086,7 @@
                     var oauthMethods = ["google", "apple", "github", "microsoft"].filter(hasMethod);
                     if (oauthMethods.length === 1) retryProvider = oauthMethods[0];
                 }
+                oauthRestartProvider = retryProvider;
                 pending = {
                     retryProvider: retryProvider,
                     label: knownProvider ? PROVIDER_LABELS[storedProvider] : "your provider",
@@ -716,11 +1102,11 @@
                 }, PENDING_SLOW_MS);
                 oauthCompletion.then(function (data) {
                     clearTimeout(pending.slowTimer);
-                    if (pending.abandoned) return;
-                    window._mat.onAuthSuccess(data);
+                    if (pending.abandoned || !oauthAttempt.live()) return;
+                    window._mat.onAuthSuccess(data, { type: "oauth", provider: oauthRestartProvider });
                 }, function (err) {
                     clearTimeout(pending.slowTimer);
-                    if (pending.abandoned) return;
+                    if (pending.abandoned || !oauthAttempt.live()) return;
                     showPendingFailure(err);
                 });
 
@@ -750,6 +1136,7 @@
                     // A real link to a fresh sign-in page; a late result before
                     // unload is ignored. Saved tokens still sign in there.
                     pending.abandoned = true;
+                    abandonAttempt();
                     clearTimeout(pending.slowTimer);
                 });
                 window.addEventListener("pageshow", function (e) {
@@ -763,8 +1150,12 @@
                 if (oauthBtn) window._mat.setLoading(oauthBtn, true);
                 window._mat.showMessage("Completing sign-in\u2026", "info");
                 oauthCompletion
-                    .then(window._mat.onAuthSuccess)
+                    .then(function (data) {
+                        if (!oauthAttempt.live()) return;
+                        window._mat.onAuthSuccess(data, { type: "oauth", provider: storedProvider });
+                    })
                     .catch(function (err) {
+                        if (!oauthAttempt.live()) return;
                         if (oauthBtn) window._mat.setLoading(oauthBtn, false);
                         window._mat.showMessage(MojoAuth.getError(err) || provider + " sign-in failed.", "error");
                     });
