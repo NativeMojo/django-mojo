@@ -59,12 +59,12 @@ class _FakeRedis:
         return _FakePipeline(self.store)
 
 
-def _queue(group, label):
+def _queue(group, label, source_ip=None):
     """Store one event's facts the way _queue_event does; return the payload."""
     from mojo.apps.incident import reporter
     data = reporter._create_event_dict(
         f"{PREFIX}{label}", category=CATEGORY, level=1, group=group,
-        testit_label=label)
+        source_ip=source_ip, testit_label=label)
     data.pop("group", None)
     data["group_id"] = group.pk
     fake = _FakeRedis()
@@ -365,3 +365,76 @@ def test_subtree_lock_depth_cap(opts):
         except merrors.ValueException:
             raised = True
     assert raised, "a subtree deeper than the cap must fail closed"
+
+
+def _fresh_test_ip():
+    """A benchmark-range (198.18.0.0/15) address with no GeoLocatedIP row for
+    it or its subnet, so the writer's lookup has to create one."""
+    import random
+    from mojo.apps.account.models import GeoLocatedIP
+    for _ in range(50):
+        ip = f"198.{random.randint(18, 19)}.{random.randint(0, 255)}.{random.randint(1, 254)}"
+        subnet = ip[:ip.rfind('.')]
+        if not GeoLocatedIP.objects.filter(subnet=subnet).exists():
+            return ip
+    raise AssertionError("no free test subnet in 198.18.0.0/15")
+
+
+def _create_ip_elsewhere(create, ip, outcome):
+    """Commit the same GeoLocatedIP row on another connection, through the
+    unpatched manager `create`."""
+    from django.db import connection
+    try:
+        create(
+            ip_address=ip, subnet=ip[:ip.rfind('.')], provider="internal")
+        outcome["rival"] = "ok"
+    except Exception as exc:
+        outcome["rival"] = exc
+    finally:
+        connection.close()
+
+
+@th.django_unit_test("#13087 (f): a rival connection creating the same IP row does not lose the queued event")
+def test_ip_lookup_race_keeps_event(opts):
+    _postgres_only(opts)
+    from mojo.apps.account.models import GeoLocatedIP
+    from mojo.apps.incident import reporter
+    from mojo.apps.incident.models import Event
+    group = _make_group("f")
+    ip = _fresh_test_ip()
+    payload, fake = _queue(group, "f", source_ip=ip)
+    manager = GeoLocatedIP.objects
+    original_create = manager.create
+    outcome = {}
+
+    def racing_create(*args, **kwargs):
+        # Just before the writer's own insert, another connection commits the
+        # same IP, so the writer's insert hits the unique constraint.
+        if kwargs.get("ip_address") == ip and "rival" not in outcome:
+            outcome["rival"] = "pending"
+            rival = threading.Thread(
+                target=_create_ip_elsewhere, args=(original_create, ip, outcome))
+            rival.start()
+            rival.join(JOIN_TIMEOUT)
+        return original_create(*args, **kwargs)
+
+    manager.create = racing_create
+    try:
+        try:
+            event = reporter.write_queued_event(payload, redis=fake)
+        except Exception as exc:
+            event = exc
+    finally:
+        del manager.create
+        GeoLocatedIP.objects.filter(ip_address=ip).delete()
+    assert outcome.get("rival") == "ok", f"the rival insert must commit: {outcome.get('rival')!r}"
+    assert not isinstance(event, Exception), f"the write must not fail: {event!r}"
+    stored = list(Event.objects.filter(category=CATEGORY, details=f"{PREFIX}f"))
+    assert len(stored) == 1, f"exactly one event must be stored, got {len(stored)}"
+    assert stored[0].group_id == group.pk, "the event must keep its live group"
+    assert stored[0].metadata.get("group_id") == group.pk, "metadata must name the group"
+    assert stored[0].source_ip == ip, "the event must keep its source IP"
+    assert reporter.write_queued_event(payload, redis=fake) is None, \
+        "a replay of the same job must write nothing"
+    assert Event.objects.filter(category=CATEGORY, details=f"{PREFIX}f").count() == 1, \
+        "a replay must not duplicate the event"

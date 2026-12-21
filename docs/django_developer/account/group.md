@@ -226,8 +226,13 @@ What this does not cover:
   REST cannot delete groups.
 - A transaction that already holds a row the delete will null or cascade and
   then inserts or re-keys a row referencing the group can deadlock with the
-  delete. PostgreSQL aborts one side with `40P01`, which can be retried.
-  `Event.publish()` setting an incident's group is the known case.
+  delete. PostgreSQL aborts one side with `40P01`; the caller retries the
+  whole aborted transaction, not just its last statement. Known cases:
+  `Event.publish()` setting an incident's group, and a subgroup save or
+  create under the deleted group, which locks its parent chain from the
+  bottom up while the delete locks from the top down. That create can come
+  from a member who manages a parent opted in to `allows_member_subgroups`,
+  not only from an admin.
 - A writer that waited and commits after the delete still fails on the
   missing group, as before, unless it re-reads the group under `FOR KEY
   SHARE` the way the queued incident writer does.

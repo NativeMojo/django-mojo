@@ -160,7 +160,8 @@ def write_queued_event(payload, redis=None):
     ``_create_event_dict`` captured on the request thread are read back from
     Redis. Missing facts (expired, or a second run of the same job) write
     nothing. A group deleted while the job waited is dropped to None — the
-    metadata snapshot still names it.
+    metadata snapshot still names it. The geolocation lookup runs before the
+    insert's transaction, so it never holds the group lock.
     """
     key = payload.get("key")
     event_data = _claim_queued(key, redis=redis) if key else None
@@ -172,12 +173,26 @@ def write_queued_event(payload, redis=None):
             f"facts (expired or already written); nothing to write")
         return None
     from django.db import transaction
+    from .models import Event
     group_id = event_data.pop("group_id", None)
+    event = Event(**event_data)
+    # Resolve the IP's geolocation before the transaction. The lookup may
+    # create a GeoLocatedIP and recover from a rival insert of the same IP
+    # (IntegrityError), which would break an open transaction and lose the
+    # event; it may also call a provider, which must not run under the group
+    # lock. Event.geo_ip caches a found row on the instance (#13087).
+    geo_ip = event.geo_ip
     # One transaction for the group read and the insert, so a concurrent
     # Group.delete() and this write take turns on the group row (#13087).
     with transaction.atomic():
-        event_data["group"] = _key_share_group(group_id) if group_id else None
-        event = _save_event(event_data)
+        event.group = _key_share_group(group_id) if group_id else None
+        if geo_ip is None:
+            # No location: keep sync_metadata from retrying the lookup here.
+            event._geo_ip = False
+        event.sync_metadata()
+        event.save()
+    if geo_ip is None:
+        event._geo_ip = None
     event.publish()
     return event
 
