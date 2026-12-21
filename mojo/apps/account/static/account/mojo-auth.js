@@ -69,6 +69,8 @@
         passkeyRegisterComplete: '/api/account/passkeys/register/complete',
         smsLogin:           '/api/auth/sms/login',
         smsVerify:          '/api/auth/sms/verify',
+        totpVerify:         '/api/auth/totp/verify',
+        totpRecover:        '/api/auth/totp/recover',
         oauthBegin:         '/api/auth/oauth/{provider}/begin',
         oauthComplete:      '/api/auth/oauth/{provider}/complete',
         oauthVerifyEmail:   '/api/auth/oauth/{provider}/verify_email',
@@ -120,13 +122,29 @@
         return _baseURL.replace(/\/$/, '') + path;
     }
 
-    function post(url, body, headers) {
+    // An optional AbortSignal cancels the request, and _live() re-checks it
+    // before any token is adopted: aborting fetch cannot stop a response that
+    // has already resolved, so the abandoned attempt must refuse it here.
+    function _abortError() {
+        var e = new Error('Sign-in attempt was cancelled');
+        e.name = 'AbortError';
+        return e;
+    }
+
+    function _live(signal) {
+        if (signal && signal.aborted) throw _abortError();
+    }
+
+    function post(url, body, headers, signal) {
+        if (signal && signal.aborted) return Promise.reject(_abortError());
         var h = Object.assign({ 'Content-Type': 'application/json' }, headers || {});
-        return fetch(url, {
+        var init = {
             method: 'POST',
             headers: h,
             body: JSON.stringify(body || {})
-        }).then(function (res) {
+        };
+        if (signal) init.signal = signal;
+        return fetch(url, init).then(function (res) {
             return res.json().then(function (json) {
                 if (!res.ok) throw json;
                 return json;
@@ -134,18 +152,18 @@
         });
     }
 
-    function protectedPost(url, body, purpose) {
+    function protectedPost(url, body, purpose, signal) {
         var payload = _withDevice(body);
-        if (!_bouncerTokenProvider) return post(url, payload);
+        if (!_bouncerTokenProvider) return post(url, payload, null, signal);
         function attempt(retried) {
             return MojoAuth.getBouncerToken(purpose, {duid: payload.duid || ''}).then(function (token) {
                 if (!token) throw new Error('Verification is unavailable. Reload the page to continue.');
                 payload.bouncer_token = token;
-                return post(url, payload).catch(function (error) {
+                return post(url, payload, null, signal).catch(function (error) {
                     // This rejection is raised by the Bouncer decorator before
                     // credentials or an action are processed. Never replay an
                     // uncertain network outcome or an actual credential failure.
-                    if (!retried && error && error.error === 'Invalid bouncer token' && error.code === 403) return attempt(true);
+                    if (!retried && !(signal && signal.aborted) && error && error.error === 'Invalid bouncer token' && error.code === 403) return attempt(true);
                     throw error;
                 });
             });
@@ -179,15 +197,36 @@
         return t.indexOf(GROUP_TOKEN_PREFIX) === 0 ? 'grouptoken' : 'bearer';
     }
 
-    function saveTokens(data) {
+    // A response the server marked as failed is an error even when it arrived
+    // with a 2xx status. It is never a challenge or a session.
+    function _checkEnvelope(data) {
+        if (data && data.status === false) {
+            var e = new Error((data && data.error) || 'Sign-in failed');
+            e.error = data.error;
+            e.code = data.code;
+            throw e;
+        }
+        return (data && data.data) ? data.data : data;
+    }
+
+    function saveTokens(data, signal) {
         // Response shape: { status, data: { access_token, refresh_token, user } }
         // or, for a gated destination: { access_token: "gt1.…", token_type,
-        // expires_in, group, user } — with NO refresh_token. A temporary-password
-        // authentication is successful but deliberately has no access token;
-        // preserve that challenge for the caller instead of treating it as a
-        // malformed login package.
-        var d = (data && data.data) ? data.data : data;
-        if (d && d.requires_password_change) return d;
+        // expires_in, group, user } — with NO refresh_token. Two answers are
+        // successful but deliberately carry no access token, and are returned
+        // to the caller unsaved instead of being treated as a malformed login:
+        // an MFA challenge ({ mfa_required, mfa_token, mfa_methods }) and a
+        // temporary-password challenge ({ requires_password_change,
+        // forced_password_token }). Neither writes or clears storage, so an
+        // earlier session is left exactly as it was.
+        //
+        // The attempt that asked for this answer may have been abandoned while
+        // it was in flight. Then neither a session nor a challenge belongs to
+        // anyone: refuse it. This function is synchronous from here to the
+        // last write, so nothing can abandon the attempt in between.
+        _live(signal);
+        var d = _checkEnvelope(data);
+        if (d && (d.mfa_required || d.requires_password_change)) return d;
         if (!d || !d.access_token) throw new Error('No access_token in response');
         localStorage.setItem(KEYS.access, d.access_token);
         // CLEAR on absence, never leave the previous one behind. A response
@@ -373,24 +412,23 @@
          *   - group_uuid {string}: operator/group UUID forwarded to the
          *     server so request.group middleware and USER_LOGIN_HANDLER
          *     receive multi-tenant context.
+         *   - signal {AbortSignal}: abandons the attempt; a late answer is
+         *     then refused instead of stored.
          * @returns {Promise<object>} response data ({ access_token, refresh_token, user })
          *
          * NOTE: An incomplete login returns a challenge instead of tokens:
-         * { mfa_required: true, ... } for MFA, or
+         * { mfa_required: true, mfa_token, mfa_methods, expires_in } for MFA
+         * (finish it with verifyTotp() or recoverTotp()), or
          * { requires_password_change: true, forced_password_token, ... } for
          * an administrator-issued temporary password. Check both flags before
-         * assuming login is complete.
+         * assuming login is complete. A challenge stores nothing.
          */
         login: function (username, password, options) {
             var payload = { username: username, password: password };
             if (options && options.group_uuid) payload.group_uuid = options.group_uuid;
-            return protectedPost(ep('login'), payload, 'login')
-                .then(function (resp) {
-                    var d = resp.data || resp;
-                    // MFA challenge — tokens not issued yet, return raw for caller to handle
-                    if (d.mfa_required) return d;
-                    return saveTokens(resp);
-                });
+            var signal = options && options.signal;
+            return protectedPost(ep('login'), payload, 'login', signal)
+                .then(function (resp) { return saveTokens(resp, signal); });
         },
 
         // -----------------------------------------------------------------------
@@ -543,11 +581,12 @@
          * @param {string} newPassword
          * @returns {Promise<object>}
          */
-        completeForcedPassword: function (token, newPassword) {
+        completeForcedPassword: function (token, newPassword, options) {
+            var signal = options && options.signal;
             return post(ep('forcedPassword'), _withDevice({
                 token: token,
                 new_password: newPassword
-            })).then(saveTokens);
+            }), null, signal).then(function (resp) { return saveTokens(resp, signal); });
         },
 
         // -----------------------------------------------------------------------
@@ -829,6 +868,49 @@
         },
 
         // -----------------------------------------------------------------------
+        // Authenticator (TOTP) second factor
+        // -----------------------------------------------------------------------
+
+        /**
+         * Finish an MFA challenge from login() or completeOAuthLogin() with an
+         * authenticator code. Stores tokens on success. The answer can itself be
+         * a { requires_password_change } challenge, returned unsaved.
+         *
+         * The server spends the mfa_token BEFORE it checks the code, so a wrong
+         * code, an expired token or an unknown network outcome ends this
+         * challenge: start sign-in again. Never retry with the same token.
+         * Keep the token in page memory only.
+         * @param {string} mfaToken - mfa_token from the challenge
+         * @param {string} code     - 6-digit authenticator code
+         * @param {object} [options] - { group_uuid, signal }
+         * @returns {Promise<object>}
+         */
+        verifyTotp: function (mfaToken, code, options) {
+            var payload = { mfa_token: mfaToken, code: code };
+            if (options && options.group_uuid) payload.group_uuid = options.group_uuid;
+            var signal = options && options.signal;
+            return post(ep('totpVerify'), _withDevice(payload), null, signal)
+                .then(function (resp) { return saveTokens(resp, signal); });
+        },
+
+        /**
+         * Finish an MFA challenge with one of the account's recovery codes
+         * instead of an authenticator code. Same rules as verifyTotp(): the
+         * challenge is spent by any submission, success or not.
+         * @param {string} mfaToken     - mfa_token from the challenge
+         * @param {string} recoveryCode - a recovery code
+         * @param {object} [options]    - { group_uuid, signal }
+         * @returns {Promise<object>}
+         */
+        recoverTotp: function (mfaToken, recoveryCode, options) {
+            var payload = { mfa_token: mfaToken, recovery_code: recoveryCode };
+            if (options && options.group_uuid) payload.group_uuid = options.group_uuid;
+            var signal = options && options.signal;
+            return post(ep('totpRecover'), _withDevice(payload), null, signal)
+                .then(function (resp) { return saveTokens(resp, signal); });
+        },
+
+        // -----------------------------------------------------------------------
         // Auth config
         // -----------------------------------------------------------------------
 
@@ -921,22 +1003,32 @@
          * { email_verification_required: true, pending_token, email,
          *   expires_in, provider }. A 6-digit code was emailed; pass it to
          * verifyOAuthEmail() with the pending_token. Keep the token in memory.
+         *
+         * An account that must pass MFA gets { mfa_required, mfa_token,
+         * mfa_methods } instead, also unsaved; finish it with verifyTotp() or
+         * recoverTotp(). Never call this again for the same ?code: a provider
+         * authorization code is single-use (RFC 6749 4.1.2), so a restart means
+         * a new startOAuthLogin().
          * @param {string} provider  - e.g. 'google'
+         * @param {object} [options] - { signal }
          * @returns {Promise<object>}
          */
-        completeOAuthLogin: function (provider) {
+        completeOAuthLogin: function (provider, options) {
             var params = new URLSearchParams(window.location.search);
             var code  = params.get('code');
             var state = params.get('state');
+            var signal = options && options.signal;
             if (!code) return Promise.reject(new Error('No OAuth code in URL'));
             return post(ep('oauthComplete', { provider: provider }), _withDevice({
                 code: code,
                 state: state
-            })).then(function (resp) {
-                var d = resp.data || resp;
+            }), null, signal).then(function (resp) {
+                // A failed envelope is an error, never an email-proof answer.
+                _live(signal);
+                var d = _checkEnvelope(resp);
                 // Email proof pending — tokens not issued yet, return raw for caller to handle
-                if (d.email_verification_required) return d;
-                return saveTokens(resp);
+                if (d && d.email_verification_required) return d;
+                return saveTokens(resp, signal);
             });
         },
 
@@ -1079,9 +1171,11 @@
         /**
          * Refresh the access token using the stored refresh token.
          * Stores the new tokens on success.
+         * @param {object} [options] - { signal }: a refresh abandoned while in
+         *                             flight stores nothing.
          * @returns {Promise<object>}
          */
-        refreshToken: function () {
+        refreshToken: function (options) {
             // A group-scoped session has no refresh path BY DESIGN — the whole
             // point is that it cannot become a platform JWT. Refuse before the
             // network call so a refresh token stranded by an earlier session
@@ -1092,7 +1186,9 @@
             }
             var refreshToken = localStorage.getItem(KEYS.refresh);
             if (!refreshToken) return Promise.reject(new Error('No refresh token stored'));
-            return post(ep('refreshToken'), { refresh_token: refreshToken }).then(saveTokens);
+            var signal = options && options.signal;
+            return post(ep('refreshToken'), { refresh_token: refreshToken }, null, signal)
+                .then(function (resp) { return saveTokens(resp, signal); });
         },
 
         // -----------------------------------------------------------------------
