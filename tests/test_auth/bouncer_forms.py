@@ -283,7 +283,7 @@ def test_register_no_github_when_disabled(opts):
 @th.django_unit_test("login.html submit handler passes { group_uuid: cfg.groupUuid } to MojoAuth.login")
 def test_login_form_passes_group_uuid_option(opts):
     html = _render('account/login.html', group=opts.group)
-    expected = 'MojoAuth.login(u, p, { group_uuid: cfg.groupUuid })'
+    expected = 'MojoAuth.login(u, p, { group_uuid: cfg.groupUuid, signal: attempt.signal })'
     assert_true(
         expected in html,
         f"login.html submit handler must call `{expected}` so request.group "
@@ -431,7 +431,7 @@ def test_mojo_auth_forced_password_contract(opts):
         "mojo-auth.js must return a forced-password challenge to the caller "
         "instead of passing it to saveTokens and throwing No access_token")
     assert_true(
-        'completeForcedPassword: function (token, newPassword)' in source,
+        'completeForcedPassword: function (token, newPassword, options)' in source,
         "mojo-auth.js must expose a helper that exchanges the one-time tp: "
         "credential and permanent password for the normal login package")
 

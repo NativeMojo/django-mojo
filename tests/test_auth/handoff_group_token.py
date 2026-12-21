@@ -398,7 +398,7 @@ def test_js_is_token_expired_is_kind_aware(opts):
 def test_js_group_session_has_no_upgrade_path(opts):
     src = _js()
 
-    refresh = _block(src, "refreshToken: function () {", "\n        },", "refreshToken")
+    refresh = _block(src, "refreshToken: function (options) {", "\n        },", "refreshToken")
     assert_true("getTokenType() === 'grouptoken'" in refresh,
                 "refreshToken must refuse under a group-scoped session — that "
                 "path is exactly how a confined token would become a platform pair")
@@ -432,7 +432,7 @@ def test_template_session_check_is_type_guarded(opts):
     assert_true('MojoAuth.getTokenType() === "grouptoken"' in check,
                 "the session check must recognise a group-scoped session")
     assert_true(check.index('getTokenType() === "grouptoken"')
-                < check.index("MojoAuth.refreshToken()"),
+                < check.index("MojoAuth.refreshToken("),
                 "the guard must precede the refresh call: the .catch on that "
                 "call runs MojoAuth.logout(), which would throw away a valid "
                 "group token")

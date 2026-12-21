@@ -226,7 +226,8 @@
         // last write, so nothing can abandon the attempt in between.
         _live(signal);
         var d = _checkEnvelope(data);
-        if (d && (d.mfa_required || d.requires_password_change)) return d;
+        if (d && d.mfa_required) return d;
+        if (d && d.requires_password_change) return d;
         if (!d || !d.access_token) throw new Error('No access_token in response');
         localStorage.setItem(KEYS.access, d.access_token);
         // CLEAR on absence, never leave the previous one behind. A response
