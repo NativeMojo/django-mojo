@@ -171,12 +171,37 @@ def write_queued_event(payload, redis=None):
             f"queued {payload.get('category')!r} event {key} has no stored "
             f"facts (expired or already written); nothing to write")
         return None
-    from mojo.apps.account.models import Group
+    from django.db import transaction
     group_id = event_data.pop("group_id", None)
-    event_data["group"] = Group.objects.filter(pk=group_id).first() if group_id else None
-    event = _save_event(event_data)
+    # One transaction for the group read and the insert, so a concurrent
+    # Group.delete() and this write take turns on the group row (#13087).
+    with transaction.atomic():
+        event_data["group"] = _key_share_group(group_id) if group_id else None
+        event = _save_event(event_data)
     event.publish()
     return event
+
+
+def _key_share_group(group_id):
+    """The live group, read under FOR KEY SHARE on PostgreSQL. None when gone.
+
+    KEY SHARE is the lock the event insert's foreign key check takes anyway;
+    taking it with the read makes the writer wait for a Group.delete() that
+    holds the row (FOR UPDATE) and then see the row is gone, so the event is
+    saved with group None instead of failing at commit. A writer that locks
+    first makes the delete wait, and the delete then nulls this event. It is
+    the writer's first row lock, so it cannot deadlock with the delete.
+    Other backends keep the plain read. Never raises for a missing group.
+    """
+    from django.db import connection
+    from mojo.apps.account.models import Group
+    if connection.vendor != "postgresql":
+        return Group.objects.filter(pk=group_id).first()
+    table = connection.ops.quote_name(Group._meta.db_table)
+    pk_column = connection.ops.quote_name(Group._meta.pk.column)
+    rows = list(Group.objects.raw(
+        f"SELECT * FROM {table} WHERE {pk_column} = %s FOR KEY SHARE", [group_id]))
+    return rows[0] if rows else None
 
 
 def _save_event(event_data):

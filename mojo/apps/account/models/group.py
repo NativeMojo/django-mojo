@@ -372,6 +372,25 @@ class Group(MojoSecrets, MojoModel):
         self._remember_link_settings(metadata=writes_metadata, parent=writes_parent)
         return result
 
+    def delete(self, using=None, keep_parents=False):
+        """Lock this group and every descendant FOR UPDATE, then delete.
+
+        Django nulls and cascades references in Python, and PostgreSQL checks
+        the deferred foreign keys only at commit. Without the lock, a row that
+        references a group in the subtree and commits during the delete
+        either fails the delete or fails itself (#13087). FOR UPDATE excludes
+        the KEY SHARE every referencing insert takes, so such a writer either
+        commits before the delete reads its references, or waits for the
+        delete and then finds the group gone. The lock, collect, SET NULL and
+        DELETE are one transaction. QuerySet.delete() does not come here.
+        """
+        from django.db import router
+        from mojo.apps.account.services import group_hierarchy
+        using = using or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            group_hierarchy.lock_subtree_for_delete(self, using=using)
+            return super().delete(using=using, keep_parents=keep_parents)
+
     def is_effectively_active(self, max_depth=8):
         """A group counts as active only if it AND every ancestor is active
         (DM-048): deactivating a parent darkens its whole subtree dynamically —
