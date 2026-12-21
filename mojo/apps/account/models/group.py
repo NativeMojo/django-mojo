@@ -143,13 +143,19 @@ class Group(MojoSecrets, MojoModel):
             ]
         }
 
+    def _metadata_dict(self):
+        # A row saved before #6365 may hold a non-object (0, false, [], "").
+        # It has no settings: read it as empty instead of raising, the rule
+        # get_metadata_value already follows (#6350).
+        return self.metadata if isinstance(self.metadata, dict) else {}
+
     @property
     def timezone(self):
-        return self.metadata.get("timezone", "America/Los_Angeles")
+        return self._metadata_dict().get("timezone", "America/Los_Angeles")
 
     @property
     def short_name(self):
-        return self.metadata.get("short_name", "")
+        return self._metadata_dict().get("short_name", "")
 
     @property
     def thumbnail(self):
@@ -441,7 +447,7 @@ class Group(MojoSecrets, MojoModel):
         return self.metadata
 
     def get_protected_metadata(self, key, default=None):
-        meta = self.metadata or {}
+        meta = self._metadata_dict()
         protected = meta.get("protected") or {}
         return protected.get(key, default)
 
@@ -1161,7 +1167,24 @@ class Group(MojoSecrets, MojoModel):
                     "admin tier (groups / manage_groups) required to change sub-group creation")
             if not isinstance(data_dict["allow_member_subgroups"], bool):
                 raise merrors.ValueException("allow_member_subgroups must be true or false")
+        if isinstance(data_dict, dict) and "metadata" in data_dict:
+            self._refuse_non_object_metadata(data_dict["metadata"])
         return super().on_rest_save(request, data_dict)
+
+    @staticmethod
+    def _refuse_non_object_metadata(value):
+        # #6365: metadata is the group's settings object. The shared JSON
+        # field handler stores a non-object as it is, after which every
+        # reader that expects a dictionary fails, and null breaks the column.
+        # Refuse it here, before any field is set. A JSON string is judged by
+        # what it parses to, as the shared handler does.
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except (json.JSONDecodeError, ValueError):
+                pass
+        if not isinstance(value, dict):
+            raise merrors.ValueException("metadata must be an object")
 
     def on_rest_pre_save(self, changed_fields, created):
         self._guard_webapp_url_and_tree(created)
@@ -1170,14 +1193,14 @@ class Group(MojoSecrets, MojoModel):
             group_hierarchy.validate_parent(self, self.parent)
         # Reject an invalid auth config at write time so a bad
         # metadata.auth_config surfaces as a 400 here, not a render error later.
-        auth_cfg = (self.metadata or {}).get("auth_config")
+        auth_cfg = self._metadata_dict().get("auth_config")
         if auth_cfg is not None:
             from mojo.apps.account.services.auth_config import validate_auth_config
             validate_auth_config(auth_cfg)
         # Same for geofence rules — a typo'd rule must 400 here, not surface
         # as a request-time rule_invalid deny. Validation runs on the merged
         # metadata, so partial REST updates are checked post-merge.
-        gf_rule = (self.metadata or {}).get("geofence")
+        gf_rule = self._metadata_dict().get("geofence")
         if gf_rule is not None:
             from mojo import errors as merrors
             from mojo.apps.account.services.geofence.dsl import validate_rule
@@ -1188,7 +1211,7 @@ class Group(MojoSecrets, MojoModel):
         # geofence_strict is the per-group strict-posture override: tri-state
         # (absent/null = inherit the global GEOFENCE_STRICT_POSTURE). Anything
         # non-boolean must 400 here, not silently coerce at decision time.
-        gf_strict = (self.metadata or {}).get("geofence_strict")
+        gf_strict = self._metadata_dict().get("geofence_strict")
         if gf_strict is not None and not isinstance(gf_strict, bool):
             from mojo import errors as merrors
             raise merrors.ValueException(
@@ -1203,7 +1226,7 @@ class Group(MojoSecrets, MojoModel):
         if not created and self.pk:
             old_md = type(self).objects.filter(
                 pk=self.pk).values_list("metadata", flat=True).first()
-            old_strict = (old_md or {}).get("geofence_strict")
+            old_strict = (old_md if isinstance(old_md, dict) else {}).get("geofence_strict")
         if gf_strict != old_strict:
             from mojo import errors as merrors
             # A group API key's own list (which a group manager fills in) or
