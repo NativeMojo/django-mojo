@@ -873,8 +873,8 @@ What happens on a deferred call:
 3. `report_event` returns `None` — there is no row yet.
 4. The job (`reporter.write_queued_event`) claims the facts with a MULTI
    get+delete, re-resolves the group (a group deleted meanwhile becomes
-   `None`; the metadata snapshot keeps its name), then saves, geolocates and
-   `publish()`es — rules, incidents and handlers fire as they always did,
+   `None`; the metadata snapshot keeps its id and name), geolocates the
+   source IP, then saves and `publish()`es — rules, incidents and handlers fire as they always did,
    just from the job. A second run of the same job finds nothing and writes
    nothing.
 
@@ -891,6 +891,20 @@ It stays inline — today's path, returning the `Event` — when:
   refused or unconfirmed). The Redis copy is deleted first, so a job row that
   jobs committed but could not confirm finds nothing if an operator requeues
   it — the inline write is the only one.
+
+The group read and the insert are one transaction, and on PostgreSQL the
+group is read `FOR KEY SHARE`. A `Group.delete()` running at the same time
+(see the account Group docs) and this write take turns: if the write locked
+first, the delete waits and then sets the event's group to `NULL`; if the
+delete locked first, the write waits, finds the group gone and saves the
+event with group `None`; if that delete rolls back, the event keeps its
+group. Either way the event is saved and the delete succeeds (#13087).
+The source IP's geolocation is looked up before that transaction, so a rival
+insert of the same IP, or a provider call, never runs under the group lock
+or breaks the insert.
+`publish()` runs after that transaction and is not covered: if the group is
+deleted between the two, the incident work for that event can fail, while
+the event row itself is kept.
 
 Consequences to know about:
 

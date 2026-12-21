@@ -21,6 +21,10 @@ def lock_rows(queryset):
     key lock; one that changes it is escalated to it by PostgreSQL itself. The alias is resolved the way select_for_update() resolves it, so
     a backend without the NO KEY mode keeps its current lock instead of
     raising NotSupportedError.
+
+    The one exception is a delete (lock_subtree_for_delete): it must exclude
+    the KEY SHARE that referencing inserts take, so only a delete takes FOR
+    UPDATE. Saves keep FOR NO KEY UPDATE.
     """
     from django.db import connections, router
     alias = queryset._db or router.db_for_write(queryset.model)
@@ -63,3 +67,42 @@ def validate_parent(group, parent, lock=False):
     chain = ancestors(parent, include_self=True, lock=lock)
     if group.pk is not None and any(item.pk == group.pk for item in chain):
         raise merrors.ValueException("A group cannot be parented beneath its descendant")
+
+
+def lock_subtree_for_delete(group, using=None, max_depth=MAX_ANCESTOR_DEPTH):
+    """Lock a group and every descendant FOR UPDATE, for Group.delete().
+
+    Group.parent cascades, so descendants are deleted inside the root's
+    delete without their own delete(); a root-only lock would leave them
+    open. FOR UPDATE (not lock_rows' NO KEY mode) is what excludes the KEY
+    SHARE a referencing insert takes (#13087). A child inserted under a
+    locked parent cannot commit, because its own foreign key check needs KEY
+    SHARE on the parent, so the locked set is the set that gets deleted.
+    Levels are locked in pk order. Deeper than max_depth fails closed.
+    Returns the locked pks, root first.
+    """
+    from django.db import router
+    from mojo.apps.account.models.group import Group
+
+    if group.pk is None:
+        return []
+    alias = using or router.db_for_write(Group, instance=group)
+    rows = Group.objects.using(alias)
+    locked = list(rows.filter(pk=group.pk).select_for_update().values_list("pk", flat=True))
+    seen = set(locked)
+    frontier = list(locked)
+    depth = 0
+    while frontier:
+        children = [
+            pk for pk in rows.filter(parent_id__in=frontier).order_by("pk")
+            .select_for_update().values_list("pk", flat=True)
+            if pk not in seen]
+        if not children:
+            break
+        depth += 1
+        if depth > int(max_depth):
+            raise merrors.ValueException("Group hierarchy exceeds the supported depth")
+        seen.update(children)
+        locked.extend(children)
+        frontier = children
+    return locked

@@ -206,6 +206,37 @@ for that group while it is held. A save that leaves the unique column
 is escalated to it by PostgreSQL itself, so `FOR UPDATE` buys nothing there. The helper passes `no_key` from the write
 connection's features, so a backend without the mode keeps its ordinary lock.
 
+**Delete is the one exception.** `Group.delete()` first locks the group and
+every descendant `FOR UPDATE`
+(`group_hierarchy.lock_subtree_for_delete`), level by level in pk order, in
+the same transaction as Django's collect, `SET NULL` and `DELETE`. Django
+nulls and cascades references in Python and PostgreSQL checks the deferred
+foreign keys only at commit, so without that lock a row referencing a group
+in the subtree that commits during the delete either fails the delete
+("still referenced") or fails itself ("not present in table
+account_group"). With it, a referencing insert that already holds its
+`FOR KEY SHARE` makes the delete wait and is then nulled or cascaded, and one
+that arrives later waits for the delete. A subtree deeper than
+`MAX_ANCESTOR_DEPTH` levels is refused with a `ValueException` (#13087).
+
+What this does not cover:
+
+- `QuerySet.delete()` and the admin bulk "delete selected" action do not call
+  `Group.delete()` and keep the race. The admin single delete is covered.
+  REST cannot delete groups.
+- A transaction that already holds a row the delete will null or cascade and
+  then inserts or re-keys a row referencing the group can deadlock with the
+  delete. PostgreSQL aborts one side with `40P01`; the caller retries the
+  whole aborted transaction, not just its last statement. Known cases:
+  `Event.publish()` setting an incident's group, and a subgroup save or
+  create under the deleted group, which locks its parent chain from the
+  bottom up while the delete locks from the top down. That create can come
+  from a member who manages a parent opted in to `allows_member_subgroups`,
+  not only from an admin.
+- A writer that waited and commits after the delete still fails on the
+  missing group, as before, unless it re-reads the group under `FOR KEY
+  SHARE` the way the queued incident writer does.
+
 What the instance remembers follows what it really read and wrote, the two
 keys and the parent separately:
 

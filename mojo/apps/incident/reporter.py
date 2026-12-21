@@ -160,7 +160,8 @@ def write_queued_event(payload, redis=None):
     ``_create_event_dict`` captured on the request thread are read back from
     Redis. Missing facts (expired, or a second run of the same job) write
     nothing. A group deleted while the job waited is dropped to None — the
-    metadata snapshot still names it.
+    metadata snapshot still names it. The geolocation lookup runs before the
+    insert's transaction, so it never holds the group lock.
     """
     key = payload.get("key")
     event_data = _claim_queued(key, redis=redis) if key else None
@@ -171,12 +172,51 @@ def write_queued_event(payload, redis=None):
             f"queued {payload.get('category')!r} event {key} has no stored "
             f"facts (expired or already written); nothing to write")
         return None
-    from mojo.apps.account.models import Group
+    from django.db import transaction
+    from .models import Event
     group_id = event_data.pop("group_id", None)
-    event_data["group"] = Group.objects.filter(pk=group_id).first() if group_id else None
-    event = _save_event(event_data)
+    event = Event(**event_data)
+    # Resolve the IP's geolocation before the transaction. The lookup may
+    # create a GeoLocatedIP and recover from a rival insert of the same IP
+    # (IntegrityError), which would break an open transaction and lose the
+    # event; it may also call a provider, which must not run under the group
+    # lock. Event.geo_ip caches a found row on the instance (#13087).
+    geo_ip = event.geo_ip
+    # One transaction for the group read and the insert, so a concurrent
+    # Group.delete() and this write take turns on the group row (#13087).
+    with transaction.atomic():
+        event.group = _key_share_group(group_id) if group_id else None
+        if geo_ip is None:
+            # No location: keep sync_metadata from retrying the lookup here.
+            event._geo_ip = False
+        event.sync_metadata()
+        event.save()
+    if geo_ip is None:
+        event._geo_ip = None
     event.publish()
     return event
+
+
+def _key_share_group(group_id):
+    """The live group, read under FOR KEY SHARE on PostgreSQL. None when gone.
+
+    KEY SHARE is the lock the event insert's foreign key check takes anyway;
+    taking it with the read makes the writer wait for a Group.delete() that
+    holds the row (FOR UPDATE) and then see the row is gone, so the event is
+    saved with group None instead of failing at commit. A writer that locks
+    first makes the delete wait, and the delete then nulls this event. It is
+    the writer's first row lock, so it cannot deadlock with the delete.
+    Other backends keep the plain read. Never raises for a missing group.
+    """
+    from django.db import connection
+    from mojo.apps.account.models import Group
+    if connection.vendor != "postgresql":
+        return Group.objects.filter(pk=group_id).first()
+    table = connection.ops.quote_name(Group._meta.db_table)
+    pk_column = connection.ops.quote_name(Group._meta.pk.column)
+    rows = list(Group.objects.raw(
+        f"SELECT * FROM {table} WHERE {pk_column} = %s FOR KEY SHARE", [group_id]))
+    return rows[0] if rows else None
 
 
 def _save_event(event_data):
