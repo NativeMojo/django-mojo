@@ -1,0 +1,9 @@
+{% extends "billing/email/base.html" %}{% load billing_text %}{% block content %}<p>Your invoice {{ bills.0.number }} is for {{ total_amount|money:currency }}.</p>
+{% if how == "nothing" %}<p>There is nothing to pay.</p>
+{% else %}<p style="font-size:22px;font-weight:700">{{ balance_amount|money:currency }} <span style="font-size:16px;font-weight:400">due {{ due_on|date:"j F Y" }}</span></p>
+{% endif %}{% if how == "on_its_way" %}<p>Your payment is being processed. A payment from a bank account can take a few days.</p>
+{% elif how == "autopay" %}<p>Your default payment method will be charged on {{ charge_on|date:"j F Y" }}.</p>
+{% elif how == "approval" %}<p>This charge waits for your approval. Sign in to approve it, or pay it here.</p>
+{% elif how == "instructions" and payment_instructions %}<p>How to pay:</p>
+<p>{{ payment_instructions|linebreaksbr }}</p>
+{% endif %}{% if how == "online" or how == "approval" %}{% include "billing/email/_button.html" with url=bills.0.url label="See and pay" %}{% else %}{% include "billing/email/_button.html" with url=bills.0.url label="See the invoice" %}{% endif %}{% endblock %}

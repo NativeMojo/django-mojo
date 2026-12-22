@@ -61,3 +61,44 @@ def test_whole_way(opts):
         for link in (url, printed["url"]):
             assert bt.answer(guest("invoice", link)) == (404, "not_found"), "every link to it is dead"
     bt.assert_books(bill.account)
+
+
+@th.django_unit_test("pay by link: with email on, the server listens, and staff can send an invoice again")
+def test_send(opts):
+    from mojo.apps.aws.models import EmailDomain, Mailbox, SentMessage
+    from mojo.apps.jobs.models import Job
+    from mojo.apps.billing.models import BillingEvent, Notice
+    from mojo.apps.billing.services import links, notices
+    w = bt.World(opts, "way-mail", email="billing@way-mail.example.com", legal_name="Acme Ltd")
+    EmailDomain.objects.filter(name="way-mail.example.com").delete()
+    domain = EmailDomain.objects.create(name="way-mail.example.com", status="verified")
+    Mailbox.objects.create(domain=domain, email=w.issuer.email)
+    group, sent = w.group(), []
+    bill, nowhere = w.issued(w.account(group)), w.issued(w.account(w.group(group), email=""))
+    old = BillingEvent.objects.get(invoice=bill, kind="invoice.issued")
+    assert old.sent_at, "it was issued while email was off, so it is not sent later"
+    staff, value = w.key(group, "manage_billing"), bt.action(bill)
+
+    def mailer(mailbox, **message):
+        sent.append(message)
+        return SentMessage.objects.create(
+            mailbox=mailbox, to_addresses=[message["to"]], subject=message["subject"],
+            body_text=message["body_text"], body_html=message["body_html"], status="sending", ses_message_id="1")
+    with th.server_settings(BASE_URL=BASE, BILLING_EMAIL_ENABLED=True):
+        got = staff.post(f"invoice/{nowhere.pk}", {"send": bt.action(nowhere)})
+        assert bt.answer(got) == (400, "invalid_field"), f"nobody to send it to: {got.json}"
+        for _ in range(2):
+            got = staff.post(f"invoice/{bill.pk}", {"send": value})
+            assert (got.status_code, got.json["data"]["id"]) == (200, bill.pk), f"the invoice: {got.json}"
+        event = BillingEvent.objects.get(invoice=bill, kind="invoice.send_requested")
+        assert event.sent_at is None, "it waits for its job"
+        assert Job.objects.filter(func=f"{bt.JOBS}send_event", payload__event=event.pk).count() == 1, "one job"
+        notices.on_event(event, mailer=mailer, page=PAGE)      # what the job does
+        assert [message["to"] for message in sent] == ["ap@example.com"], f"to the account's address: {sent}"
+        token = sent[0]["body_text"].split(f"{PAGE}#")[1].split()[0]
+        assert links.find(token).invoice_id == bill.pk, "the link in it is to this bill"
+        opened = opts.client.post("/api/billing/guest/invoice", {"token": token}, headers={"Authorization": ""})
+        assert opened.status_code == 200 and bill.number in opened.json["data"]["html"]["invoice"], f"{opened.json}"
+        row = staff.get("notice", invoice=bill.pk).json["data"]
+        assert [(one["kind"], one["status"]) for one in row] == [("invoice", "sent")], f"staff see it: {row}"
+    assert Notice.objects.filter(account__issuer=w.issuer).count() == 1, "one email in all"

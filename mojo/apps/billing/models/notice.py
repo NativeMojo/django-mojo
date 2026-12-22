@@ -2,8 +2,12 @@ from django.db import models
 
 from mojo.models import MojoModel
 
-KINDS = {"invoice.issued": "invoice", "invoice.send_requested": "invoice",
-         "payment.cleared": "receipt"}
+# The events that send an email, and which one. services.notices says when.
+KINDS = {
+    "invoice.issued": "invoice", "invoice.send_requested": "invoice",
+    "payment.cleared": "receipt", "payment.failed": "payment_failed",
+    "payment.action_required": "payment_failed", "payment.returned": "payment_failed",
+    "autopay.failed": "payment_failed"}
 
 
 class Notice(models.Model, MojoModel):
@@ -36,11 +40,11 @@ class Notice(models.Model, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = []
-        SEARCH_FIELDS = ["recipient"]
+        SEARCH_FIELDS = ["recipient", "account__name"]
         NO_SAVE_FIELDS = ["modified", "event", "account", "invoice", "recipient", "sent_at"]
         GRAPHS = {
             "default": {
-                "fields": ["id", "created", "recipient", "sent_at", "invoice_id"],
+                "fields": ["id", "created", "recipient", "sent_at", "account_id", "invoice_id"],
                 "extra": [("shown_kind", "kind"), ("shown_status", "status"),
                           ("bill_number", "invoice_number")],
                 "graphs": {"account": "basic"}},
@@ -52,8 +56,8 @@ class Notice(models.Model, MojoModel):
         return super().on_rest_list(request, queryset.select_related("account", "invoice", "event"))
 
     def shown_kind(self):
-        """Sent as `kind`. Whatever is not a bill or a receipt says a payment failed."""
-        return KINDS.get(self.event.kind, "payment_failed")
+        """Sent as `kind`: `invoice`, `receipt` or `payment_failed`."""
+        return KINDS[self.event.kind]
 
     def shown_status(self):
         """Sent as `status`."""

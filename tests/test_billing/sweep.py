@@ -126,7 +126,7 @@ def test_list_queries(opts):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
     from mojo.apps.billing.models import (
-        ApprovalRequest, BillingEvent, BillingProvider, PaymentAttempt, PaymentMethod, ProviderEvent,
+        ApprovalRequest, BillingEvent, BillingProvider, Notice, PaymentAttempt, PaymentMethod, ProviderEvent,
         ShippingOption)
     from mojo.apps.billing.services import credits, discounts, pending
     from mojo.helpers import dates
@@ -146,6 +146,8 @@ def test_list_queries(opts):
         ApprovalRequest.objects.create(issuer=account.issuer, account=account, invoice=bill, kind="goodwill",
                                        expires_at=dates.utcnow(), requested_by=person, decided_by=person)
         BillingEvent.objects.filter(account=account).update(user=person)
+        Notice.objects.create(account=account, invoice=bill, recipient="ap@example.com",
+                              event=BillingEvent.objects.get(invoice=bill, kind="invoice.issued"))
         provider = BillingProvider.objects.create(issuer=account.issuer, kind="fake", mode="test")
         method = PaymentMethod.objects.create(
             account=account, provider=provider, provider_ref=bt.new_key(), kind="card")
@@ -165,7 +167,8 @@ def test_list_queries(opts):
         assert len(got["data"]) == size, f"{url} returned {len(got['data'])} rows"
         return len(queries)
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
-                 "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event"):
+                 "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
+                 "notice"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())

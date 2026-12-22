@@ -161,7 +161,7 @@ def test_text_color(opts):
     from mojo.apps.billing.services import documents
     for color, text in (("", ""), ("#000000", "#ffffff"), ("#ffffff", "#000000"), ("#1D4ED8", "#ffffff"),
                         ("#facc15", "#000000"), ("#ff0000", "#000000"), ("#0f766e", "#ffffff")):
-        assert documents._text_on(color) == text, f"on {color}: {documents._text_on(color)}"
+        assert documents.text_on(color) == text, f"on {color}: {documents.text_on(color)}"
 
 
 @th.django_unit_test("issuer: a logo needs https, and a colour is six digits")

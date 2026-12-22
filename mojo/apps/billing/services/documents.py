@@ -41,7 +41,7 @@ def values(invoice):
             "name": issuer["name"], "address": _address(issuer["address"]),
             "email": issuer["email"], "footer": issuer.get("footer", ""),
             "logo_url": issuer.get("logo_url", ""), "brand_color": color,
-            "text_color": _text_on(color)},
+            "text_color": text_on(color)},
         "bill_to": {"name": invoice.bill_to["name"],
                     "address": _address(invoice.bill_to["address"])},
         "ship_to": _address(invoice.ship_to), "shipping_name": invoice.shipping_label(),
@@ -83,7 +83,7 @@ def _address(value):
             if line]
 
 
-def _text_on(color):
+def text_on(color):
     """Black or white, whichever is easier to read on this colour."""
     if not color:
         return ""

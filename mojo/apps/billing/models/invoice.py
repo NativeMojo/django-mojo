@@ -92,7 +92,7 @@ class Invoice(Revisioned, MojoModel):
         POST_SAVE_ACTIONS = [
             "issue", "void", "use_credit", "write_off", "credit", "add_line", "remove_line",
             "add_discount", "remove_discount", "set_shipping", "rebill", "create_link",
-            "revoke_links"]
+            "revoke_links", "send"]
         SEARCH_FIELDS = ["number", "reference", "po_number", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "issuer", "mode", "currency", "state", "number",
@@ -309,3 +309,8 @@ class Invoice(Revisioned, MojoModel):
     def on_action_revoke_links(self, value):
         from mojo.apps.billing.services import links
         self._run(links.revoke, value)
+
+    def on_action_send(self, value):
+        """Email it again. A job sends it."""
+        from mojo.apps.billing.services import notices
+        self._run(notices.send_invoice, value)
