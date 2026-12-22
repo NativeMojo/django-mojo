@@ -1174,11 +1174,13 @@ def on_oauth_connection(request, pk=None):
 
 def on_oauth_connection_delete(request, pk):
     """Unlink an OAuth connection with lockout protection."""
+    from mojo.apps.account.services import billing_access
     # Admin bypass — manage_users can delete any connection
     if request.user.has_permission("manage_users"):
         conn = OAuthConnection.objects.filter(pk=pk).first()
         if not conn:
             raise merrors.PermissionDeniedException("Not found", 404, 404)
+        billing_access.require_login_change(conn.user, request.user)
         conn.delete()
         return JsonResponse({"status": True})
 

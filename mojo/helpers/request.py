@@ -161,6 +161,11 @@ def _is_media_project_path(path):
     return path.startswith(f"{API_ROOT}/fileman/media/")
 
 
+def _is_billing_path(path):
+    root = f"{API_ROOT}/billing"
+    return path == root or path.startswith(root + "/")
+
+
 def sensitive_body_label(request):
     """Return a fixed log marker for credential-bearing API requests.
 
@@ -223,6 +228,9 @@ def sensitive_body_label(request):
                 f"{OAUTH_ROOT}/device/lookup", f"{OAUTH_ROOT}/device/approve",
                 f"{OAUTH_ROOT}/device/deny"):
         return "oauth_device"
+    # Billing bodies carry guest link tokens, contact details and provider data.
+    if _is_billing_path(path):
+        return "billing"
     if path == f"{API_ROOT}/edge/webapp/link_key":
         return "webapp_deployment_key"
     if method == "POST" and path in (
@@ -346,7 +354,7 @@ def is_host_sensitive(request):
     if cached is not None:
         return cached
     path = str(getattr(request, "path", "") or "").rstrip("/")
-    result = _is_media_project_path(path) or _is_upload_initiation(path) or _host_label_or_closed(path) is not None
+    result = _is_billing_path(path) or _is_media_project_path(path) or _is_upload_initiation(path) or _host_label_or_closed(path) is not None
     try:
         request._host_sensitive = result
     except AttributeError:

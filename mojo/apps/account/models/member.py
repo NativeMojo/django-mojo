@@ -4,7 +4,8 @@ from mojo.models import MojoModel
 from mojo import errors as merrors
 from mojo.helpers.settings import settings
 from mojo.helpers import dates, logit
-from mojo.helpers.perms import implied_perms
+from mojo.helpers.perms import (
+    CUSTOMER_BILLING_PERMS, MEMBER_BLOCKED_PERMS, implied_perms)
 
 
 def _valid_protection_requirement(value):
@@ -224,6 +225,13 @@ class GroupMember(models.Model, MojoModel):
         # is unaffected — request.user IS the key, so this reads the key's own
         # group-bounded dict.
         from mojo.helpers.request import is_override_user_session
+        # Built in, above every setting and every global manager. Taking a
+        # permission away stays with the ordinary rule below.
+        if bool(value) and perm in MEMBER_BLOCKED_PERMS:
+            return False
+        if bool(value) and perm in CUSTOMER_BILLING_PERMS:
+            from mojo.apps.account.services import billing_access
+            return billing_access.can_grant_customer_permission(self.group, perm, request)
         if not is_override_user_session(request) and request.user.has_permission(
                 ["manage_groups", "manage_users"]):
             return True
@@ -276,6 +284,9 @@ class GroupMember(models.Model, MojoModel):
             # One save per request: one audit record holding the whole diff,
             # and a refusal above leaves nothing saved (#10293).
             if changed:
+                # This saves every field the body has set so far, user and
+                # group included, before on_rest_pre_save runs.
+                self._require_customer_billing_grant()
                 self.save()
 
     def has_permission(self, perm_key):
@@ -315,6 +326,8 @@ class GroupMember(models.Model, MojoModel):
             return not bool(self.permissions.get("guest", False))
         # Bare domain terms ("groups") satisfy their view_/manage_ forms —
         # one-directional; see mojo.helpers.perms.
+        if perm_key in MEMBER_BLOCKED_PERMS:
+            return False
         return any(bool(self.permissions.get(pk, False)) for pk in implied_perms(perm_key))
 
     def add_permission(self, perm_key, value=True, commit=True):
@@ -348,6 +361,30 @@ class GroupMember(models.Model, MojoModel):
             self.save(update_fields=['last_activity'])
         if _metrics_track_user_activity():
             metrics.record(f"member_activity:{self.pk}", category="member", min_granularity="minutes")
+
+    def on_rest_pre_save(self, changed_fields, created):
+        self._require_customer_billing_grant()
+
+    def _require_customer_billing_grant(self):
+        """Handing a row that holds customer billing permissions to another
+        person or group, or switching it back on, grants those permissions.
+        So does a stale copy writing back one that was removed meanwhile."""
+        from mojo.apps.account.services import billing_access
+        held = billing_access.held_customer_permissions(self)
+        if not held:
+            return
+        before = None
+        if self.pk is not None:
+            before = GroupMember.objects.filter(pk=self.pk).values(
+                "user_id", "group_id", "is_active", "permissions").first()
+        stored = {}
+        if before and (before["user_id"], before["group_id"]) == (self.user_id, self.group_id) \
+                and (before["is_active"] or not self.is_active):
+            stored = before["permissions"] if isinstance(before["permissions"], dict) else {}
+        for perm in held:
+            if not stored.get(perm) and not billing_access.can_grant_customer_permission(
+                    self.group, perm, self.active_request):
+                raise merrors.PermissionDeniedException()
 
     def on_action_resend_invite(self, value):
         # Implement resend invite logic here

@@ -7,6 +7,7 @@ from django.db import transaction
 
 from mojo import errors as merrors
 from mojo.apps.account.models import User
+from mojo.apps.account.services import billing_access
 from mojo.apps.account.utils import tokens
 from mojo.apps.account.utils.webapp_url import build_token_url
 from mojo.apps.shortlink import maybe_shorten_url
@@ -28,6 +29,7 @@ def _target(request, user_id):
     caller = getattr(request, "user", None)
     if user.is_superuser and not getattr(caller, "is_superuser", False):
         raise merrors.PermissionDeniedException()
+    billing_access.require_login_change(user, caller)
     return user
 
 
@@ -57,6 +59,8 @@ def issue_temporary_password(request, user_id):
         user = User.objects.select_for_update().filter(pk=target.pk).first()
         if user is None:
             raise merrors.ValueException("User not found")
+        # Again on the locked row: a billing permission may have just landed.
+        billing_access.require_login_change(user, request.user)
         temporary_password = crypto.random_string(18, True, True, True)
         user.check_password_strength(temporary_password)
         # Bypass User.set_password intentionally: that method is the permanent

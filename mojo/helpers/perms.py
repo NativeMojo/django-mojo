@@ -9,7 +9,28 @@ Expansion applies only to the domain categories below; fine-grained perms
 (manage_group, manage_members, manage_settings, ...) are never expanded.
 """
 
-DOMAIN_CATEGORIES = {"users", "groups", "security", "comms", "jobs", "metrics", "files"}
+DOMAIN_CATEGORIES = {"users", "groups", "security", "comms", "jobs", "metrics", "files", "billing"}
+
+# Staff billing permissions (docs/django_developer/billing/access.md). Held
+# globally on the User row only, and granted or removed only by a superuser.
+STAFF_BILLING_PERMS = frozenset((
+    "billing", "view_billing", "manage_billing", "record_payments",
+    "refund_payments", "approve_money", "configure_billing"))
+
+# Permissions a customer's own member can hold on their group. Granted only
+# under services.billing_access.can_grant_customer_permission.
+CUSTOMER_BILLING_PERMS = frozenset((
+    "view_account_billing", "pay_account_billing", "change_account_plan"))
+
+# Never honored on a GroupMember row. `billing` and `view_billing` are left out:
+# projects already give them to group members for their own pages, and staff
+# billing endpoints accept a global grant only. On a member or key `billing`
+# never reaches `manage_billing`.
+MEMBER_BLOCKED_PERMS = STAFF_BILLING_PERMS - {"billing", "view_billing"}
+
+# A group API key is never a billing person, so it holds no customer
+# permission either.
+APIKEY_BLOCKED_PERMS = MEMBER_BLOCKED_PERMS | CUSTOMER_BILLING_PERMS
 
 
 def implied_perms(perm_key):
