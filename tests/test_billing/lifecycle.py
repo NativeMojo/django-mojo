@@ -162,3 +162,27 @@ def test_get_account(opts):
     twin = w.group()
     made = bt.at_once(4, lambda n: w.account(twin).pk)
     assert len(set(made)) == 1, f"four requests at once made {len(set(made))} accounts"
+
+
+@th.django_unit_test("invoice over REST: a draft can be edited, an issued one cannot")
+def test_edit_over_rest(opts):
+    from mojo.apps.billing.models import Invoice
+    w = bt.World(opts, "life-rest")
+    account, boss = w.account(), w.staff()
+    draft = w.draft(account)
+    path = f"invoice/{draft.pk}"
+    fields = ("reference", "po_number", "customer_note", "internal_notes", "payment_instructions")
+    for field in fields:
+        got = boss.post(path, {field: f"new {field}", "expected_revision": bt.fresh(draft).revision})
+        assert got.status_code == 200 and got.json["data"][field] == f"new {field}", \
+            f"{field} must be editable on a draft: {got.json}"
+    issued = boss.post(path, {"issue": bt.action(draft)})
+    assert issued.status_code == 200 and issued.json["data"]["number"] == "INV-00001", f"issue: {issued.json}"
+    before = Invoice.objects.filter(pk=draft.pk).values().get()
+    for field in fields:
+        got = boss.post(path, {field: "late", "expected_revision": before["revision"]})
+        assert bt.answer(got) == (409, "wrong_state"), f"{field} must be fixed after issue: {got.json}"
+    for field, value in (("total_amount", 1), ("balance_amount", 0), ("state", "draft"), ("number", "X"),
+                         ("due_on", "2030-01-01"), ("account", 1), ("bill_to", {}), ("lines", [])):
+        boss.post(path, {field: value, "expected_revision": before["revision"]})
+    assert Invoice.objects.filter(pk=draft.pk).values().get() == before, "an issued invoice changed"

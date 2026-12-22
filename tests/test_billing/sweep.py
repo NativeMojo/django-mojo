@@ -88,3 +88,28 @@ def test_graphs(opts):
     assert "request_key" not in shown and "fingerprint" not in shown, "retry receipts must stay private"
     assert {"request_key", "fingerprint"} <= set(BillingEvent.RestMeta.SENSITIVE_FIELDS), \
         "retry receipts must not be filterable"
+
+
+@th.django_unit_test("billing lists: 20 rows take as many queries as one")
+def test_list_queries(opts):
+    from django.db import connection
+    from django.test import Client
+    from django.test.utils import CaptureQueriesContext
+    from tests.test_billing import _helpers as bt
+    w = bt.World(opts, "sweep")
+    for _ in range(20):
+        account = w.account(issuer=w.new_issuer())
+        w.pay(account, 100, w.issued(account))
+    headers = w.staff(*bt.STAFF, "configure_billing").headers
+    client = Client(HTTP_AUTHORIZATION=headers["Authorization"])
+
+    def count(path, size):
+        url = f"/api/billing/{path}?size={size}"
+        client.get(url)             # the first request also fills caches
+        with CaptureQueriesContext(connection) as queries:
+            got = client.get(url).json()
+        assert len(got["data"]) == size, f"{url} returned {len(got['data'])} rows"
+        return len(queries)
+    for path in ("issuer", "account", "invoice", "payment", "event"):
+        one, twenty = count(path, 1), count(path, 20)
+        assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"

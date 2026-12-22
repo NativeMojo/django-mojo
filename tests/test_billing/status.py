@@ -84,3 +84,27 @@ def test_inside_a_transaction(opts):
         pass
     assert not Payment.objects.filter(account=account).exists(), "it committed the caller's work"
     assert not invoices.status(bill).is_paid, "after the rollback the invoice is unpaid"
+
+
+@th.django_unit_test("status: the same over REST, in the list and the record")
+def test_status_over_rest(opts):
+    from mojo.apps.billing.models import Invoice
+    from mojo.apps.billing.services import invoices
+    w = bt.World(opts, "status-rest")
+    account, boss = w.account(), w.staff("view_billing")
+    bills = {name: w.issued(account) for name in ("open", "part_paid", "overdue", "paid", "written_off", "void")}
+    bills["draft"] = w.draft(account)
+    w.pay(account, 40, bills["part_paid"])
+    w.pay(account, 100, bills["paid"])
+    invoices.write_off(bills["written_off"], "x")
+    invoices.void(bills["void"], "x")
+    Invoice.objects.filter(pk=bills["overdue"].pk).update(due_on="2020-01-01")
+    listed = {row["id"]: row for row in boss.get("invoice", account=account.pk, size=100).json["data"]}
+    for name, bill in bills.items():
+        full = boss.get(f"invoice/{bill.pk}").json["data"]
+        assert full["status"] == listed[bill.pk]["status"] == invoices.status(bill).status == name, \
+            f"{name}: record {full['status']}, list {listed[bill.pk]['status']}"
+        assert full["paid_amount"] == listed[bill.pk]["paid_amount"] == {"part_paid": 40, "paid": 100}.get(name, 0), \
+            f"{name}: paid_amount is {full['paid_amount']}"
+    for query in ({"status": "paid"}, {"paid_amount": 100}, {"is_paid": "true"}):
+        assert boss.get("invoice", **query).status_code < 500, f"filtering by {query} must not be a server error"
