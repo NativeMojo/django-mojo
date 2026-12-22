@@ -441,6 +441,11 @@ def _create_event_dict(details, title=None, category="api_error", level=1, reque
         title = details[:50]
 
     group = _resolve_event_group(kwargs, request)
+    # An explicit uid= names the person the event is about, and wins over the
+    # requester (#10242). None passed on purpose counts as explicit.
+    explicit_uid = "uid" in kwargs
+    # actor_uid is server-set below; a caller's kwarg never reaches metadata.
+    kwargs.pop("actor_uid", None)
 
     event_data = {
         "details": details,
@@ -481,10 +486,16 @@ def _create_event_dict(details, title=None, category="api_error", level=1, reque
             # an unlinked key to nobody. The key itself is named below.
             from mojo.models.rest import _resolve_stamp_actor
             actor = _resolve_stamp_actor(request)
-            event_data["uid"] = actor.pk if actor is not None else None
+            actor_uid = actor.pk if actor is not None else None
+            if not explicit_uid:
+                event_data["uid"] = actor_uid
+            elif actor_uid is not None and actor_uid != event_data["uid"]:
+                # The subject was named; keep who asked, server-set like the
+                # key metadata so a kwarg can never rewrite it.
+                key_metadata["actor_uid"] = actor_uid
             api_key = getattr(request, "api_key", None)
             if api_key is not None:
-                key_metadata = {"api_key_id": api_key.pk, "api_key_name": api_key.name}
+                key_metadata.update({"api_key_id": api_key.pk, "api_key_name": api_key.name})
             if request.bearer:
                 from mojo.helpers.logit import mask_token
                 event_metadata["bearer"] = mask_token(request.bearer)

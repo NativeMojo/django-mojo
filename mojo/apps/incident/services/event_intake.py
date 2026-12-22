@@ -18,6 +18,7 @@ RESERVED_METADATA_KEYS = frozenset({
     "server", "request_ip", "http_path", "http_protocol", "http_method",
     "http_query_string", "http_user_agent", "http_host", "bearer",
     "user_name", "user_email", "sensitive_body", "api_key_id", "api_key_name",
+    "actor_uid",
     # Event.sync_metadata
     "level", "scope", "category", "source_ip", "title", "details",
     "model_name", "model_id", "group_id", "group_name", "country_code",
