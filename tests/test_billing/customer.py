@@ -41,6 +41,7 @@ def _world(opts, name):
 
 @th.django_unit_test("customer: each caller sees exactly their own bills")
 def test_who_sees_what(opts):
+    from mojo.apps.account.models.user_api_key import UserAPIKey
     w, groups, accounts, bills, person = _world(opts, "cust-who")
     own, child = groups["own"], groups["child"]
     member = w.member(own, SEE)
@@ -58,6 +59,8 @@ def test_who_sees_what(opts):
         "a member under a closed group": (w.signed_in(w.member(groups["under_closed"], SEE)), set()),
         "global staff": (w.staff(), set()),
         "a person with their own account": (w.signed_in(person), {"person"}),
+        "that person's own API key": (
+            bt.Caller(opts.client, UserAPIKey.create_for_user(person, label="billing").token), {"person"}),
         "a group's key": (w.key(own, SEE), {"own"}),
         "a key without the permission": (w.key(own), set()),
         "a parent's key": (w.key(groups["parent"], SEE), {"parent"}),

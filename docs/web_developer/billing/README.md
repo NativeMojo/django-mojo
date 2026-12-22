@@ -14,8 +14,8 @@ Everything marked **Later** is a design contract and does not exist yet.
 ## Basics
 
 - Money is a whole number in the currency's smallest unit, always sent with `currency`. That is cents for US dollars and euros, but not every currency has a smaller unit: `3500` in `JPY` is 3,500 yen. Show it with the currency's own number of decimals.
-- Only creating an account or an issuer accepts a `currency`. Invoices and payments use their account's.
-- Dates are `YYYY-MM-DD`. `hold_until` is a date and time with a time zone. `created` and `modified` follow the usual django-mojo format.
+- Only an issuer, and an account when it is created, accept a `currency`. Changing an issuer's affects new accounts only. Invoices and payments use their account's.
+- Dates are `YYYY-MM-DD`. Send `hold_until` as ISO 8601 text with a time zone, such as `2026-12-15T00:00:00Z`. In replies it has the same format as `created` and `modified`, the usual django-mojo one.
 - Staff records use the numeric `id`, like every other django-mojo model: `<endpoint>/<id>`, with `id` in each row. This fits `defineModel` in portal-mojo. Customers and guests only ever see `uuid`.
 - Creating an invoice, recording a payment and every action need an `idempotency_key` (a UUID, new for each thing the person does). Repeating it returns the same record and does nothing more. In an action it goes inside the action's value. Creating an account or an issuer takes none: a repeat answers `already_exists`.
 - Edits need `expected_revision`, the `revision` you loaded. A stale one returns 409 `record_changed`: reload and show the person what changed. In an action it also goes inside the value. When recording a payment it is the **account's** revision.
@@ -172,9 +172,9 @@ A permission held globally covers every account. One held on a group, by a membe
 
 `POST account/<id>` edits `name`, `email`, `extra_emails`, `billing_address`, `terms_days`, `po_number` and `internal_notes`, with `expected_revision`.
 
-`POST issuer` needs `slug` and `legal_name`. It also takes `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions` and `is_active`. `POST issuer/<id>` edits the same fields, with `expected_revision`.
+`POST issuer` needs `slug` and `legal_name`. It also takes `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions` and `is_active`. Without them, `timezone` is `UTC`, `currency` is `USD`, `invoice_prefix` is `INV-`, `credit_prefix` is `CN-`, `terms_days` is 30 and `is_active` is true. `POST issuer/<id>` edits the same fields, with `expected_revision`. Here an unknown field is ignored, not refused.
 
-An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`, and is replaced as a whole. `null` clears an optional field.
+An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`, and is replaced as a whole. `null` clears an optional field. On an issuer, a `null` `timezone`, `currency`, prefix or `terms_days` goes back to its default. Send an empty prefix for no prefix.
 
 ### Invoices
 
@@ -184,7 +184,7 @@ An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`
 
 | Action | Value, besides `idempotency_key` and `expected_revision` | Result |
 |---|---|---|
-| `issue` | Optional `due_on` | Dated, numbered and final |
+| `issue` | Optional `due_on`, not before today in the issuer's time zone | Dated, numbered and final. Blank `payment_instructions` are filled from the issuer's. |
 | `void` | `reason` | Cancelled. Refused while a payment is on it. Credit used on it goes back. |
 | `write_off` | `reason` | The rest of the balance is no longer expected |
 | `use_credit` | Optional `amount` | Paid from the account's credit, as much as possible without `amount` |
@@ -202,7 +202,7 @@ Rows carry `state` (`draft`, `issued`, `void`) and `status` (`draft`, `open`, `p
 - `hold_until` is for money that may still come back. The invoice shows `paid`, but the project should wait before shipping. It cannot be changed later.
 - An unknown field is refused, so a misspelled `hold_until` cannot be missed.
 
-`POST payment/<id>` with `{"return_payment": {"idempotency_key": "...", "expected_revision": 1, "reason": "Bounced"}}` takes the whole payment back. Every invoice it paid opens again, including any paid with credit from it.
+`POST payment/<id>` with `{"return_payment": {"idempotency_key": "...", "expected_revision": 2, "reason": "Bounced"}}` takes the whole payment back. `expected_revision` is the payment's own `revision`, which starts at 2. Every invoice it paid opens again, including any paid with credit from it.
 
 ### Edits and actions
 
@@ -213,7 +213,7 @@ Rows carry `state` (`draft`, `issued`, `void`) and `status` (`draft`, `open`, `p
 
 ### Events
 
-`event` is the history of every change: `kind`, `created`, `user`, `actor` (names the API key when one was used), `reason` and `data`. Filter it with `account`, `invoice` or `payment`.
+`event` is the history of every change. A list row has `kind`, `created`, `user_id` and `reason`. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used) and `data`. Filter it with `account`, `invoice` or `payment`.
 
 These replies hold internal notes and staff names, so never show them to customers.
 

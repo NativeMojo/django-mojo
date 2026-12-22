@@ -106,6 +106,7 @@ def test_list_queries(opts):
     def count(path, size):
         url = f"/api/billing/{path}?size={size}"
         client.get(url)             # the first request also fills caches
+        connection.queries_log.clear()   # a full log (9000 queries) captures nothing
         with CaptureQueriesContext(connection) as queries:
             got = client.get(url).json()
         assert len(got["data"]) == size, f"{url} returned {len(got['data'])} rows"
@@ -118,6 +119,7 @@ def test_list_queries(opts):
         account, 10, *[(w.issued(account), 1) for _ in range(5)])
 
     def detail(payment):
+        connection.queries_log.clear()   # a full log (9000 queries) captures nothing
         with CaptureQueriesContext(connection) as queries:
             got = client.get(f"/api/billing/payment/{payment.pk}").json()
         return len(queries), len(got["data"]["allocations"])

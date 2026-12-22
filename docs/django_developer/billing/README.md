@@ -4,7 +4,7 @@ One shared billing app for any django-mojo project. `mojo.apps.billing` holds ac
 
 **Built now:** issuers, accounts, draft and issued invoices, payments recorded by staff or an integration, account credit, returned payments, write-offs, and read-only customer pages.
 
-**Not built yet:** everything else on these pages, such as plans, discounts, shipping, tax, card and bank payments through a provider, refunds, email and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
+**Not built yet:** everything else on these pages, such as plans, discounts, shipping, tax, card and bank payments through a provider, refunds, events sent to the project, email and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
 
 ## Turn it on
 
@@ -47,7 +47,7 @@ Amounts are whole numbers in the currency's smallest unit: `50000` is 500.00 US 
 ## Boundaries
 
 - One installation bills for one business or for several `IssuerProfile` rows run by the same staff. Businesses with separate staff use separate installations.
-- Billing knows accounts, prices, invoices and money. It does not know about kiosks, identity checks or workspaces. The project passes a `reference` and frozen `detail`, and listens for events.
-- Billing never suspends service. It sends an event and the project decides.
+- Billing knows accounts, prices, invoices and money. It does not know about kiosks, identity checks or workspaces. The project passes a `reference` and frozen `detail`.
+- Billing never suspends service. The project decides, today by calling `invoices.status()`. Later, #14831, billing also sends it events.
 - Catalog, cart, stock, carriers and fulfillment belong to a later, optional Store app.
 - A payment processor contract held by a customer of the project, such as a gaming operator's own processor, is outside this app.

@@ -4,16 +4,16 @@
 
 ## Shared rules
 
-- Every record has `id`, `created` and `modified`. Accounts, invoices, payments and events also have a random `uuid`. Staff endpoints use `id`. Customers, guests and providers only ever see the `uuid`.
+- Every record except `NumberSequence` has `id`, `created` and `modified`. Accounts, invoices, payments and events also have a random `uuid`. Staff endpoints use `id`. Customers, guests and providers only ever see the `uuid`.
 - `mode` is `test` or `live`. Test and live rows never mix in one account, invoice, payment or number sequence.
 - Issuers, accounts, invoices and payments have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
-- Foreign keys use `PROTECT`, and nothing is ever deleted. A group or user that has a billing account cannot be deleted either.
+- Foreign keys use `PROTECT`, and nothing is ever deleted. The one exception is `BillingEvent.user`: deleting that person empties it, and `actor` still holds their id. A group or user that has a billing account cannot be deleted either.
 - Later records follow two more rules. A unique rule over a field that can be empty uses `nulls_distinct=False` or a partial constraint, because PostgreSQL otherwise allows duplicates. Provider keys use `MojoSecrets`, and no card or bank number is ever stored.
 
 ### Money and currency
 
 - Money is a whole number in the currency's smallest unit, in a field ending `_amount`. That is cents for US dollars and euros. Some currencies have no smaller unit: 3500 in `JPY` is 3,500 yen. A page that shows money must use the currency's own number of decimals.
-- Amounts are from 0 to 1,000,000,000,000. Database checks also stop a balance, a credit or a write-off from going below zero.
+- Amounts are from 0 to 1,000,000,000,000. A payment is at least 1, and an allocation can be negative. Database checks also stop a balance, a credit or a write-off from going below zero.
 - `currency` is a three-letter code in capitals. An account has exactly one, set when it is created and never changed. Its invoices and payments always use it. Billing never converts money.
 - A customer billed in two currencies has two accounts, each with its own credit.
 
@@ -28,7 +28,7 @@
 - `address` takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`.
 - Later: `trading_name`, `phone`, `logo`, `footer`, `tax_ids` (#14832), `provider`, `card_max_amount`, `autopay_max_amount`, `ach_hold_days`, `return_origins` (web addresses a payment page may return to, #14831), `second_approval_amount` (#14830), `upgrade_when`, `change_timing`, `reminder_days` (#14834).
 
-**NumberSequence**: `issuer`, `mode`, `kind` (`invoice`, `credit_note`), `next_number`. Unique on the first three. Locked last, inside the issue transaction, so numbers have no gaps. Test numbers start with `TEST-`.
+**NumberSequence**: `issuer`, `mode`, `kind` (`invoice`, `credit_note`), `next_number`. Unique on the first three. Locked last, inside the issue transaction, so numbers have no gaps. A number is the issuer's prefix and at least five digits, such as `INV-00001`. Test numbers start with `TEST-`.
 
 **BillingAccount**, who pays one issuer in one currency: `uuid`, `issuer`, `group` or `user` (exactly one), `name`, `email`, `extra_emails`, `billing_address`, `currency`, `mode`, `terms_days`, `po_number`, `internal_notes`, `credit_amount`, `revision`.
 
@@ -155,7 +155,9 @@ Credit is the money left on an account's payments after their invoices are paid.
 
 ### Balances
 
-`balance_amount`, `written_off_amount`, `unused_amount` and `credit_amount` are stored, but they are always recomputed from the allocation rows, under one lock on the account. They are never added to or subtracted from, so they cannot drift. Only `services/ledger.py` writes them.
+`balance_amount`, `unused_amount` and `credit_amount` are stored, but `services/ledger.py` always recomputes them from the allocation rows, under one lock on the account. They are never added to or subtracted from, so they cannot drift.
+
+`written_off_amount` is the exception. `write_off` adds to it, money that arrives later shrinks it, and voiding clears it. It cannot be rebuilt from the allocation rows.
 
 ## Money through a provider
 
@@ -206,7 +208,7 @@ Goodwill credit (#14830) is not money received, so that task decides how to stor
 - A payment's `amount = net allocations + unused_amount + refunds + returned - shortfall`. `shortfall` is what is missing when a bank takes back money already refunded. This covers `cleared` and `returned` payments. A check runs daily.
 - A credit note lowers the invoice first. If the invoice was already paid, the extra is released and becomes account credit: goodwill first, which stays goodwill, then the newest payment money.
 - A refund spends only unused money from that payment. Goodwill credit can never be paid out as cash.
-- New unused money on a payment first repays that payment's shortfall. A refund or use of credit can never exceed the smaller of the payment's unused money and the account's credit.
+- New unused money on a payment first repays that payment's shortfall. A refund can never exceed the smaller of the payment's unused money and the account's credit.
 - Creating a refund takes the money in the same transaction, before the provider is called. A failed refund gives it back.
 - A refund is refused before `hold_until` or while the payment has an open dispute.
 - A part return first takes unused money from that payment, then its allocations, newest first. Anything still missing is recorded as a shortfall.

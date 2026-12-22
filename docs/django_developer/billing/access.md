@@ -22,7 +22,7 @@ The billing app protects its own records. The framework knows nothing about bill
 | `approve_money` | Later, #14830: second approval of refunds, manual payments and credits |
 
 - `billing` alone opens nothing here. Some projects already give it to group members for their own pages, so it must not open staff records when billing is switched on. This is a deliberate exception to the usual rule that a model accepts its category permission.
-- Whoever can write can read what they write. So `manage_billing` and `record_payments` read accounts, invoices and payments, and `configure_billing` reads issuers. Events need `view_billing` or `manage_billing`.
+- Today, whoever can write can read what they write. So `manage_billing` and `record_payments` read accounts, invoices and payments, and `configure_billing` reads issuers. Events need `view_billing` or `manage_billing`.
 - `manage_billing` cannot record or return a payment, and `record_payments` cannot create or change an invoice.
 
 ### Who can grant them
@@ -33,7 +33,7 @@ The normal framework rules decide. A project tightens them with the settings the
 
 - In `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`, `"record_payments": "sys.manage_billing"` asks for the granter's global `manage_billing`.
 - In `USER_PERMS_PROTECTION`, write the plain name: `"record_payments": "manage_billing"`.
-- To give a customer's or partner's key a protected permission, staff need global `manage_users` or `manage_groups`, or must be a member of that group (or one above it) and also meet the requirement.
+- To give a member, or a customer's or partner's key, a protected permission, staff need global `manage_users` or `manage_groups`, or must be a member of that group (or one above it) and also meet the requirement.
 
 ## REST
 
@@ -65,8 +65,8 @@ Later, `summary` and `preview` are not records, so they check for themselves. `p
 - A spreadsheet export uses the `basic` graph, so `basic` holds plain columns and never notes or addresses.
 - Lists and exports carry foreign keys as numbers, such as `issuer_id`, and nest only `account`. So a list costs the same number of queries for one row or a hundred.
 - The request ID and fingerprint on an event are in `SENSITIVE_FIELDS`, so they can be neither read nor searched, and no graph lists them. Later, secrets, token hashes, consent addresses and certificate numbers go in both `NO_SHOW_FIELDS` and `SENSITIVE_FIELDS`.
-- `NO_SAVE_FIELDS` lists every field that is not meant to be edited, including `group`, `account`, `mode`, `state`, `status`, `revision` and all money fields. A test fails when a model field is neither on that list nor on the short list of editable fields, so a new field is never editable by accident.
-- The framework calls a `set_<name>` method for any matching key in the request, so a billing model has one only for an editable field. Models that use `MojoSecrets` inherit `set_secret` and `set_secrets`, so they list `secret`, `secrets` and `mojo_secrets` in `NO_SAVE_FIELDS`. Provider keys change only through their action.
+- `NO_SAVE_FIELDS` lists every field that is not meant to be edited, including `group`, `account`, `mode`, `state`, `revision` and all money fields. A test fails when a model field is neither on that list nor on the short list of editable fields, so a new field is never editable by accident.
+- The framework calls a `set_<name>` method for any matching key in the request, so a billing model has one only for an editable field, and for `expected_revision`. Later, models that use `MojoSecrets` inherit `set_secret` and `set_secrets`, so they list `secret`, `secrets` and `mojo_secrets` in `NO_SAVE_FIELDS`, and provider keys change only through their action.
 
 ### Changes
 
@@ -84,7 +84,7 @@ account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account"), "acc
 cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(account=account))
 ```
 
-Any later record that names an account must do the same. Creates refuse unknown fields, so a misspelled `hold_until` cannot release goods early.
+Any later record that names an account must do the same. These creates refuse unknown fields, so a misspelled `hold_until` cannot release goods early.
 
 Later, a key can name plans and shipping options only by `slug`, because it cannot list them.
 
@@ -92,7 +92,7 @@ Later, a key can name plans and shipping options only by `slug`, because it cann
 
 `SAVE_PERMS` opens the door to the record's actions. Today each record needs one permission for all of its actions, so nothing more is checked: `manage_billing` for an invoice, `record_payments` for a payment.
 
-When a later action needs a different permission, `SAVE_PERMS` lists every permission any action needs, and each action then checks its own. A refund (#14833) is the first:
+When a later action needs a different permission, `SAVE_PERMS` lists every permission any action needs, and each action then checks its own. For example, a refund (#14833):
 
 ```python
 class Payment(Revisioned, MojoModel):
@@ -156,7 +156,7 @@ These are for a customer looking at their own account. They use thin handlers of
 
 - The server finds the accounts from the caller: the active groups a person is a direct member of, or the group an API key belongs to. It never takes an account from a `group` parameter. Someone in several groups picks from the accounts already found for them.
 - A group API key with one of these permissions can use these endpoints too.
-- For a personal account, only that user has access, with all three abilities. An API key never reaches it, not even one linked to that user.
+- For a personal account, only that user has access, with all three abilities. A group API key never reaches it, not even one linked to that user. A personal API key acts as its user, so it does.
 - Where someone has two memberships in one group, the newest decides, as in the framework.
 - Each handler returns one **fixed** graph: `customer` for a list and `customer_detail` for one invoice. It never passes a customer request to `on_rest_get` or `on_rest_list`, because those follow the caller's own `graph` and filters.
 - The customer graph shows `uuid`, never the numeric `id`, and lists no raw foreign key. A test checks that every customer graph exists, because the serializer falls back to `default` when one is missing.
@@ -207,7 +207,7 @@ Later, #14831.
 
 - Customer responses come from the fixed customer graphs. They match the lists in the [REST API](../../web_developer/billing/README.md), and the caller cannot choose another.
 - Customers never see internal notes, staff names, manual payment references, provider references, fees, payouts, delivery history, other accounts or accounting codes.
-- Descriptions, names and `detail` are plain text and escaped on pages, in email and in printed invoices. Logos come from the project's own file storage.
+- Descriptions, names, notes and `detail` are plain text, returned exactly as stored. Whoever shows them must escape them. Later, billing's own email and printed invoices do this too (#14836), and logos come from the project's own file storage.
 - Later, #14838: spreadsheet exports put an apostrophe before any text cell that starts with `=`, `+`, `-`, `@`, tab or return.
 - Later, #14836: email subjects contain the invoice number and business name only.
 - Logs and incidents contain record ids, never names, addresses, tokens or provider bodies. The framework copies request bodies into error incidents, so a project that turns billing on lists the billing path in the existing `MOJO_SENSITIVE_BODY_PATHS` setting. Billing warns at startup when it is missing, and never puts a token or address in an error message or log line itself. Later, with the setting on, a test posts a guest token to a failing endpoint and checks that no incident stores it.
@@ -294,4 +294,4 @@ The review above covers the earlier version of those parts.
 | `actor` argument on every call | `request`, read with the framework's own helper |
 | `record_payment` as an invoice action | `POST payment`, so one payment can pay several invoices |
 | `billing` could read | `billing` alone opens nothing |
-| Unknown fields refused on an edit | Ignored, as everywhere in the framework. Creates and actions still refuse them. |
+| Unknown fields refused on an edit | Ignored, as everywhere in the framework. Actions, and creating an account, invoice or payment, still refuse them. |

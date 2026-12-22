@@ -43,7 +43,7 @@ Import the module you need from `mojo.apps.billing.services`.
 
 ### Locks
 
-- Every call locks the `BillingAccount` row, and that is the only lock apart from the number sequence, which `issue` takes last. So two requests for one account wait for each other, and requests for different accounts do not.
+- Every call that changes an invoice or a payment locks the `BillingAccount` row, and that is the only lock apart from the number sequence, which `issue` takes last. So two requests for one account wait for each other, and requests for different accounts do not.
 - Work on one account per transaction, and keep it short. Issuing for several accounts in one outer transaction can deadlock on the number sequence. PostgreSQL then cancels one of them.
 
 ## Later calls
@@ -65,7 +65,7 @@ Import the module you need from `mojo.apps.billing.services`.
 | `start_payment(invoice, source, method_kind=None, payment_method=None, amount=None, key=None)` | Open the one attempt and return what the browser needs (#14831) |
 | `grant_credit(account, amount, reason, key)` | Goodwill credit (#14830) |
 | `refund(payment, amount, reason, key, credit_note=None)` | Return unused money (#14833) |
-| `approve(request)`, `reject(request, reason)` | Decide an `ApprovalRequest` (#14830) |
+| `approve(approval, request)`, `reject(approval, reason, request)` | Decide an `ApprovalRequest`. `request` is required, because it says who decided. (#14830) |
 | `save_method(account, key)`, `remove_method(method)`, `set_default_method(account, method)` | Saved payment methods (#14831) |
 | `set_autopay(account, enabled, method=None, max_amount=None, consent_version=None)` | Customers turn it on or off. Staff can only turn it off. (#14831) |
 | `approve_autopay(invoice)` | The customer allows a charge that was held (#14831) |

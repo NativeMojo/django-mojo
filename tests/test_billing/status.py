@@ -91,12 +91,13 @@ def test_inside_a_transaction(opts):
     try:
         with transaction.atomic():
             w.pay(account, 100, bill)
+            connection.queries_log.clear()   # a full log (9000 queries) captures nothing
             with CaptureQueriesContext(connection) as queries:
                 assert invoices.status(bill).is_paid, "it must see the caller's uncommitted payment"
             assert connection.in_atomic_block, "it must leave the caller's transaction open"
             assert len(queries) == 1, \
                 f"a second query could report a returned payment as cleared: {len(queries)}"
-            assert "FOR UPDATE" not in queries[0]["sql"].upper(), "it must take no lock"
+            assert " UPDATE" not in queries[0]["sql"].upper(), "it must take no lock"
             raise RuntimeError("rolled back")
     except RuntimeError:
         pass
