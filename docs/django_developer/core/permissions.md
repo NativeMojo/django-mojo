@@ -301,12 +301,13 @@ Use these when you need read-only access or scoped access within a domain:
 | `write_metrics` | Metrics | Record metrics data |
 | `manage_shortlinks` | Shortlink | Manage short links and read click history. In no category, so role presets grant it by name |
 | `view_billing` | Billing | Read billing records, including internal notes |
-| `manage_billing` | Billing | Accounts and invoices: create, edit, issue, void, credit, write off, use credit. Also discounts, waiting charges and shipping options |
+| `manage_billing` | Billing | Accounts and invoices: create, edit, issue, void, credit, write off, use credit. Also plans, subscriptions, discounts, waiting charges and shipping options, and turning a customer's autopay off |
 | `record_payments` | Billing | Record money received or goodwill credit, and return a payment. Also reads accounts, invoices, payments, online payment attempts and approval requests |
 | `configure_billing` | Billing | Create and edit issuers and payment providers, and set provider keys. Global grants only |
 | `approve_money` | Billing | Approve or reject a money call that waits for a second person |
-| `view_account_billing` | Billing | A customer reads their own group's bills, online payments and saved methods on the `my/` endpoints. Opens no staff record |
-| `pay_account_billing` | Billing | A customer pays their own group's bills online and manages its saved methods on the `my/` endpoints. Grant it with `view_account_billing`. Opens no staff record |
+| `view_account_billing` | Billing | A customer reads their own group's bills, plans, online payments, saved methods and autopay on the `my/` endpoints. Opens no staff record |
+| `pay_account_billing` | Billing | A customer pays their own group's bills online, and manages its saved methods and autopay, on the `my/` endpoints. Grant it with `view_account_billing`. Opens no staff record |
+| `change_account_plan` | Billing | A customer ends their own group's plans on the `my/` endpoints, where the issuer allows it. Grant it with `view_account_billing`. Opens no staff record |
 
 ## Permission Map — All Models
 
@@ -415,9 +416,9 @@ The `metrics` category grants full read+write access to all metrics operations. 
 | BillingAccount | view_billing, manage_billing, record_payments | manage_billing | Group-scoped. An account owned by a user needs a global grant |
 | Invoice | view_billing, manage_billing, record_payments | manage_billing | GROUP_FIELD=`account__group` |
 | Payment | view_billing, manage_billing, record_payments | record_payments | GROUP_FIELD=`account__group` |
-| Discount, PendingItem | view_billing, manage_billing | manage_billing | GROUP_FIELD=`account__group` |
+| Subscription, Discount, PendingItem | view_billing, manage_billing | manage_billing | GROUP_FIELD=`account__group` |
 | CreditNote | view_billing, manage_billing | (read-only) | GROUP_FIELD=`account__group`. Made with the invoice's `credit` action |
-| ShippingOption | view_billing, manage_billing | manage_billing | Groupless: only a global grant reads it |
+| Plan, ShippingOption | view_billing, manage_billing | manage_billing | Groupless: only a global grant reads it. With `manage_billing` on one account, `GET options` lists what it can have |
 | ApprovalRequest | view_billing, manage_billing, record_payments, approve_money | approve_money | GROUP_FIELD=`account__group`. Only its `approve` and `reject` actions change it |
 | BillingProvider | view_billing, manage_billing, configure_billing | configure_billing | Groupless: only a global grant reads it. Keys are set with its `set_keys` action and never returned |
 | PaymentAttempt | view_billing, manage_billing, record_payments | (read-only) | GROUP_FIELD=`account__group` |

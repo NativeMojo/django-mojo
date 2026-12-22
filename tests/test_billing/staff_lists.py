@@ -96,5 +96,6 @@ def test_test_money(opts):
                 f"{who} listing {mode} payments: {got.status_code} {got.json}"
         total = caller.get("payment", account__mode="live", _mode="top", _field="currency", _agg="sum",
                            _agg_field="amount")
-        assert total.status_code == 200 and "700" in str(total.json["data"]) and "705" not in str(total.json), \
+        assert total.status_code == 200 and [
+            (row["key"], row["value"]) for row in total.json["data"]] == [("USD", 700)], \
             f"{who} adding up live payments: {total.status_code} {total.json}"
