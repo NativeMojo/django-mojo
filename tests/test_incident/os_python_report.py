@@ -454,6 +454,47 @@ def test_publish_fault_before_rules_retried(opts):
     assert push.call_count == 1, f"one Maestro push, got {push.call_count}"
 
 
+@th.django_unit_test("#14766 315758: a first-try publish stores one attempt")
+def test_publish_attempt_stored_first_try(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import RuleSet
+    _clean()
+    RuleSet.ensure_os_python_rules()
+    path = _write(opts, _record("failed", problems=["verification failed"]))
+    with _maestro():
+        result = rep.report(path)
+        th.run_pending_jobs(channel=HANDLERS)
+    assert result["reported"], result
+    events = _events()
+    assert len(events) == 1 and len(_incidents()) == 1, (_outcomes(), _incidents())
+    stored = events[0].metadata
+    assert stored.get("os_python_published") is True, stored
+    assert stored.get("os_python_publish_attempts") == 1, f"one attempt stored: {stored}"
+
+
+@th.django_unit_test("#14766 315758: one failed publish then a success stores two attempts")
+def test_publish_attempts_stored_after_retry(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import Event, RuleSet
+    _clean()
+    RuleSet.ensure_os_python_rules()
+    path = _write(opts, _record("failed", problems=["verification failed"]))
+    with _maestro():
+        fault = _FailOnce(Event.record_event_metrics)
+        with mock.patch.object(Event, "record_event_metrics", lambda self: fault(self)):
+            first = rep.report(path)
+        assert first.get("failed") == 1, first
+        assert _events()[0].metadata.get("os_python_publish_attempts") == 1, _events()[0].metadata
+        retry = rep.report(path)
+        th.run_pending_jobs(channel=HANDLERS)
+    assert retry["reported"], retry
+    events = _events()
+    assert len(events) == 1 and len(_incidents()) == 1, (_outcomes(), _incidents())
+    stored = events[0].metadata
+    assert stored.get("os_python_published") is True, stored
+    assert stored.get("os_python_publish_attempts") == 2, f"two attempts stored: {stored}"
+
+
 @th.django_unit_test("#14766 315634 A: a fault after the incident is attached, then a retry: no second incident or push")
 def test_publish_fault_after_incident_not_republished(opts):
     from mojo.apps.incident.management.commands import report_os_python as rep
