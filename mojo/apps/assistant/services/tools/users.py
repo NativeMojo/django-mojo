@@ -498,8 +498,6 @@ def _tool_force_logout(params, user):
 )
 def _tool_update_user_permission(params, user):
     from mojo.apps.account.models import User
-    from mojo.apps.account.services import billing_access
-    from mojo.helpers.perms import STAFF_BILLING_PERMS
 
     user_id = params["user_id"]
     perm_key = params["permission"]
@@ -510,18 +508,8 @@ def _tool_update_user_permission(params, user):
     except User.DoesNotExist:
         return {"error": f"User {user_id} not found"}
 
-    # The same rule as User.set_permissions, which this tool does not go through.
-    staff_change = None
-    if perm_key in STAFF_BILLING_PERMS:
-        held = action != "remove"
-        if held != bool(target.permissions.get(perm_key)):
-            if not user.is_superuser:
-                return {"error": "Only a superuser can change staff billing permissions"}
-            staff_change = {perm_key: held}
-
     if action == "remove":
         target.add_permission(perm_key, False)
-        billing_access.report_staff_change(target, user, staff_change)
         return {
             "ok": True,
             "user_id": target.pk,
@@ -531,7 +519,6 @@ def _tool_update_user_permission(params, user):
         }
     else:
         target.add_permission(perm_key, True)
-        billing_access.report_staff_change(target, user, staff_change)
         return {
             "ok": True,
             "user_id": target.pk,

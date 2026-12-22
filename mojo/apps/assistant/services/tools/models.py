@@ -321,8 +321,6 @@ def _build_request(user, filters=None, method="GET", path="/assistant/query_mode
     """
     req = objict.objict()
     req.user = user
-    # The Assistant acts for this person; it is not the person signed in.
-    req.assistant_delegated = True
     req.DATA = objict.objict(filters or {})
     req.QUERY_PARAMS = objict.objict(filters or {})
     req.method = method

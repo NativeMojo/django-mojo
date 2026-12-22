@@ -69,19 +69,6 @@ class UserAPIKey(MojoSecrets, MojoModel):
             }
         }
 
-    def _require_login_change(self):
-        # How the account's owner signs in: see services/billing_access.py.
-        from mojo.apps.account.services import billing_access
-        billing_access.require_login_change(self.user, self.active_user)
-
-    def on_rest_pre_save(self, changed_fields, created):
-        if not created:
-            self._require_login_change()
-
-    def on_rest_delete(self, request):
-        self._require_login_change()
-        return super().on_rest_delete(request)
-
     def touch_last_used(self):
         """Stamp last_used, at most once per API_KEY_TOUCH_SECONDS.
 

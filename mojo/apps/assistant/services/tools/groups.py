@@ -239,17 +239,10 @@ def _tool_create_group(params, user):
 )
 def _tool_invite_to_group(params, user):
     from mojo.apps.account.models import Group
-    from mojo.helpers.perms import CUSTOMER_BILLING_PERMS, MEMBER_BLOCKED_PERMS
 
     group_id = params["group_id"]
     email = params["email"]
     permissions = params.get("permissions", [])
-
-    # The write below skips GroupMember.set_permissions. Customer billing
-    # permissions are granted by a signed-in person, never the Assistant.
-    refused = sorted(set(permissions) & (MEMBER_BLOCKED_PERMS | CUSTOMER_BILLING_PERMS))
-    if refused:
-        return {"error": f"Billing permissions cannot be granted here: {', '.join(refused)}"}
 
     try:
         group = Group.objects.get(pk=group_id)

@@ -125,8 +125,6 @@ detaches the relation without deleting the File.
 | `dob` (first set, when none is stored) | Anyone with edit access |
 | `is_active`, `org`, `org_id` | Admin tier |
 | `permissions` (most keys) | Admin tier (matching `USER_PERMS_PROTECTION` rules) |
-| `permissions`: `billing`, `view_billing`, `manage_billing`, `record_payments`, `refund_payments`, `approve_money`, `configure_billing` | Superuser. Sending the value already stored is ignored, so posting the whole list is safe |
-| `email`, `username`, `phone_number`, `new_password`, `requires_mfa`, `is_email_verified`, `is_phone_verified`, and invites, authenticator, passkey and linked-account changes, on a superuser or someone who holds a permission in the row above | That person or a superuser |
 | `new_password` (admin reset) | Admin tier — no `current_password` needed |
 | `requires_password_change` | Server only; clients cannot set or clear it directly |
 

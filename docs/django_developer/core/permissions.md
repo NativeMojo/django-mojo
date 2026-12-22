@@ -87,13 +87,6 @@ holds one of the model's `VIEW_PERMS` globally (`all`, `authenticated`,
 until they pass `?group=`. See
 [REST → Permissions](../rest/permissions.md#requiring-a-group-on-lists-list_requires_group).
 
-## Built-in Billing Rules
-
-The billing permissions have rules no setting can change. Only a superuser can
-grant or remove a staff one, and only a superuser or the person themself can
-change the sign-in details of someone who holds one. See
-[Billing access](../billing/access.md#who-can-grant-staff-permissions).
-
 ## Audit of Permission Changes
 
 Both permission dicts leave a `Log` record when a grant changes:

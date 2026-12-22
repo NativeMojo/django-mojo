@@ -66,7 +66,6 @@ def _build_request(user, request_meta=None, method="GET", path="/assistant/metri
     """
     req = objict.objict()
     req.user = user
-    req.assistant_delegated = True
     req.DATA = objict.objict()
     req.QUERY_PARAMS = objict.objict()
     req.method = method

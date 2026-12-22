@@ -94,19 +94,6 @@ class Passkey(MojoModel, models.Model):
             },
         }
 
-    def _require_login_change(self):
-        # How the account's owner signs in: see services/billing_access.py.
-        from mojo.apps.account.services import billing_access
-        billing_access.require_login_change(self.user, self.active_user)
-
-    def on_rest_pre_save(self, changed_fields, created):
-        if not created:
-            self._require_login_change()
-
-    def on_rest_delete(self, request):
-        self._require_login_change()
-        return super().on_rest_delete(request)
-
     def __str__(self):
         name = self.friendly_name or self.credential_id[:8]
         return f"{self.user.username} - {name} ({self.rp_id})"

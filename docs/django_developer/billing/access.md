@@ -1,6 +1,6 @@
 # Billing access and security
 
-> Design contract. Only the [framework rules](#framework-rules-already-built) below are built. See [README.md](README.md).
+> Design contract. Not built yet. See [README.md](README.md).
 
 ## Two separate doors
 
@@ -21,31 +21,23 @@ Staff permissions count only when held globally. Every staff handler uses `@md.r
 | `approve_money` | Second approval of refunds, manual payments and credits |
 | `configure_billing` | Provider keys, issuer profile, tax and accounting connections |
 
-- `billing` joins `DOMAIN_CATEGORIES`, so it covers `view_billing` and `manage_billing`. The other four are never implied. Some projects already use `billing` or `view_billing` on group members for their own pages. See [Group members and keys](#group-members-and-keys).
+- `billing` joins `DOMAIN_CATEGORIES`, so it covers `view_billing` and `manage_billing`. The other four are never implied. Before release, check that no project already uses a permission named `billing`.
 - **A person session is required** for every staff and customer endpoint: `credential_kind(request) == "user"`. `requires_global_perms` alone is not enough, because it accepts a person's own API key and an app they connected by OAuth. Group API keys, group tokens and unknown credentials are refused too.
 - `record_payments`, `refund_payments`, `approve_money` and `configure_billing` also need a **recent login**. Billing uses its own check: the token has `auth_time`, no more than 15 minutes old. It does not use `requires_fresh_auth`, which lets API keys through and can be switched off with the `FRESH_AUTH_ENFORCE` database setting.
 
 #### Who can grant staff permissions
 
-Only a superuser can grant or remove `billing` or any of the six permissions above. This is built in, and no setting changes it. It holds in every place that writes permissions:
+Only a superuser can grant or remove `billing` or any of the six permissions above. The framework does not do this today, so the build must add it in every place that writes permissions:
 
 1. `User.set_permissions`. Otherwise anyone with `manage_users` could give themselves refund rights.
 2. The Assistant's `update_user_permission` tool, which writes permissions directly and skips the protected list.
-3. A built-in floor for group members and for group API keys.
+3. A built-in floor for group members and for group API keys, so these names cannot be stored there. Members have no built-in floor today, only project settings.
 
 A submitted value equal to the stored one is ignored, as members and API keys already do. The admin form sends the whole list on every save, so checking unchanged values would block ordinary user edits.
 
 Every grant or removal is logged and raises an incident.
 
-**Taking over an approver's login is blocked too.** Only a superuser may change the password, email, username, phone or sign-in methods of someone else who holds any staff billing permission. This covers the user record, reset and temporary-password routes, invites and login links, and the Assistant. A superuser counts as holding every billing permission, so their login is protected the same way. Signing someone out, disabling them and revoking a personal key stay allowed, because they only take access away.
-
-#### Group members and keys
-
-`manage_billing`, `record_payments`, `refund_payments`, `approve_money` and `configure_billing` cannot be given to a group member or a group API key, even by a superuser. A value already stored there is ignored.
-
-`billing` and `view_billing` are the exceptions. MojoWare and MojoVerify already give them to group members for their own pages, so both can still be stored on a member or key and still work for a project's own endpoints. They do not open staff billing, because staff handlers use `requires_global_perms`, which ignores group permissions. On a member or key, `billing` never counts as `manage_billing`.
-
-Before a project turns billing on, review everyone who already holds `billing` globally. It makes them billing staff.
+**Taking over an approver's login must be blocked too.** Today anyone with `manage_users` can reset another person's password or change their email. Only a superuser may change the password, email, username, phone or sign-in methods of someone else who holds any staff billing permission. This covers the user record, reset and temporary-password routes, invites and login links, and the Assistant.
 
 #### Second approval
 
@@ -72,7 +64,7 @@ Customer permissions are read from the person's own active membership row in the
 
 - The account comes from the signed-in member, never from a `group` or account number in the request. Someone in several groups picks from accounts the server already found for them.
 - For a personal account, only that user has access, with all three abilities.
-- A customer permission can be granted only by a person with global `manage_billing`, or by someone whose own **direct** membership can manage members **and already holds that same permission**. Staff grant the first one. The ordinary member rule also accepts a parent group's manager and any global user or group admin, so these three names have a narrower rule. Moving a member row that holds one to another person or group, or switching it back on, counts as granting it. A group API key can never hold one, and the Assistant can never grant one. Otherwise a parent could add a colleague to the child, who could then grant themselves access.
+- A customer permission can be granted only by a person with global `manage_billing`, or by someone whose own **direct** membership can manage members **and already holds that same permission**. Staff grant the first one. The framework also accepts a parent group's manager and any global user or group admin, so the build must narrow it for these three names. Otherwise a parent could add a colleague to the child, who could then grant themselves access.
 - An unknown account and someone else's account give the same 404.
 - Changing a saved method, autopay or a plan needs a recent login and emails the billing contact.
 
@@ -176,24 +168,13 @@ The same reviewer checked the fixes. 17 of the 25 were fully settled. These were
 
 A final pass found no critical or high problems left. This was a review of the text, not of working code.
 
-## Framework rules already built
+### Framework changes the build must include and test
 
-Built in Maestro #14848 and tested in `tests/test_global_perms/billing_access.py`.
+These rules do not hold in django-mojo today. Billing is not safe to turn on until each one exists and has a test.
 
-| Rule | Where |
-|---|---|
-| Permission names | `mojo/helpers/perms.py` |
-| Who can grant, and whose login is protected | `mojo/apps/account/services/billing_access.py` |
-| Signed-in person and recent login | `mojo/apps/account/services/person_session.py` |
-| Billing paths kept out of logs and incidents | `mojo/helpers/request.py` |
-
-Every billing handler calls one of these first:
-
-```python
-from mojo.apps.account.services import person_session
-
-person_session.require_person(request)        # 403 for keys, tokens, OAuth apps, the Assistant
-person_session.require_recent_login(request)  # also 440 when the login is over 15 minutes old
-```
-
-Neither reads a setting. New code that writes permissions or changes how someone signs in must call `billing_access` too.
+1. Only a superuser can grant or remove staff billing permissions, in user records and in the Assistant's permission tool. Unchanged values are ignored.
+2. Built-in floors stop group members and group API keys from holding staff billing permissions.
+3. Only a superuser can change the login details of someone who holds a staff billing permission.
+4. The three customer billing permissions follow the narrower granting rule.
+5. Billing's own person-session and recent-login checks.
+6. Billing paths are kept out of stored request bodies in logs and incidents.

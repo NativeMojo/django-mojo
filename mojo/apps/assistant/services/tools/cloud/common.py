@@ -165,7 +165,6 @@ def actor_request(user, **data):
     """
     request = objict.objict()
     request.user = user
-    request.assistant_delegated = True
     request.DATA = objict.objict(data)
     request.QUERY_PARAMS = objict.objict(data)
     request.META = {}

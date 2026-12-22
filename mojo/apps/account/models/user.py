@@ -7,7 +7,7 @@ from mojo.helpers import dates
 from mojo.helpers import content_guard
 from mojo.helpers import crypto
 from mojo.helpers import logit
-from mojo.helpers.perms import STAFF_BILLING_PERMS, implied_perms
+from mojo.helpers.perms import implied_perms
 from mojo.helpers.request import is_signed_in_user
 from mojo.apps.account.utils.jwtoken import JWToken, new_session_id
 from mojo.apps import metrics
@@ -782,18 +782,7 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         if not isinstance(value, dict):
             return
         for key in value:
-            if key in STAFF_BILLING_PERMS:
-                # Superuser only, whatever USER_PERMS_PROTECTION says. The
-                # admin form posts every switch, so an unchanged value is
-                # ignored rather than refused.
-                if bool(value[key]) == bool(self.permissions.get(key)):
-                    continue
-                if not getattr(self.active_user, "is_superuser", False):
-                    raise merrors.PermissionDeniedException(
-                        "Only a superuser can change staff billing permissions")
-                changes = self.__dict__.setdefault("_staff_billing_changes", {})
-                changes[key] = bool(value[key])
-            elif key in USER_PERMS_PROTECTION:
+            if key in USER_PERMS_PROTECTION:
                 if not self.active_user.has_permission(USER_PERMS_PROTECTION[key]):
                     raise merrors.PermissionDeniedException()
             elif not self.active_user.has_permission(["users", "manage_users"]):
@@ -1161,10 +1150,6 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         metrics.set_value("total_users", User.objects.filter(is_active=True).count(), account="global")
 
     def on_rest_saved(self, changed_fields, created):
-        staff_changes = self.__dict__.pop("_staff_billing_changes", None)
-        if staff_changes:
-            from mojo.apps.account.services import billing_access
-            billing_access.report_staff_change(self, self.active_user, staff_changes)
         if "is_active" in changed_fields:
             metrics.set_value("total_users", User.objects.filter(is_active=True).count(), account="global")
         if getattr(self, "_switched_off_in_save", False):
@@ -1228,9 +1213,7 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         invite is cleared whenever the stored key differs from the one loaded:
         it was signed with a key that no longer verifies. Call inside the
         save's transaction (maestro #9533)."""
-        stored = User.objects.select_for_update().only(
-            "is_active", "auth_key", "permissions", "is_superuser").get(pk=self.pk)
-        self._settle_billing_under_lock(stored)
+        stored = User.objects.select_for_update().only("is_active", "auth_key").get(pk=self.pk)
         loaded_key = self.auth_key
         switches = False
         if getattr(self, "_active_change_requested", False):
@@ -1250,37 +1233,7 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
                     self.set_secret(key, None)
             self.auth_key = stored.auth_key
 
-    def _settle_billing_under_lock(self, stored):
-        """Keep the stored staff billing permissions unless a superuser is
-        saving, so a stale copy cannot bring back a grant that was removed or
-        drop one just given. The sign-in check runs again against the stored
-        row for the same reason (maestro #14848)."""
-        login_change = self.__dict__.pop("_login_change_requested", False)
-        actor = self.active_user
-        if actor is None or getattr(actor, "is_superuser", False):
-            return
-        if login_change:
-            from mojo.apps.account.services import billing_access
-            billing_access.require_login_change(stored, actor)
-        held = stored.permissions if isinstance(stored.permissions, dict) else {}
-        for name in STAFF_BILLING_PERMS:
-            if name in held:
-                self.permissions[name] = held[name]
-            else:
-                self.permissions.pop(name, None)
-
-    def _require_login_change(self):
-        """Sign-in details of billing staff and superusers are changed only by
-        a superuser or the person themself."""
-        from mojo.apps.account.services import billing_access
-        billing_access.require_login_change(self, self.active_user)
-
     def on_rest_pre_save(self, changed_fields, created):
-        from mojo.apps.account.services.billing_access import LOGIN_FIELDS
-        if not created and self.pk is not None and any(
-                name in changed_fields for name in LOGIN_FIELDS):
-            self._require_login_change()
-            self._login_change_requested = True
         for _field in SUPERUSER_ONLY_FIELDS:
             if _field in changed_fields and not self.active_user.is_superuser:
                 raise merrors.PermissionDeniedException(f"You are not allowed to change {_field}")
@@ -1573,7 +1526,6 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
     def on_action_change_username(self, value):
         if not isinstance(value, dict):
             raise merrors.ValueException("change_username requires a body with a username")
-        self._require_login_change()
         self._require_fresh_auth()
         if not settings.get("ALLOW_USERNAME_CHANGE", True, kind="bool"):
             raise merrors.PermissionDeniedException("Username change is not allowed")
@@ -1616,7 +1568,6 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         from mojo.decorators import limits
         if not isinstance(value, dict):
             value = {}
-        self._require_login_change()
         self._require_fresh_auth()
         totp = UserTOTP.objects.filter(user=self).first()
         if not totp:
@@ -1645,7 +1596,6 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         from mojo.decorators import limits
         if not isinstance(value, dict):
             value = {}
-        self._require_login_change()
         self._require_fresh_auth()
         totp = UserTOTP.objects.filter(user=self, is_enabled=True).first()
         if not totp:
@@ -1661,7 +1611,6 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
 
     def on_action_disable_totp(self, value):
         from mojo.apps.account.models.totp import UserTOTP
-        self._require_login_change()
         self._require_fresh_auth()
         UserTOTP.objects.filter(user=self).update(is_enabled=False)
         return {"status": True}
@@ -1866,8 +1815,6 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         from mojo.apps.account.utils.webapp_url import build_token_url
         from mojo.apps.shortlink import maybe_shorten_url
 
-        # An invite carries a sign-in link.
-        self._require_login_change()
         token = tokens.get_or_generate_invite_token(self)
         token_url = build_token_url("invite", token, request=request, user=self, group=group)
         token_url = maybe_shorten_url(token_url, source="invite", user=self, expire_days=7)

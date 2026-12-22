@@ -4,7 +4,7 @@ from django.db import models
 from mojo.models import MojoModel
 from mojo.models.secrets import MojoSecrets
 from mojo.helpers import crypto, dates, logit
-from mojo.helpers.perms import APIKEY_BLOCKED_PERMS, implied_perms
+from mojo.helpers.perms import implied_perms
 from mojo.helpers.settings import settings
 from mojo import errors as merrors
 
@@ -316,8 +316,6 @@ class ApiKey(MojoSecrets, MojoModel):
         # Bare domain terms ("groups") satisfy their view_/manage_ forms —
         # one-directional; see mojo.helpers.perms.
         perms = self._get_permissions_dict()
-        if perm_key in APIKEY_BLOCKED_PERMS:
-            return False
         return any(bool(perms.get(pk, False)) for pk in implied_perms(perm_key))
 
     def can_change_permission(self, perm, value, request):
@@ -334,10 +332,6 @@ class ApiKey(MojoSecrets, MojoModel):
             is_override_user_session, is_key_backed_session)
         user = getattr(request, "user", None)
         if user is None:
-            return False
-        # Billing permissions belong to people. No key may be given one, by
-        # anyone; removing one follows the ordinary rule.
-        if bool(value) and perm in APIKEY_BLOCKED_PERMS:
             return False
         # A key-backed session may NEVER grant a PROTECTED permission.
         #
@@ -867,11 +861,6 @@ class ApiKey(MojoSecrets, MojoModel):
                          A record only: this is a trusted internal call and
                          the value is not checked against any rule.
         """
-        from mojo.apps.account.services import billing_access
-        if billing_access.refused_key_permissions(
-                name for name, held in (permissions or {}).items() if held):
-            raise merrors.PermissionDeniedException(
-                "Billing permissions cannot be given to an API key")
         api_key = cls(
             group=group,
             name=name,
