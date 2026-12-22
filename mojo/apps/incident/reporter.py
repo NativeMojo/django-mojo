@@ -515,14 +515,14 @@ def _create_event_dict(details, title=None, category="api_error", level=1, reque
         event_metadata["group_name"] = getattr(group, "name", None)
 
     from mojo.helpers.logit import sanitize_dict
-    from mojo.helpers.safe_text import strip_unstorable
+    from mojo.helpers.safe_text import storable
 
     processed_kwargs = {}
     # Sanitize the complete mapping first. Sensitive scalar kwargs (for
     # example token="...") used to bypass the dict-only branch below and were
-    # persisted verbatim in Event metadata. Characters the database refuses go
-    # before that, so a key like "password\0" is redacted too.
-    for k, v in sanitize_dict(strip_unstorable(kwargs)).items():
+    # persisted verbatim in Event metadata. storable() goes first, so that a
+    # key like "password\0" is redacted too.
+    for k, v in sanitize_dict(storable(kwargs)).items():
         if k not in event_data:
             if isinstance(v, dict):
                 processed_kwargs[k] = sanitize_dict(v)
@@ -536,9 +536,8 @@ def _create_event_dict(details, title=None, category="api_error", level=1, reque
     event_metadata.update(processed_kwargs)
     event_metadata.update(key_metadata)
     event_data['metadata'] = event_metadata
-    # The request's own text is copied in above too, and one NUL character or
-    # lone surrogate in it would make PostgreSQL refuse the whole event.
-    return strip_unstorable(event_data)
+    # One NUL copied from the request would make PostgreSQL refuse the event.
+    return storable(event_data)
 
 def is_json_serializable(value):
     return isinstance(value, (str, int, float, bool, type(None), list, dict))
