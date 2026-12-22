@@ -15,7 +15,9 @@ STATUS = {
     "payment_in_progress": 409,
     "over_limit": 422,
     "payment_refused": 422,
+    "tax_problem": 422,
     "provider_unavailable": 503,
+    "tax_unavailable": 503,
 }
 
 
