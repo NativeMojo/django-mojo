@@ -177,7 +177,7 @@ function boot(options) {
   // startup refresh, each held until the scenario settles it.
   const logins = [], totps = [], forced = [], refreshes = [], logouts = [];
   let held = null, heldVerify = null, heldLogin = null, heldTotp = null, heldForced = null, heldRefresh = null, heldBegin = null;
-  const beginOpts = [], heldBegins = [];
+  const beginOpts = [], heldBegins = [], heldLogins = [];
   const holdInto = setter => new Promise((resolve, reject) => setter({ resolve, reject }));
   const MojoAuth = {
     init() {}, getTokenType: () => 'bearer', getRefreshToken: () => options.refresh || null,
@@ -185,7 +185,7 @@ function boot(options) {
     logout() { logouts.push(1); },
     login(username, password, opts) {
       logins.push({ username, password, opts });
-      return holdInto(h => { heldLogin = h; });
+      return holdInto(h => { heldLogin = h; heldLogins.push(h); });
     },
     verifyTotp(token, code, opts) {
       totps.push({ kind: 'verify', token, code, opts });
@@ -270,6 +270,7 @@ function boot(options) {
       (ok ? h.resolve : h.reject)(value);
       return flush();
     },
+    settleLogin(i, ok, value) { (ok ? heldLogins[i].resolve : heldLogins[i].reject)(value); return flush(); },
     settleBegin(i, ok, value) { (ok ? heldBegins[i].resolve : heldBegins[i].reject)(value); return flush(); },
     pagehide: () => (windowListeners.pagehide || []).forEach(fn => fn({ persisted: true })),
     resolveVerify(data) { heldVerify.resolve(data); return flush(); },
@@ -878,6 +879,54 @@ async function mfaScenarios() {
       await p.settle('login', true, CHALLENGE);
       same(view(p), null, `${page} (9d): a late challenge never opens`);
     })();
+
+    // (9f) review 315000: a held password sign-in, then Forgot password and
+    // Back. The abandoned attempt releases Sign In; its late success or
+    // failure changes nothing, and a fresh submit sends exactly one new login
+    // that the late answer cannot reset, whichever arrives first.
+    for (const late of ['success', 'failure']) {
+      for (const order of ['late-first', 'fresh-first']) {
+        const tag = `${page} (9f ${late} ${order})`;
+        p = boot();
+        const btn = p.$('btn-signin');
+        p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p1';
+        p.$('form-signin').dispatch('submit');
+        assert.equal(btn.disabled, true, `${tag}: signing in`);
+        p.$('link-forgot').click();
+        assert.ok(p.logins[0].opts.signal.aborted, `${tag}: Forgot password aborts the held login`);
+        p.$('btn-back-signin').click();
+        assert.equal(btn.disabled, false, `${tag}: Sign In is usable again after Back`);
+        assert.equal(btn.classList.contains('is-loading'), false, `${tag}: and no longer spinning`);
+        const storeBefore = JSON.stringify([...p.store.entries()]);
+        const settleOld = () => late === 'success'
+          ? p.settleLogin(0, true, SESSION)
+          : p.settleLogin(0, false, { error: 'Invalid credentials', code: 401 });
+        if (order === 'late-first') {
+          await settleOld();
+          assert.equal(btn.disabled, false, `${tag}: the late answer leaves Sign In usable`);
+          assert.equal(message(p), '', `${tag}: the late answer shows nothing`);
+        }
+        p.$('signin-password').value = 'p2';
+        p.$('form-signin').dispatch('submit');
+        assert.equal(p.logins.length, 2, `${tag}: the fresh submit sends exactly one new login`);
+        assert.equal(p.logins[1].password, 'p2', `${tag}: with the new password`);
+        assert.ok(!p.logins[1].opts.signal.aborted, `${tag}: the fresh login is live`);
+        assert.equal(btn.disabled, true, `${tag}: Sign In is busy with the fresh login`);
+        if (order === 'fresh-first') {
+          await settleOld();
+          assert.equal(btn.disabled, true, `${tag}: the late answer does not reset the newer submit`);
+          assert.ok(btn.classList.contains('is-loading'), `${tag}: which is still spinning`);
+          assert.equal(message(p), '', `${tag}: the late answer shows nothing`);
+        }
+        p.advance(5000);
+        assert.deepEqual(p.navigations, [], `${tag}: the late answer never navigates`);
+        assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${tag}: nor shows signed in`);
+        assert.equal(JSON.stringify([...p.store.entries()]), storeBefore, `${tag}: nor writes storage`);
+        await p.settleLogin(1, true, CHALLENGE);
+        assert.ok(view(p), `${tag}: the fresh login reaches its challenge`);
+        assert.equal(p.logins.length, 2, `${tag}: no further login is sent`);
+      }
+    }
 
     // (9e) leaving during the startup session check: nothing late happens
     p = boot({ refresh: 'old-refresh' });
