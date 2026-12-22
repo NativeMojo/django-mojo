@@ -11,8 +11,7 @@ Django-mojo is a Django backend framework providing models, REST, auth, jobs, me
 1. Read this file in full.
 2. Read `memory.md`.
 3. Work is tracked on the **maestro board** (workspace `NativeMojo`, shared
-   with web-mojo — see `.claude/maestro.json` for the live workspace/board
-   id). Choose your mode:
+   with web-mojo — board ids are under "Planning" below). Choose your mode:
    - Filing new work (bug/feature/chore) → `/maestro-task`
    - Triaging / planning an item → `/maestro-scope`
    - Implementing a scoped item  → `/maestro-build`
@@ -59,25 +58,27 @@ Django-mojo is a Django backend framework providing models, REST, auth, jobs, me
 ## Planning
 
 Work items live on **two maestro boards** in the `NativeMojo` workspace, both
-shared with web-mojo (see `.claude/maestro.json`):
+shared with web-mojo:
 
 | Board | Id | Holds |
 |-------|----|-------|
-| **Inbox** | 11 | Everything that is not security — bugs, features, chores. |
+| **Bugs** | 310 | Bugs that are not security. |
 | **Security** | 37 | All security work: exploitable weaknesses, defense-in-depth hardening, and features whose purpose is a security control. |
 
-`.claude/maestro.json` names **one** board (11) — that is the filing default,
-not the whole queue. Routing to Security, and the rest of the two-board
+Features and chores that fit no open project go to the workspace Intake (309).
+Board 11 (Inbox) no longer opens. `.claude/maestro.json` and the rule doc named
+below still say 11: use 310. Routing to Security, and the rest of the two-board
 protocol, lives in the workspace `nativemojo-board-conventions` rule doc, which
 every `maestro-*` skill fetches via `get_workspace_context`. Read it before
-filing, scoping or building. Three things it says that bite if you miss them:
+filing, scoping or building. Three things that bite if you miss them:
 
 - **Enumerate both boards.** Any time you list work — pick something to scope
-  or build, report what's open, check WIP — call `get_board(11)` *and*
-  `get_board(37)`. Listing only 11 hides all in-flight security work.
-- **Match stage options by value, per board.** Both boards label a stage
-  "Accepted", but Inbox backs it with `scoped` and Security with `accepted`.
-  A cross-board move of an item at `scoped` silently lands it at `inbox`.
+  or build, report what's open, check WIP — call `get_board(310)` *and*
+  `get_board(37)`, plus `get_board(309)` for Intake. Listing only 310 hides all
+  in-flight security work.
+- **Match columns and options by value, per board.** Read them from
+  `get_board(<id>, items=false)`. Horizon is stored as `horizon` on Bugs and
+  `moscow` on Security.
 - **Parallel builds require isolated worktrees.** Every code item gets its own
   branch/worktree; verified work merges and pushes to `main`, then its worktree
   and merged branch are removed and pruned.
@@ -88,12 +89,13 @@ different axis from kind.
 
 > The separate **Bugs** and **Feature Requests** intake boards were
 > consolidated into board 11 on 2026-07-30 and archived; **Security** (37) was
-> split out on 2026-07-31. If you find a doc describing three intake boards, or
-> one describing a single board with no routing, it predates one of those
-> changes — the workspace rule doc wins.
+> split out on 2026-07-31. Bugs later moved to board 310. If you find a doc
+> describing three intake boards, or one describing a single board with no
+> routing, it predates one of those changes — the workspace rule doc wins,
+> except on board 11.
 
 A board item's markdown
-description is the workspec; its `stage` column value is inbox → scoped →
+description is the workspec; its `stage` column value is inbox → accepted →
 planned → building → review → done, plus **parked** (= on hold for now —
 distinct from MoSCoW `Won't`, which means never); priority is MoSCoW
 (must/should/could/won't); its `project` column names the repo it belongs to
