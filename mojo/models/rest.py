@@ -3007,9 +3007,11 @@ class MojoModel:
         Replaces the previous side-effect reporting that lived inside
         rest_check_permission.
         """
-        if self.pk is not None and field.name == self._rest_owning_group_field_name():
+        if (self.pk is not None and branch != "related_dict_save"
+                and field.name == self._rest_owning_group_field_name()):
             # An update that names a group the caller cannot even view is a
-            # refused move, not a silent no-op (#12924).
+            # refused move, not a silent no-op (#12924). A dict is a nested
+            # save of the current group, not a move.
             self._rest_denied_group_move = getattr(related_instance, "pk", None)
         try:
             self.__class__.class_report_incident_for_user(
