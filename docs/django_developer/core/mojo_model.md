@@ -613,10 +613,21 @@ pair, such as `\ud800`). When it refuses one that came with the request, the cli
 gets a 400. The incident the framework files for an error drops the character
 instead, so it is still kept.
 
+A number too large for a float (`1e309`) is parsed as infinity, and the words
+`Infinity` and `NaN` are parsed as numbers too. One sent for a model field is a 400
+that names the field: `"priority must be a finite number"`. One inside JSON, or that a
+view or setter turns into a whole number, is the 400 `"Numbers must be finite"`. The
+incident keeps it as text. An infinite number your own code computed is still a 500.
+
 Text sent for a `CharField`, `SlugField` or `FileField` that is longer than its
 `max_length` is a 400 that names the field: `"name cannot be longer than 200 characters"`.
 This is decided only after the database refuses the save, so a setter,
 `on_rest_pre_save` or `save()` may still shorten the text first.
+
+The id of a related record that does not exist is a 400 that names the field:
+`"parent is not the id of an existing record"`. See
+[FK Assignment During Save](../rest/permissions.md#fk-assignment-during-save) for a
+record the caller may not view.
 
 Any other `DataError` is still a 500: a too-long value your own code wrote, and
 too-long text that a view, a setter, a hook or an action saves itself instead of

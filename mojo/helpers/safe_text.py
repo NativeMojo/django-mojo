@@ -1,5 +1,7 @@
-"""Pure, settings-free redaction and UTF-8 bounding for scalar text."""
+"""Pure, settings-free redaction and UTF-8 bounding for scalar text, and the
+values a request can hold that PostgreSQL cannot store."""
 
+import json
 import math
 import re
 from urllib.parse import urlsplit, urlunsplit
@@ -9,6 +11,7 @@ REDACTED = "[redacted]"
 TRUNCATED = "[truncated]"
 NUL_REFUSED = "Text cannot contain a NUL character"
 SURROGATE_REFUSED = "Text cannot contain a lone surrogate"
+NOT_FINITE_REFUSED = "Numbers must be finite"
 
 # The characters PostgreSQL stores in neither a text nor a JSON column. A lone
 # surrogate is half of a pair: JSON can escape one ("\ud800") and Python keeps
@@ -67,6 +70,32 @@ def sent_surrogate(value):
     return _holds(_SURROGATE_SENT, value)
 
 
+def is_not_finite(value):
+    """True for a float that is infinite or NaN. The request parser makes one of
+    a number too large for a float (1e309), and of the words Infinity and NaN."""
+    return isinstance(value, float) and not math.isfinite(value)
+
+
+def sent_not_finite(value):
+    """True when a request holds an infinite number or a NaN, as a number or in
+    JSON sent as text. The same words inside ordinary text do not count."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if is_not_finite(item):
+            return True
+        if isinstance(item, str):
+            try:
+                pending.append(json.loads(item))
+            except (ValueError, RecursionError):
+                pass
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return False
+
+
 def unstorable_reason(value):
     """The message for text in a JSON-like value the database cannot store, or None."""
     if _holds(_NUL, value):
@@ -77,9 +106,12 @@ def unstorable_reason(value):
 
 
 def strip_unstorable(value):
-    """A copy of a JSON-like value without the characters the database cannot store."""
+    """A copy of a JSON-like value the database can store: without the characters
+    it refuses, and with an infinite number or a NaN as text."""
     if isinstance(value, str):
         return _UNSTORABLE.sub("", value)
+    if is_not_finite(value):
+        return str(value)
     if isinstance(value, dict):
         return {strip_unstorable(k): strip_unstorable(v) for k, v in value.items()}
     if isinstance(value, list):

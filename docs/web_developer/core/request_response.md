@@ -87,6 +87,8 @@ Stored text cannot hold a NUL character (`\u0000`) or a lone surrogate (half of 
 
 Text longer than its field allows is refused with `400` and an `error` that names the field and its limit (`"name cannot be longer than 200 characters"`); the record you addressed is not saved.
 
+Numbers must be finite. A number too large for a float (`1e309`), `Infinity` and `NaN` are refused with `400` and `"priority must be a finite number"`, or `"Numbers must be finite"` when the number is inside a JSON field.
+
 ## HTTP Status Codes
 
 | Code | Meaning |
@@ -160,6 +162,8 @@ To set a foreign key, send the integer ID:
 ```json
 {"author": 5}
 ```
+
+An id that names no record is refused with `400` and an `error` that names the field (`"author is not the id of an existing record"`); the record you addressed is not saved. A record that exists but that you may not view is not attached: for most models the response is still `200`, with the field unchanged, so check the field in the response.
 
 To clear a foreign key:
 

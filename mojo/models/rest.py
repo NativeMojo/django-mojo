@@ -11,7 +11,7 @@ import json
 import objict
 import datetime
 from mojo.helpers import dates, logit
-from mojo.helpers.safe_text import unstorable_reason
+from mojo.helpers.safe_text import is_not_finite, unstorable_reason
 from mojo.helpers.request import (
     is_request_user, is_key_backed_session, is_override_user_session,
     restricted_identity)
@@ -383,6 +383,18 @@ def _is_too_long(field, value):
     if field is None or field.get_internal_type() not in _VARCHAR_TYPES or not field.max_length:
         return False
     return value is not None and len(str(value).rstrip(" ")) > field.max_length
+
+
+def _is_not_finite_for(field, value):
+    """True when `value` is an infinite number or a NaN, or text a float or
+    decimal column would read as one."""
+    if (isinstance(value, str) and not field.is_relation
+            and field.get_internal_type() in ("FloatField", "DecimalField")):
+        try:
+            value = float(value)
+        except ValueError:
+            return False
+    return is_not_finite(value)
 
 
 def _is_within(data, value):
@@ -2887,6 +2899,9 @@ class MojoModel:
         field = self.get_model_field(key)
         if field is None:
             return
+        if _is_not_finite_for(field, value) and _is_within(getattr(request, "DATA", None), value):
+            # A float column would store it, and then no read of the row is JSON.
+            raise me.ValueException(f"{key} must be a finite number")
         if field.is_relation:
             self.on_rest_save_related_field(field, value, request)
         elif field.get_internal_type() == "JSONField":
@@ -3009,6 +3024,18 @@ class MojoModel:
             # Audit reporting must never block a save flow.
             pass
 
+    def _get_related_by_id(self, field, pk, field_value, request):
+        """The record `pk` names for a relation, or a 400 naming the field when
+        there is none. `field_value` is the id as it was sent: an id that did
+        not come with the request is our own mistake and stays unhandled.
+        """
+        try:
+            return field.related_model.objects.get(pk=pk)
+        except field.related_model.DoesNotExist:
+            if not _is_within(getattr(request, "DATA", None), field_value):
+                raise
+        raise me.ValueException(f"{field.name} is not the id of an existing record")
+
     def on_rest_save_related_field(self, field, field_value, request):
         # Explicit null always means detach. This must precede custom-related
         # dispatch: File's legacy hook accepts only strings/integers and used
@@ -3066,7 +3093,7 @@ class MojoModel:
             if isinstance(field_value, int):
                 no_fk_check = self.get_rest_meta_prop("NO_FK_VIEW_CHECK_FIELDS", [])
                 if field.name not in no_fk_check and hasattr(field.related_model, "rest_check_permission"):
-                    target = field.related_model.objects.get(pk=field_value)
+                    target = self._get_related_by_id(field, field_value, field_value, request)
                     if not field.related_model.rest_check_permission(request, "VIEW_PERMS", target):
                         self._report_fk_attach_denied(field, target, request, branch="related_save_pk_assign")
                         return
@@ -3082,6 +3109,7 @@ class MojoModel:
                 self._set_field_change(field.name, old_value, None)
                 setattr(self, field.name, None)
                 return
+            sent_value = field_value
             field_value = int(field_value)
             if not bool(field_value):
                 # None, 0 will set it to None
@@ -3093,7 +3121,7 @@ class MojoModel:
             if field.related_model == type(self) and self.pk == field_value:
                 self.debug("Skipping self-reference")
                 return
-            related_instance = field.related_model.objects.get(pk=field_value)
+            related_instance = self._get_related_by_id(field, field_value, sent_value, request)
             # Gate the assignment by VIEW_PERMS on the related instance —
             # otherwise a user with SAVE_PERMS on this model could attach FKs
             # to records they cannot otherwise see. Mirrors the dict-value

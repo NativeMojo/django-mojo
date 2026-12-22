@@ -1,16 +1,18 @@
 """Input PostgreSQL cannot store or count with is a 400, never a 500.
 
-Four kinds of bad input used to reach the database and come back as an
-unhandled error, a 500 with a severe incident:
+Six kinds of bad input used to come back as an unhandled error, a 500 with a
+severe incident:
 
   * a NUL character (``\\u0000``) in a posted value or a filter;
   * a lone surrogate (``\\ud800``), which UTF-8 cannot encode, in a posted value;
   * text longer than its column;
+  * an infinite number (``1e309``, too large for a float) or a NaN;
+  * the id of a related record that does not exist;
   * a paging number past the bigint range (``?start=99999999999999999999``).
 
 All answer 400 with a plain message. The incident a 400 files copies the
-request body, so its own save must survive the NUL or surrogate too: before the
-fix that second failure escaped the error handler and no incident was kept.
+request body, so its own save must survive the bad value too: before the fix
+that second failure escaped the error handler and no incident was kept.
 
 Host model: ``account.Group`` (a text ``name``, a JSON ``metadata``, a list
 with filters and search).
@@ -30,6 +32,8 @@ BIGINT_MAX = 9223372036854775807
 NUL_MESSAGE = "NUL character"
 SURROGATE = "\ud800"
 SURROGATE_MESSAGE = "lone surrogate"
+FINITE_MESSAGE = "finite"
+NO_SUCH_ID = 2000000011
 
 
 def _clear():
@@ -59,6 +63,22 @@ def _login(opts):
     from mojo.decorators.limits import clear_rate_limits
     clear_rate_limits(ip=IP, key="login")
     assert_true(opts.client.login(opts.bi4_username, PWORD), "the test superuser must log in")
+
+
+def _post_raw(opts, body, path=None):
+    """Post JSON as written: the client refuses to encode an infinite number."""
+    return opts.client.post(path or f"{URL}/{opts.bi4_group_id}", data=body,
+                            headers={"Content-Type": "application/json"})
+
+
+def _saved_by(model, body, data_dict=None):
+    """What saving `model` raises when the request holds `body`, or None."""
+    from objict import objict
+    request = objict(DATA=objict(body), user=None, group=None)
+    try:
+        model.on_rest_save(request, body if data_dict is None else data_dict)
+    except Exception as err:
+        return err
 
 
 def _assert_400(resp, needle, label):
@@ -265,6 +285,203 @@ def test_long_text_not_the_callers(opts):
     assert_true(Group.objects.filter(pk=shortened.pk).exists(), "the shortened name must be saved")
 
 
+@th.django_unit_test("an infinite number or a NaN inside posted JSON is a 400 and saves nothing")
+def test_infinite_posted_json(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    for label, body in (
+            ("too large for a float", '{"metadata": {"a": 1e309}}'),
+            ("negative, nested", '{"metadata": {"a": ["ok", {"b": -1e309}]}}'),
+            ("Infinity", '{"metadata": {"a": Infinity}}'),
+            ("NaN", '{"metadata": {"a": NaN}}'),
+            ("JSON sent as text", json.dumps({"metadata": '{"a": 1e309}'}))):
+        _assert_400(_post_raw(opts, body), FINITE_MESSAGE, label)
+    assert_eq(Group.objects.get(pk=opts.bi4_group_id).metadata, {}, "nothing refused may be saved")
+    before = Group.objects.filter(name__startswith=PREFIX).count()
+    body = '{"name": "%snew", "kind": "organization", "metadata": {"a": 1e309}}' % PREFIX
+    _assert_400(_post_raw(opts, body, path=URL), FINITE_MESSAGE, "create")
+    assert_eq(Group.objects.filter(name__startswith=PREFIX).count(), before,
+              "a refused create must leave no row")
+
+
+@th.django_unit_test("an infinite number for an ordinary field is a 400 naming the field")
+def test_infinite_posted_field(opts):
+    from objict import objict
+    from mojo import errors as me
+    from mojo.apps.account.models import GeoLocatedIP, Group
+    from mojo.apps.dnsman.models import DomainPurchase
+    from mojo.apps.incident.models import RuleSet
+    _login(opts)
+    for field in ("name", "last_activity", "is_active", "parent"):
+        for number in ("1e309", "-1e309", "NaN"):
+            _assert_400(_post_raw(opts, '{"%s": %s}' % (field, number)),
+                        f"{field} must be a finite number", f"{field} {number}")
+    assert_eq(Group.objects.get(pk=opts.bi4_group_id).name, opts.bi4_group_name, "nothing refused may be saved")
+    # A float column stores an infinity, and every later read is then not JSON.
+    inf, nan = float("inf"), float("nan")
+    for model, field, values in (
+            (GeoLocatedIP, "latitude", (inf, -inf, nan, "1e309", "NaN", "-Infinity")),
+            (RuleSet, "priority", (inf, nan))):
+        for value in values:
+            err = _saved_by(model(), {field: value})
+            assert_true(isinstance(err, me.ValueException) and err.status == 400,
+                        f"{model.__name__}.{field} {value!r} must be a 400, got {err!r}")
+            assert_eq(err.reason, f"{field} must be a finite number", "the error must name only the field")
+    # No model here lets REST write its decimal column, so only the field step is run.
+    for value in (inf, nan, "NaN"):
+        try:
+            DomainPurchase().on_rest_save_field("price", value, objict(DATA=objict(price=value)))
+            err = None
+        except Exception as raised:
+            err = raised
+        assert_true(isinstance(err, me.ValueException), f"a decimal {value!r} must be a 400, got {err!r}")
+
+
+@th.django_unit_test("an infinite number outside the model REST path, or before the view runs, is a 400")
+def test_infinite_other_endpoints(opts):
+    _login(opts)
+    for number in ("1e309", "-1e309", "NaN"):
+        _assert_400(_post_raw(opts, '{"group": %s, "kind": "organization"}' % number),
+                    "Invalid group ID", f"group {number}")
+    _assert_400(_post_raw(opts, '{"category": "bi4_event", "details": "d", "metadata": {"a": 1e309}}',
+                          path="/api/incident/event"), FINITE_MESSAGE, "incident event")
+
+
+@th.django_unit_test("large finite numbers, and the words Infinity and NaN in text, still save")
+def test_large_finite_saved(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    group = Group.objects.create(name=f"{PREFIX}finite", kind="organization")
+    resp = _post_raw(opts, '{"name": "%sInfinity", "metadata": {"a": 1e308, "b": %s, "c": "NaN", "d": "1e309"}}'
+                     % (PREFIX, HUGE), path=f"{URL}/{group.pk}")
+    assert_eq(resp.status_code, 200, f"finite numbers and plain text must save: {resp.response}")
+    group.refresh_from_db()
+    assert_eq(group.name, f"{PREFIX}Infinity", "the word must be stored as text")
+    # PostgreSQL gives a whole number back without its exponent.
+    assert_eq({**group.metadata, "a": float(group.metadata["a"])},
+              {"a": 1e308, "b": int(HUGE), "c": "NaN", "d": "1e309"}, "every value must be stored as sent")
+
+
+@th.django_unit_test("the id of a related record that does not exist is a 400 naming the field")
+def test_unknown_related_id(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    parent = Group.objects.create(name=f"{PREFIX}parent", kind="organization")
+    child = Group.objects.create(name=f"{PREFIX}child", kind="organization", parent=parent)
+    message = "parent is not the id of an existing record"
+    for key, value in (("parent", NO_SUCH_ID), ("parent", str(NO_SUCH_ID)), ("parent", -5),
+                       ("parent", int(HUGE)), ("parent_id", NO_SUCH_ID)):
+        resp = opts.client.post(f"{URL}/{child.pk}", {"name": f"{PREFIX}changed", key: value})
+        _assert_400(resp, message, f"{key}={value!r}")
+        assert_true(str(value) not in str(resp.response.get("error")), "the error must not quote the id sent")
+    child.refresh_from_db()
+    assert_eq((child.name, child.parent_id), (f"{PREFIX}child", parent.pk), "nothing refused may be saved")
+    # A record inside a posted record is part of the same request.
+    resp = opts.client.post(f"{URL}/{child.pk}", {"parent": {"parent": NO_SUCH_ID}})
+    _assert_400(resp, message, "nested record")
+    before = Group.objects.filter(name__startswith=PREFIX).count()
+    resp = opts.client.post(URL, {"name": f"{PREFIX}new", "kind": "organization", "parent": NO_SUCH_ID})
+    _assert_400(resp, message, "create")
+    assert_eq(Group.objects.filter(name__startswith=PREFIX).count(), before,
+              "a refused create must leave no row")
+
+
+@th.django_unit_test("an unknown id is also a 400 for a related model with its own save hook")
+def test_unknown_related_id_custom_hook(opts):
+    from types import SimpleNamespace
+    from mojo import errors as me
+    from mojo.apps.account.models import Group
+    from objict import objict
+
+    class Hooked:
+        objects = Group.objects
+        DoesNotExist = Group.DoesNotExist
+
+        @staticmethod
+        def rest_check_permission(*args, **kwargs):
+            raise AssertionError("an unknown id has no record to check")
+
+        @staticmethod
+        def on_rest_related_save(*args, **kwargs):
+            raise AssertionError("an unknown id must not reach the hook")
+
+    field = SimpleNamespace(name="parent", related_model=Hooked)
+    for body, expected in (({"parent": NO_SUCH_ID}, me.ValueException), ({}, Group.DoesNotExist)):
+        try:
+            Group().on_rest_save_related_field(field, NO_SUCH_ID, objict(DATA=objict(body), user=None, group=None))
+            raised = None
+        except Exception as err:
+            raised = err
+        assert_true(isinstance(raised, expected), f"request {body}: expected {expected.__name__}, got {raised!r}")
+
+
+@th.django_unit_test("an infinite number or an unknown id our own code supplied is not the caller's fault")
+def test_own_numbers_and_ids_stay(opts):
+    from django.db import DataError
+    from mojo import errors as me
+    from mojo.apps.account.models import Group
+
+    def new():
+        return Group(name=f"{PREFIX}own", kind="organization")
+
+    inf = float("inf")
+    err = _saved_by(new(), {"name": "ok"}, {"name": "ok", "parent": NO_SUCH_ID})
+    assert_true(isinstance(err, Group.DoesNotExist), f"an id the request never held must stay unhandled, got {err!r}")
+    err = _saved_by(new(), {"name": "ok"}, {"name": "ok", "last_activity": inf})
+    assert_true(isinstance(err, OverflowError), f"a number the request never held must stay unhandled, got {err!r}")
+    err = _saved_by(new(), {"name": "ok"}, {"name": "ok", "metadata": {"a": inf}})
+    assert_true(isinstance(err, DataError), f"JSON the request never held must stay unhandled, got {err!r}")
+    err = _saved_by(new(), {"name": "ok", "parent": NO_SUCH_ID})
+    assert_true(isinstance(err, me.ValueException) and err.status == 400,
+                f"the id the request sent must be a 400, got {err!r}")
+
+
+@th.django_unit_test("only an infinite number the request sent becomes a 400 at the dispatcher")
+def test_infinite_refusal_needs_the_request(opts):
+    from django.db import DataError, connection
+    from objict import objict
+    from mojo import errors as me
+    from mojo.decorators.http import _call_view
+
+    inf, nan = float("inf"), float("nan")
+
+    def insert(value):
+        def view(request):
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT %s::jsonb", [json.dumps({"a": value})])
+        return view
+
+    def whole(request):
+        int(inf)
+
+    def too_late(request):
+        raise OverflowError("date value out of range")
+
+    def raised(view, data, **kwargs):
+        try:
+            _call_view(view, objict(DATA=objict(data)), (), kwargs)
+        except Exception as err:
+            return err
+
+    views = (("infinity", insert(inf), DataError), ("minus infinity", insert(-inf), DataError),
+             ("NaN", insert(nan), DataError), ("int()", whole, OverflowError))
+    for label, view, kind in views:
+        for data in ({"a": inf}, {"rows": [{"a": nan}]}, {"text": '{"a": [1e309]}'}, {"text": "-Infinity"},
+                     {"text": "1e309"}):
+            err = raised(view, data)
+            assert_true(isinstance(err, me.ValueException) and err.status == 400,
+                        f"{label} on a request with {data} must be a 400, got {err!r}")
+            assert_true(err.__suppress_context__, "the database's message must not reach the stack trace")
+        for data in ({"a": 1e308}, {"name": "Infinity Ltd"}, {"name": "NaN soup"}, {"a": "\u0000"}):
+            err = raised(view, data)
+            assert_true(isinstance(err, kind) and not isinstance(err, me.ValueException),
+                        f"{label} the request {data} did not cause must stay unhandled, got {err!r}")
+    assert_true(isinstance(raised(too_late, {"a": inf}), OverflowError),
+                "an infinite number elsewhere in the request must not hide another overflow")
+    assert_true(isinstance(raised(insert("\ud800"), {"a": inf}), DataError),
+                "an infinite number elsewhere in the request must not hide another refusal")
+
+
 @th.django_unit_test("only a refused character the request sent becomes a 400; other database errors stay")
 def test_other_data_errors_stay(opts):
     from django.db import DataError, connection
@@ -401,6 +618,23 @@ def test_incident_with_surrogate_saved(opts):
         assert_eq(data["pair"], "\U0001f600", "a whole pair must be kept")
         assert_true("bi4-secret" not in repr(saved.metadata),
                     "a surrogate in a sensitive key must not get its value past the redaction")
+    finally:
+        Event.objects.filter(category=category).delete()
+
+
+@th.django_unit_test("an incident whose request body holds an infinite number can still be saved")
+def test_incident_with_infinite_saved(opts):
+    from mojo.apps.incident import reporter
+    from mojo.apps.incident.models import Event
+    category = f"{PREFIX}{_uuid.uuid4().hex[:12]}"
+    inf, nan = float("inf"), float("nan")
+    body = {"a": inf, "b": [{"c": -inf}, nan], "ok": 1.5}
+    event = reporter.record_event("too big", category=category, group=None, request_data=body, score=nan)
+    try:
+        saved = Event.objects.get(pk=event.pk)
+        assert_eq(saved.metadata["request_data"], {"a": "inf", "b": [{"c": "-inf"}, "nan"], "ok": 1.5},
+                  "an infinite number must be kept as text, and the rest as sent")
+        assert_eq(saved.metadata["score"], "nan", "a number our own code reported must be kept too")
     finally:
         Event.objects.filter(category=category).delete()
 

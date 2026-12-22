@@ -1,3 +1,4 @@
+import re
 import sys
 import traceback
 from mojo.helpers.settings import settings
@@ -6,7 +7,8 @@ from mojo.helpers import logit
 from mojo.helpers.request import restricted_identity, is_host_sensitive
 from mojo.helpers import error_pages
 from mojo.helpers.safe_text import (
-    sent_nul, sent_surrogate, unstorable_reason, NUL_REFUSED, SURROGATE_REFUSED)
+    sent_not_finite, sent_nul, sent_surrogate, unstorable_reason,
+    NOT_FINITE_REFUSED, NUL_REFUSED, SURROGATE_REFUSED)
 import mojo.errors
 from django.urls import path, re_path
 # from django.http import JsonResponse
@@ -174,9 +176,6 @@ def dispatcher(request, *args, **kwargs):
                 # The route refuses it inside its own limiter, with no Event.
                 request.invalid_group = True
                 return dispatch_error_handler(view)(request, *args, **kwargs)
-            if isinstance(err, OverflowError):
-                # Unmarked routes keep their existing behaviour for now.
-                raise
             if _events_on_errors():
                 rest.MojoModel.class_report_incident(
                     details=f"Permission denied: Invalid group ID -> {repr(request.DATA.group)[:200]}",
@@ -242,22 +241,36 @@ def _is_surrogate_refusal(err):
     return getattr(cause, "sqlstate", None) == "22P02" and "unicode" in detail.lower()
 
 
-def _call_view(func, request, args, kwargs):
-    """Run the view; a character the database refused is the caller's 400.
+def _is_not_finite_refusal(err):
+    """How an infinite number or a NaN is refused: by Python when it is made a
+    whole number, and by PostgreSQL for JSON, as invalid_text_representation
+    with the word in quotes in the detail."""
+    if isinstance(err, OverflowError):
+        return "infinity" in str(err).lower()
+    cause = err.__cause__
+    detail = getattr(getattr(cause, "diag", None), "message_detail", None) or ""
+    return (getattr(cause, "sqlstate", None) == "22P02"
+            and re.search(r'"-?(?:Infinity|NaN)"', detail) is not None)
 
-    That is a NUL or a lone surrogate. Only that refusal, on a request that
-    itself carries the character, is translated. Any other DataError may be our
-    own bug and stays a 500. `from None`: the database's message quotes the
-    JSON it refused, and the incident keeps the stack trace.
+
+def _call_view(func, request, args, kwargs):
+    """Run the view; a value the database refused is the caller's 400.
+
+    That is a NUL, a lone surrogate, or an infinite number or NaN. Only that
+    refusal, on a request that itself carries the value, is translated. Any
+    other error may be our own bug and stays a 500. `from None`: the database's
+    message quotes the JSON it refused, and the incident keeps the stack trace.
     """
     try:
         return func(request, *args, **kwargs)
-    except (DataError, UnicodeEncodeError) as err:
+    except (DataError, UnicodeEncodeError, OverflowError) as err:
         sent = [request.DATA, args, kwargs]
         if _is_nul_refusal(err) and sent_nul(sent):
             raise mojo.errors.ValueException(NUL_REFUSED) from None
         if _is_surrogate_refusal(err) and sent_surrogate(sent):
             raise mojo.errors.ValueException(SURROGATE_REFUSED) from None
+        if _is_not_finite_refusal(err) and sent_not_finite(sent):
+            raise mojo.errors.ValueException(NOT_FINITE_REFUSED) from None
         raise
 
 
