@@ -779,9 +779,9 @@ their `/usr/bin/python3` shebangs break them, and a package update restores a
 hand-edited shebang. This tool shadows them instead:
 
 ```bash
-sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python check    # exit 2 if a repair is needed
-sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python repair   # [--json] [--no-reload]
-sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python undo
+sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python check    # exit 2 if a repair is needed
+sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair   # [--json] [--no-reload]
+sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python undo
 ```
 
 `repair` writes only the three `10-python39.conf` drop-ins for
@@ -803,11 +803,19 @@ with nothing written. A destination holding anything but its exact bytes is
 never overwritten: that tool is `refused` and the others proceed. Each
 destination is checked again right before it is written, and a new file is
 created only if nothing is there, so a file another writer drops in meanwhile
-is left alone. A second run changes nothing. systemd is reloaded only when a
-drop-in changed; a failed `daemon-reload` or `reset-failed` is `failed`. With
-`--no-reload` only the read-only `systemctl cat` and `list-units` run, and the
-result's `deferred` says the unit check waits for the next `daemon-reload`.
-`undo` removes only files that still hold exactly what `repair` wrote. On a
+is left alone. A file holding the exact bytes with the wrong mode has its mode
+fixed only if no other name is hard-linked to it; otherwise that tool is
+`refused`. A second run changes nothing. systemd is reloaded only when a
+drop-in changed, or when an earlier run's unit check is still deferred; a
+failed `daemon-reload` or `reset-failed` is `failed`. With `--no-reload` only
+the read-only `systemctl cat` and `list-units` run, and the result's
+`deferred` says the unit check waits for the next `daemon-reload`. The record
+keeps `deferred` set, through further `--no-reload` runs and failures, until
+a run completes both the reload and the reset.
+`undo` removes only files that still hold exactly what `repair` wrote, and
+only the file it checked: it moves the name aside and deletes it only if it is
+the same file. A file swapped in meanwhile is put back (never over a newer
+one), and that tool is `failed` (`changed_during_undo`). On a
 host where Maestro's `pin_cloud_init.sh` wrote the cloud-init files, `undo`
 removes those too, because the bytes are identical. Each `repair` and `undo`
 records its outcome in `/var/lib/mojo/os_python.json`: only the action,

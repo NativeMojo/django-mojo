@@ -9,9 +9,9 @@ update restores the broken shebang with no signal, so editing it does not last.
 
 This tool shadows them instead, and never edits a package-owned file:
 
-    /usr/bin/python3 -E -P -m mojo.deploy.os_python check   [--json]
-    /usr/bin/python3 -E -P -m mojo.deploy.os_python repair  [--json] [--no-reload]
-    /usr/bin/python3 -E -P -m mojo.deploy.os_python undo    [--json] [--no-reload]
+    /usr/bin/python3 -E -P -s -m mojo.deploy.os_python check   [--json]
+    /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair  [--json] [--no-reload]
+    /usr/bin/python3 -E -P -s -m mojo.deploy.os_python undo    [--json] [--no-reload]
 
 repair writes only:
 
@@ -39,10 +39,13 @@ before it is written, and a new file is only ever created where nothing is.
 
 Never: alternatives, editing an RPM-owned file, dnf install or reinstall,
 starting a cloud-init stage, reboot. systemd is reloaded (and the three units'
-failed markers reset) only when a drop-in changed, and never with --no-reload;
-a failed reload or reset is `failed`. With --no-reload only the read-only
-`systemctl cat` and `list-units` run, and the result says the unit check is
-deferred. The outcome record holds only bounded fields (no probe output).
+failed markers reset) only when a drop-in changed or an earlier run left the
+unit check deferred, and never with --no-reload; a failed reload or reset is
+`failed`. With --no-reload only the read-only `systemctl cat` and `list-units`
+run, and the result says the unit check is deferred; that deferral is carried
+in the outcome record until a run completes the reload. The outcome record
+holds only bounded fields (no probe output). Mode is never fixed through a
+hard-linked file, and undo deletes only the very file it checked.
 
 Exit codes: 0 ok, repaired, undone or not_applicable; 2 mismatch found
 (check); 3 refused or unknown; 1 failed after a change (a write, removal,
@@ -367,6 +370,10 @@ def _fix_mode(full, content, mode):
         data = handle.read(len(content.encode()) + 2)
         if not stat.S_ISREG(info.st_mode) or data != content.encode():
             raise Appeared(f"{full} changed during repair; left as is")
+        if info.st_nlink != 1:
+            # Another name shares this inode, and with it the mode: changing
+            # it would change a file outside the paths repair owns.
+            raise Appeared(f"{full} is hard-linked to another name; left as is")
         os.fchmod(handle.fileno(), mode)
 
 
@@ -386,6 +393,60 @@ def _atomic_write(full, content, mode):
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def _remove_checked(full, content, rename=None, remove=None):
+    """Delete ``full`` only if it is the file that was checked.
+
+    The file is opened without following links, and its type and bytes are
+    checked on that handle. The name is then moved to a private name in the
+    same directory, and that name is deleted only if its (st_dev, st_ino) is
+    the handle's. Anything else that was moved aside is linked back to
+    ``full`` (link() never replaces an existing name) and kept.
+
+    Returns (state, leftover): state is "absent", "foreign" (not ours, never
+    touched), "removed" or "changed" (something else was at the name by the
+    time it was moved; nothing of it is deleted). ``leftover`` is the private
+    name when the other file could not be put back because ``full`` was taken
+    again. ``rename`` and ``remove`` are seams for fixture tests."""
+    rename = rename or os.rename
+    remove = remove or os.unlink
+    try:
+        fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return "absent", None
+    except OSError:
+        return "foreign", None  # a symlink (ELOOP), or not openable
+    with os.fdopen(fd, "rb") as handle:
+        checked = os.fstat(handle.fileno())
+        data = handle.read(len(content.encode()) + 2)
+        if not stat.S_ISREG(checked.st_mode) or data != content.encode():
+            return "foreign", None
+        tmp = os.path.join(os.path.dirname(full),
+                           f".os-python-undo-{os.getpid()}-{os.urandom(6).hex()}")
+        try:
+            rename(full, tmp)
+        except FileNotFoundError:
+            return "changed", None  # gone meanwhile: nothing of ours to delete
+        moved = os.lstat(tmp)
+        if (moved.st_dev, moved.st_ino) == (checked.st_dev, checked.st_ino):
+            try:
+                remove(tmp)
+            except OSError:
+                # Put our own file back rather than leave it under a private name.
+                with contextlib.suppress(OSError):
+                    os.link(tmp, full, follow_symlinks=False)
+                    os.unlink(tmp)
+                raise
+            return "removed", None
+    # Another writer's file was at the name: put it back, never over a newer one.
+    try:
+        os.link(tmp, full, follow_symlinks=False)
+    except OSError:
+        return "changed", tmp
+    with contextlib.suppress(OSError):
+        os.unlink(tmp)
+    return "changed", None
 
 
 def _safe_dir(path, owner_uid):
@@ -435,6 +496,17 @@ def _record_value(result):
     value["deferred"] = bool(result.get("deferred"))
     value["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     return value
+
+
+def _deferral_pending(root):
+    """True when the last outcome record says the unit check is still
+    deferred. Read only after _record_safe, without following a link."""
+    text = _read_text(root + RECORD)
+    try:
+        value = json.loads(text) if text else None
+    except ValueError:
+        return False
+    return isinstance(value, dict) and value.get("deferred") is True
 
 
 def _record(root, owner_uid, result, write=None):
@@ -506,7 +578,8 @@ def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write
             _record_safe(root, owner_uid)
         except (OSError, RuntimeError) as err:
             return _result("repair", "refused", context, items, [str(err)])
-        result = _repair_locked(root, run, reload, context, items, write or _create_new)
+        pending = _deferral_pending(root)
+        result = _repair_locked(root, run, reload, context, items, write or _create_new, pending)
         try:
             _record(root, owner_uid, result, write_record)
         except (OSError, RuntimeError) as err:
@@ -518,13 +591,30 @@ def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write
     return result
 
 
-def _repair_locked(root, run, reload, context, items, write=_create_new):
+def _systemd(run, reload, dropins_changed, pending, units=None):
+    """(problems, extra) for the systemd step. A run that changed a drop-in,
+    or that found an earlier run's unit check still deferred, reloads when it
+    may. The deferral stays set until daemon-reload and reset-failed both
+    succeed, so it is never lost to a --no-reload rerun or a failure."""
+    if not (dropins_changed or pending):
+        return [], {}
+    if not reload:
+        return [], {"deferred": [DEFERRED]}
+    if units is None:
+        units = [unit for unit, _ in CLOUD_UNITS]
+    problems = _reload(run, units)
+    return problems, ({"deferred": [DEFERRED]} if problems else {})
+
+
+def _repair_locked(root, run, reload, context, items, write=_create_new, pending=False):
     written = []
+    # A run that stops before any write keeps an earlier deferral as it is.
+    keep = {"deferred": [DEFERRED]} if pending else {}
     statuses = {i["status"] for i in items.values()}
     if "unknown" in statuses:
-        return _result("repair", "unknown", context, items, written=written)
+        return _result("repair", "unknown", context, items, written=written, **keep)
     if "refused" in statuses:
-        return _result("repair", "refused", context, items, written=written)
+        return _result("repair", "refused", context, items, written=written, **keep)
     todo = [t for t, i in items.items() if i["status"] == "mismatch"]
     # Preflight, before any write: an updated cloud-init unit must be
     # reviewed before its vendor command is replaced.
@@ -535,7 +625,7 @@ def _repair_locked(root, run, reload, context, items, write=_create_new):
         if problems:
             items["cloud-init"] = {"status": "refused", "reason": "vendor_unit_changed",
                                    "detail": "; ".join(problems)}
-            return _result("repair", "refused", context, items, problems, written=written)
+            return _result("repair", "refused", context, items, problems, written=written, **keep)
     # A destination that is not ours is never overwritten: that tool is
     # refused as a whole, so cloud-init is not started half-applied.
     for tool in todo:
@@ -582,18 +672,16 @@ def _repair_locked(root, run, reload, context, items, write=_create_new):
             else:
                 items[tool] = {"status": "repaired", "reason": "wrapped"}
     except (OSError, RuntimeError) as err:
-        # Something was (or may have been) written: never "refused".
-        problems = [f"write failed after {len(written)} file(s): {err}"]
-        if dropins_changed and reload:
-            problems += _reload(run, [unit for unit, _ in CLOUD_UNITS])
-        return _result("repair", "failed", context, items, problems, written=written)
-    extra = {"written": written}
-    if dropins_changed and reload:
-        reload_problems = _reload(run, [unit for unit, _ in CLOUD_UNITS])
-        if reload_problems:
-            return _result("repair", "failed", context, items, problems + reload_problems, **extra)
-    elif dropins_changed:
-        extra["deferred"] = [DEFERRED]
+        # Something was (or may have been) written: never "refused". Earlier
+        # refusals stay in problems next to the write error.
+        problems.append(f"write failed after {len(written)} file(s): {err}")
+        reload_problems, extra = _systemd(run, reload, dropins_changed, pending)
+        return _result("repair", "failed", context, items, problems + reload_problems,
+                       written=written, **extra)
+    reload_problems, extra = _systemd(run, reload, dropins_changed, pending)
+    extra["written"] = written
+    if reload_problems:
+        return _result("repair", "failed", context, items, problems + reload_problems, **extra)
     verify_problems = _verify(run, items)
     if any(i["status"] == "failed" for i in items.values()):
         return _result("repair", "failed", context, items, problems + verify_problems, **extra)
@@ -605,14 +693,16 @@ def _repair_locked(root, run, reload, context, items, write=_create_new):
     return _result("repair", "repaired" if repaired else "ok", context, items, problems, **extra)
 
 
-def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None):
-    """Remove only destinations holding exactly what repair writes. The record
-    is checked before the first removal; a failure after it is ``failed``
-    (exit 1) and lists ``removed``. ``remove`` is a seam for fixture tests."""
+def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename=None):
+    """Remove only destinations holding exactly what repair writes, and only
+    the very file that was checked (see _remove_checked). A file that changed
+    between the check and the removal is kept, and its tool is ``failed``
+    (``changed_during_undo``). The record is checked before the first
+    removal; a failure after it is ``failed`` (exit 1) and lists ``removed``.
+    ``remove`` and ``rename`` are seams for fixture tests."""
     outcome, context = _identity_outcome(root)
     if outcome:
         return _result("undo", outcome, context, {})
-    remove = remove or os.unlink
     items = {}
     removed = []
     problems = []
@@ -622,28 +712,36 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None):
             _record_safe(root, owner_uid)
         except (OSError, RuntimeError) as err:
             return _result("undo", "refused", context, items, [str(err)], removed=removed)
+        pending = _deferral_pending(root)
         try:
             for tool in TOOLS:
-                gone, kept = [], []
-                for path, mode, content in owned_files(tool):
-                    state = _destination_state(root + path, content, mode)
-                    if state in ("ours", "ours_mode"):
-                        remove(root + path)
+                gone, kept, changed = [], [], []
+                items[tool] = {"status": "untouched", "reason": "nothing_ours",
+                               "removed": gone, "kept": kept}
+                for path, _mode, content in owned_files(tool):
+                    state, leftover = _remove_checked(root + path, content, rename, remove)
+                    if state == "removed":
                         gone.append(path)
                         removed.append(path)
                         dropins_removed = dropins_removed or path.endswith(".conf")
+                        if not changed:
+                            items[tool].update(status="undone", reason="removed")
+                    elif state == "changed":
+                        kept.append(path)
+                        changed.append(path)
+                        items[tool].update(status="failed", reason="changed_during_undo")
+                        if leftover:
+                            problems.append(f"{path} changed during undo and its name was taken "
+                                            f"again; the other file is kept at {leftover[len(root):]}")
+                        else:
+                            problems.append(f"{path} changed during undo; left as is")
                     elif state == "foreign":
                         kept.append(path)
-                items[tool] = {"status": "undone" if gone else "untouched",
-                               "reason": "removed" if gone else "nothing_ours",
-                               "removed": gone, "kept": kept}
         except OSError as err:
             problems.append(f"remove failed after {len(removed)} file(s): {err}")
-        if dropins_removed and reload:
-            problems += _reload(run, [])
-        extra = {"removed": removed}
-        if dropins_removed and not reload:
-            extra["deferred"] = [DEFERRED]
+        reload_problems, extra = _systemd(run, reload, dropins_removed, pending, units=[])
+        problems += reload_problems
+        extra["removed"] = removed
         result = _result("undo", "failed" if problems else "undone", context, items, problems, **extra)
         try:
             _record(root, owner_uid, result)
@@ -657,7 +755,7 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None):
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        prog="python3 -E -P -m mojo.deploy.os_python",
+        prog="python3 -E -P -s -m mojo.deploy.os_python",
         description="Detect, repair, verify or undo the AL2023 OS Python mismatch "
                     "that breaks cloud-init, dnf and the aws command-line tool")
     parser.add_argument("action", choices=("check", "repair", "undo"))

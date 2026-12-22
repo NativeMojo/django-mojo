@@ -2379,7 +2379,7 @@ def check_job_channels(report, run, proj, node_type="api"):
 # os_tools — the AL2023 OS Python mismatch (#14764), read-only
 # ---------------------------------------------------------------------------
 
-OS_PYTHON_FIX = "sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python repair"
+OS_PYTHON_FIX = "sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair"
 OS_PYTHON_RECORD = "/var/lib/mojo/os_python.json"
 CLOUD_INIT_SIGNATURES = ("PackageNotFoundError", "No package metadata was found for cloud-init")
 
