@@ -22,7 +22,7 @@ Import the module you need from `mojo.apps.billing.services`.
 
 | `drafts` | What it does |
 |---|---|
-| `add_line(invoice, reason, key=None, expected_revision=None, request=None, **line)` | Add a line to a draft. `line` is `description`, `quantity`, `unit_amount`, `kind`, `tax_category` and `detail`. The kind is `charge` unless you send another. |
+| `add_line(invoice, reason, key=None, expected_revision=None, request=None, **line)` | Add a line to a draft. `line` is `description`, `quantity`, `unit_amount`, `kind`, `tax_category`, `accounting_code` and `detail`. The kind is `charge` unless you send another. |
 | `remove_line(invoice, line, key=None, expected_revision=None, request=None)` | Take a line off a draft. `line` is its id. |
 | `add_discount(invoice, reason, key=None, expected_revision=None, request=None, **discount)` | Discount this draft only. `discount` is `name`, `percent_bps` or `fixed_amount`, and `covers`. |
 | `remove_discount(invoice, discount, key=None, expected_revision=None, request=None)` | Take a discount off a draft, also one that came from the account. `discount` is its `key` in `invoice.discounts`. |
@@ -37,7 +37,7 @@ Each one prices the draft again and returns it.
 
 | `pending` | What it does |
 |---|---|
-| `add_pending(account, description, unit_amount, quantity=1, tax_category="", detail=None, reason=None, key=None, request=None)` | Put a charge on the next invoice created with `include_pending`. Needs a `reason`. |
+| `add_pending(account, description, unit_amount, quantity=1, tax_category="", accounting_code="", detail=None, reason=None, key=None, request=None)` | Put a charge on the next invoice created with `include_pending`. Needs a `reason`. |
 | `remove_pending(item, reason, key=None, expected_revision=None, request=None)` | Take it off before it is billed |
 
 | `credits` | What it does |
@@ -100,6 +100,11 @@ Each one prices the draft again and returns it.
 | `plain(amount, currency)` | For a spreadsheet: `plain(-3500, "USD")` is `-35.00` |
 | `decimals(currency)` | How many decimals the currency has: 2 for `USD`, 0 for `JPY` |
 
+| `accounting.export` | What it does |
+|---|---|
+| `export(issuer, mode, starts_on, ends_on)` | Every bill, credit and payment of those days as a [spreadsheet for accounting](accounting.md#the-spreadsheet), as text. Both days are included, at most 366. |
+| `totals(issuer, mode, starts_on, ends_on)` | What that file adds up to: `kind`, `currency`, `count` and `total_amount` for each |
+
 `methods` has the calls for [saved methods](providers.md#saved-methods), and `keys` has [`set_keys`](providers.md#add-the-row-and-its-keys).
 
 | `approvals` | What it does |
@@ -121,7 +126,7 @@ Each one prices the draft again and returns it.
 
 `create_invoice` and `preview` take the same input and give the same price.
 
-- `lines`: each has `description`, `quantity`, `unit_amount`, and optionally `kind` (`item`, `subscription` or `charge`), `tax_category` and `detail`. `kind` is `item` unless you send another. A negative `unit_amount` is refused. Use a discount.
+- `lines`: each has `description`, `quantity`, `unit_amount`, and optionally `kind` (`item`, `subscription` or `charge`), `tax_category`, `accounting_code` and `detail`. `kind` is `item` unless you send another. A negative `unit_amount` is refused. Use a discount.
 - `discounts`: for this invoice only. Each has `name`, `percent_bps` or `fixed_amount`, `reason`, and optionally `covers`. The account's own discounts in force today are always added.
 - `shipping`: `{"option": slug}`. An option priced by weight also needs `weight`, and a quoted one needs `amount`.
 - `ship_to`: an address. With `shipping` and no `ship_to`, the draft takes the account's `shipping_address`, or else its `billing_address`.
@@ -491,6 +496,7 @@ def start(event):
 | `issuer.created`, `issuer.updated`, `shipping_option.created`, `shipping_option.updated` | No account |
 | `provider.created`, `provider.updated`, `provider.keys_set` | No account. `data.provider` is its id. Never holds a key. |
 | `plan.created`, `plan.updated`, `plan.price_added` | No account. `data.plan` is its id. |
+| `accounting.created`, `accounting.updated` | No account. `data.accounting` is the id of the [connection](accounting.md#a-connection). Sending a document sends no event. |
 | `subscription.created`, `subscription.updated` | `data.subscription` is its id |
 | `subscription.started` | **Service may start.** Its first day has come, or its first invoice is paid. |
 | `subscription.end_set`, `subscription.end_cleared` | An end was set or moved, or taken back. `data.ends_on` is the first day without service. |
@@ -537,12 +543,10 @@ All are read from the settings file only, not from database settings. Business c
 | `hold(account, reason)`, `release_hold(account)` | Put an account on hold (#14837) |
 | `submit_exemption(account, region, reason, certificate_number, certificate_file, starts_on, expires_on)`, `review_exemption(exemption, approved, reason)` | Tax certificates (#14832) |
 | `create_link(invoice, recipient)`, `revoke_links(invoice)` | Pay-by-link (#14836) |
-| `disconnect_accounting(connection, expected_revision)` | Accounting (#14838) |
 
 - Later calls follow the built ones: `key`, `expected_revision` and `request` mean the same, and each locks the account first.
 - Plain records, such as accounting connections, are saved with ordinary REST edits and have no call. Secrets can be set, never read.
 - Refunds and forced plan changes will use `run_or_ask` too. See [access.md](access.md#second-approval).
-- Lines later also take `accounting_code` (#14838).
 
 ### Issue with tax (#14832)
 

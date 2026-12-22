@@ -1,12 +1,12 @@
 # Billing REST API
 
-Billing accounts, plans and subscriptions, invoices, discounts, shipping, credit notes, recorded and online payments, autopay and account credit. Rules are in the [developer pages](../../django_developer/billing/README.md).
+Billing accounts, plans and subscriptions, invoices, discounts, shipping, credit notes, recorded and online payments, autopay, account credit and a spreadsheet for accounting. Rules are in the [developer pages](../../django_developer/billing/README.md).
 
 **What exists now**
 
 | For | Endpoints |
 |---|---|
-| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `attempt`, `provider`, `provider_event`](#record-endpoints), [`preview`](#preview) and [`options`](#options) |
+| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `attempt`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
 | Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
 
@@ -18,7 +18,7 @@ Everything marked **Later** is a design contract and does not exist yet.
 - Only an issuer, a shipping option, a plan's price, and an account when it is created, accept a `currency`. Changing an issuer's affects new accounts only. Everything else uses its account's.
 - Dates are `YYYY-MM-DD`. Send `hold_until` as ISO 8601 text with a time zone, such as `2026-12-15T00:00:00Z`. In replies it has the same format as `created` and `modified`, the usual django-mojo one.
 - Staff records use the numeric `id`, like every other django-mojo model: `<endpoint>/<id>`, with `id` in each row. This fits `defineModel` in portal-mojo. Customers and guests only ever see `uuid`.
-- Creating a subscription, an invoice, a discount or a waiting charge, recording a payment, paying online and every action need an `idempotency_key` (a UUID, new for each thing the person does). Repeating it returns the same record and does nothing more. In an action it goes inside the action's value. Creating an account, an issuer, a plan, a shipping option or a provider takes none: a repeat answers `already_exists`.
+- Creating a subscription, an invoice, a discount or a waiting charge, recording a payment, paying online and every action but `retry` need an `idempotency_key` (a UUID, new for each thing the person does). Repeating it returns the same record and does nothing more. In an action it goes inside the action's value. Creating an account, an issuer, a plan, a shipping option, a provider or an accounting connection takes none: a repeat answers `already_exists`.
 - Edits need `expected_revision`, the `revision` you loaded. A stale one returns 409 `record_changed`: reload and show the person what changed. In an action it also goes inside the value. When recording a payment it is the **account's** revision.
 - Success is `{"status": true, "data": {...}}`. Lists add `count`, `start` and `size`.
 - Errors are `{"status": false, "error": "plain message", "code": <HTTP status>}`. A refusal with a billing reason also has `error_code`, listed below. Ordinary framework refusals, such as a missing permission, have only `code`.
@@ -28,13 +28,13 @@ Everything marked **Later** is a design contract and does not exist yet.
 |---|---|---|
 | 400 | `invalid_field` | A value is missing, wrong or unknown. `error` says which. |
 | 400 | `idempotency_key_required` | Send a request ID |
-| 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider, the server's settings do not allow it. `error` says which. |
+| 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider or an accounting connection, the server's settings do not allow it. `error` says which. |
 | 403 | `own_request` | Someone else must approve this request |
 | 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On a new subscription, a plan that is not there or takes no new ones. |
 | 409 | `record_changed` | Someone else changed it. Reload. On `my/autopay`, the words changed: show them again. |
 | 409 | `idempotency_conflict` | This request ID was used for something else |
-| 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, approving a rejected request, turning on autopay without a saved method, or billing a period again that has been billed |
-| 409 | `already_exists` | This payer already has an account, the `slug` of an issuer, plan or shipping option is taken, or the issuer already has an active provider for this `mode` |
+| 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, approving a rejected request, turning on autopay without a saved method, billing a period again that has been billed, or trying an accounting document again that has not failed |
+| 409 | `already_exists` | This payer already has an account, the `slug` of an issuer, plan or shipping option is taken, the issuer already has an active provider for this `mode`, or it already has this accounting connection |
 | 409 | `payment_in_progress` | An online payment on this invoice is on its way or not settled yet. Wait for it. |
 | 422 | `over_limit` | More than the invoice owes, the payment has left, the credit, or what is left to credit on a line |
 | 422 | `payment_refused` | The provider refused the payment. `error` says why, in billing's own words. Try again with a new `idempotency_key`. |
@@ -308,6 +308,8 @@ A permission held globally covers every account. One held on a group, by a membe
 | `attempt` | `view_billing`, `manage_billing`, `record_payments` | None. A customer starts one with [`my/pay`](#pay-an-invoice-online). | None |
 | `provider` | `view_billing`, `manage_billing` or `configure_billing`, global | `configure_billing`, global | `set_keys`: `configure_billing`, global |
 | `provider_event` | `view_billing`, `manage_billing` or `configure_billing`, global | None | None |
+| `accounting` | `view_billing`, `manage_billing` or `configure_billing`, global | `configure_billing`, global | None |
+| `accounting_link` | `view_billing`, `manage_billing`, global | None | `retry`: `manage_billing`, global |
 
 `billing` alone opens none of these. Nothing can be deleted.
 
@@ -340,6 +342,7 @@ The first is what customers owe in dollars. The second is what was paid, for eac
 | `calendar_month` | Optional, `false` | No | Bill on the 1st, with a part month when it starts on another day. For a monthly plan only. Without it, it is billed on the day it started. |
 | `issuer` | Optional | No | Its `slug`. Needed when more than one is active. |
 | `description`, `tax_category` | Optional | Yes | Customers see the `description` |
+| `accounting_code` | Optional | Yes | Free text. Where the business books it. New invoice lines get it. |
 | `is_active` | Optional, `true` | Yes | Off takes no new subscriptions. Those it has go on. |
 | `current_prices` | | | Read only: today's `unit_amount` for each `currency` |
 | `prices` | | | Read only, on one plan: every price with its `starts_on`, the latest first |
@@ -481,6 +484,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `quantity`, `unit_amount` | Required | `quantity` is above zero with up to four decimals. `unit_amount` cannot be negative: use a discount. |
 | `kind` | Optional | `item` (the default), `subscription` or `charge`. `shipping` comes from the shipping option. |
 | `tax_category` | Optional | Free text, only stored for now |
+| `accounting_code` | Optional | Free text. Where the business books this line. Subscription, shipping and waiting-charge lines bring their own. Customers never see it. |
 | `detail` | Optional | An object of at most 4 KB. Customers see it. |
 | `list_amount`, `discount_amount`, `waived_amount`, `net_amount` | No | `net_amount` is the first less the other two. `waived_amount` is shipping that became free. |
 | `discounts` | No | Which discount took what: `key`, `name`, `amount` |
@@ -535,7 +539,7 @@ The first five work on a draft only and price it again.
 |---|---|---|
 | `account`, `idempotency_key`, `description`, `unit_amount`, `reason` | Required | |
 | `quantity` | Optional, 1 | |
-| `tax_category`, `detail` | Optional | As on a line |
+| `tax_category`, `accounting_code`, `detail` | Optional | As on a line |
 | `line_id`, `is_active` | No | The line that billed it, and `false` once removed |
 
 `{"remove": {"idempotency_key": "...", "expected_revision": 1, "reason": "Forgiven"}}` takes it off before it is billed. List what is waiting with `is_active=true&line__isnull=true`.
@@ -555,6 +559,7 @@ Creating either one can wait for approval. A percent discount always does when t
 | `regions` | `[]`, everywhere | Such as `["US", "CA-ON"]`. The address then needs a matching `country`, and `region` for a part. |
 | `speed` | `standard` | Or `expedited` |
 | `description`, `min_days`, `max_days`, `tax_category` | Empty | |
+| `accounting_code` | Empty | Free text. Where the business books the shipping line. |
 | `is_active` | `true` | |
 
 All but `issuer` can be edited, with `expected_revision`. An unknown field is ignored. Invoices keep the copy they were given. Customers see only the `name`, as `shipping_name`.
@@ -662,16 +667,90 @@ A `held` attempt needs a person: the provider's record does not match. It blocks
 
 **`provider_event`** is a webhook the provider sent: `provider_id`, `event_ref`, `kind`, `object_kind`, `object_ref`, `status` (`received`, `done`, `ignored`, `held`) and `error`. List what needs a person with `status=held`.
 
+### Accounting
+
+What a customer owes changes with every bill, credit and payment. Each such change is one document for the business's accounting. The [developer page](../../django_developer/billing/accounting.md) says exactly what each holds.
+
+**The spreadsheet.** These three cover the whole business. They need `view_billing` or `manage_billing`, global: a group's staff or key gets 403.
+
+| `GET` | You send | Reply |
+|---|---|---|
+| `accounting/export` | `mode`, `starts_on`, `ends_on`, optional `issuer` | The file `accounting-<issuer>-<mode>-<starts_on>-<ends_on>.csv`, not JSON |
+| `accounting/summary` | The same | `data`: a row for each kind and currency, with `kind`, `currency`, `count` and `total_amount` |
+| `accounting/missing` | `mode`, optional `issuer`, `start` and `size` (10, at most 100) | Lines of issued invoices without an `accounting_code`, oldest first: `invoice` (its id), `number`, `line` (its id), `kind`, `description`, `net_amount`, `currency`. Also `count`, `start` and `size`. Lines of nothing are left out. |
+
+- `mode` is `live` or `test`. A file never holds both. `issuer` is its `slug`, needed when more than one is active. The slug of one that is switched off works too.
+- Both days are included, in the issuer's time zone, and it can be at most 366 days. A document is in the file of the day it was entered in billing. So a payment entered in February for a day in January is in February's file, with both dates.
+- The `amount` column adds up to the summary, for each kind and currency. In the summary amounts are whole numbers, as everywhere. In the file they have the currency's own decimals: `-35.00`, or `3500` for yen.
+
+| `kind` | What it is | `total_amount` |
+|---|---|---|
+| `invoice` | An issued invoice, also one that was voided later | Above zero |
+| `void` | An issued invoice that was voided | Below zero |
+| `credit_note` | A credit note | Below zero |
+| `payment` | Money received | Below zero |
+| `payment_return` | A payment that was taken back | Above zero |
+| `goodwill`, `goodwill_return` | Credit the business gave, or took back. Never money. | Below zero, above zero |
+
+The file has one row for each line of a document. What belongs to the document is on every row, except `document_total`, which is on its first row only. The columns, in this order. New ones will come at the end:
+
+| Column | Notes |
+|---|---|
+| `mode`, `kind` | |
+| `reference` | Our id of the document |
+| `recorded_on`, `date`, `due_on` | The day it was entered, the day it counts for, and when an invoice is due |
+| `number` | Of the invoice or credit note |
+| `invoice_number` | The invoice that a void or credit note is about, or that this part of a payment went to |
+| `corrects` | The `reference` of the document that this one undoes or reduces |
+| `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money |
+| `currency`, `document_total` | |
+| `line_kind` | A line's `kind`, or `applied` (paid an invoice), `credit` (kept as credit), `returned` |
+| `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` | As on the [invoice line](#invoices). Only `description` is also on other kinds. On a void all but `unit_amount` are below zero. |
+| `amount` | What this row adds to what the customer owes |
+| `discounts` | Their names, with `; ` between them |
+| `accounting_code` | |
+| `period_start`, `period_end` | The first day a line covers, and the first day after it |
+| `method_kind`, `payment_reference`, `provider_ref` | Of a payment |
+| `po_number`, `project_reference` | The invoice's `po_number` and `reference` |
+| `reason` | |
+
+Text that starts with `=`, `+`, `-`, `@`, a tab or a new line has an apostrophe before it, so a spreadsheet does not run it. The file is UTF-8 with a byte order mark.
+
+**What has no code.** List plans and shipping options without one with an empty filter: `plan?is_active=true&accounting_code=`, and the same on `shipping_option`. If your client leaves empty values out of a request, `accounting_code__in=,` asks the same. A code set now goes on new invoices only.
+
+**`accounting`** is a connection that sends the same documents to an accounting system, each one once. A create refuses an unknown field.
+
+| Field | Create | Notes |
+|---|---|---|
+| `issuer` | Optional | Its `slug`. Needed when more than one is active. |
+| `kind` | Required | An accounting system the server knows. Today only `fake`, for tests. |
+| `mode` | Required | `live` or `test`. `fake` takes only `test`. |
+| `starts_on` | Required | Documents entered on this day or later are sent. Can be edited. An earlier day sends the older ones too. |
+| `is_active` | No | `true` when it is made. Can be edited. Switched on again, it sends nothing twice. |
+| `queue` | No | On one connection: how many documents are `waiting`, `unknown` and `failed` |
+
+An issuer has one connection for each `kind` and `mode`, also while it is off.
+
+**`accounting_link`** is one document that was sent, or tried: `connection_id`, `status`, `remote_ref`, `error`, `tried_at` and `event`, which holds `uuid`, `kind`, `reason`, and the `account`, `invoice` and `payment` it is about. Filter it with `connection` and `status`.
+
+| `status` | Meaning |
+|---|---|
+| `sent` | It is there, as `remote_ref`, since `tried_at` |
+| `unknown` | It is being sent, or there was no answer. Billing looks it up and tries again by itself. |
+| `failed` | It was refused. `error` says why. The customer's later documents wait behind it. |
+
+`{"retry": true}` on a `failed` one lets it go again. It takes no request ID. A repeat gets 409 `wrong_state`.
+
 ### Edits and actions
 
 - An action is posted to the record as one key, as above. Send one action at a time and no other fields with it, except `group`. A reason is up to 500 characters. An unknown field inside the action is refused.
 - An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, and `rebill`, which returns the new draft.
 - In a plain edit, a blocked or unknown field is ignored, as on every django-mojo endpoint.
-- Recording or returning a payment, approving or rejecting, creating or changing an issuer or a provider, and setting its keys ask a signed-in person for a recent login (440). API keys are not asked.
+- Recording or returning a payment, approving or rejecting, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
 
 ### Events
 
-`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval or provider is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
+`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval, provider or accounting connection is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
 
 These replies hold internal notes and staff names, so never show them to customers.
 
@@ -685,12 +764,11 @@ These replies hold internal notes and staff names, so never show them to custome
 | `payment` | | | `refund`: `refund_payments`. `return_payment` stays for manual payments only. |
 | `tax_exemption` | `view_billing` | Create only, `manage_billing` | `approve`, `reject`: `manage_billing` |
 | `refund`, `dispute`, `notice` | `view_billing` | None | None |
-| `payout`, `accounting_link` | `view_billing`, global | None | None |
-| `accounting` | `configure_billing`, global | `configure_billing`, global | `connect`, `disconnect`: `configure_billing`, global |
+| `payout` | `view_billing`, global | None | None |
 
 `manage_billing` can also read wherever `view_billing` can. Refunds and the later `configure_billing` changes also ask for a recent login. Someone who can refund but not read should also be given `view_billing` to find the payment.
 
-Later replies add fees, payout, `tax_status` on an invoice, notice history and accounting state. They never include provider secrets, link tokens or their hashes, or full tax certificates. A certificate file opens through a separate, logged download.
+Later replies add fees, payout, `tax_status` on an invoice and notice history. They never include provider secrets, link tokens or their hashes, or full tax certificates. A certificate file opens through a separate, logged download.
 
 ## Webhooks
 

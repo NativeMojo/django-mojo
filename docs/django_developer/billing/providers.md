@@ -31,7 +31,7 @@ A provider is the company that takes a card or bank payment. Billing talks to it
 | Setting | Default | Purpose |
 |---|---|---|
 | `BILLING_LIVE_ENABLED` | `False` | Allow new live payments. When off, a `live` provider starts nothing: no customer, page, charge, saved method or refund. What was started before can still be read and canceled, and webhooks still work. |
-| `BILLING_ALLOW_FAKE_PROVIDER` | `False` | Allow the `fake` provider, always with test money only |
+| `BILLING_ALLOW_FAKE_PROVIDER` | `False` | Allow the `fake` provider, always with test money only. Also allows the [fake accounting connector](accounting.md#a-connection), with test documents only. |
 | `MOJO_SENSITIVE_BODY_PATHS` | `[]` | Must cover the billing path, such as `["/api/billing"]`. Keeps keys and webhook bodies out of logs and incidents. |
 
 All three are read from the settings file only. A database setting cannot turn them on.

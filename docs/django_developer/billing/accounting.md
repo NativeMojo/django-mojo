@@ -1,27 +1,158 @@
 # Billing and accounting
 
-> Design contract. The sync is not built yet (#14838). What it needs from an invoice is there: a subscription line says which days it covers, in `period_start` and `period_end`. See [README.md](README.md).
+> The documents, the spreadsheet, the queue and a fake connector for tests are built. No real accounting system can be connected yet. QuickBooks is #14839, and other parts marked **Later** name their task. See [README.md](README.md).
 
-QuickBooks Online is the first connection. A spreadsheet export carries the same facts for anyone without it. Each business connects its own QuickBooks company.
+Every change in what a customer owes becomes one document for accounting. Two things take the same documents: a [spreadsheet](#the-spreadsheet) for a range of days, which needs no setup, and a [connection](#a-connection) to an accounting system, which gets each document once.
 
-## Sync rules
+Billing never waits for accounting.
+
+## The documents
+
+`services/accounting/documents.py` makes a document from a `BillingEvent`, so it exists from the moment the money call commits. A bill that was rolled back has none. An amount above zero means that the customer owes more, and below zero less.
+
+| Event | `kind` | `date` | `total_amount` | Lines |
+|---|---|---|---|---|
+| `invoice.issued` | `invoice` | `issued_on` | plus the total | One for each invoice line |
+| `invoice.voided` | `void` | The day it was voided | less the total | Every invoice line, turned round. A draft that is voided was never a bill, and has no document. |
+| `credit_note.issued` | `credit_note` | `issued_on` | less the total | One for each credited line |
+| `payment.cleared` | `payment` | `received_on` | less the amount | One for each invoice it paid when it was recorded, and one for the rest, kept as credit |
+| `payment.returned` | `payment_return` | The day it was returned | plus the amount | One |
+| `credit.granted` | `goodwill` | `received_on` | less the amount | As a payment |
+| `credit.taken_back` | `goodwill_return` | The day it was taken back | plus the amount | One |
+
+All documents of an account add up to what it owes: the balances and written-off amounts of its invoices, less its credit. So these two are no documents: credit used on a later invoice, because the total owed stays the same, and a write-off, which the business's accountant decides on.
+
+On every document:
+
+| Field | What it is |
+|---|---|
+| `kind`, `mode`, `currency`, `total_amount`, `lines` | |
+| `reference` | The event's `uuid`. Our name for the record in the accounting system. |
+| `recorded_on`, `date` | The day it was entered in billing, in the issuer's time zone, and the day it counts for. A payment typed in late has an older `date`. |
+| `number` | The invoice's or credit note's own number |
+| `invoice_number` | The invoice that a void or a credit note is about |
+| `corrects` | The `reference` of the document that this one undoes or reduces |
+| `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money |
+| `due_on`, `po_number`, `project_reference` | From the invoice. `due_on` is on an `invoice` only. |
+| `method_kind`, `payment_reference`, `provider_ref` | From the payment. It has a `provider_ref` when it came through a provider. |
+| `reason` | The event's |
+
+On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start`, `period_end` (the first day after it) and `invoice_number`, the invoice that part of a payment went to. The lines of an `invoice` and a `void` also have `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` and `discounts`, a list of names. Amounts are whole numbers, days are ISO text, and `quantity` is text. What does not apply is empty, or `None` for an amount.
+
+- `amount = list_amount - discount_amount - waived_amount`. A discount stays on the line it reduces. It is never a line of its own.
+- **A part month.** `list_amount` is the price of the line. For 22 of 31 days at 9900, `quantity` is 1, `unit_amount` 9900 and `list_amount` 7026. When `list_amount` is not `quantity x unit_amount` (without the signs, on a void), a connector sends the amount alone. Sent with quantity and price, the books would show a full month.
+- Shipping is a line of kind `shipping`. When it became free, `waived_amount` is its price and `amount` is 0.
+- A credit can be for a part of a line, so its lines have no quantity and no prices.
+- A void turns `quantity` and every amount but `unit_amount`. The invoice's own document stays, so nothing disappears from the books.
+- Goodwill has its own kinds and is never money received.
+- The lines of a payment have the kinds `applied` and `credit`, and those of a return `returned`. None has an accounting code. Money that moves later does not change the document.
+- Later: tax (#14832), and refunds, fees, disputes, part returns and payouts (#14833).
+
+## Accounting codes
+
+`accounting_code` on an invoice line is free text that says where the business books it. Billing does not check it, and customers never see it. It comes from:
+
+- the `accounting_code` of the [plan](records.md#what-is-sold), for a subscription line, also when a period is billed again
+- the shipping option, for the shipping line
+- the waiting charge that became the line
+- the line itself, when you send one with the invoice, with `add_line` or from [your own line source](calls.md#your-own-lines)
+
+A line keeps the code it was made with. Changing a plan or a shipping option changes new drafts only. After issue a code cannot be added or changed. Filling in a missing one is later, #14839.
+
+A document whose lines have no code goes out all the same, with an empty one. `GET /api/billing/accounting/missing` lists those lines, so staff can correct the plan or the shipping option they came from.
+
+## The spreadsheet
+
+```python
+from mojo.apps.billing.services.accounting import export
+
+text = export.export(issuer, "live", "2026-12-01", "2026-12-31")
+rows = export.totals(issuer, "live", "2026-12-01", "2026-12-31")
+```
+
+`export` gives the file, one row for each line of each document. `totals` gives what it must add up to: `kind`, `currency`, `count` and `total_amount`. It adds up the invoices, credit notes and payments themselves, not the documents, so it checks the file. The columns and the REST endpoints are in the [REST API](../../web_developer/billing/README.md#accounting).
+
+- Both days are included, and it can cover at most 366 days. A document belongs to the day it was entered (`recorded_on`), in the issuer's time zone. So a payment typed in late is in the next file, once, and no file that was already sent changes.
+- One file has one issuer and one mode.
+- A document whose lines do not add up to billing's own total gives an error and no file.
+
+## A connection
+
+**AccountingConnection** is an issuer's books in one accounting system, for `live` or for `test` documents. Staff with `configure_billing` make one with `POST /api/billing/accounting`.
+
+- Documents entered on or after `starts_on` are sent, also those from before the connection was made. Moving `starts_on` to an earlier day sends the older ones too.
+- Switched off, nothing is sent. Switched on again, it goes on where it was, and sends nothing twice.
+- A job sends what waits every 15 minutes, for each active connection. The request that made the bill never does.
+
+The only `kind` today is `fake`, for test documents, and only where `BILLING_ALLOW_FAKE_PROVIDER` is on. To try it, with an `issuer` that has sent a test invoice:
+
+```python
+import datetime
+
+from mojo.apps.billing.models import AccountingConnection
+from mojo.apps.billing.services.accounting import fake, queue
+
+row = AccountingConnection.objects.create(
+    issuer=issuer, kind="fake", mode="test", starts_on=datetime.date(2026, 12, 1))
+queue.run(row)                                  # the job does this
+fake.Books(row.pk).documents()                  # what arrived
+```
+
+### How a document is sent once
+
+**AccountingLink** is one document at one connection. A document waits until its link says `sent`. That is worked out each time, not stored, so nothing can be left out.
+
+1. Documents go oldest first, at most 200 in a run. When one cannot go, that customer's later ones wait behind it, because a credit note cannot arrive before its invoice. Other customers go on.
+2. The link is saved as `unknown` before the accounting system is called. A second run finds it and leaves the document alone.
+3. The answer makes it `sent`, with the `remote_ref`, or `failed`, with the reason in `error`.
+4. Without an answer it stays `unknown` and the run ends. After ten minutes a run looks for our `reference` there first, and sends the document only when it is not there.
+5. A `failed` one waits for a person. The action `retry` lets it go again, in the same careful way.
+
+One connection shows in `queue` how many are `waiting` (never tried), `unknown` and `failed`.
+
+### Test and live never mix
+
+An account and a connection each have one `mode` that never changes, and a connection reads only the documents of its own. `send` checks it again on every document. The fake takes no live ones, and it is the only connector, so nothing live can be sent anywhere yet.
+
+### Adding a connector
+
+Write a class in `services/accounting/`, and add it to `CONNECTORS` there. `accounting.connect(row)` is the only way billing reaches it.
+
+```python
+class MyBooks(AccountingConnector):
+    def _send(self, document): ...              # make the record, return its reference there
+    def find(self, reference): ...              # the reference of the record with ours, or None
+```
+
+- The base class has `send`. It refuses a document of the other mode, one whose lines do not add up, and a call inside a database transaction. Then it calls `_send`.
+- The same `reference` must never make a second record.
+- Raise `AccountingRefused(message)` for a definite no, and `AccountingUnavailable` when nobody can tell. Turn every other error into one of the two. An error of another kind stops the run at that document each time.
+
+`tests/test_billing/_accounting_suite.py` has the checks that every connector must pass. The fake and the spreadsheet both do. `tests/test_billing/accounting.py` shows how to run them with a driver of your own.
+
+## QuickBooks
+
+Later, #14839. Each business connects its own QuickBooks Online company. These rules hold for it, and the built parts already follow those that apply:
 
 1. Every issued invoice is sent, with our number and one line per invoice line.
 2. Sync adds records. A correction is a new credit note or reversing entry, never an edit or deletion.
-3. Card and bank payments through a provider go to a clearing account. Each payout becomes one deposit: payments, less refunds, disputes and fees. The clearing account should return to zero. A payment that came through a provider has an `attempt`.
+3. Card and bank payments through a provider go to a clearing account. Each payout becomes one deposit: payments, less refunds, disputes and fees. The clearing account should return to zero. A payment that came through a provider has a `provider_ref`.
 4. A lost dispute always posts its cash side: out of clearing and back onto the customer's unpaid invoice. Writing off the debt is always a person's decision.
 5. Voiding an invoice already sent posts a reversing credit. An invoice with a credit note cannot be voided.
-6. Manual checks and wires go to undeposited funds unless staff choose an account. A payment with `method_kind` `goodwill` is not money and goes to no bank or clearing account.
+6. Manual checks and wires go to undeposited funds unless staff choose an account. Goodwill is not money and goes to no bank or clearing account.
 7. Nothing dated on or before `closed_through` is changed. A late correction is dated in the first open month and noted.
 8. Failures wait in a list for staff. Billing never stops because accounting is down.
-9. A timeout is `unknown`. We look the record up by our reference before sending again.
+9. A timeout is `unknown`. After ten minutes we look the record up by our reference before sending again.
 10. Tax is copied from the invoice. QuickBooks must not calculate it again. If a company's setup cannot accept that, `tax_mode` posts tax as its own line to the tax payable account.
+11. When a company is connected, QuickBooks is asked whether it is a sandbox. When that does not fit the connection's `mode`, it is refused.
+
+It also adds filling in a missing code on an issued invoice, and holding an invoice until its codes are there. The two come together, and only the lines of `invoice`, `void` and `credit_note` documents count, because a payment never has a code.
 
 ## Annual income
 
 Later, #14840. A yearly invoice is paid ahead. A business can count that income in two ways:
 
-- `at_issue`: all of it when the invoice is issued. This is the default, and nothing is deferred.
+- `at_issue`: all of it when the invoice is issued. This is the default, and nothing is deferred. It is what the documents show today, each line with the days it covers.
 - `over_period`: spread over the days it covers.
 
 A business chooses for itself, or for one plan. The choice is kept on each line at issue, so a later change affects new invoices only.
@@ -55,7 +186,8 @@ Billing works with these defaults from the first day. Every business may want so
 | Income, deferred, fee, clearing and tax accounts | None. Nothing is sent until they are chosen. | The accounts on the connection (#14839) |
 | Provider fees and dispute fees | An expense of their own, in one fee account | The fee account on the connection (#14839) |
 | Goodwill credit | Not sent until it has an account. Then it is a sales allowance. | The accounts on the connection (#14839) |
-| Invoices from before the connection | Not sent | The first day on the connection (#14838). Give new invoices their own `invoice_prefix` on the issuer. |
+| Where a line is booked | No code. The document goes with an empty one, and staff see the line in a list. | `accounting_code` on the plan, the shipping option, the waiting charge or the line |
+| Invoices from before the connection | Not sent | `starts_on`, the first day on the connection. Give new invoices their own `invoice_prefix` on the issuer. |
 | Closing the books | Monthly. A late change goes to the first open month. | `closed_through` on the connection (#14839) |
 | Currencies | One that the company does not use is refused | Fixed rule |
 | Bad debts and lost disputes | The invoice is open again, the cash side is sent, and staff see it in a list. Nothing is written off by itself. | Staff write it off, invoice by invoice |

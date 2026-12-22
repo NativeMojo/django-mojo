@@ -410,7 +410,7 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
 ### BILLING
 
 - `BILLING_LIVE_ENABLED` — default `False`. Allow new live payments through a payment provider. **File-only** (`settings.get_static`). See [billing providers](../billing/providers.md#turn-it-on).
-- `BILLING_ALLOW_FAKE_PROVIDER` — default `False`. Allow the `fake` provider, always with test money only. **File-only**.
+- `BILLING_ALLOW_FAKE_PROVIDER` — default `False`. Allow the `fake` provider and the fake accounting connector, always with test money only. **File-only**.
 
 ### BOUNCER
 

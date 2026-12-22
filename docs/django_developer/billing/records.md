@@ -6,7 +6,7 @@
 
 - Every record except `NumberSequence` has `id`, `created` and `modified`. Accounts, subscriptions, invoices, credit notes, payments, events, providers, attempts and saved methods also have a random `uuid`. Staff endpoints use `id`. Customers, guests and providers only ever see the `uuid`.
 - `mode` is `test` or `live`. Test and live rows never mix in one account, invoice, payment or number sequence.
-- Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, approval requests, providers and attempts have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
+- Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, approval requests, providers, attempts and accounting connections have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
 - Foreign keys use `PROTECT`, and nothing is ever deleted except a line taken off a draft. Only links to the person who acted do not protect: `BillingEvent.user`, `AutopayConsent.user`, and `requested_by` and `decided_by` on an approval request. Deleting that person empties them. The stored `actor` still holds the id, for a consent the one on its event. A group or user that has a billing account cannot be deleted either.
 - Provider keys use `MojoSecrets`, and no card or bank number is ever stored.
 - A unique rule over a field that can be empty uses a partial constraint or `nulls_distinct=False`, because PostgreSQL otherwise allows duplicates.
@@ -55,13 +55,12 @@
 
 ## What is sold
 
-**Plan**, what a customer can subscribe to: `issuer`, `slug` (unique per issuer), `name`, `description`, `interval` (`month`, `year`), `calendar_month`, `tax_category`, `is_active`, `revision`.
+**Plan**, what a customer can subscribe to: `issuer`, `slug` (unique per issuer), `name`, `description`, `interval` (`month`, `year`), `calendar_month`, `tax_category`, `accounting_code`, `is_active`, `revision`.
 
 - A plan is billed in advance. With `calendar_month` it is billed on the 1st, and only a monthly plan can have it. Without it, a plan is billed on the day of the month or year its subscription started.
 - `interval` and `calendar_month` cannot change later. For another rhythm, make another plan.
-- `name` and `tax_category` are copied to the invoice line.
+- `name`, `tax_category` and `accounting_code` are copied to the invoice line.
 - Switched off, it takes no new subscriptions. Those it has go on.
-- Later: `accounting_code` (#14838).
 
 **PlanPrice**, what a plan costs from a day on: `plan` (related name `prices`), `currency`, `unit_amount`, `starts_on`.
 
@@ -106,19 +105,18 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - With `subscription` it covers only the lines of that subscription, and only periods whose first day is inside its dates. It takes a percentage, and no `covers`. See [Discounts](pricing.md#discounts).
 - A discount that names single lines has no task yet.
 
-**PendingItem**, a charge that waits for the next invoice: `account`, `description`, `quantity`, `unit_amount`, `tax_category`, `detail`, `reason`, `line`, `is_active`, `revision`.
+**PendingItem**, a charge that waits for the next invoice: `account`, `description`, `quantity`, `unit_amount`, `tax_category`, `accounting_code`, `detail`, `reason`, `line`, `is_active`, `revision`.
 
 - The next invoice created with `include_pending` takes every waiting charge, each as a line of kind `charge`. `line` then names that line. Without `include_pending` they keep waiting, so an unrelated order never picks them up.
 - Voiding the invoice, or taking the line off the draft, puts the charge back to waiting.
 - A removed charge keeps its row, with `is_active` off, and is never billed.
 - Later, #14835: `subscription`, `kind`, `period_start`, `period_end` and `reference`, and **PendingItemReduction** (`item`, `net_amount`, `period_start`, `period_end`, `change`, `actor`).
 
-**ShippingOption**, a way to ship and how it is priced: `issuer`, `slug` (unique per issuer), `name`, `speed` (`standard`, `expedited`), `description`, `currency`, `rule` (`flat`, `quantity`, `weight`, `quoted`), `amount`, `unit_amount`, `free_over_amount`, `min_days`, `max_days`, `regions`, `tax_category`, `is_active`, `revision`.
+**ShippingOption**, a way to ship and how it is priced: `issuer`, `slug` (unique per issuer), `name`, `speed` (`standard`, `expedited`), `description`, `currency`, `rule` (`flat`, `quantity`, `weight`, `quoted`), `amount`, `unit_amount`, `free_over_amount`, `min_days`, `max_days`, `regions`, `tax_category`, `accounting_code`, `is_active`, `revision`.
 
 - The [rule](pricing.md#shipping) decides the price. An option serves only accounts in its own `currency`, which is the issuer's unless another is sent.
 - `regions` lists where it ships: `US` for a country, `US-CA` for a part of one. Empty means everywhere. Otherwise the address needs the two-letter `country`, and for a part also its code in `region`.
 - A draft keeps its own copy. So changing an option, or switching it off, changes no draft and no invoice.
-- Later: `accounting_code` (#14838).
 
 ## Invoices
 
@@ -138,7 +136,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - Later: `voided_at`, `void_reason`, `created_by` (today the `BillingEvent` rows say who, when and why), `tax_amount`, `tax_provider`, `tax_calculation_ref`, `tax_transaction_ref`, `tax_status`, `tax_facts` (#14832), `template_version` (#14836).
 - Later, #14832: `tax_facts` holds the business and customer tax numbers, place and date of supply, reverse-charge wording and exchange rate where a country needs them.
 
-**InvoiceLine**: `invoice`, `position`, `kind`, `description`, `quantity` (up to four decimals, above zero), `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `discounts`, `tax_category`, `detail`, `subscription`, `period_start`, `period_end`, `is_void`.
+**InvoiceLine**: `invoice`, `position`, `kind`, `description`, `quantity` (up to four decimals, above zero), `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `discounts`, `tax_category`, `accounting_code`, `detail`, `subscription`, `period_start`, `period_end`, `is_void`.
 
 - `kind` is `item` (the default), `subscription`, `charge` or `shipping`. It decides which discounts reach the line. A `shipping` line comes only from a shipping option.
 - `subscription`, `period_start` and `period_end` say which subscription a line is for, and its first day and the first day after it. Only billing fills them in. They are empty on any other line.
@@ -146,9 +144,10 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - `list_amount` is `quantity x unit_amount`, rounded once per line with halves up. For a [part period](pricing.md#part-periods) it is the share of that for the days used. `waived_amount` is shipping that became free. `net_amount = list_amount - discount_amount - waived_amount`. The invoice total is the sum of the net amounts.
 - `discounts` says which discount took what: `key`, `name` and `amount`.
 - `tax_category` is free text from the project. Nothing reads it yet (#14832).
+- `accounting_code` is free text that says where the business books the line. See [where it comes from](accounting.md#accounting-codes). Only staff see it.
 - `detail` is a small frozen copy from the project, such as asset tag, SKU and serial number. Customers can see it, so no secrets or internal notes. Limit 4 KB.
 - Lines never change after issue. On a draft, the shipping line is always the last one and is made again on every change, so its `id` changes.
-- Later: `tax_amount`, `tax_breakdown` (place, name, rate, amount), `zero_tax_reason` (#14832), `accounting_code` (#14838), `income_timing` (`at_issue`, `over_period`), `income_account`, `deferred_account` (#14840).
+- Later: `tax_amount`, `tax_breakdown` (place, name, rate, amount), `zero_tax_reason` (#14832), `income_timing` (`at_issue`, `over_period`), `income_account`, `deferred_account` (#14840).
 
 ### Credit notes
 
@@ -306,7 +305,7 @@ A reversed loss lowers `returned_amount` and puts the money back with new alloca
 - A refund is refused before `hold_until` or while the payment has an open dispute.
 - A part return first takes unused money from that payment, then its allocations, newest first. Anything still missing is recorded as a shortfall.
 - When a loss is reversed, the money first repays the shortfall, then goes back to the invoices the loss reopened, and only then becomes credit.
-- Voiding an invoice also cancels its tax record and queues a reversal for accounting.
+- Voiding an invoice also cancels its tax record.
 - An open dispute flags the invoice. A lost dispute returns that amount and reopens the balance.
 
 ## History and accounting
@@ -326,8 +325,16 @@ A reversed loss lowers `returned_amount` and puts the money back with new alloca
 
 **Notice** (Later, #14836): `account`, `invoice`, `subscription`, `kind`, `recipient`, `due_on`, `status` (`queued`, `sending`, `sent`, `failed`, `unknown`), `provider_ref`. Unique on kind, target, recipient and due date. `unknown` is never sent again automatically.
 
-**AccountingConnection** (Later, #14838): `issuer`, `kind` (`quickbooks`, `export`), `company_ref`, `company_name`, `mode`, `status`, `tax_mode`, `clearing_account`, `fee_account`, `default_income_account`, `deferred_account`, `code_map`, `closed_through`, `connected_by`. Secrets: `access_token`, `refresh_token`.
+**AccountingConnection**, an issuer's books in one [accounting system](accounting.md#a-connection): `issuer`, `kind` (today only `fake`, for tests), `mode`, `starts_on`, `is_active`, `revision`.
 
-**AccountingLink** (Later, #14838): `connection`, `source_kind`, `source_id`, `remote_kind`, `remote_ref`, `remote_version`, `status` (`queued`, `sent`, `failed`, `unknown`, `needs_review`), `error`, `sent_at`. Unique on connection, source and remote kind.
+- One for each issuer, `kind` and `mode`, also while it is off. Only `starts_on` and `is_active` can be edited.
+- Later, #14839: `company_ref`, `company_name`, `tax_mode`, `clearing_account`, `fee_account`, `default_income_account`, `code_map`, `closed_through`, `connected_by`, and the secrets `access_token` and `refresh_token`.
 
-**RevenueRelease** (Later, #14840): `invoice_line`, `month`, `amount`, `direction` (`release`, `reverse`), `credit_note`, `status` (`pending`, `sent`), `link`. Unique on line, month, direction and credit note, with an empty credit note counting as a value.
+**AccountingLink**, one document at one connection: `connection`, `event`, `status` (`unknown`, `sent`, `failed`), `remote_ref`, `error`, `tried_at`.
+
+- One for each connection and event. That is what [sends a document once](accounting.md#how-a-document-is-sent-once).
+- `unknown` is being sent, or had no answer. `failed` was refused and waits for a person. A document without a link was never tried.
+- `tried_at` is the last try, and for `sent` when it was sent.
+- Later, #14839: the status `needs_review`.
+
+**RevenueRelease** (Later, #14840): `invoice_line`, `month`, `amount`, `direction` (`release`, `reverse`), `credit_note`, `status` (`pending`, `sent`), `link`. Unique on line, month, direction and credit note, with an empty credit note counting as a value. With it come `income_timing`, `income_account` and `deferred_account`.
