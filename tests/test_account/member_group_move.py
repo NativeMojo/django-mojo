@@ -1,0 +1,606 @@
+"""Moving a GroupMember row to another group over REST (maestro #12924, from
+WMWX #12921).
+
+A REST update used to check SAVE against the row as stored, then move it to
+any group the caller could VIEW, and any member can view their own group. A
+manager of A who is a plain member of B could move their manager row into B.
+
+The rule now: a move needs SAVE on the destination, resolved by the same
+effective (inherited) group permission every other check uses; a membership's
+person never changes over REST; an allowed membership move is audited as
+`member:moved`; a create lands in request.group only. Server code is trusted.
+
+Regressions 13-18 also check the shared resolution itself through an ordinary
+update with no move (Ian 313776 / 313778: rights held in any parent group
+count in every descendant, at every depth, even under a closer weaker
+membership).
+
+All data is test-owned (fresh users and groups per test); nothing shared is
+patched.
+"""
+import uuid as _uuid
+from testit import helpers as th
+
+TESTIT_TIER = "framework"
+
+PWORD = "Mgm##move99"
+MANAGE = {"manage_group": True}
+
+
+def _make_user(email):
+    from mojo.apps.account.models import User
+    User.objects.filter(email=email).delete()
+    user = User.objects.create_user(username=email, email=email, password=PWORD)
+    user.is_active = True
+    user.is_email_verified = True
+    user.requires_mfa = False
+    user.save()
+    return user
+
+
+class _World:
+    """Users, groups and rows one test makes, removed by cleanup()."""
+
+    def __init__(self):
+        self.tag = _uuid.uuid4().hex[:8]
+        self.users = []
+        self.groups = []
+
+    def user(self, name):
+        user = _make_user(f"mgm_{name}_{self.tag}@move.test")
+        self.users.append(user)
+        return user
+
+    def group(self, name, parent=None):
+        from mojo.apps.account.models import Group
+        group = Group.objects.create(
+            name=f"mgm_{name}_{self.tag}", kind="organization", parent=parent)
+        self.groups.append(group)
+        return group
+
+    def member(self, user, group, permissions=None):
+        from mojo.apps.account.models import GroupMember
+        return GroupMember.objects.create(
+            user=user, group=group, permissions=dict(permissions or {}))
+
+    def cleanup(self):
+        from mojo.apps.account.models import Group, GroupMember, User
+        from mojo.apps.incident.models.event import Event
+        from mojo.apps.logit.models import Log
+        ids = [g.pk for g in self.groups]
+        member_ids = list(GroupMember.objects.filter(group_id__in=ids)
+                          .values_list("pk", flat=True))
+        Log.objects.filter(kind="member:moved", model_id__in=member_ids).delete()
+        GroupMember.objects.filter(group_id__in=ids).delete()
+        # Children first: parent is a cascading FK, and a deep chain is faster
+        # bottom-up.
+        for group in reversed(self.groups):
+            Group.objects.filter(pk=group.pk).delete()
+        uids = [u.pk for u in self.users]
+        Event.objects.filter(uid__in=uids, category="group_move_denied").delete()
+        User.objects.filter(pk__in=uids).delete()
+
+
+def _login(opts, user):
+    from mojo.decorators.limits import clear_rate_limits
+    clear_rate_limits(ip="127.0.0.1", key="login")
+    opts.client.logout()
+    assert opts.client.login(user.email, PWORD), \
+        f"login failed for {user.email}: {opts.client.last_response.body}"
+
+
+def _post(opts, path, body):
+    resp = opts.client.post(path, body)
+    return resp.status_code, str(opts.client.last_response.body)
+
+
+def _group_of(row):
+    from mojo.apps.account.models import GroupMember
+    return GroupMember.objects.get(pk=row.pk).group_id
+
+
+def _moved_logs(row):
+    from mojo.apps.logit.models import Log
+    return Log.objects.filter(kind="member:moved", model_id=row.pk).count()
+
+
+def _denied_events(user):
+    from mojo.apps.incident.models.event import Event
+    return Event.objects.filter(uid=user.pk, category="group_move_denied").count()
+
+
+def _reported_fixture():
+    """The reported case: actor manages A and is a plain member of B."""
+    world = _World()
+    actor = world.user("actor")
+    source = world.group("a")
+    target = world.group("b")
+    admin_row = world.member(actor, source, MANAGE)
+    world.member(actor, target)
+    return world, actor, source, target, admin_row
+
+
+def _assert_stayed(row, source, how):
+    from mojo.apps.account.models import GroupMember
+    stored = GroupMember.objects.get(pk=row.pk)
+    assert stored.group_id == source.pk, (
+        f"{how}: the row must stay in group {source.pk}, "
+        f"but it is now in group {stored.group_id}")
+
+
+# ---------------------------------------------------------------------------
+# 1-3: the reported move is refused, in every spelling.
+# ---------------------------------------------------------------------------
+
+@th.django_unit_test("#12924 1: ?group on a member update does not move the row")
+def test_query_group_does_not_move_member(opts):
+    world, actor, source, target, admin_row = _reported_fixture()
+    try:
+        _login(opts, actor)
+        status, body = _post(opts, f"/api/group/member/{admin_row.pk}?group={target.pk}",
+                             {"metadata": {"note": "x"}})
+        _assert_stayed(admin_row, source, "?group query")
+        assert status == 403, f"?group query: expected 403, got {status} {body}"
+        assert _denied_events(actor) == 1, "?group query: expected one group_move_denied incident"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 2: body group on a member update does not move the row")
+def test_body_group_does_not_move_member(opts):
+    world, actor, source, target, admin_row = _reported_fixture()
+    try:
+        _login(opts, actor)
+        status, body = _post(opts, f"/api/group/member/{admin_row.pk}", {"group": target.pk})
+        _assert_stayed(admin_row, source, "body group")
+        assert status == 403, f"body group: expected 403, got {status} {body}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 3: body group_id on a member update does not move the row")
+def test_body_group_id_does_not_move_member(opts):
+    world, actor, source, target, admin_row = _reported_fixture()
+    try:
+        _login(opts, actor)
+        status, body = _post(opts, f"/api/group/member/{admin_row.pk}", {"group_id": target.pk})
+        _assert_stayed(admin_row, source, "body group_id")
+        assert status == 403, f"body group_id: expected 403, got {status} {body}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 4: body group_uuid is transport only")
+def test_body_group_uuid_is_transport(opts):
+    from mojo.apps.account.models import GroupMember
+    world, actor, source, target, admin_row = _reported_fixture()
+    try:
+        _login(opts, actor)
+        status, body = _post(opts, f"/api/group/member/{admin_row.pk}",
+                             {"group_uuid": str(target.pk), "metadata": {"note": "uuid"}})
+        assert status == 200, f"group_uuid: expected 200, got {status} {body}"
+        _assert_stayed(admin_row, source, "group_uuid")
+        stored = GroupMember.objects.get(pk=admin_row.pk)
+        assert (stored.metadata or {}).get("note") == "uuid", "metadata was not saved"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 5: a membership's person is fixed.
+# ---------------------------------------------------------------------------
+
+@th.django_unit_test("#12924 5: a member update cannot change the row's person")
+def test_member_user_cannot_change(opts):
+    world, actor, source, _target, _admin_row = _reported_fixture()
+    try:
+        subject = world.user("subject")
+        other = world.user("other")
+        row = world.member(subject, source)
+        world.member(other, source)
+        _login(opts, actor)
+        for key in ("user", "user_id"):
+            status, body = _post(opts, f"/api/group/member/{row.pk}", {key: other.pk})
+            from mojo.apps.account.models import GroupMember
+            stored = GroupMember.objects.get(pk=row.pk)
+            assert stored.user_id == subject.pk, \
+                f"body {key}: the row's person changed to {stored.user_id}"
+            assert status == 400, f"body {key}: expected 400, got {status} {body}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 6: batch. GroupMember does not enable CAN_BATCH, so a member batch is refused
+# outright; the generic batch path is covered in
+# test_models.group_move_permission.
+# ---------------------------------------------------------------------------
+
+@th.django_unit_test("#12924 6: a member batch cannot move a row")
+def test_member_batch_does_not_move(opts):
+    world, actor, source, target, admin_row = _reported_fixture()
+    try:
+        _login(opts, actor)
+        _post(opts, f"/api/group/member?group={source.pk}",
+              {"batched": [{"id": admin_row.pk, "group": target.pk}]})
+        _assert_stayed(admin_row, source, "batch")
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 7-11: what stays allowed, and the create path.
+# ---------------------------------------------------------------------------
+
+@th.django_unit_test("#12924 7: same-group ?group with metadata still saves (#9250)")
+def test_same_group_query_saves(opts):
+    from mojo.apps.account.models import GroupMember
+    world, actor, source, _target, admin_row = _reported_fixture()
+    try:
+        _login(opts, actor)
+        status, body = _post(opts, f"/api/group/member/{admin_row.pk}?group={source.pk}",
+                             {"metadata": {"note": "same"}})
+        assert status == 200, f"same group: expected 200, got {status} {body}"
+        stored = GroupMember.objects.get(pk=admin_row.pk)
+        assert stored.group_id == source.pk
+        assert (stored.metadata or {}).get("note") == "same", "metadata was not saved"
+        assert _moved_logs(admin_row) == 0, "a same-group save must not log a move"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 8: a manager of both groups moves a member row, audited once")
+def test_manager_of_both_moves(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        subject = world.user("subject")
+        source = world.group("a")
+        target = world.group("b")
+        world.member(actor, source, MANAGE)
+        world.member(actor, target, MANAGE)
+        row = world.member(subject, source)
+        _login(opts, actor)
+        status, body = _post(opts, f"/api/group/member/{row.pk}", {"group": target.pk})
+        assert status == 200, f"expected 200, got {status} {body}"
+        assert _group_of(row) == target.pk, "the row did not move"
+        assert _moved_logs(row) == 1, f"expected one member:moved record, got {_moved_logs(row)}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 9: server code moves a member row without a guard or extra query")
+def test_server_code_move_is_unguarded(opts):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from mojo.apps.account.models import GroupMember
+    world = _World()
+    try:
+        subject = world.user("subject")
+        left = world.group("left")
+        right = world.group("right")
+        row = world.member(subject, left)
+        baseline = GroupMember.objects.get(pk=row.pk)
+        with CaptureQueriesContext(connection) as before:
+            baseline.save()
+        moving = GroupMember.objects.get(pk=row.pk)
+        moving.group = right
+        with CaptureQueriesContext(connection) as during:
+            moving.save()
+        assert _group_of(row) == right.pk, "server code could not move the row"
+        assert len(during.captured_queries) == len(before.captured_queries), (
+            f"a server-code move ran {len(during.captured_queries)} queries, "
+            f"a plain save {len(before.captured_queries)}")
+    finally:
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 10: a row in an unmanaged group stays refused at the stored-row check")
+def test_unmanaged_source_refused(opts):
+    world, actor, _source, target, _admin_row = _reported_fixture()
+    try:
+        subject = world.user("subject")
+        other = world.group("c")
+        row = world.member(subject, other)
+        _login(opts, actor)
+        status, body = _post(opts, f"/api/group/member/{row.pk}?group={target.pk}",
+                             {"metadata": {"note": "x"}})
+        assert status == 403, f"expected 403, got {status} {body}"
+        _assert_stayed(row, other, "unmanaged source")
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 11: a member create lands in request.group only")
+def test_create_outside_request_group_refused(opts):
+    from mojo.apps.account.models import GroupMember
+    world, actor, source, target, _admin_row = _reported_fixture()
+    try:
+        newcomer = world.user("newcomer")
+        _login(opts, actor)
+        status, body = _post(opts, f"/api/group/member?group={source.pk}",
+                             {"user": newcomer.pk, "group": target.pk})
+        assert not GroupMember.objects.filter(user=newcomer, group=target).exists(), \
+            "a create authorized through A landed in B"
+        assert status == 403, f"expected 403, got {status} {body}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 13-18: inherited rights. Tree R -> P -> B and R -> A. The actor has no direct
+# membership in A or B unless stated. Each case is checked twice: through an
+# ordinary update with no move (the shared resolution, step 3 gate), and as a
+# move of a subject's member row A -> B.
+# ---------------------------------------------------------------------------
+
+def _tree(world):
+    root = world.group("r")
+    mid = world.group("p", parent=root)
+    target = world.group("b", parent=mid)
+    source = world.group("a", parent=root)
+    return root, mid, target, source
+
+
+def _ordinary_update(opts, group, world, note):
+    """Update a member row in `group` with no move; return the status."""
+    holder = world.user(f"holder_{note}")
+    row = world.member(holder, group)
+    status, body = _post(opts, f"/api/group/member/{row.pk}", {"metadata": {"note": note}})
+    return status, body
+
+
+def _move(opts, world, source, target, note):
+    subject = world.user(f"subject_{note}")
+    row = world.member(subject, source)
+    status, body = _post(opts, f"/api/group/member/{row.pk}", {"group": target.pk})
+    return row, status, body
+
+
+def _expect_move_allowed(opts, world, actor, source, target, note):
+    row, status, body = _move(opts, world, source, target, note)
+    assert status == 200, f"{note}: move expected 200, got {status} {body}"
+    assert _group_of(row) == target.pk, f"{note}: the row did not move"
+    assert _moved_logs(row) == 1, f"{note}: expected one member:moved record"
+
+
+def _expect_move_refused(opts, world, actor, source, target, note):
+    before = _denied_events(actor)
+    row, status, body = _move(opts, world, source, target, note)
+    assert _group_of(row) == source.pk, f"{note}: the row moved"
+    assert status == 403, f"{note}: move expected 403, got {status} {body}"
+    assert _denied_events(actor) == before + 1, f"{note}: expected one group_move_denied incident"
+
+
+@th.django_unit_test("#12924 13a: manage rights in the root count two levels down (resolution)")
+def test_inherited_root_resolution(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root, mid, target, _source = _tree(world)
+        world.member(actor, root, MANAGE)
+        _login(opts, actor)
+        status, body = _ordinary_update(opts, target, world, "13a")
+        assert status == 200, f"13a: an ordinary update in B expected 200, got {status} {body}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 13: manage rights in the root or the parent allow the move")
+def test_inherited_root_move(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root, mid, target, source = _tree(world)
+        world.member(actor, root, MANAGE)
+        _login(opts, actor)
+        _expect_move_allowed(opts, world, actor, source, target, "13 root")
+
+        world2 = _World()
+        try:
+            actor2 = world2.user("actor2")
+            root2, mid2, target2, source2 = _tree(world2)
+            world2.member(actor2, mid2, MANAGE)
+            world2.member(actor2, source2, MANAGE)
+            _login(opts, actor2)
+            _expect_move_allowed(opts, world2, actor2, source2, target2, "13 parent")
+        finally:
+            world2.cleanup()
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 14: direct rights on A plus root rights reach B four levels down")
+def test_inherited_four_levels(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root = world.group("r")
+        node = root
+        for depth in range(1, 5):
+            node = world.group(f"l{depth}", parent=node)
+        target = node
+        source = world.group("a", parent=root)
+        world.member(actor, root, MANAGE)
+        world.member(actor, source, MANAGE)
+        _login(opts, actor)
+        status, body = _ordinary_update(opts, target, world, "14a")
+        assert status == 200, f"14 resolution: expected 200, got {status} {body}"
+        _expect_move_allowed(opts, world, actor, source, target, "14")
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 15a: a closer plain membership does not hide root rights (resolution)")
+def test_shadowing_resolution(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root, mid, target, _source = _tree(world)
+        world.member(actor, root, MANAGE)
+        world.member(actor, target)
+        _login(opts, actor)
+        status, body = _ordinary_update(opts, target, world, "15a_b")
+        assert status == 200, \
+            f"15a (plain row in B): an ordinary update in B expected 200, got {status} {body}"
+
+        world2 = _World()
+        try:
+            actor2 = world2.user("actor2")
+            root2, mid2, target2, _source2 = _tree(world2)
+            world2.member(actor2, root2, MANAGE)
+            world2.member(actor2, mid2)
+            _login(opts, actor2)
+            status, body = _ordinary_update(opts, target2, world2, "15a_p")
+            assert status == 200, \
+                f"15a (plain row in P): an ordinary update in B expected 200, got {status} {body}"
+        finally:
+            world2.cleanup()
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 15: a closer plain membership does not block an inherited move")
+def test_shadowing_move(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root, mid, target, source = _tree(world)
+        world.member(actor, root, MANAGE)
+        world.member(actor, target)
+        _login(opts, actor)
+        _expect_move_allowed(opts, world, actor, source, target, "15 plain in B")
+
+        world2 = _World()
+        try:
+            actor2 = world2.user("actor2")
+            root2, mid2, target2, source2 = _tree(world2)
+            world2.member(actor2, root2, MANAGE)
+            world2.member(actor2, mid2)
+            _login(opts, actor2)
+            _expect_move_allowed(opts, world2, actor2, source2, target2, "15 plain in P")
+        finally:
+            world2.cleanup()
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+def _deep_chain(world, levels):
+    root = world.group("r")
+    node = root
+    for depth in range(1, levels + 1):
+        node = world.group(f"d{depth}", parent=node)
+    return root, node
+
+
+@th.django_unit_test("#12924 16a: root rights reach a group ten levels down (resolution)")
+def test_depth_resolution(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root, bottom = _deep_chain(world, 10)
+        world.member(actor, root, MANAGE)
+        _login(opts, actor)
+        status, body = _ordinary_update(opts, bottom, world, "16a")
+        assert status == 200, f"16a: an ordinary update ten levels down expected 200, got {status} {body}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 16: root rights allow a move to a group ten levels down")
+def test_depth_move(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root, bottom = _deep_chain(world, 10)
+        source = world.group("a", parent=root)
+        world.member(actor, root, MANAGE)
+        _login(opts, actor)
+        _expect_move_allowed(opts, world, actor, source, bottom, "16")
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 17a: rights in an unrelated, sibling or child group give nothing in B (resolution)")
+def test_unrelated_resolution(opts):
+    world = _World()
+    try:
+        root, mid, target, _source = _tree(world)
+        unrelated = world.group("u")
+        sibling = world.group("s", parent=mid)
+        child = world.group("c", parent=target)
+        for name, group in (("unrelated", unrelated), ("sibling", sibling), ("child", child)):
+            actor = world.user(f"actor_{name}")
+            world.member(actor, group, MANAGE)
+            _login(opts, actor)
+            status, body = _ordinary_update(opts, target, world, f"17a_{name}")
+            assert status == 403, f"17a {name}: expected 403, got {status} {body}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 17: rights in an unrelated, sibling or child group do not allow the move")
+def test_unrelated_move(opts):
+    world = _World()
+    try:
+        root, mid, target, source = _tree(world)
+        unrelated = world.group("u")
+        sibling = world.group("s", parent=mid)
+        child = world.group("c", parent=target)
+        for name, group in (("unrelated", unrelated), ("sibling", sibling), ("child", child)):
+            actor = world.user(f"actor_{name}")
+            world.member(actor, group, MANAGE)
+            world.member(actor, source, MANAGE)
+            _login(opts, actor)
+            _expect_move_refused(opts, world, actor, source, target, f"17 {name}")
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 18a: a plain root membership gives no manage rights in B (resolution)")
+def test_plain_inherited_resolution(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root, mid, target, _source = _tree(world)
+        world.member(actor, root)
+        _login(opts, actor)
+        status, body = _ordinary_update(opts, target, world, "18a")
+        assert status == 403, f"18a: expected 403, got {status} {body}"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 18: a plain root membership does not allow the move")
+def test_plain_inherited_move(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        root, mid, target, source = _tree(world)
+        world.member(actor, root)
+        world.member(actor, source, MANAGE)
+        _login(opts, actor)
+        _expect_move_refused(opts, world, actor, source, target, "18")
+    finally:
+        opts.client.logout()
+        world.cleanup()
