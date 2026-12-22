@@ -20,8 +20,8 @@ from mojo.helpers.request import safe_actor_context
 from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import BillingError, PaymentInProgress
 from mojo.apps.billing.models import (
-    BillingAccount, BillingEvent, BillingProvider, Invoice, IssuerProfile, NumberSequence,
-    Payment, PaymentAllocation, PaymentAttempt, Plan, ShippingOption, Subscription)
+    AccountingConnection, BillingAccount, BillingEvent, BillingProvider, Invoice, IssuerProfile,
+    NumberSequence, Payment, PaymentAllocation, PaymentAttempt, Plan, ShippingOption, Subscription)
 from mojo.apps.billing.models.payment_attempt import OPEN
 from mojo.apps.billing.services import events, inputs, pricing
 
@@ -94,11 +94,11 @@ def log_edit(row, verb, changed=()):
     """Record a plain create or edit, with field names only."""
     name = {IssuerProfile: "issuer", BillingAccount: "account", Invoice: "invoice",
             ShippingOption: "shipping_option", BillingProvider: "provider", Plan: "plan",
-            Subscription: "subscription"}[type(row)]
+            Subscription: "subscription", AccountingConnection: "accounting"}[type(row)]
     data = {"fields": list(changed)}
     if name == "issuer":
         links = {"issuer": row}
-    elif name in ("shipping_option", "provider", "plan"):
+    elif name in ("shipping_option", "provider", "plan", "accounting"):
         links, data[name] = {"issuer_id": row.issuer_id}, row.pk
     elif name == "subscription":
         links, data[name] = {"issuer_id": row.account.issuer_id, "account_id": row.account_id}, row.pk

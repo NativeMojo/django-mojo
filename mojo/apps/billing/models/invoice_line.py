@@ -35,6 +35,7 @@ class InvoiceLine(models.Model, MojoModel):
     net_amount = models.BigIntegerField(default=0, validators=MONEY)
     discounts = models.JSONField(blank=True, default=list)
     tax_category = models.CharField(max_length=64, blank=True, default="")
+    accounting_code = models.CharField(max_length=64, blank=True, default="")
     detail = models.JSONField(blank=True, default=dict)
     subscription = models.ForeignKey("billing.Subscription", null=True, blank=True,
                                      on_delete=models.PROTECT, related_name="lines")
@@ -71,16 +72,17 @@ class InvoiceLine(models.Model, MojoModel):
         SEARCH_FIELDS = ["description"]
         NO_SAVE_FIELDS = ["modified", "invoice", "position", "kind", "description", "quantity",
                           "unit_amount", "list_amount", "discount_amount", "waived_amount",
-                          "net_amount", "discounts", "tax_category", "detail", "subscription",
-                          "period_start", "period_end", "is_void", "credits"]
+                          "net_amount", "discounts", "tax_category", "accounting_code", "detail",
+                          "subscription", "period_start", "period_end", "is_void", "credits"]
         GRAPHS = {
             "default": {"fields": ["id", "position", "kind", "description", "quantity",
                                    "unit_amount", "list_amount", "discount_amount",
                                    "waived_amount", "net_amount", "discounts", "tax_category",
-                                   "detail", "subscription_id", "period_start", "period_end"]},
+                                   "accounting_code", "detail", "subscription_id", "period_start", "period_end"]},
             "preview": {"fields": ["position", "kind", "description", "quantity", "unit_amount",
                                    "list_amount", "discount_amount", "waived_amount",
-                                   "net_amount", "discounts", "tax_category", "detail"]},
+                                   "net_amount", "discounts", "tax_category", "accounting_code",
+                                   "detail"]},
             "customer": {"fields": ["kind", "description", "quantity", "unit_amount",
                                     "list_amount", "discount_amount", "waived_amount",
                                     "net_amount", "detail", "period_start", "period_end"]},

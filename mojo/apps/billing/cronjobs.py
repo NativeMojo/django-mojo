@@ -1,5 +1,7 @@
 from mojo.apps import jobs
 from mojo.decorators.cron import schedule
+from mojo.apps.billing.models import AccountingConnection
+from mojo.apps.billing.services.accounting import queue
 
 
 @schedule(minutes="*/5")
@@ -10,3 +12,9 @@ def sweep_billing():
 @schedule(minutes="5")
 def run_billing():
     jobs.publish("mojo.apps.billing.asyncjobs.run_due", {}, max_retries=0)
+
+
+@schedule(minutes="*/15")
+def sync_accounting():
+    for pk in AccountingConnection.objects.filter(is_active=True).values_list("pk", flat=True):
+        queue.publish(pk)

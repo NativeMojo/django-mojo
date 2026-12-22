@@ -19,13 +19,14 @@ PRICES = ["list_amount", "discount_amount", "waived_amount", "net_amount", "disc
 def _line(position, values):
     # quantity goes in as text, because JSON gives a float: 1.15 x 10 is 12, not 11.
     values = inputs.only(values, "kind", "description", "quantity", "unit_amount",
-                         "tax_category", "detail")
+                         "tax_category", "accounting_code", "detail")
     if values.get("kind") == pricing.SHIPPING:
         raise BillingError("invalid_field", "Shipping is set with a shipping option")
     line = InvoiceLine(
         position=position, kind=values.get("kind", "item"),
         description=values.get("description", ""), quantity=str(values.get("quantity")),
         tax_category=values.get("tax_category", ""), detail=values.get("detail", {}),
+        accounting_code=values.get("accounting_code", ""),
         unit_amount=inputs.amount(values.get("unit_amount"), "unit_amount"))
     inputs.clean(line)
     return line
@@ -96,7 +97,7 @@ def build(account, lines=None, discounts=None, shipping=None, ship_to=None, incl
         rows.append(InvoiceLine(
             position=len(rows) + 1, kind="charge", description=item.description,
             quantity=item.quantity, unit_amount=item.unit_amount, detail=item.detail,
-            tax_category=item.tax_category))
+            tax_category=item.tax_category, accounting_code=item.accounting_code))
         rows[-1].pending = item
     if not rows:
         raise BillingError("invalid_field", "lines must be a list with at least one line")

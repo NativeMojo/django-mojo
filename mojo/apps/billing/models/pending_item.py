@@ -22,6 +22,7 @@ class PendingItem(Revisioned, MojoModel):
                                    validators=[MinValueValidator(Decimal("0.0001"))])
     unit_amount = models.BigIntegerField(validators=MONEY)
     tax_category = models.CharField(max_length=64, blank=True, default="")
+    accounting_code = models.CharField(max_length=64, blank=True, default="")
     detail = models.JSONField(blank=True, default=dict)
     reason = models.CharField(max_length=500)
     line = models.OneToOneField("billing.InvoiceLine", null=True, blank=True,
@@ -39,20 +40,22 @@ class PendingItem(Revisioned, MojoModel):
         SEARCH_FIELDS = ["description", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "description", "quantity", "unit_amount",
-            "tax_category", "detail", "reason", "line", "is_active"]
+            "tax_category", "accounting_code", "detail", "reason", "line", "is_active"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "revision", "account_id", "description", "quantity", "unit_amount",
-                "tax_category", "line_id", "is_active"]},
+                "tax_category", "accounting_code", "line_id", "is_active"]},
             "list": {
                 "fields": [
                     "id", "revision", "created", "account_id", "description", "quantity",
-                    "unit_amount", "tax_category", "reason", "line_id", "is_active"],
+                    "unit_amount", "tax_category", "accounting_code", "reason", "line_id",
+                    "is_active"],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "revision", "created", "modified", "description", "quantity",
-                    "unit_amount", "tax_category", "detail", "reason", "line_id", "is_active"],
+                    "unit_amount", "tax_category", "accounting_code", "detail", "reason", "line_id",
+                    "is_active"],
                 "graphs": {"account": "basic"}},
         }
 
@@ -66,7 +69,7 @@ class PendingItem(Revisioned, MojoModel):
         from mojo.apps.billing.services import approvals, inputs
         account = inputs.account(request, cls)
         data = inputs.only(request.DATA, "account", "idempotency_key", "description", "quantity",
-                           "unit_amount", "tax_category", "detail", "reason")
+                           "unit_amount", "tax_category", "accounting_code", "detail", "reason")
         data.pop("account")
         return approvals.run_or_ask(request, "pending_item", account,
                                     data.pop("idempotency_key", None), **data)

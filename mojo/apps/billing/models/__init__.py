@@ -21,3 +21,5 @@ from .credit_note import CreditNote
 from .credit_note_line import CreditNoteLine
 from .approval import ApprovalRequest
 from .event import BillingEvent
+from .accounting_connection import AccountingConnection
+from .accounting_link import AccountingLink

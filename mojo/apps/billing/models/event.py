@@ -70,6 +70,9 @@ class BillingEvent(models.Model, MojoModel):
                            "kind", "user", "actor", "reason", "data", "sent_at"],
                 "extra": [("done_by", "actor_name")],
                 "graphs": {"issuer": "basic"}},
+            "document": {
+                "fields": ["id", "uuid", "created", "kind", "reason"],
+                "graphs": {"account": "basic", "invoice": "basic", "payment": "basic"}},
         }
 
     @classmethod

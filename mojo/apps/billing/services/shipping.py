@@ -6,7 +6,7 @@ from mojo.apps.billing.models import InvoiceLine, ShippingOption
 from mojo.apps.billing.services import inputs, pricing
 
 COPIED = ("name", "speed", "description", "rule", "amount", "unit_amount", "free_over_amount",
-          "min_days", "max_days", "tax_category")
+          "min_days", "max_days", "tax_category", "accounting_code")
 
 
 def _serves(option, ship_to):
@@ -54,6 +54,7 @@ def line(copy, lines, position):
     row = InvoiceLine(
         position=position, kind=pricing.SHIPPING, description=copy["name"], quantity="1",
         unit_amount=copy["amount"] + pricing.line_amount(units, copy["unit_amount"]),
-        tax_category=copy["tax_category"])
+        tax_category=copy["tax_category"],
+        accounting_code=copy.get("accounting_code", ""))    # an older draft has none
     inputs.clean(row)
     return row

@@ -4,8 +4,9 @@ import datetime
 from mojo.apps import jobs
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates
-from mojo.apps.billing.models import BillingEvent, ProviderEvent
+from mojo.apps.billing.models import AccountingConnection, BillingEvent, ProviderEvent
 from mojo.apps.billing.services import attempts, events, recurring, webhooks
+from mojo.apps.billing.services.accounting import queue
 
 WAIT = datetime.timedelta(minutes=5)
 GIVE_UP = datetime.timedelta(days=3)
@@ -43,6 +44,12 @@ def run_account(job):
                                 category="billing:run_failed", level=6, group=None,
                                 window=86400, account=pk)
         raise
+
+
+def sync_accounting(job):
+    row = AccountingConnection.objects.filter(pk=job.payload["connection"], is_active=True).first()
+    if row is not None:
+        queue.run(row)
 
 
 def sweep(job):

@@ -27,7 +27,7 @@ def make_line(row, start, until=None):
         + (f" ({used} of {full} days)" if used < full else ""),
         quantity=row.quantity, unit_amount=unit_amount,
         list_amount=pricing.ratio(row.quantity * unit_amount, used, full),
-        tax_category=plan.tax_category, detail=row.detail)
+        tax_category=plan.tax_category, accounting_code=plan.accounting_code, detail=row.detail)
 
 
 def unbilled(row, day):

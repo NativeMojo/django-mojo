@@ -252,7 +252,7 @@ class Invoice(Revisioned, MojoModel):
     def on_action_add_line(self, value):
         from mojo.apps.billing.services import drafts
         self._run(drafts.add_line, value, "kind", "description", "quantity", "unit_amount",
-                  "tax_category", "detail", "reason")
+                  "tax_category", "accounting_code", "detail", "reason")
 
     def on_action_remove_line(self, value):
         from mojo.apps.billing.services import drafts

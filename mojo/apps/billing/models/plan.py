@@ -24,6 +24,7 @@ class Plan(Revisioned, MojoModel):
     interval = models.CharField(max_length=8, choices=INTERVALS)
     calendar_month = models.BooleanField(default=False)
     tax_category = models.CharField(max_length=64, blank=True, default="")
+    accounting_code = models.CharField(max_length=64, blank=True, default="")
     is_active = models.BooleanField(default=True, db_index=True)
 
     class Meta:
@@ -45,12 +46,13 @@ class Plan(Revisioned, MojoModel):
             "list": {
                 "fields": [
                     "id", "revision", "created", "issuer_id", "slug", "name", "interval",
-                    "calendar_month", "is_active"],
+                    "calendar_month", "accounting_code", "is_active"],
                 "extra": [("prices_today", "current_prices")]},
             "default": {
                 "fields": [
                     "id", "revision", "created", "modified", "issuer_id", "slug", "name",
-                    "description", "interval", "calendar_month", "tax_category", "is_active"],
+                    "description", "interval", "calendar_month", "tax_category", "accounting_code",
+                    "is_active"],
                 "extra": [("prices_today", "current_prices")],
                 "graphs": {"issuer": "basic", "prices": "default"}},
             "customer": {"fields": ["name", "description", "interval"]},
@@ -75,7 +77,7 @@ class Plan(Revisioned, MojoModel):
     def create_from_request(cls, request, **kwargs):
         from mojo.apps.billing.services import accounts, inputs
         data = inputs.only(request.DATA, "issuer", "slug", "name", "description", "interval",
-                           "calendar_month", "tax_category", "is_active")
+                           "calendar_month", "tax_category", "accounting_code", "is_active")
         return super().create_from_request(
             request, issuer=accounts.find_issuer(data.get("issuer")), interval=data.get("interval"),
             calendar_month=inputs.flag(data.get("calendar_month", False), "calendar_month"))
