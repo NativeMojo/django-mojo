@@ -180,11 +180,31 @@ class World:
         return subscriptions.subscribe(account, plan, starts_on=starts_on, **fields)
 
     def run(self, account, *days):
-        """The billing run of one account, as it goes on each of these days."""
+        """The billing run of one account, as it goes on each of these days. Its events
+        get that day too, because autopay counts from the day a payment failed."""
         from datetime import date
+        from mojo.apps.billing.models import BillingEvent
         from mojo.apps.billing.services import recurring
         for day in days:
+            before = [event.pk for event in BillingEvent.objects.filter(account=account)]
             recurring.run_account(account.pk, date.fromisoformat(day))
+            BillingEvent.objects.filter(account=account).exclude(pk__in=before).update(
+                created=f"{day}T12:00Z")
+
+    def save_method(self, sandbox, account, kind="card", **values):
+        """A method the customer saved. The first one is the default."""
+        from mojo.apps.billing.models import PaymentMethod
+        from mojo.apps.billing.services import methods
+        customer = methods.customer(account, sandbox.row)
+        ref = sandbox.add_method(customer.provider_ref, kind, **values)
+        methods.sync(customer)
+        return PaymentMethod.objects.get(provider_ref=ref)
+
+    def agree(self, account, starts_on="2020-01-01", **fields):
+        """Turn autopay on, for invoices due from `starts_on`."""
+        from datetime import date
+        from mojo.apps.billing.services import autopay
+        return autopay.turn_on(account, autopay.text(account)[1], today=date.fromisoformat(starts_on), **fields)
 
     def issued(self, account, amount=100, **fields):
         from mojo.apps.billing.services import invoices

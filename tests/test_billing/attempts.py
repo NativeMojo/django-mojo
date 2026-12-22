@@ -199,7 +199,7 @@ def test_late_answer(opts):
         assert attempts.sync(old).status == "succeeded", "the webhook settles it"
         if how:
             sandbox.fail_next("start_payment", how)
-        assert attempts._start(old, bt.PAGE).status == "succeeded", f"our own answer ({how}) comes after"
+        assert attempts.start(old, bt.PAGE).status == "succeeded", f"our own answer ({how}) comes after"
         assert _money(bill) == ("paid", 0, 0), "and changes nothing"
     bt.assert_books(account)
 

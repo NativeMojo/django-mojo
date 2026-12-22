@@ -8,7 +8,7 @@ from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Invoice, Payment, PaymentAllocation
-from mojo.apps.billing.services import drafts, inputs, ledger, pricing
+from mojo.apps.billing.services import autopay, drafts, inputs, ledger, pricing
 
 
 def _fields(account, reference="", po_number=None, due_on=None, customer_note="",
@@ -81,6 +81,7 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
     ledger.recount_invoice(row)
     ledger.finish(account, "invoice.issued", fingerprint, key, request, invoice=row,
                   total_amount=row.total_amount)
+    autopay.review(account, row)
     return row
 
 

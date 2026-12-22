@@ -13,6 +13,7 @@ from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates, logit
 from mojo.apps.billing.errors import BillingError, PaymentInProgress
 from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt, PaymentMethod
+from mojo.apps.billing.models.payment_attempt import AUTOPAY
 from mojo.apps.billing.services import inputs, ledger, methods, payments, providers
 from mojo.apps.billing.services.providers.base import ProviderRefused, ProviderUnavailable
 
@@ -55,7 +56,7 @@ def start_payment(invoice, return_url, method=None, amount=None, key=None, expec
         attempt = sync(attempt)
         if attempt.status not in ("created", "unknown"):
             return attempt          # the provider has it, or a person must look first
-    return _start(attempt, return_url)
+    return start(attempt, return_url)
 
 
 @transaction.atomic
@@ -78,15 +79,23 @@ def _open(invoice, return_url, method, amount, key, expected_revision, request):
     providers.connect(provider).check("start_payment" if method is None else "charge_saved_method")
     inputs.return_url(return_url, row.issuer)
     saved = None if method is None else _own_method(account, provider, method)
-    ledger.check_no_attempt(row)
+    return create(account, row, provider, amount, saved, fingerprint=fingerprint, key=key,
+                  request=request), True
+
+
+def create(account, invoice, provider, amount, method=None, source="", expires=EXPIRES,
+           fingerprint="", key=None, request=None):
+    """Save an attempt, for `start` to call the provider after the commit. The caller
+    has the lock."""
+    ledger.check_no_attempt(invoice)
     attempt = PaymentAttempt(
-        account=account, invoice=row, provider=provider, payment_method=saved, amount=amount,
-        currency=account.currency, expires_at=dates.utcnow() + EXPIRES)
+        account=account, invoice=invoice, provider=provider, payment_method=method, amount=amount,
+        currency=account.currency, source=source, expires_at=dates.utcnow() + expires)
     inputs.clean(attempt)
     attempt.save()
-    ledger.finish(account, "payment.started", fingerprint, key, request, invoice=row,
+    ledger.finish(account, "payment.started", fingerprint, key, request, invoice=invoice,
                   attempt=attempt.uuid, amount=amount)
-    return attempt, True
+    return attempt
 
 
 def _own_method(account, provider, uuid):
@@ -97,7 +106,8 @@ def _own_method(account, provider, uuid):
     return found
 
 
-def _start(attempt, return_url):
+def start(attempt, return_url=None):
+    """Ask the provider to take the money. Without a `return_url` the customer is not there."""
     provider = providers.connect(attempt.provider)
     values = dict(reference=attempt.uuid, amount=attempt.amount, currency=attempt.currency,
                   description=attempt.invoice.number, return_url=return_url)
@@ -294,6 +304,10 @@ def _hold(row, problem):
 def _action_required(account, row, state):
     if row.is_open():
         row.status = "action_required"
+        if row.source == AUTOPAY and not row.failure_code:      # nobody is there to do it
+            row.failure_code = "action_required"
+            ledger.finish(account, "payment.action_required", "", None, None,
+                          invoice=row.invoice, attempt=row.uuid, amount=row.amount)
     elif row.status == "succeeded":
         row._problem = "went_back"
     else:

@@ -134,7 +134,8 @@ class Sandbox:
             self.put("payments", row.ref, row)
 
     def add_method(self, customer_ref, kind="card", **values):
-        """The customer adds a method on the page `start_save_method` opened."""
+        """The customer adds a method on the page `start_save_method` opened. With
+        `confirm=True` the bank wants them to confirm every charge."""
         ref = f"fpm_{secrets.token_hex(12)}"
         self.put("methods", ref, dict(
             {"ref": ref, "customer_ref": customer_ref, "kind": kind, "last4": "4242",
@@ -234,9 +235,10 @@ class FakeProvider(BillingProviderBase):
         method = self.sandbox.find("methods", ref=method_ref, customer_ref=customer_ref)
         if method is None:
             raise ProviderRefused()
+        status = "submitted" if method.kind == "bank" else "succeeded"
         return self._open(
-            reference, "submitted" if method.kind == "bank" else "succeeded",
-            customer_ref=customer_ref, amount=amount, currency=currency, method_kind=method.kind)
+            reference, "action_required" if method.confirm else status, customer_ref=customer_ref,
+            amount=amount, currency=currency, method_kind=method.kind)
 
     def get_payment(self, ref):
         return self._state(self.sandbox.payment(ref))

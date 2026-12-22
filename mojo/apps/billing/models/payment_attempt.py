@@ -11,6 +11,7 @@ STATUSES = [
     ("succeeded", "Succeeded"), ("failed", "Failed"), ("canceled", "Canceled")]
 # These may still take money, so an invoice has at most one.
 OPEN = ("created", "action_required", "submitted", "unknown", "held")
+AUTOPAY = "autopay"         # `source` of a try the customer did not start
 SHOWN = {"submitted": "pending", "succeeded": "cleared", "failed": "failed", "canceled": "canceled"}
 
 
@@ -21,7 +22,8 @@ class PaymentAttempt(Revisioned, MojoModel):
     `uuid` is our reference at the provider, and makes a repeated call safe.
     `revision` rises on every read, so an older answer cannot replace a newer
     one. Only services.attempts writes it. `source` is empty when the customer
-    started it, or `autopay`.
+    started it. `failure_code` is one of a provider's, or `action_required` when
+    autopay met a bank that wants the customer.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)

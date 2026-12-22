@@ -173,6 +173,10 @@ class Invoice(Revisioned, MojoModel):
         status = self.shown_status()
         return "closed" if status == "written_off" else status
 
+    def needs_approval(self):
+        """Autopay waits until the customer approves this one."""
+        return self.autopay_state == "held" and self.balance_amount > 0
+
     def payable_online(self):
         from mojo.apps.billing.models import PaymentAttempt
         from mojo.apps.billing.services import providers

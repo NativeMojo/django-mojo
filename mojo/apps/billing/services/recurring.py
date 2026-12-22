@@ -65,7 +65,7 @@ def due_accounts(now=None):
     for issuer in IssuerProfile.objects.filter(is_active=True):
         today = issuer.local_day(now)
         for rows in (_starting(today), _ending(today), _billable(today), _issuable(issuer, today),
-                     _unpaid(today)):
+                     autopay.due(today), _unpaid(today)):
             found.update(rows.filter(account__issuer=issuer).values_list("account", flat=True))
     return sorted(found)
 
@@ -92,7 +92,8 @@ def run_account(account_id, today=None):
     drafted = _issuable(issuer, today).filter(account=account_id).order_by("recurring_on", "pk")
     for invoice in drafted:
         step(_issue, issuer, invoice, today)
-    step(autopay.run, account_id, today)
+    for invoice in autopay.due(today).filter(account=account_id).order_by("due_on", "pk"):
+        step(autopay.charge, invoice, today)
     for row in _unpaid(today).filter(account=account_id):
         step(_close, row, today)
     if failed:

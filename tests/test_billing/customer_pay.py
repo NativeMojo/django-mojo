@@ -9,15 +9,6 @@ def _body(**values):
     return {"return_url": bt.PAGE, "idempotency_key": bt.new_key(), **values}
 
 
-def _saved(sandbox, account, kind="card"):
-    from mojo.apps.billing.models import PaymentMethod
-    from mojo.apps.billing.services import methods
-    customer = methods.customer(account, sandbox.row)
-    ref = sandbox.add_method(customer.provider_ref, kind)
-    methods.sync(customer)
-    return PaymentMethod.objects.get(provider_ref=ref)
-
-
 @th.django_unit_test("customer pays: who may start a payment, and who may see it")
 def test_who(opts):
     w = bt.World(opts, "pay-who")
@@ -184,7 +175,7 @@ def test_methods(opts):
     assert [set(row) for row in rows] == [{
         "uuid", "kind", "brand", "last4", "exp_month", "exp_year", "is_default", "needs_action"}], f"{rows}"
     assert rows[0]["is_default"] is True and card not in str(rows), "the first is the default, by our own id"
-    bank, theirs = _saved(sandbox, account, "bank"), _saved(sandbox, other)
+    bank, theirs = w.save_method(sandbox, account, "bank"), w.save_method(sandbox, other)
     old = w.signed_in(person, age=1000)
     for name in ("default_method", "remove_method"):
         path = f"my/{name}/{bank.uuid}"

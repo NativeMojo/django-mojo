@@ -5,7 +5,9 @@ A driver stands between these checks and one provider's test account:
     driver.provider                      the BillingProviderBase object
     driver.complete(ref, outcome)        play the customer or the bank. False when
                                          the provider does not let it happen
-    driver.add_method(customer, kind)    save a method, returns its reference
+    driver.add_method(customer, kind, confirm=False)
+                                         save a method, returns its reference. With `confirm`
+                                         its bank wants the customer for every charge.
     driver.webhook(object_ref, age=0, object_kind="payment")
                                          a signed webhook: body, headers
     driver.pay_out()                     pay out what is waiting, returns its reference
@@ -41,10 +43,11 @@ def _start(driver, customer, amount=1250, reference=None):
         expires_at=dates.utcnow() + datetime.timedelta(minutes=30))
 
 
-def _charge(driver, customer, method, amount=1250, reference=None):
+def _charge(driver, customer, method, amount=1250, reference=None, return_url=PAGE):
     return driver.provider.call(
         "charge_saved_method", reference=reference or uuid.uuid4().hex, customer_ref=customer,
-        method_ref=method, amount=amount, currency="USD", description="INV-1", return_url=PAGE)
+        method_ref=method, amount=amount, currency="USD", description="INV-1",
+        return_url=return_url)
 
 
 def check_basics(driver):
@@ -145,6 +148,14 @@ def check_saved_methods(driver):
         assert _charge(driver, customer, bank).status == "submitted", "a bank debit is on its way"
         assert _raises(ProviderRefused, _charge, driver, _customer(driver), card), \
             "another customer's method is refused"
+        assert _charge(driver, customer, card, return_url=None).status == "succeeded", \
+            "it is charged without the customer too"
+        asks = driver.add_method(customer, "card", confirm=True)
+        for page in (PAGE, None):
+            found = _charge(driver, customer, asks, return_url=page)
+            assert (found.status, found.cleared_at) == ("action_required", None), \
+                f"a bank that wants the customer takes nothing yet, with {page}: {found}"
+        provider.call("remove_method", asks)
     for _ in range(2):
         provider.call("remove_method", card)
     assert [row.ref for row in provider.call("list_methods", customer)] == [bank], "gone, and twice is fine"

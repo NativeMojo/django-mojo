@@ -121,7 +121,8 @@ class BillingProviderBase:
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,
                             description, return_url):
-        """The same `reference` never charges twice."""
+        """The same `reference` never charges twice. Without a `return_url` the customer is
+        not there. A bank that wants them is `action_required` then too, not a refusal."""
         raise NotImplementedError
 
     def get_payment(self, ref):

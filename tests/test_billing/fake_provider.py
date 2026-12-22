@@ -19,8 +19,8 @@ class Driver:
         except ValueError:
             return False
 
-    def add_method(self, customer, kind):
-        return self.sandbox.add_method(customer, kind)
+    def add_method(self, customer, kind, confirm=False):
+        return self.sandbox.add_method(customer, kind, confirm=confirm)
 
     def pay_out(self):
         return self.sandbox.pay_out()
