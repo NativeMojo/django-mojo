@@ -848,12 +848,15 @@ The record keeps the records it replaces in `history` (same fields, newest
 first, at most 10), so an outcome not yet reported survives the next run; if
 the old record could not be fully read or was not a JSON object, it is dropped
 and the new one says `history_dropped: true`, a marker that stays on that
-entry in later records' `history`. The record stays under 60 KiB (readers read
-at most 64 KiB): each path list in a history entry keeps 20 paths and counts
-the rest in `<list>_more` (`written_more`, `removed_more`, `kept_aside_more`),
-then the oldest history entries are dropped, counted in `history_truncated`.
-A current record too large on its own has its own lists cut the same way
-first. The record must be a regular, root-owned,
+entry in later records' `history`. Each path list in the record (`written`, `removed`, `kept_aside`) keeps
+at most 20 paths; a longer list also records `<list>_more` (how many were cut)
+and `<list>_sha256` (the SHA-256 of the full list, one path per line, in
+order), so a record moves into `history` unchanged. The `--json` result and
+its `problems` still name every path. The record stays under 60 KiB, below the
+repair tool's own 64 KiB read limit, so any reader can read it whole: when it
+would not fit, the oldest history entries are dropped, counted in
+`history_truncated`. An old record that cannot be read (including a read
+error) or parsed counts as a deferred unit check. The record must be a regular, root-owned,
 single-link file with no group or other write, and the lock a single-link,
 root-only file; anything else refuses `repair` or `undo` before the first
 change.

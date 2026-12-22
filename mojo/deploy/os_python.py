@@ -61,6 +61,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -595,9 +596,10 @@ def _record_value(result):
     value = {key: result[key] for key in ("schema", "action", "outcome", "exit") if key in result}
     value["items"] = {tool: {"status": item.get("status"), "reason": item.get("reason")}
                       for tool, item in result.get("items", {}).items()}
-    for key in ("written", "removed", "kept_aside"):
+    for key in PATH_LISTS:
         if key in result:
             value[key] = list(result[key])
+    _cap_lists(value)
     value["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     return value
 
@@ -608,7 +610,7 @@ LIST_CAP = 20  # paths kept per list once a list has to be cut; the rest is coun
 PATH_LISTS = ("written", "removed", "kept_aside")
 
 
-def _old_record(root):
+def _old_record(root, read=None):
     """(value, state) for the record about to be replaced. state: ``absent``;
     ``ok`` (value is a JSON object); ``unreadable`` (it exists but could not be
     fully read, is over RECORD_READ_LIMIT, or is not a JSON object). Read only
@@ -616,7 +618,10 @@ def _old_record(root):
     full = root + RECORD
     if not os.path.lexists(full):
         return None, "absent"
-    text = _read_text(full, RECORD_READ_LIMIT + 1)
+    try:
+        text = (read or _read_text)(full, RECORD_READ_LIMIT + 1)
+    except OSError:  # a read error after the open: never fatal, counts as pending
+        return None, "unreadable"
     if text is None or len(text.encode("utf-8")) > RECORD_READ_LIMIT:
         return None, "unreadable"
     try:
@@ -626,12 +631,12 @@ def _old_record(root):
     return (value, "ok") if isinstance(value, dict) else (None, "unreadable")
 
 
-def _deferral_pending(root):
+def _deferral_pending(root, read=None):
     """True when the last outcome record says the unit check is still
     deferred, or when it cannot be fully read or parsed: an unknown state
     counts as pending, so the next run with reload issues both commands and
     --no-reload keeps the deferral (harmless if nothing was pending)."""
-    value, state = _old_record(root)
+    value, state = _old_record(root, read)
     if state == "absent":
         return False
     return state == "unreadable" or value.get("deferred") is True
@@ -640,16 +645,22 @@ def _deferral_pending(root):
 HISTORY_LIMIT = 10
 RECORD_FIELDS = ("schema", "action", "outcome", "exit", "items", "written", "removed",
                  "kept_aside", "written_more", "removed_more", "kept_aside_more",
+                 "written_sha256", "removed_sha256", "kept_aside_sha256",
                  "deferred", "history_dropped", "history_truncated", "at")
 
 
 def _cap_lists(entry):
-    """Cut each path list to LIST_CAP, counting the rest in ``<list>_more``."""
+    """Cut each path list to LIST_CAP. A cut list keeps ``<list>_more`` (how
+    many were cut) and ``<list>_sha256`` (SHA-256 of the full list joined by
+    newlines, in order), so two lists sharing their first LIST_CAP paths stay
+    distinct. A list already cut is left as it is, so a record moves into
+    history unchanged."""
     for key in PATH_LISTS:
         paths = entry.get(key)
         if isinstance(paths, list) and len(paths) > LIST_CAP:
-            more = entry.get(key + "_more")
-            entry[key + "_more"] = (more if isinstance(more, int) else 0) + len(paths) - LIST_CAP
+            full = "\n".join(str(path) for path in paths).encode("utf-8", "replace")
+            entry[key + "_more"] = len(paths) - LIST_CAP
+            entry[key + "_sha256"] = hashlib.sha256(full).hexdigest()
             entry[key] = paths[:LIST_CAP]
     return entry
 
@@ -671,7 +682,7 @@ def _serialised(value):
     return json.dumps(value, sort_keys=True) + "\n"
 
 
-def _record(root, owner_uid, result, write=None, reloaded=False):
+def _record(root, owner_uid, result, write=None, reloaded=False, read=None):
     """The one outcome record: no secrets, root-owned, never followed.
 
     ``deferred`` is never cleared by a write alone: it is set when the record
@@ -680,25 +691,23 @@ def _record(root, owner_uid, result, write=None, reloaded=False):
     daemon-reload and reset-failed. The old record is read under the lock.
 
     It keeps the records it replaces in ``history`` (newest first, at most
-    HISTORY_LIMIT), so an outcome not yet reported survives a later run;
-    ``history_dropped`` says an old record that could not be read was dropped,
+    HISTORY_LIMIT), so an outcome not yet reported survives a later run.
+    Path lists are always capped (_cap_lists), in this record too, so an
+    entry moves into history byte for byte; the CLI result keeps the full
+    lists. ``history_dropped`` says an old record that could not be read was dropped,
     and stays on that entry in later records' history. The serialised record
     stays under RECORD_SIZE_LIMIT: history path lists are capped at LIST_CAP
     with a ``<list>_more`` count, then the oldest history entries are dropped,
     counted in ``history_truncated`` (this write's drops; each history entry
-    keeps its own count). A current record too big on its own has its lists
-    capped first, so it never costs the history."""
+    keeps its own count)."""
     _record_safe(root, owner_uid)
-    old, state = _old_record(root)
+    old, state = _old_record(root, read)
     pending = state == "unreadable" or (state == "ok" and old.get("deferred") is True)
     value = _record_value(result)
     value["deferred"] = bool(result.get("deferred")) or (pending and not reloaded)
     history, dropped = _history(old, state)
     if dropped:
         value["history_dropped"] = True
-    value["history"] = []
-    if len(_serialised(value).encode("utf-8")) >= RECORD_SIZE_LIMIT:
-        _cap_lists(value)  # this record alone is too big: never at the cost of history
     value["history"] = history
     truncated = 0
     while len(_serialised(value).encode("utf-8")) >= RECORD_SIZE_LIMIT and history:
@@ -708,13 +717,13 @@ def _record(root, owner_uid, result, write=None, reloaded=False):
     (write or _atomic_write)(root + RECORD, _serialised(value), 0o644)
 
 
-def _record_early(root, owner_uid, result, write=None):
+def _record_early(root, owner_uid, result, write=None, read=None):
     """Record an outcome found before any target is touched (an unreadable
     identity): under the lock, with the same _record_safe check and writer.
     Nothing is written when the record is unsafe; the problem is added."""
     try:
         with _locked(root, owner_uid):
-            _record(root, owner_uid, result, write)
+            _record(root, owner_uid, result, write, read=read)
     except (OSError, RuntimeError) as err:
         result = dict(result, problems=result["problems"] + [f"outcome record not written: {err}"])
     return result
@@ -765,9 +774,11 @@ def check(root="", run=default_run):
     return _result("check", "failed" if problems else "ok", context, items, problems)
 
 
-def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write_record=None):
-    """Repair the known mismatch. ``write`` and ``write_record`` are seams for
-    fixture tests (default: _create_new and the atomic record writer).
+def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write_record=None,
+           read_record=None):
+    """Repair the known mismatch. ``write``, ``write_record`` and ``read_record``
+    are seams for fixture tests (default: _create_new, the atomic record
+    writer and _read_text for the old record).
     ``unknown`` and a preflight ``refused`` write no target file; the outcome
     record is still written, unless the record itself is unsafe. A foreign
     destination refuses only its own tool, so a ``refused`` result can come
@@ -776,7 +787,8 @@ def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write
     ``failed`` (exit 1) and lists what was written."""
     outcome, context, items = _assess(root, run)
     if outcome == "unknown":
-        return _record_early(root, owner_uid, _result("repair", outcome, context, items), write_record)
+        return _record_early(root, owner_uid, _result("repair", outcome, context, items), write_record,
+                             read_record)
     if outcome:
         return _result("repair", outcome, context, items)
     with _locked(root, owner_uid):
@@ -786,11 +798,11 @@ def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write
             _record_safe(root, owner_uid)
         except (OSError, RuntimeError) as err:
             return _result("repair", "refused", context, items, [str(err)])
-        pending = _deferral_pending(root)
+        pending = _deferral_pending(root, read_record)
         result = _repair_locked(root, run, reload, context, items, write or _create_new, pending)
         reloaded = result.pop("_reloaded", False)
         try:
-            _record(root, owner_uid, result, write_record, reloaded)
+            _record(root, owner_uid, result, write_record, reloaded, read_record)
         except (OSError, RuntimeError) as err:
             problems = result["problems"] + [f"outcome record not written: {err}"]
             if result.get("written"):
@@ -909,7 +921,7 @@ FAILED_REASONS = {"changed": "changed_during_undo", "check_failed": "undo_check_
 
 
 def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename=None,
-         read=None, link=None):
+         read=None, link=None, read_record=None):
     """Remove only destinations holding exactly what repair writes, and only
     the very file that was checked (see _remove_checked). A file that changed
     between the check and the removal is kept, and its tool is ``failed``
@@ -925,10 +937,11 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
     and undo carries on with the other tools. An unreadable identity is
     ``unknown`` and recorded, with nothing removed. The record is checked before the first removal; a
     failure after it is ``failed`` (exit 1) and lists ``removed``.
-    ``remove``, ``rename``, ``read`` and ``link`` are seams for fixture tests."""
+    ``remove``, ``rename``, ``read``, ``link`` and ``read_record`` (the old
+    record's reader) are seams for fixture tests."""
     outcome, context = _identity_outcome(root)
     if outcome == "unknown":
-        return _record_early(root, owner_uid, _result("undo", outcome, context, {}))
+        return _record_early(root, owner_uid, _result("undo", outcome, context, {}), read=read_record)
     if outcome:
         return _result("undo", outcome, context, {})
     items = {}
@@ -941,7 +954,7 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
             _record_safe(root, owner_uid)
         except (OSError, RuntimeError) as err:
             return _result("undo", "refused", context, items, [str(err)], removed=removed)
-        pending = _deferral_pending(root)
+        pending = _deferral_pending(root, read_record)
         stranded, unscanned = _stranded(root)
         for tool, tool_problems in unscanned.items():
             for problem in tool_problems:
@@ -1012,7 +1025,7 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
         reloaded = extra.pop("_reloaded", False)
         result = _result("undo", "failed" if problems else "undone", context, items, problems, **extra)
         try:
-            _record(root, owner_uid, result, reloaded=reloaded)
+            _record(root, owner_uid, result, reloaded=reloaded, read=read_record)
         except (OSError, RuntimeError) as err:
             problems = result["problems"] + [f"outcome record not written: {err}"]
             result = dict(result, problems=problems)
