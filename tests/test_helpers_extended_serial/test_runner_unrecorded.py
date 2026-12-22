@@ -297,9 +297,12 @@ def test_django_setup_failure_is_unrecorded(opts):
     def test_db(opts):
         pass
     """
+    from django.apps import apps
     for tracked in (True, False):
         with _package({"1_db": source}) as record:
-            with mock.patch("django.setup", side_effect=RuntimeError("settings missing")):
+            # The decorator sets Django up only when nothing has yet.
+            with mock.patch.object(apps, "ready", False), \
+                    mock.patch("django.setup", side_effect=RuntimeError("settings missing")):
                 result = _run(record, tracked)
             _check(result, (1, 0, 0, 0, 1))
             assert [u["cause"] for u in result.unrecorded] == ["RuntimeError"], (
