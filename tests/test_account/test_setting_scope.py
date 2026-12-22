@@ -131,8 +131,11 @@ def test_members_only_cannot_globalize(opts):
             f"SECURITY: a group member turned their group's setting into a "
             f"platform-wide setting (group_id={row.group_id}, "
             f"status {moved.status_code})")
-        assert moved.status_code == 400, (
-            f"clearing a setting's group must be refused with 400, got "
+        # 403 since #12924: a caller without save permission on the
+        # destination (here: platform-wide) is refused by the framework's
+        # group-move check before Setting's own 400 rule runs.
+        assert moved.status_code == 403, (
+            f"clearing a setting's group must be refused with 403, got "
             f"{moved.status_code}: {opts.client.last_response.body}")
     finally:
         opts.client.logout()
@@ -161,8 +164,11 @@ def test_update_cannot_move(opts):
             assert row.group_id == opts.grp_a, (
                 f"SECURITY: {body} moved the setting to group_id={row.group_id} "
                 f"(status {resp.status_code})")
-            assert resp.status_code == 400, (
-                f"{body} must be refused with 400, got {resp.status_code}: "
+            # 403 since #12924: the member has no save permission on any of
+            # these destinations, so the framework's group-move check refuses
+            # before Setting's own 400 rule runs.
+            assert resp.status_code == 403, (
+                f"{body} must be refused with 403, got {resp.status_code}: "
                 f"{opts.client.last_response.body}")
         assert not Setting.objects.filter(
             key="TESTIT_SCOPE_MOVE").exclude(group_id=opts.grp_a).exists(), \

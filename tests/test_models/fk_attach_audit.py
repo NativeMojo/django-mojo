@@ -74,8 +74,11 @@ def test_fk_attach_to_unviewable_group_emits_audit_event(opts):
     on_rest_save_related_field for the `group` field — unlike CREATE,
     which auto-stamps `request.group` before the FK-attach branch runs.
 
-    Without VIEW_PERMS on the target Group, the FK is silently skipped
-    AND `fk_attach_denied` fires.
+    Without VIEW_PERMS on the target Group, the FK is not attached AND
+    `fk_attach_denied` fires. Since #12924 the field is the row's owning
+    group, so naming a group the caller cannot view is a refused MOVE: the
+    whole update is a 403 and nothing is saved (other FKs keep the silent
+    skip with a 200).
     """
     from mojo.apps.account.models.setting import Setting
     from mojo.apps.incident.models.event import Event
@@ -93,9 +96,9 @@ def test_fk_attach_to_unviewable_group_emits_audit_event(opts):
         f"/api/settings/{seed.id}",
         json={"group": opts.target_group_id, "value": "v2"},
     )
-    assert resp.status_code == 200, (
-        f"Setting update must succeed (FK silently skipped); got "
-        f"{resp.status_code}: {resp.response!r}"
+    assert resp.status_code == 403, (
+        f"Moving the Setting to a group the caller cannot view must be refused "
+        f"with 403 (#12924); got {resp.status_code}: {resp.response!r}"
     )
 
     setting = Setting.objects.filter(pk=seed.id).first()
@@ -104,8 +107,8 @@ def test_fk_attach_to_unviewable_group_emits_audit_event(opts):
         f"FK attach should have been silently skipped; group_id is "
         f"{setting.group_id!r}, target was {opts.target_group_id!r}"
     )
-    assert setting.value == "v2", (
-        f"Non-FK fields should still update; value is {setting.value!r}"
+    assert setting.value == "v1", (
+        f"A refused move saves nothing; value is {setting.value!r}"
     )
 
     events = list(

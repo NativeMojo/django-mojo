@@ -261,6 +261,45 @@ membership against that group — so a caller cannot read another tenant's row b
 passing their own `?group=`. `request.group` is set automatically to the
 resolved instance group.
 
+### Permissions inherited from parent groups
+
+`Group.user_has_permission` decides from the user's **nearest** active
+membership: their own membership in the group, or else the closest parent
+group they belong to. Rights are inherited by default, and the closest
+membership wins (#14913):
+
+- Bob is a member of group A. B is a child of A, and C is a child of B. With
+  no membership in B or C, Bob has his A permissions in B and C.
+- If Bob is given his own membership in B, his A permissions no longer count
+  in B or C. In C, only his B permissions matter, whether they grant more or
+  less than his A permissions.
+
+The walk covers every depth the hierarchy allows
+(`group_hierarchy.MAX_ANCESTOR_DEPTH`). A deactivated group or ancestor
+darkens the whole chain. Platform-wide user permissions still grant
+everywhere.
+
+`Group.get_member_for_user(check_parents=True)` returns the same nearest
+active membership, but stops at 8 levels; it serves callers that need the row
+itself (graph choice, member-level permission edits).
+
+### Moving a row to another group
+
+An update is authorized against the row **as stored**. When the update then
+changes the row's owning group (the direct `group` FK, or the local FK a
+`GROUP_FIELD` names, in any spelling: `group`, `group_id`, `?group=`), the
+framework re-runs the model's own `["SAVE_PERMS", "VIEW_PERMS"]` check with
+the row in its **destination** group, using the nearest-membership
+resolution above (#12924). A move to no group needs the platform-wide permission.
+
+Without it the update is refused with **403**, nothing is saved, and a
+`group_move_denied` incident is filed (`model_name`, `model_id`,
+`from_group_id`, `to_group_id`). A destination the caller cannot even view
+counts as a refused move too, instead of the silent `fk_attach_denied` skip.
+Single, batch and assistant updates all reach this check through
+`on_rest_save`. `?group=` naming the row's current group is still a no-op
+(#9250). Server code that saves the model directly is not checked.
+
 ### `GROUP_FIELD` — naming a non-`group` or indirect owning FK
 
 `GROUP_FIELD` defaults to `"group"`. Set it when the owning-group FK has a

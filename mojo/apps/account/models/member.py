@@ -202,6 +202,83 @@ class GroupMember(models.Model, MojoModel):
             body["actor"] = "system"
         self.log(json.dumps(body, indent=4), kind="member:permissions_changed")
 
+    def on_rest_save(self, request, data_dict):
+        """Remember the row as the request found it (#12924).
+
+        The person and move rules compare the stored group and person with
+        the final ones, not changed_fields: `group` and `group_id` both record
+        under "group", so a second alias would overwrite the original value.
+        set_permissions hands its grant to on_rest_pre_save while this runs,
+        so it is judged after the move check and written by the framework's
+        one save: nothing is written before every check has passed.
+        """
+        self._rest_started_new = self.pk is None
+        self._rest_from_group_id = self.group_id
+        self._rest_from_user_id = self.user_id
+        self._rest_defer_save = True
+        try:
+            return super().on_rest_save(request, data_dict)
+        finally:
+            for name in ("_rest_started_new", "_rest_from_group_id",
+                         "_rest_from_user_id", "_rest_defer_save",
+                         "_rest_pending_permissions"):
+                self.__dict__.pop(name, None)
+
+    def on_rest_pre_save(self, changed_fields, created):
+        """REST-only membership rules (#12924). Server code is not guarded.
+
+        By the time this runs a group move has already passed the framework's
+        SAVE check on the destination (MojoModel._rest_check_group_move).
+        """
+        if self.__dict__.get("_rest_started_new", created):
+            self._reject_create_outside_request_group()
+        elif self.user_id != self.__dict__.get("_rest_from_user_id", self.user_id):
+            raise merrors.ValueException("a membership's person cannot be changed")
+        # The body's `permissions`, judged against the final group now that
+        # any move has passed its own check.
+        if "_rest_pending_permissions" in self.__dict__:
+            self._apply_permissions(self.__dict__.pop("_rest_pending_permissions"), save=False)
+
+    def on_rest_saved(self, changed_fields, created):
+        # Logged after the write, so a failed save leaves no move record.
+        if self.__dict__.get("_rest_started_new", created):
+            return
+        from_group_id = self.__dict__.get("_rest_from_group_id", self.group_id)
+        if self.group_id != from_group_id:
+            self._log_group_move(from_group_id)
+
+    def _reject_create_outside_request_group(self):
+        """A REST create authorized through a group lands in that group.
+
+        The create permission check runs against request.group, but the body
+        can name another group that is attached after only a VIEW check. When
+        request.group is None the check already required the platform-wide
+        permission, so the row may land anywhere. Same rule as Setting.
+        """
+        request = self.active_request
+        if request is None:
+            return
+        group = getattr(request, "group", None)
+        if group is not None and self.group_id != group.pk:
+            raise merrors.PermissionDeniedException(
+                reason="a membership is created in the group the request names",
+                model_name=type(self).__name__,
+                branch="member_create_outside_request_group",
+            )
+
+    def _log_group_move(self, from_group):
+        """One member:moved record for an allowed REST move."""
+        request = self.active_request
+        actor = getattr(request, "user", None) if request is not None else None
+        body = {
+            "member_id": self.pk,
+            "user_id": self.user_id,
+            "from_group_id": getattr(from_group, "pk", from_group),
+            "to_group_id": self.group_id,
+            "actor_id": getattr(actor, "pk", None),
+        }
+        self.log(json.dumps(body, indent=4), kind="member:moved")
+
     @property
     def username(self):
         return self.user.username
@@ -246,6 +323,17 @@ class GroupMember(models.Model, MojoModel):
     def set_permissions(self, value):
             if not isinstance(value, dict):
                 return
+            if self.__dict__.get("_rest_defer_save", False):
+                # A REST save: the grant is judged and applied in
+                # on_rest_pre_save, after the framework's move check, so the
+                # move decision and its incident do not depend on whether
+                # `group` or `permissions` came first in the body (#12924).
+                self._rest_pending_permissions = value
+                return
+            self._apply_permissions(value, save=True)
+
+    def _apply_permissions(self, value, save):
+            """Judge and apply a permissions dict; save once when asked."""
             current = self.permissions if isinstance(self.permissions, dict) else {}
             changed = False
             for perm, perm_value in value.items():
@@ -274,8 +362,11 @@ class GroupMember(models.Model, MojoModel):
                     self.remove_permission(perm, commit=False)
                 changed = True
             # One save per request: one audit record holding the whole diff,
-            # and a refusal above leaves nothing saved (#10293).
-            if changed:
+            # and a refusal above leaves nothing saved (#10293). Inside a REST
+            # save the framework's own save writes it, after every check
+            # (move, person, create group), so a refused request writes
+            # nothing (#12924).
+            if changed and save:
                 self.save()
 
     def has_permission(self, perm_key):
