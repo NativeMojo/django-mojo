@@ -767,7 +767,7 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 
 ### Events
 
-`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval, provider or accounting connection is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
+`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval, provider, accounting connection or pay link is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
 
 These replies hold internal notes and staff names, so never show them to customers.
 

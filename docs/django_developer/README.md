@@ -50,7 +50,7 @@ Companion track for REST integrators: [docs/web_developer/README.md](../web_deve
 | [shortlink/](shortlink/README.md) | URL shortener with OG previews, file links, and click tracking |
 | [filevault/](filevault/README.md) | Encrypted file vault |
 | [docit/](docit/README.md) | Documentation system |
-| [billing/](billing/README.md) | Accounts, plans and subscriptions with an hourly billing run, invoices, discounts, shipping, credit notes, recorded payments, account credit, second approval, online payment and autopay through a provider, a spreadsheet for accounting and events for your own code. Tax and QuickBooks are a design contract, not built yet |
+| [billing/](billing/README.md) | Accounts, plans and subscriptions with an hourly billing run, invoices, discounts, shipping, credit notes, recorded payments, account credit, second approval, online payment and autopay through a provider, pay links and printed bills, customer emails, a spreadsheet for accounting and events for your own code. Tax and QuickBooks are a design contract, not built yet |
 | [assistant/](assistant/README.md) | LLM admin assistant — architecture, tools, extensibility, custom tool registration |
 | [assistant/customer_profiles](assistant/customer_profiles.md) | Server-registered read-only customer Assistant, exact scope binding, native private history and safe failure reconciliation |
 | [assistant/approvals](assistant/approvals.md) | Per-action assistant confirmations — `PendingAction`, protected tools, explicit MCP delegation, the transports and audit trail |

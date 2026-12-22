@@ -24,9 +24,9 @@ def _full(w):
     account = w.account(name="Customer <Co>", billing_address={
         "line1": "5 Main St", "line2": "Floor 2", "city": "Austin", "region": "TX", "postal_code": "78701",
         "country": "US"}, po_number="PO-5", mode="test")
-    w.option(name="Courier", free_over_amount=50000)
+    w.option(name="Courier", free_over_amount=50000, accounting_code="4900-BOOKS")
     draft = invoices.create_invoice(
-        account, bt.lines(120000, description="Site survey", quantity="1.5"),
+        account, bt.lines(120000, description="Site survey", quantity="1.5", accounting_code="4000-BOOKS"),
         discounts=[{"name": "Partner", "percent_bps": 1000, "reason": "x"}], shipping={"option": "ground"},
         reference="ORDER-7", customer_note="Thank you.\nSee you soon <3")
     bill = invoices.issue(draft)
@@ -97,7 +97,7 @@ def test_values(opts):
         "lines": {"description", "period", "quantity", "unit_amount", "list_amount", "discount_amount", "net_amount"},
         "payments": {"received_on", "method", "amount"},
         "credit_notes": {"number", "issued_on", "total_amount", "customer_note"}}, f"{inside}"
-    for private in ("ap@example.com", bill.uuid, bill.account.uuid):
+    for private in ("ap@example.com", bill.uuid, bill.account.uuid, "-BOOKS"):
         assert private not in str(got), f"a printed page would have {private}"
     assert got["bill_to"]["address"] == ["5 Main St", "Floor 2", "Austin, TX 78701", "US"], f"{got['bill_to']}"
 
