@@ -20,6 +20,31 @@ _OPAQUE_TOKEN = re.compile(
 _URL = re.compile(r"https?://[^\s<>'\"]+", re.I)
 
 
+def has_nul(value):
+    """True when text anywhere in a JSON-like value, keys included, holds a NUL.
+
+    PostgreSQL stores a NUL character in neither a text nor a JSON column.
+    """
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(has_nul(k) or has_nul(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(has_nul(item) for item in value)
+    return False
+
+
+def strip_nul(value):
+    """A copy of a JSON-like value with every NUL character removed."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {strip_nul(k): strip_nul(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [strip_nul(item) for item in value]
+    return value
+
+
 def bound_utf8(value, max_bytes, marker=TRUNCATED):
     """Return valid UTF-8 text no larger than max_bytes, marker included."""
     text = str(value)

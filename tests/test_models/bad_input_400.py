@@ -1,0 +1,188 @@
+"""Input PostgreSQL cannot store or count with is a 400, never a 500.
+
+Two kinds of bad input used to reach the database and come back as an
+unhandled DataError, a 500 with a severe incident:
+
+  * a NUL character (``\\u0000``) in a posted value or a filter;
+  * a paging number past the bigint range (``?start=99999999999999999999``).
+
+Both answer 400 with a plain message. The incident a 400 files copies the
+request body, so its own save must survive the NUL too: before the fix that
+second failure escaped the error handler and no incident was kept.
+
+Host model: ``account.Group`` (a text ``name``, a JSON ``metadata``, a list
+with filters and search).
+"""
+import uuid as _uuid
+
+from testit import helpers as th
+from testit.helpers import assert_true, assert_eq
+
+IP = "127.0.0.1"
+PWORD = "bi4##mojo99Input"
+PREFIX = "bi4_"
+URL = "/api/group"
+HUGE = "99999999999999999999"
+BIGINT_MAX = 9223372036854775807
+NUL_MESSAGE = "NUL character"
+
+
+def _clear():
+    from mojo.apps.account.models import User, Group
+    Group.objects.filter(name__startswith=PREFIX).delete()
+    User.objects.filter(username__startswith=PREFIX).delete()
+
+
+@th.django_unit_setup()
+def setup_bad_input_400(opts):
+    from mojo.apps.account.models import User, Group
+    _clear()
+    tag = _uuid.uuid4().hex[:8]
+    user = User(username=f"{PREFIX}root_{tag}", email=f"{PREFIX}root_{tag}@example.com")
+    user.save()
+    user.is_email_verified = True
+    user.is_superuser = True
+    user.save_password(PWORD)
+    user.save()
+    opts.bi4_username = user.username
+    group = Group.objects.create(name=f"{PREFIX}group_{tag}", kind="organization")
+    opts.bi4_group_id = group.pk
+    opts.bi4_group_name = group.name
+
+
+def _login(opts):
+    from mojo.decorators.limits import clear_rate_limits
+    clear_rate_limits(ip=IP, key="login")
+    assert_true(opts.client.login(opts.bi4_username, PWORD), "the test superuser must log in")
+
+
+def _assert_400(resp, needle, label):
+    assert_eq(resp.status_code, 400, f"{label}: expected 400, got {resp.status_code}: {resp.response}")
+    text = str(resp.response.get("error", ""))
+    assert_true(needle in text, f"{label}: the error must say {needle!r}: {resp.response}")
+    assert_true("PostgreSQL" not in text and "bigint" not in text,
+                f"{label}: the error must not carry the database's own words: {resp.response}")
+
+
+@th.django_unit_test("a NUL character in a posted text field is a 400 and saves nothing")
+def test_nul_posted_text(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    resp = opts.client.post(f"{URL}/{opts.bi4_group_id}", {"name": f"{PREFIX}a\u0000b"})
+    _assert_400(resp, NUL_MESSAGE, "posted text")
+    group = Group.objects.get(pk=opts.bi4_group_id)
+    assert_eq(group.name, opts.bi4_group_name, "the refused name must not be saved")
+
+
+@th.django_unit_test("a NUL character inside posted JSON, as a value or a key, is a 400")
+def test_nul_posted_json(opts):
+    _login(opts)
+    for label, metadata in (
+            ("nested value", {"notes": ["ok", {"text": "a\u0000b"}]}),
+            ("nested key", {"a\u0000b": "ok"})):
+        resp = opts.client.post(f"{URL}/{opts.bi4_group_id}", {"metadata": metadata})
+        _assert_400(resp, NUL_MESSAGE, label)
+
+
+@th.django_unit_test("a NUL character on create is a 400 and creates nothing")
+def test_nul_create(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    before = Group.objects.filter(name__startswith=PREFIX).count()
+    resp = opts.client.post(URL, {"name": f"{PREFIX}new\u0000", "kind": "organization"})
+    _assert_400(resp, NUL_MESSAGE, "create")
+    assert_eq(Group.objects.filter(name__startswith=PREFIX).count(), before,
+              "a refused create must leave no row")
+
+
+@th.django_unit_test("a NUL character in a filter, an __in list or a search is a 400")
+def test_nul_filters(opts):
+    _login(opts)
+    for params in ({"name": "a\u0000b"}, {"name__in": "ok,a\u0000b"},
+                   {"name__icontains": "\u0000"}, {"search": "a\u0000b"}):
+        _assert_400(opts.client.get(URL, params=params), NUL_MESSAGE, f"filter {params}")
+
+
+@th.django_unit_test("a NUL character in group_uuid, read before the view runs, is a 400")
+def test_nul_group_uuid(opts):
+    _login(opts)
+    resp = opts.client.get(URL, params={"group_uuid": "a\u0000b"})
+    _assert_400(resp, "Invalid group UUID", "group_uuid")
+
+
+@th.django_unit_test("a NUL character on an endpoint outside the model REST path is a 400")
+def test_nul_custom_endpoint(opts):
+    from mojo.decorators.limits import clear_rate_limits
+    clear_rate_limits(ip=IP, key="login")
+    opts.client.logout()
+    resp = opts.client.post("/api/login", {"username": f"{PREFIX}a\u0000b", "password": PWORD})
+    _assert_400(resp, NUL_MESSAGE, "login")
+
+
+@th.django_unit_test("only a request that holds a NUL has its database error turned into a 400")
+def test_other_data_errors_stay(opts):
+    from django.db import DataError
+    from objict import objict
+    from mojo import errors as me
+    from mojo.decorators.http import _call_view
+
+    def view(request):
+        raise DataError("value too long for type character varying(32)")
+
+    def raised(data):
+        try:
+            _call_view(view, objict(DATA=objict(data)), (), {})
+        except Exception as err:
+            return err
+
+    assert_true(isinstance(raised({"name": "ok"}), DataError),
+                "a DataError the request did not cause must stay an unhandled error")
+    err = raised({"rows": [{"name": "a\u0000"}]})
+    assert_true(isinstance(err, me.ValueException), f"a NUL in the request must be a ValueException, got {err!r}")
+    assert_eq(err.status, 400, "the refusal must be a 400")
+
+
+@th.django_unit_test("a paging number past the bigint range is a 400 naming the parameter")
+def test_paging_out_of_range(opts):
+    _login(opts)
+    for param, value in (("start", HUGE), ("offset", HUGE), ("size", HUGE), ("limit", HUGE),
+                         ("start", str(BIGINT_MAX + 1)), ("size", str(BIGINT_MAX + 1))):
+        _assert_400(opts.client.get(URL, params={param: value}), f"Invalid {param}:", f"{param}={value}")
+
+
+@th.django_unit_test("a negative paging number is a 400 naming the parameter")
+def test_paging_negative(opts):
+    _login(opts)
+    for params, name in (({"start": "-1"}, "start"), ({"size": "-1"}, "size"),
+                         ({"start": "10", "size": "-5"}, "size"), ({"start": f"-{HUGE}"}, "start")):
+        _assert_400(opts.client.get(URL, params=params), f"Invalid {name}:", f"paging {params}")
+
+
+@th.django_unit_test("paging numbers inside the range keep working, up to the bigint limit")
+def test_paging_in_range(opts):
+    _login(opts)
+    name = opts.bi4_group_name
+    for params, rows in (({}, 1), ({"start": "0", "size": "5"}, 1), ({"size": "0"}, 0),
+                         ({"start": str(BIGINT_MAX)}, 0), ({"size": str(BIGINT_MAX)}, 1),
+                         ({"start": "1", "size": str(BIGINT_MAX)}, 0), ({"start": "abc"}, 1)):
+        resp = opts.client.get(URL, params={"name": name, **params})
+        assert_eq(resp.status_code, 200, f"paging {params}: expected 200, got {resp.status_code}: {resp.response}")
+        assert_eq(len(resp.response["data"]), rows, f"paging {params}: wrong number of rows")
+        assert_eq(resp.response["count"], 1, f"paging {params}: count must ignore paging")
+
+
+@th.django_unit_test("an incident whose request body holds a NUL can still be saved")
+def test_incident_with_nul_saved(opts):
+    from mojo.apps.incident import reporter
+    from mojo.apps.incident.models import Event
+    category = f"{PREFIX}{_uuid.uuid4().hex[:12]}"
+    event = reporter.record_event(
+        "bad\u0000details", category=category, group=None,
+        request_data={"name": "a\u0000b", "k\u0000": ["x\u0000", {"y": "\u0000"}]})
+    try:
+        saved = Event.objects.get(pk=event.pk)
+        assert_true("\u0000" not in repr(saved.metadata) and "\\x00" not in repr(saved.metadata),
+                    f"no NUL may be stored: {saved.metadata}")
+        assert_eq(saved.metadata["request_data"]["name"], "ab", "the rest of the value must be kept")
+    finally:
+        Event.objects.filter(category=category).delete()

@@ -355,6 +355,20 @@ def _normalize_field_value(field, value, label, lookup=None):
     return _normalize_scalar(field, value, label, typed)
 
 
+def _paging_number(request, names, default):
+    """A list's `size` or `start`, under the first of `names` the caller sent.
+
+    The database takes LIMIT and OFFSET as a non-negative bigint, so a number
+    outside that range is a 400. Text that is not a number is the default.
+    """
+    value = request.DATA.get_typed(names, default, int)
+    if not 0 <= value <= dm.BigIntegerField.MAX_BIGINT:
+        name = next((n for n in names if n in request.DATA), names[0])
+        raise me.ValueException(
+            f"Invalid {name}: must be between 0 and {dm.BigIntegerField.MAX_BIGINT}")
+    return value
+
+
 def _split_in_value(value):
     """An __in value as a list: split a query string on commas, wrap a JSON
     scalar from a `_stats` bundle, keep a list as it is."""
@@ -1796,8 +1810,8 @@ class MojoModel:
     @classmethod
     def on_rest_list_response(cls, request, queryset):
         # Implement pagination
-        page_size = request.DATA.get_typed(["size", "limit"], 10, int)
-        page_start = request.DATA.get_typed(["start", "offset"], 0, int)
+        page_size = _paging_number(request, ["size", "limit"], 10)
+        page_start = _paging_number(request, ["start", "offset"], 0)
         page_end = page_start+page_size
         paged_queryset = queryset[page_start:page_end]
         graph = cls.rest_resolve_request_graph(request, "list")

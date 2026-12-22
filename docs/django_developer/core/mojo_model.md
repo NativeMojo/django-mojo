@@ -170,6 +170,9 @@ Pagination request params (all optional):
 GET /api/myapp/book?start=20&size=10&graph=list
 ```
 
+A negative `size` or `start`, or one above `9223372036854775807`, is a 400
+that names the parameter. A value that is not a whole number uses the default.
+
 ### Default list filters
 
 `RestMeta.LIST_DEFAULT_FILTERS` narrows a list endpoint by default:
@@ -604,6 +607,10 @@ ceilings.
 | `{"status": True, "data": {...}}` | passed through as-is |
 | `raise ValueError("bad input")` | `{"status": false, "error": "bad input", "code": 400}` |
 | `raise PermissionError("denied")` | `{"status": false, "error": "denied", "code": 403}` |
+
+PostgreSQL cannot store a NUL character (`\u0000`). When it refuses a request
+that holds one, in a value or a JSON key, the client gets a 400. Any other
+`DataError` is still a 500.
 
 ```python
 # Return just the data — framework wraps it

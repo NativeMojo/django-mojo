@@ -5,12 +5,14 @@ from mojo.helpers import modules as jm
 from mojo.helpers import logit
 from mojo.helpers.request import restricted_identity, is_host_sensitive
 from mojo.helpers import error_pages
+from mojo.helpers.safe_text import has_nul
 import mojo.errors
 from django.urls import path, re_path
 # from django.http import JsonResponse
 from mojo.helpers.response import JsonResponse
 from functools import wraps
 from mojo.models import rest
+from django.db import DataError
 from django.http import HttpResponse
 from mojo.apps import metrics
 from mojo.decorators.limits import check_api_throttle
@@ -196,6 +198,9 @@ def dispatcher(request, *args, **kwargs):
     elif "group_uuid" in request.DATA and request.DATA.group_uuid and not getattr(request, "group", None):
         from mojo.apps.account.models.group import Group
         group_uuid = str(request.DATA.group_uuid).strip()
+        if has_nul(group_uuid):
+            # The lookup below would raise outside dispatch_error_handler.
+            return JsonResponse({"error": "Invalid group UUID", "code": 400}, status=400)
         if group_uuid:
             grp = Group.objects.filter(uuid=group_uuid, is_active=True).first()
             if grp is not None and not grp.is_effectively_active():
@@ -216,6 +221,20 @@ def dispatcher(request, *args, **kwargs):
         request, {"error": "Endpoint not found", "code": 404}, 404)
 
 
+def _call_view(func, request, args, kwargs):
+    """Run the view; a NUL character the database refused is the caller's 400.
+
+    Only a DataError on a request that itself carries a NUL is translated. Any
+    other DataError may be our own bug and stays a 500.
+    """
+    try:
+        return func(request, *args, **kwargs)
+    except DataError as err:
+        if has_nul(request.DATA):
+            raise mojo.errors.ValueException("Text cannot contain a NUL character") from err
+        raise
+
+
 def dispatch_error_handler(func):
     """
     Decorator to catch and handle errors.
@@ -226,7 +245,7 @@ def dispatch_error_handler(func):
         try:
             if _api_metrics_enabled():
                 metrics.record("api_calls", category="mojo_api", min_granularity=_api_metrics_granularity())
-            resp = func(request, *args, **kwargs)
+            resp = _call_view(func, request, args, kwargs)
             if isinstance(resp, HttpResponse):
                 return resp
             if resp is None:

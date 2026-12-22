@@ -515,6 +515,7 @@ def _create_event_dict(details, title=None, category="api_error", level=1, reque
         event_metadata["group_name"] = getattr(group, "name", None)
 
     from mojo.helpers.logit import sanitize_dict
+    from mojo.helpers.safe_text import strip_nul
 
     processed_kwargs = {}
     # Sanitize the complete mapping first. Sensitive scalar kwargs (for
@@ -534,7 +535,9 @@ def _create_event_dict(details, title=None, category="api_error", level=1, reque
     event_metadata.update(processed_kwargs)
     event_metadata.update(key_metadata)
     event_data['metadata'] = event_metadata
-    return event_data
+    # The request's own text is copied in above, and one NUL character in it
+    # would make PostgreSQL refuse the whole event.
+    return strip_nul(event_data)
 
 def is_json_serializable(value):
     return isinstance(value, (str, int, float, bool, type(None), list, dict))
