@@ -12,6 +12,9 @@
 #
 # THE ORDER OF THE STEPS BELOW IS THE POINT, and each one is load-bearing:
 #
+#   0. remove the previous run's pin marker and write this run's nonce to
+#      /run/mojo-stage1/run (#14765, warning-only) — FIRST, so no early exit
+#      can leave an older marker that matches the current nonce.
 #   1. untar the application tree FIRST — ec2_bootstrap.sh and ec2_deploy.sh
 #      are files inside it, so nothing else can run until it is on disk.
 #   2. ec2_bootstrap.sh — the OS: users, packages, nginx, certbot, and an
@@ -20,7 +23,7 @@
 #      environment — AFTER bootstrap, precisely so it overwrites bootstrap's
 #      unpinned install. Reversed, the unpinned install wins and the node runs
 #      a different framework release than the one that built it.
-#   3b. publish this boot's pin to /run/mojo-stage1/pinned (warning-only), and
+#   3b. publish this run's pin to /run/mojo-stage1/pinned (warning-only), and
 #      repair the OS tools left on the wrong Python (#14765, warning-only,
 #      never a systemd reload mid-boot). AFTER the pin, because bootstrap can
 #      switch the system python3 and installs an unpinned framework first.
@@ -75,6 +78,40 @@ case "$DJANGO_MOJO_VERSION" in
     *@*) die "this stage1.sh was never substituted with a django-mojo version — \
 it was copied out of the package rather than published by \`provision apply\`" ;;
 esac
+
+# ── 0. forget the previous run's pin; name this run (#14765) ────────────────
+# /run/mojo-stage1/pinned tells `provision configure` that a pin succeeded,
+# and it counts only if it carries the nonce in /run/mojo-stage1/run, which
+# each run replaces here with a fresh random one. So only a pin published by
+# THIS run can count (Rick 315237 #1): an old marker left by a failed removal
+# carries an older nonce, a run whose nonce write fails publishes no marker,
+# and this runs first, so a run that exits early (a failed fetch, a failed
+# pin) has already replaced the nonce an old marker would need. The one gap
+# is a run where both the removal and the nonce write fail (the same tmpfs
+# directory failing twice); that double fault is accepted. Both steps are
+# warn-only, as is everything about the marker.
+PIN_MARKER_CLEARED=1
+clear_pin_marker() {
+    rm -f /run/mojo-stage1/pinned || return 1
+    [ ! -e /run/mojo-stage1/pinned ] || return 1
+}
+clear_pin_marker || {
+    PIN_MARKER_CLEARED=0
+    warn "could not remove the previous boot pin marker; no new marker this run, so remote cloud-init recovery stays off for this boot"
+}
+RUN_NONCE=""
+write_run_nonce() {
+    local dir=/run/mojo-stage1 tmp nonce
+    install -d -m 0755 -o root -g root "$dir" || return 1
+    nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || return 1
+    [[ "$nonce" =~ ^[0-9a-f]{32}$ ]] || return 1
+    tmp="$(mktemp "$dir/.run.XXXXXX")" || return 1
+    printf '%s\n' "$nonce" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$dir/run" || { rm -f "$tmp"; return 1; }
+    RUN_NONCE="$nonce"
+}
+write_run_nonce || warn "could not write this run's nonce; no boot pin marker this run, so remote cloud-init recovery stays off for this boot"
 
 # ── the config the CLI left for us ───────────────────────────────────────────
 # bootstrap.conf is stage 0's output: region, config bucket, config prefix, and
@@ -135,22 +172,6 @@ else
     warn 'no app.sha in the boot payload — this node cannot name its own commit, so "provision configure" will not wire it to origin. Re-run "provision apply" to republish the payload.'
 fi
 
-# ── 1b. forget the previous run's pin (#14765) ──────────────────────────────
-# /run/mojo-stage1/pinned tells `provision configure` that a pin succeeded.
-# Clear it before anything else, so only a pin published by THIS run can
-# count: a rerun whose pin or publication fails must not leave an older
-# release's marker looking current. Warn-only; if it cannot be removed, this
-# run publishes no new marker either, and remote recovery stays off.
-PIN_MARKER_CLEARED=1
-clear_pin_marker() {
-    rm -f /run/mojo-stage1/pinned || return 1
-    [ ! -e /run/mojo-stage1/pinned ] || return 1
-}
-clear_pin_marker || {
-    PIN_MARKER_CLEARED=0
-    warn "could not remove the previous boot pin marker; no new marker this run, so remote cloud-init recovery stays off for this boot"
-}
-
 # ── 2. the OS ────────────────────────────────────────────────────────────────
 
 log "running ec2_bootstrap.sh (users, packages, nginx, certbot)"
@@ -190,16 +211,17 @@ done
 # is guarded as ONE call: inside a `||` list neither `set -e` nor the ERR trap
 # fires, so each step ends in `|| return 1`, and a failure only warns —
 # remote recovery then stays off for this boot. A failed pin above already
-# exited, and step 1b already removed any older marker, so none remains for it.
+# exited. The marker holds the version and this run's nonce (step 0); it is
+# published only if step 0 both removed the old marker and wrote the nonce.
 publish_pin_marker() {
     local dir=/run/mojo-stage1 tmp
     install -d -m 0755 -o root -g root "$dir" || return 1
     tmp="$(mktemp "$dir/.pinned.XXXXXX")" || return 1
-    printf '%s\n' "$DJANGO_MOJO_VERSION" > "$tmp" || { rm -f "$tmp"; return 1; }
+    printf '%s\n%s\n' "$DJANGO_MOJO_VERSION" "$RUN_NONCE" > "$tmp" || { rm -f "$tmp"; return 1; }
     chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
     mv -f "$tmp" "$dir/pinned" || { rm -f "$tmp"; return 1; }
 }
-if [ "$PIN_MARKER_CLEARED" = 1 ]; then
+if [ "$PIN_MARKER_CLEARED" = 1 ] && [ -n "$RUN_NONCE" ]; then
     publish_pin_marker || warn "could not publish the boot pin marker; remote cloud-init recovery stays off for this boot"
 fi
 

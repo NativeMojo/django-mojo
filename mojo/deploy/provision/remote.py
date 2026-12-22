@@ -45,15 +45,23 @@ CLOUD_INIT_TIMEOUT = 1800
 
 # #14765: the one recovery a fresh build makes when cloud-init fails with the
 # known OS Python error (AL2023's cloud-init run under a newer system python3).
-# stage1 removes, then after its own successful pin writes, apply's pin to this
-# per-boot, root-owned marker; the node is "ready" for the repair only when
-# root's system Python, run exactly as the repair runs (-E -P -s: no user
-# site-packages), imports the repair helper at exactly that version. The
-# configure CLI's own version plays no part: apply and configure are separate
-# runs. Only cloud-init's own missing-metadata text counts as the known error:
-# the bare PackageNotFoundError would match any package (315158 #4).
+# At its start stage1 writes a fresh random nonce to RUN_NONCE; after its own
+# successful pin it publishes apply's pin AND that nonce to PIN_MARKER (both
+# per-boot, root-owned). The node is "ready" for the repair only when both files
+# are root-owned, the marker's nonce is this run's nonce, and root's system
+# Python, run exactly as the repair runs (-E -P -s: no user site-packages),
+# imports the repair helper at exactly the marker's version. So a marker left
+# by an earlier run never counts: a failed removal, a failed nonce write or an
+# early exit all leave the two nonces different or the marker absent (Rick
+# 315237 #1). The one gap is a run in which BOTH the removal and the nonce
+# write fail; that double fault is accepted. The configure CLI's own version
+# plays no part: apply and configure are separate runs. Only a line ending in
+# cloud-init's own missing-metadata text counts as the known error, so another
+# package (cloud-init2, cloud-init-fixture) never does (315158 #4, 315237 #2).
 CLOUD_INIT_SIGNATURE = "No package metadata was found for cloud-init"
 PIN_MARKER = "/run/mojo-stage1/pinned"
+RUN_NONCE = "/run/mojo-stage1/run"
+NONCE_RE = re.compile(r"^[0-9a-f]{32}$")
 READY_POLL = 15
 VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+!_-]{0,63}$")
 OS_PYTHON = "sudo /usr/bin/python3 -E -P -s"
@@ -130,8 +138,9 @@ def _cloud_init_failed(findings, host, detail):
 
 
 def _pinned_helper_ready(run, left):
-    """This boot's pin marker, root-owned and well formed, matches the
-    framework root's system Python imports the repair helper from.
+    """This stage1 run's pin marker (root-owned, its nonce equal to this run's
+    nonce, well formed) matches the framework root's system Python imports the
+    repair helper from.
 
     `left()` is the whole seconds left before the deadline. No probe starts
     without at least one, and none may run past it (315158 #3).
@@ -142,17 +151,30 @@ def _pinned_helper_ready(run, left):
             return None
         return run(cmd, timeout=min(cap, budget))
 
-    done = probe(f"sudo test -O {PIN_MARKER}", 30)
+    done = probe(f"sudo test -O {PIN_MARKER} -a -O {RUN_NONCE}", 30)
     if not done or done[0] != 0:
         return False
-    done = probe(f"sudo cat {PIN_MARKER}", 30)
-    if not done:
+    # The marker (version, nonce) followed by this run's nonce: exactly three
+    # lines, or it is not this run's pin.
+    done = probe(f"sudo cat {PIN_MARKER} {RUN_NONCE}", 30)
+    if not done or done[0] != 0:
         return False
-    marker = done[1] if done[0] == 0 else ""
-    if "\n" in marker.strip() or not VERSION_RE.match(marker.strip()):
+    lines = (done[1] or "").rstrip("\n").split("\n")
+    if len(lines) != 3:
+        return False
+    version, marker_nonce, run_nonce = (line.strip() for line in lines)
+    if (not VERSION_RE.match(version) or not NONCE_RE.match(run_nonce)
+            or marker_nonce != run_nonce):
         return False
     done = probe(READY_VERSION, 60)
-    return bool(done) and done[0] == 0 and done[1].strip() == marker.strip()
+    return bool(done) and done[0] == 0 and done[1].strip() == version
+
+
+def _known_cloud_init_error(text):
+    """True only when a line ends with cloud-init's own missing-metadata
+    text: the package name must be exactly cloud-init."""
+    return any(line.rstrip().endswith(CLOUD_INIT_SIGNATURE)
+               for line in (text or "").splitlines())
 
 
 def _repair_outcome(out):
@@ -186,7 +208,7 @@ def wait_for_cloud_init(run, host, findings, sleeper=time.sleep,
         findings.append(report.existing(
             STEP, "cloud_init.done", f"{host}: cloud-init finished"))
         return True
-    known = rc not in (124, 255) and CLOUD_INIT_SIGNATURE in f"{out}\n{err}"
+    known = rc not in (124, 255) and _known_cloud_init_error(f"{out}\n{err}")
     if not known:
         return _cloud_init_failed(findings, host, _tail(err) or _tail(out) or f"exit {rc}")
 
@@ -202,7 +224,7 @@ def wait_for_cloud_init(run, host, findings, sleeper=time.sleep,
         return _cloud_init_failed(
             findings, host,
             f"the OS Python error, and the pinned repair helper not ready: "
-            f"no root-owned {PIN_MARKER} matching the installed django-mojo "
+            f"no root-owned {PIN_MARKER} from this stage1 run matching the installed django-mojo "
             f"before the deadline")
 
     remaining = left()
