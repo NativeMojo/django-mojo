@@ -272,7 +272,7 @@ def _call_view(func, request, args, kwargs):
         return func(request, *args, **kwargs)
     except (DataError, UnicodeEncodeError, OverflowError, RecursionError) as err:
         sent = [request.DATA, args, kwargs]
-        if isinstance(err, RecursionError) and sent_too_deep(sent):
+        if isinstance(err, RecursionError) and sent_too_deep(request.DATA):
             raise mojo.errors.ValueException(TOO_DEEP_REFUSED) from None
         if _is_nul_refusal(err) and sent_nul(sent):
             raise mojo.errors.ValueException(NUL_REFUSED) from None

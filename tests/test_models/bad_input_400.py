@@ -47,6 +47,8 @@ NO_SUCH_ID = 2000000011
 def _clear():
     from mojo.apps.account.models import User, Group
     from mojo.apps.docit.models import Book
+    from mojo.apps.chat.models import ChatRoom
+    ChatRoom.objects.filter(name__startswith=PREFIX).delete()
     # A book protects its author from being deleted.
     Book.objects.filter(title__startswith=PREFIX).delete()
     Group.objects.filter(name__startswith=PREFIX).delete()
@@ -678,14 +680,18 @@ def test_deep_text_unpacked_elsewhere(opts):
     from objict import objict
     from mojo import errors as me
     from mojo.apps.account.models import Group
+    from mojo.apps.chat.models import ChatRoom
     from mojo.apps.fileman.models import File
     from mojo.apps.filevault.models import VaultData, VaultFile
     from mojo.apps.incident.models import RuleSet
     from mojo.decorators.http import _call_view
     from mojo.models.rest import ACTIVE_REQUEST
     _login(opts)
+    room = ChatRoom.objects.create(name=f"{PREFIX}room", kind="group", group_id=opts.bi4_group_id,
+                                   user_id=opts.bi4_user_id)
     for depth in (MAX_DEPTH + 1, 600, 20000):
         text = '{"b": %s}' % _nested(depth)
+        _assert_400(opts.client.put(f"/api/chat/room/{room.pk}", {"rules": text}), DEEP_MESSAGE, f"room {depth}")
         body = {"name": f"{PREFIX}deep", "category": PREFIX, "metadata": text}
         _assert_400(opts.client.post("/api/incident/event/ruleset", body), DEEP_MESSAGE, f"rule set {depth}")
         request = objict(DATA=objict(metadata=text), user=None, group=None)
@@ -703,10 +709,17 @@ def test_deep_text_unpacked_elsewhere(opts):
             ACTIVE_REQUEST.reset(token)
         assert_true(isinstance(err, me.ValueException) and DEEP_MESSAGE in err.reason,
                     f"file metadata {depth} levels deep must be a 400, got {err!r}")
+        try:
+            VaultFile.create_from_file(None, f"{PREFIX}deep", request=objict(DATA=objict()), metadata=text)
+            err = None
+        except Exception as raised:
+            err = raised
+        assert_true(err is not None and not isinstance(err, me.ValueException),
+                    f"metadata our own code passes is not the caller's fault, got {err!r}")
         body = {"group": opts.bi4_group_id, "name": f"{PREFIX}deep", "data": text}
         _assert_400(opts.client.post("/api/filevault/data/store", body), DEEP_MESSAGE, f"vault data {depth}")
         try:
-            VaultFile.create_from_file(None, f"{PREFIX}deep", metadata=text)
+            VaultFile.create_from_file(None, f"{PREFIX}deep", request=request)
             err = None
         except Exception as raised:
             err = raised
@@ -714,6 +727,16 @@ def test_deep_text_unpacked_elsewhere(opts):
                     f"vault file metadata {depth} levels deep must be a 400, got {err!r}")
     assert_eq(RuleSet.objects.filter(name=f"{PREFIX}deep").count(), 0, "a refused rule set must leave no row")
     assert_eq(VaultData.objects.filter(name=f"{PREFIX}deep").count(), 0, "refused vault data must leave no row")
+
+    room.refresh_from_db()
+    assert_true("b" not in room.rules, f"refused rules must not be saved: {str(room.rules)[:80]}")
+    room.delete()
+
+    # A view may put what it unpacked back into the request.
+    for depth, refused in ((MAX_DEPTH, False), (MAX_DEPTH + 1, True)):
+        value = json.loads(_nested(depth, "dict"))
+        err = _saved_by(Group(name=f"{PREFIX}deep{depth}", kind="organization"), {"metadata": value})
+        assert_eq(isinstance(err, me.ValueException), refused, f"unpacked by a view, {depth} levels: got {err!r}")
 
     def endless(request):
         return endless(request)

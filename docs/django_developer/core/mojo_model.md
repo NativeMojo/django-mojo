@@ -646,7 +646,7 @@ leaving it to the REST save.
 
 Lists and objects may nest 200 levels deep in each value of a request
 (`mojo.helpers.safe_text.MAX_DEPTH`). A request with a deeper value is a 400 before the
-view runs: `"JSON cannot be nested more than 200 levels deep"`. So is one with a whole
+view runs: `"JSON cannot be nested more than 200 levels deep"`. So is one with a JSON
 number of more than 4300 digits: `"A number has too many digits"`. `request.DATA` is then
 emptied, so the incident holds nothing of the body. A route marked
 `@md.handles_invalid_group` still runs, with that empty data. So does a plain Django view

@@ -116,10 +116,16 @@ def is_too_deep(value):
     return bool(level)
 
 
-def sent_too_deep(value):
-    """True when text in a request is, as a whole, JSON that nests too deeply.
-    Brackets inside a text that is not JSON do not count."""
-    pending = [value]
+def sent_too_deep(data):
+    """True when the data of a request holds JSON that nests too deeply: in text,
+    or as a value a view unpacked from text, since the parser lets none in.
+
+    Brackets in text that is not JSON do not count, unless there are so many
+    (thousands) that Python gives up before it can tell.
+    """
+    if isinstance(data, dict) and any(is_too_deep(value) for value in data.values()):
+        return True
+    pending = [data]
     while pending:
         item = pending.pop()
         if isinstance(item, str):

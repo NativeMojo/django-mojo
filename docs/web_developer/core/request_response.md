@@ -91,7 +91,7 @@ Numbers must be finite. A number too large for a float (`1e309`), `Infinity` and
 
 A date field refuses a value that is not a date or is past the range of a date (the years 1 to 9999, in UTC) with `400`, for example `"last_activity is not a valid date"`.
 
-Lists and objects may nest at most 200 levels deep in each value you send. A deeper one is refused with `400` and `"JSON cannot be nested more than 200 levels deep"`, on every endpoint, and the record you addressed is not saved. JSON you send as text for a JSON field has the same limit. A whole number of more than 4300 digits is refused with `400` and `"A number has too many digits"`.
+Lists and objects may nest at most 200 levels deep in each value you send. A deeper one is refused with `400` and `"JSON cannot be nested more than 200 levels deep"`, on every endpoint, and the record you addressed is not saved. JSON you send as text for a JSON field has the same limit. A whole number of more than 4300 digits, sent as a JSON number, is refused with `400` and `"A number has too many digits"`.
 
 ## HTTP Status Codes
 
