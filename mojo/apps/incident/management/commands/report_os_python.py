@@ -269,6 +269,9 @@ def _report_one(record, server):
             # Published after the commit: the rules engine (ticket, Maestro
             # push) never runs for an event that could still roll back.
             attempts = _update_metadata(alias, event.pk, count_attempt=True)
+            # publish() saves the whole event (link_to_incident), so it must
+            # carry the counted metadata, not the copy loaded before the count.
+            event.refresh_from_db(using=alias, fields=["metadata"])
             try:
                 event.publish()
             except Exception:
