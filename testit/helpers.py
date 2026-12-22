@@ -137,6 +137,21 @@ def unit_setup():
     return decorator
 
 
+def _ensure_django():
+    """Set Django up unless this process already has.
+
+    `django.setup()` also reconfigures logging, which closes every open log
+    handler and takes the logging locks in the opposite order to
+    `handler.close()`. Repeating it before each test deadlocked parallel runs.
+    """
+    from django.apps import apps
+    if apps.ready:
+        return
+    import django
+    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'settings')
+    django.setup()
+
+
 def django_unit_setup():
     """
     Decorator to mark a function as a test setup function.
@@ -151,10 +166,7 @@ def django_unit_setup():
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            import os
-            import django
-            os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'settings')
-            django.setup()
+            _ensure_django()
             try:
                 return _run_setup(func, *args, **kwargs)
             finally:
@@ -412,10 +424,7 @@ def django_unit_test(arg=None):
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            import os
-            import django
-            os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'settings')
-            django.setup()
+            _ensure_django()
 
             test_name = getattr(wrapper, '_test_name', None)
             if test_name is None:
