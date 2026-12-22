@@ -634,7 +634,8 @@ record the caller may not view.
 
 A number sent for an integer or decimal column that is past the column's range is a
 400 that names the field and the range:
-`"order_priority must be between -2147483648 and 2147483647"`. Like the text length,
+`"order_priority must be between -2147483648 and 2147483647"`, or for a decimal
+`"price cannot have more than 7 digits before the decimal point"`. Like the text length,
 this is decided only after the database refuses the save, so a setter,
 `on_rest_pre_save` or `save()` may still cap the number first. A value such a column
 cannot read as a number at all (a list, an object, or text like `"abc"`) is likewise

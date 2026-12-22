@@ -635,7 +635,10 @@ def test_no_number_float_and_decimal(opts):
             (GeoLocatedIP, "latitude", ([1], {"a": 1}, "abc", "1,5"), "must be a number"),
             (GeoLocatedIP, "firewall_generation", ([1], "abc"), "must be a whole number"),
             (DomainPurchase, "price", ([1], [], {"a": 1}, "abc", "1,5", " ", "sNaN"), "must be a number"),
-            (DomainPurchase, "price", ("1e-20000", "0e-20000"), "cannot have more than 16383 decimal places")):
+            # Python reads a list of sign, digits and exponent as a decimal.
+            (DomainPurchase, "price", ("1e-20000", "0e-20000", [0, [1], -20000]),
+             "cannot have more than 16383 decimal places"),
+            (DomainPurchase, "price", ([1, [9] * 12, 0],), "cannot have more than 7 digits before the decimal point")):
         for value in values:
             row = model()
             # REST may not write some of these columns; the save path is the same.
@@ -649,6 +652,7 @@ def test_no_number_float_and_decimal(opts):
 
 @th.django_unit_test("a wrong type our own code supplied, or an error of our own, is not the caller's fault")
 def test_own_wrong_type_stays(opts):
+    from django.db.models import F
     from mojo.apps.docit.models import Book
 
     for body in ({"title": "ok"}, {"qty": [1]}, {"order_priority": 5}, {"order_priority": [2]}):
@@ -670,7 +674,14 @@ def test_own_wrong_type_stays(opts):
     def broken():
         raise TypeError("our own bug")
 
-    for make, body in ((_new_book, {"order_priority": 5}), (lambda _: counted("broken"), {"order_priority": [1, 2]})):
+    def added(opts):
+        # An expression on the row is no number, but Django saves it.
+        book = _new_book(opts)
+        book.set_order_priority = lambda value: setattr(book, "order_priority", F("order_priority") + value["add"])
+        return book
+
+    for make, body in ((_new_book, {"order_priority": 5}), (added, {"order_priority": {"add": 2}}),
+                       (lambda _: counted("broken"), {"order_priority": [1, 2]})):
         book = make(opts)
         book.atomic_save = broken
         err = _saved_by(book, body)

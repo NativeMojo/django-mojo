@@ -401,7 +401,7 @@ def _out_of_range_reason(field, value):
             digits = field.max_digits - field.decimal_places
             # PostgreSQL rounds to the column's places first, half away from zero.
             limit = 10 ** digits - decimal.Decimal(5).scaleb(-field.decimal_places - 1)
-            number = decimal.Decimal(str(value))
+            number = field.get_prep_value(value)
             if abs(number) >= limit:
                 return f"cannot have more than {digits} digits before the decimal point"
             if number.as_tuple().exponent < -_DECIMAL_PLACES:
@@ -410,7 +410,7 @@ def _out_of_range_reason(field, value):
             low, high = connection.ops.integer_field_range(kind)
             if not low <= int(value) <= high:
                 return f"must be between {low} and {high}"
-    except (TypeError, ValueError, ArithmeticError):
+    except (TypeError, ValueError, ArithmeticError, ValidationError):
         pass  # not a number at all
     return None
 
@@ -421,6 +421,8 @@ def _no_number_reason(field, value):
     whole = kind in connection.ops.integer_field_ranges
     if not whole and kind not in ("FloatField", "DecimalField"):
         return None
+    if hasattr(value, "resolve_expression"):
+        return None  # an F() and the like: the database makes the number
     try:
         field.get_prep_value(value)
     except (TypeError, ValueError, ValidationError):
