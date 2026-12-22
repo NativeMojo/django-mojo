@@ -763,6 +763,51 @@ mojo.deploy.check_node --section system_logs`) so the dry run and the
 | logrotate health | clean dry run, service not failed | the dry run or the service state could not be read (timeout, ssh, sudo): unverified | `logrotate -d /etc/logrotate.conf` prints any `error:` line (`duplicate log entry`, a bad directive), or `logrotate.service` is failed |
 | messages archive size | `/var/log/messages*` totals 2 GiB or less (none at all is 0) | more than 2 GiB, or `du` failed (permission, timeout): unverified | |
 
+**`--section os_tools`** reports, read-only, whether Amazon Linux 2023's own
+tools still work: `cloud-init --version`, `dnf --version`, failed `cloud-*`
+units, callers that name `/usr/bin/dnf` directly, and the last
+`mojo.deploy.os_python` outcome. It never FAILs and never repairs. When
+cloud-init fails because `/usr/bin/python3` is the app's 3.12 while its package
+lives under 3.9, the finding names both versions and the fix. Other systems get
+one INFO.
+
+#### OS Python repair (`mojo.deploy.os_python`)
+
+The deploy plane points `/usr/bin/python3` at 3.12. AL2023's cloud-init,
+cloud-id, dnf and the `aws` tool are packaged for the system's Python 3.9, so
+their `/usr/bin/python3` shebangs break them, and a package update restores a
+hand-edited shebang. This tool shadows them instead:
+
+```bash
+sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python check    # exit 2 if a repair is needed
+sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python repair   # [--json] [--no-reload]
+sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python undo
+```
+
+`repair` writes only the three `10-python39.conf` drop-ins for
+`cloud-init`/`cloud-config`/`cloud-final` and wrappers in `/usr/local/bin` for
+`cloud-init`, `cloud-id`, `dnf` and (with awscli-2) `aws`, each running the
+vendor script under `/usr/bin/python3.9`. The cloud-init files are
+byte-identical to Maestro's `aws/pin_cloud_init.sh` (#4076). It never edits a
+package-owned file, runs `alternatives`, installs packages, starts a cloud-init
+stage or reboots. It acts only on the exact known mismatch (AL2023, python3 3.11
+or newer, python3.9 present, the package importing under 3.9, and a
+`/usr/bin/python3` shebang or the known import error). Anything else is
+`unknown` and nothing is written. A known problem it cannot fix safely (a
+changed vendor `ExecStart=`, the package missing under 3.9) is `refused`, also
+with nothing written. A destination holding anything but its exact bytes is
+never overwritten: that tool is `refused` and the others proceed. A second run
+changes nothing. systemd is reloaded only when a drop-in changed. `undo`
+removes only files that still hold exactly what `repair` wrote. Each `repair`
+and `undo` records its outcome (no secrets) in `/var/lib/mojo/os_python.json`.
+
+| Exit | Outcome |
+|---|---|
+| 0 | `ok`, `repaired`, `undone`, `not_applicable` |
+| 2 | `mismatch` (check only) |
+| 3 | `refused`, `unknown` |
+| 1 | `failed`: repaired, but cloud-init, the unit or dnf still does not verify |
+
 Every WARN and FAIL names its remedy. A duplicate entry usually means
 `/etc/logrotate.d/nginx` globs `/var/log/nginx/*.log` and so also claims
 MojoSec's `mojosec.json.log`: make its first line name nginx's own logs,
