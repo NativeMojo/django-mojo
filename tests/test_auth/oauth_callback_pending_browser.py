@@ -278,9 +278,24 @@ def test_hosted_mfa_in_chrome(opts):
         '/auth': _render('/auth?redirect=%2Fdashboard'),
         '/register': _render(CALLBACK.replace('/auth', '/register'), page_mode='register'),
     }
+    # Review 314884 switches between providers: give both pages a Google
+    # and a GitHub button (the default config renders none), placed before
+    # the page scripts so they bind as the real buttons do.
+    def _with_providers(html):
+        buttons = ''.join(
+            # Hidden, as the page itself hides a provider the config leaves
+            # out, so the screenshots above are unchanged; the click handler
+            # is what is under test.
+            f'<button type="button" class="mat-btn" id="btn-{p}" style="display:none">{p}</button>'
+            for p in ('google', 'github') if f'id="btn-{p}"'.encode() not in html)
+        head, sep, rest = html.partition(b'<body')
+        tag_end = rest.index(b'>') + 1
+        return head + sep + rest[:tag_end] + buttons.encode() + rest[tag_end:]
+    pages = {path: (_with_providers(html), csp) for path, (html, csp) in pages.items()}
     MFA_SHOTS.mkdir(parents=True, exist_ok=True)
     # Each endpoint answers from a queue the test fills, so every request is counted.
-    state = {'posts': [], 'answers': {}}
+    # A provider begin is held on its own event until the test releases it.
+    state = {'posts': [], 'answers': {}, 'begins': [], 'holds': {}}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -308,6 +323,16 @@ def test_hosted_mfa_in_chrome(opts):
                 return self._send(200, html, 'text/html; charset=utf-8', csp)
             if path == '/dashboard':
                 return self._send(200, b'<h1>Destination reached</h1>', 'text/html')
+            if path.startswith('/provider/'):
+                return self._send(200, b'<h1>Provider</h1>', 'text/html')
+            if path.startswith('/api/auth/oauth/') and path.endswith('/begin'):
+                provider = path.split('/')[4]
+                state['begins'].append(provider)
+                hold = state['holds'].get(provider)
+                if hold is not None:
+                    hold.wait(10)
+                body = {'status': True, 'data': {'auth_url': f'{origin}/provider/{provider}'}}
+                return self._send(200, json.dumps(body).encode(), 'application/json')
             return self._send(404, b'not found', 'text/plain')
 
         def do_POST(self):
@@ -483,6 +508,70 @@ def test_hosted_mfa_in_chrome(opts):
             assert len(forced) == 1, f"one forced-password request, got {forced}"
             assert len(posts('/api/auth/oauth/google/complete')) == 1, "the provider code is used once"
             assert stored_session(), "the completed sign-in must store the session"
+
+            # 5. Review 314884: an abandoned provider begin never navigates.
+            viewport(1280, 860, False)
+
+            def hold(*providers):
+                state['begins'].clear()
+                state['holds'] = {p: threading.Event() for p in providers}
+
+            def held_until(provider, label):
+                deadline = time.monotonic() + 10
+                while provider not in state['begins']:
+                    assert time.monotonic() < deadline, f"{label}: the {provider} begin never arrived"
+                    time.sleep(0.02)
+
+            def release(provider):
+                state['holds'][provider].set()
+
+            def stays_on(path, label):
+                time.sleep(0.6)
+                assert page.evaluate(f"location.pathname==={json.dumps(path)}"), \
+                    f"{label}: an abandoned begin navigated to {page.evaluate('location.href')}"
+
+            # 5a. MFA failure, Start over holds Google, then GitHub is chosen.
+            hold('google', 'github')
+            answer('/api/auth/oauth/google/complete', (200, CHALLENGE))
+            answer('/api/auth/totp/verify', (401, {'status': False, 'code': 401, 'error': 'Invalid code'}))
+            open_page('/auth', provider='google')
+            page.wait("!!document.getElementById('view-mfa')", 'the MFA step after the OAuth landing')
+            page.evaluate("document.getElementById('mfa-code').value='000000';"
+                          "document.getElementById('form-mfa').requestSubmit();true")
+            page.wait("document.getElementById('btn-mfa-verify').disabled", 'the challenge to close')
+            page.evaluate("document.getElementById('btn-mfa-restart').click();true")
+            held_until('google', '5a')
+            page.evaluate("document.getElementById('btn-github').click();true")
+            held_until('github', '5a')
+            release('google')
+            stays_on('/auth', '5a Google after GitHub was chosen')
+            release('github')
+            page.wait("location.pathname==='/provider/github'", 'GitHub, the chosen provider')
+            assert page.evaluate("sessionStorage.getItem('oauth_provider')") == 'github', \
+                "the stored provider must be the one navigated to"
+
+            # 5b. Callback refusal, Try again holds Google, then another method.
+            # The registration page here was rendered as a callback landing,
+            # so it carries the server-rendered pending view.
+            hold('google')
+            answer('/api/auth/oauth/google/complete',
+                   (400, {'status': False, 'code': 400, 'error': 'Your sign-in expired.'}))
+            open_page('/register', provider='google')
+            page.wait("!!document.getElementById('mat-pending') && "
+                      "document.getElementById('mat-pending').getAttribute('data-state')==='failure'",
+                      'the pending failure')
+            page.evaluate("document.getElementById('mat-pending-retry').click();true")
+            held_until('google', '5b')
+            page.evaluate("document.getElementById('mat-pending-other').click();true")
+            assert page.evaluate("!document.body.classList.contains('mat-oauth-pending')"), \
+                "another method must bring the form back"
+            release('google')
+            stays_on('/register', '5b Google after another method was chosen')
+            assert page.evaluate("document.getElementById('mat-message').textContent") == 'Your sign-in expired.', \
+                "the abandoned begin must not change the message"
+            state['holds'] = {}
+            page.evaluate("document.getElementById('btn-github').click();true")
+            page.wait("location.pathname==='/provider/github'", 'GitHub after another method')
     finally:
         if page:
             page.close()
