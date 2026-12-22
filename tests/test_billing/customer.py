@@ -63,6 +63,7 @@ def test_who_sees_what(opts):
         "a parent's key": (w.key(groups["parent"], SEE), {"parent"}),
         "a key acting as a member of two": (w.key(own, user=twice, override_user=True), {"own"}),
         "a key linked to the person": (w.key(own, SEE, user=person), {"own"}),
+        "a key acting as the person": (w.key(own, user=person, override_user=True), set()),
     }
     for who, (caller, expected) in callers.items():
         got = caller.get("my/accounts", size=100)

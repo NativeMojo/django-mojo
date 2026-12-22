@@ -84,8 +84,7 @@ class Payment(Revisioned, MojoModel):
         cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(account=account))
         fresh_auth.require_fresh(request, 900)
         data = inputs.only(data, "account", "expected_revision", "idempotency_key", "amount",
-                           "method_kind", "received_on", "reference", "hold_until", "invoices",
-                           create=True)
+                           "method_kind", "received_on", "reference", "hold_until", "invoices")
         return payments.record_payment(
             account, data.get("amount"), data.get("method_kind"), data.get("received_on"),
             inputs.request_key(data.get("idempotency_key")), invoices=data.get("invoices") or (),

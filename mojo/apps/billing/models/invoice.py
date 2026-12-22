@@ -157,8 +157,7 @@ class Invoice(Revisioned, MojoModel):
         # The framework only checked the group in the request, not the account's.
         cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(account=account))
         data = inputs.only(data, "account", "idempotency_key", "lines", "reference", "po_number",
-                           "due_on", "customer_note", "internal_notes", "payment_instructions",
-                           create=True)
+                           "due_on", "customer_note", "internal_notes", "payment_instructions")
         key = inputs.request_key(data.pop("idempotency_key", None))
         data.pop("account")
         return invoices.create_invoice(account, data.pop("lines", None), key=key,

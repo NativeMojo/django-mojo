@@ -85,13 +85,12 @@ def request_key(value):
         _bad("idempotency_key must be a UUID")
 
 
-def only(data, *names, create=False):
-    """The named keys of `data`. A create also allows the framework's own keys."""
+def only(data, *names):
+    """The named keys of `data`. Any other key but the framework's own is refused,
+    so a misspelled `hold_until` cannot release goods early."""
     if not isinstance(data, dict):
         _bad("Expected an object")
-    unknown = set(data) - set(names)
-    if create:
-        unknown -= REST_TRANSPORT_KEYS
+    unknown = set(data) - set(names) - REST_TRANSPORT_KEYS
     if unknown:
         _bad(f"Unknown field: {', '.join(sorted(map(str, unknown)))}")
     return {name: data[name] for name in names if name in data}

@@ -85,7 +85,7 @@ class BillingAccount(Revisioned, MojoModel):
         from mojo.apps.billing.services import accounts, inputs
         data = inputs.only(request.DATA, "group", "user", "name", "issuer", "currency", "mode",
                            "email", "extra_emails", "billing_address", "terms_days", "po_number",
-                           "internal_notes", create=True)
+                           "internal_notes")
         group, user = data.pop("group", None), data.pop("user", None)
         if (group is None) == (user is None):
             raise BillingError("invalid_field", "Send a group or a user, not both")
