@@ -1,5 +1,6 @@
 import ast
 import copy
+import faulthandler
 import json
 import os
 import stat
@@ -509,6 +510,51 @@ def _slow_dump_threshold():
         return 15.0
 
 
+# A run in which nothing has started or finished for this long is stuck. It has
+# to outlast one test hitting every wait the framework itself allows: the two
+# 120s server-settings locks, twice, and their server reloads.
+_STALL_DEFAULT_SECS = 600.0
+
+
+def _stall_limit():
+    """Seconds without progress before a run is stopped. 0 means never."""
+    try:
+        return max(0.0, float(os.environ.get("TESTIT_STALL_SECS") or _STALL_DEFAULT_SECS))
+    except ValueError:
+        return _STALL_DEFAULT_SECS
+
+
+def _stop_stalled_run(claim, idle, conf_before=None):
+    """End a run in which nothing moves any more: save every thread's stack,
+    record why, and exit 1.
+
+    Runs on the watchdog's thread while the others may be blocked for good, so
+    it takes no lock they could hold: no `logging` and no `print`. `os._exit`,
+    because a normal exit joins the blocked workers. The run lock is not
+    released here; the kernel drops it with the process.
+    """
+    try:
+        running = sorted(key for key, _age in helpers.active_test_ages())
+        message = (f"  No test started or finished for {idle:.0f}s, so the run was stopped. "
+                   "It may have partly run.\n"
+                   f"  Running at the time: {', '.join(running) or 'no test'}\n")
+        stacks_path = os.path.join(str(paths.LOG_ROOT), "testit_stall.log")
+        try:
+            with open(stacks_path, "w", encoding="utf-8") as fh:
+                fh.write(message + "\n")
+                fh.flush()
+                faulthandler.dump_traceback(file=fh, all_threads=True)
+            message += f"  Thread stacks: {stacks_path}"
+        except OSError as err:
+            message += f"  Thread stacks could not be saved: {err}"
+        os.write(2, f"\n{message}\n".encode())
+        report = runlock.refusal_record(claim.identity, "stalled", message)
+        report["conf_drift"] = _conf_drift(conf_before, _snapshot_conf())
+        runlock.write_report(claim, report)
+    finally:
+        os._exit(1)
+
+
 def _capture_all_stacks(test_key, age):
     """Snapshot every thread's stack — the diagnostic for a test that hangs."""
     frames = sys._current_frames()
@@ -521,25 +567,32 @@ def _capture_all_stacks(test_key, age):
     entry = {"test": test_key, "age": round(age, 1), "stacks": text}
     with _SLOW_STACKS_LOCK:
         _SLOW_STACKS.append(entry)
+    # Appended directly, not logged: the hang may be in the logging locks.
     try:
-        logit.get_logger("testit", "testit.log").error(
-            f"SLOW TEST >{round(age,1)}s: {test_key}\n{text}")
-    except Exception:
+        with open(os.path.join(str(paths.LOG_ROOT), "testit.log"), "a",
+                  encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} - SLOW TEST "
+                     f">{round(age, 1)}s: {test_key}\n{text}\n")
+    except OSError:
         pass
 
 
-class _SlowTestWatchdog(threading.Thread):
-    """Polls the active-test registry; dumps stacks once per slow test."""
+class _RunWatchdog(threading.Thread):
+    """Watches a run from outside its workers: dumps stacks once per slow
+    test, and calls `on_stall(idle_seconds)` when the whole run has stopped."""
 
-    def __init__(self, threshold, poll=2.0):
+    def __init__(self, threshold, stall_limit=0.0, on_stall=None, poll=1.0):
         super().__init__(daemon=True)
         self.threshold = threshold
+        self.stall_limit = stall_limit
+        self.on_stall = on_stall
         self.poll = poll
-        self._stop = threading.Event()
+        self._finished = threading.Event()
         self._dumped = set()
 
     def run(self):
-        while not self._stop.wait(self.poll):
+        helpers.note_progress()
+        while not self._finished.wait(self.poll):
             try:
                 for key, age in helpers.active_test_ages():
                     if age >= self.threshold and key not in self._dumped:
@@ -547,9 +600,13 @@ class _SlowTestWatchdog(threading.Thread):
                         _capture_all_stacks(key, age)
             except Exception:
                 pass
+            idle = helpers.seconds_since_progress()
+            if self.stall_limit and idle >= self.stall_limit and not self._finished.is_set():
+                self.on_stall(idle)
+                return
 
     def stop(self):
-        self._stop.set()
+        self._finished.set()
 
 
 def _print_budget_violations(opts, violations):
@@ -1124,8 +1181,8 @@ def run_setup(opts, module, func_name, module_name, test_name):
     `setup_error`, with or without --verbose, and raises _SetupFailed so the
     file's remaining setup and tests do not run (item #4761).
     """
-    test_key = f"{module_name}.{test_name}.{func_name}"
     helpers.VERBOSE = opts.verbose or opts.errors
+    helpers._set_active_test(f"{module_name}:{test_name}:{func_name}")
     try:
         getattr(module, func_name)(opts)
         return False
@@ -1294,15 +1351,20 @@ def run_module_tests_by_name(opts, module_name, test_name, expected_root=None):
         helpers.mark_aborted()
         raise helpers.TestitAbort()
     _reset_file_tally()
+    # None at the top level; a test's own key when it runs a file itself.
+    outer_test = helpers._active_context().active
     try:
-        module = _run_module_file(opts, module_name, test_name, expected_root)
-    except helpers.TestitAbort:
-        raise
-    except Exception as err:
-        _record_file_stopped(module_name, test_name, expected_root, err)
-        return
-    if module is not None:
-        _record_not_collected(module, module_name, test_name, expected_root)
+        try:
+            module = _run_module_file(opts, module_name, test_name, expected_root)
+        except helpers.TestitAbort:
+            raise
+        except Exception as err:
+            _record_file_stopped(module_name, test_name, expected_root, err)
+            return
+        if module is not None:
+            _record_not_collected(module, module_name, test_name, expected_root)
+    finally:
+        helpers._set_active_test(outer_test)
 
 
 def _static_file_count(expected_root, test_name):
@@ -2965,13 +3027,15 @@ def main(opts):
         _warm_imports(opts)
 
     # --- Execute ---
-    # Slow-test stack-dump watchdog (maestro #2790). Off with -s/-v (serial
-    # debugging already surfaces a hang).
+    # Slow-test stack dumps (maestro #2790) and the stop for a stuck run. Off
+    # with -s/-v: a person is watching, and may be sitting in a debugger.
     _SLOW_STACKS.clear()
-    slow_watchdog = None
+    watchdog = None
     if not opts.stop and not opts.verbose:
-        slow_watchdog = _SlowTestWatchdog(_slow_dump_threshold())
-        slow_watchdog.start()
+        watchdog = _RunWatchdog(
+            _slow_dump_threshold(), _stall_limit(),
+            on_stall=lambda idle: _stop_stalled_run(claim, idle, conf_before))
+        watchdog.start()
 
     display = None
 
@@ -3153,8 +3217,8 @@ def main(opts):
             except helpers.TestitAbort:
                 break
 
-    if slow_watchdog is not None:
-        slow_watchdog.stop()
+    if watchdog is not None:
+        watchdog.stop()
 
     # Did a settings override strand itself in var/django.conf?
     drifted = _conf_drift(conf_before, _snapshot_conf())

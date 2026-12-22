@@ -204,6 +204,7 @@ One run at a time owns a checkout's `testproject/var`. The run lock is a kernel 
 | Code | Meaning |
 |---|---|
 | `not_completed` | The run did not finish. **It may have partly run.** |
+| `stalled` | No test or setup started or finished for 10 minutes, so the run stopped itself. **It may have partly run.** See *A stuck run* below. |
 | `bad_arguments` | An argument or `--config` error. |
 | `isolation_policy` | The isolation policy refused the run. |
 | `runner_import` | The launcher could not import `testit.runner`, for example a missing dependency. Every launch records it, `--help` included, because without the runner nothing can parse the arguments. |
@@ -211,9 +212,17 @@ One run at a time owns a checkout's `testproject/var`. The run lock is a kernel 
 | `redis_index_claimed` | Another checkout owns this Redis index. |
 | `pubsub_prefix` | The testproject's `REDIS_PUBSUB_PREFIX` is missing or stale. |
 
-Every code except `not_completed` means nothing ran. Each refusal exits non-zero with its message, as before; a `SystemExit(0)` or `SystemExit(None)` raised during the launcher's startup also exits 1 with the cause printed, never 0. Two exits leave the old report in place: a missing `testproject/` (there is no `var` to write into) and shell failures in `bin/run_tests` before Python starts, such as the dev server failing to start. The old report's `run` is what tells a reader it isn't theirs.
+Every code except `not_completed` and `stalled` means nothing ran. Each refusal exits non-zero with its message, as before; a `SystemExit(0)` or `SystemExit(None)` raised during the launcher's startup also exits 1 with the cause printed, never 0. Two exits leave the old report in place: a missing `testproject/` (there is no `var` to write into) and shell failures in `bin/run_tests` before Python starts, such as the dev server failing to start. The old report's `run` is what tells a reader it isn't theirs.
 
 `test_results.json` is not authoritative after a refusal: only `test_failures.json` is replaced.
+
+#### A stuck run
+
+A run in which no test or setup function starts or finishes, on any worker, for `TESTIT_STALL_SECS` seconds (default 600) stops itself and exits 1. The report gets the reason `stalled`, whose message names what was running, and every thread's stack is saved in `testproject/var/logs/testit_stall.log`. The next run empties that file, so read or copy it first.
+
+- The limit is for the whole run, not one test: a slow test is fine while any other worker still moves. A single test or setup that can take longer than 10 minutes on its own needs a higher `TESTIT_STALL_SECS`. `0` turns the check off.
+- The process exits without cleanup, because its threads may be blocked for good. A `th.server_settings()` override that was active stays in `var/django.conf`; `conf_drift` in the report names its keys.
+- `-s` and `-v` turn the check off, so a debugger session is never cut short.
 
 #### Consumer launchers: `claim_run`
 

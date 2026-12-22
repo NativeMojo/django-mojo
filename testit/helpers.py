@@ -295,8 +295,22 @@ def _run_unit(func, name, *args, **kwargs):
 _ACTIVE_TESTS = {}
 _ACTIVE_LOCK = threading.Lock()
 
+# When a test or setup last started, or a file last ended, on any thread.
+_last_progress = time.monotonic()
+
+
+def note_progress():
+    global _last_progress
+    _last_progress = time.monotonic()
+
+
+def seconds_since_progress():
+    return time.monotonic() - _last_progress
+
 
 def _set_active_test(key):
+    """Name what this thread is running now; None when it runs nothing."""
+    note_progress()
     _thread_local.active_test = key
     with _ACTIVE_LOCK:
         if key:
