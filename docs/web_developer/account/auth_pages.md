@@ -198,9 +198,12 @@ stored. `verifyTotp` and `recoverTotp` also take `group_uuid` and resolve like
 `login`: a session (stored), or a temporary-password challenge (not stored). An
 answer with `status: false` is rejected, never treated as a challenge.
 `startOAuthLogin` takes the same `signal` option: once it is aborted, a late
-begin answer never sends the page to the provider. The hosted pages start a
-provider restart ("Start over" or "Try again") as its own attempt, so a newer
-sign-in or leaving the page cancels it.
+begin answer never sends the page to the provider. The hosted pages start
+every provider sign-in (the provider buttons, "Start over" and "Try again")
+as its own attempt. Choosing another provider, "Use a different sign-in
+method", another view or the passkey button, a newer password sign-in or
+leaving the page cancels it, so only the provider chosen last can take the
+page away.
 
 OAuth sign-in skips this step by default, because the framework treats the
 provider as a second factor
