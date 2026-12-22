@@ -18,6 +18,10 @@ SIGNATURE = ("Traceback (most recent call last):\n"
              "importlib.metadata.PackageNotFoundError: "
              "No package metadata was found for cloud-init")
 APPLY_PIN = "1.40.2"        # A: what apply stamped into stage1
+NONCE = "5f0e4c1a9b7d2e3f8a6b0c4d1e2f3a4b"      # this stage1 run's nonce
+OLD_NONCE = "0123456789abcdef0123456789abcdef"  # an earlier run's
+MARKER_PATH = "/run/mojo-stage1/pinned"
+RUN_PATH = "/run/mojo-stage1/run"
 REPAIRED = json.dumps({"outcome": "repaired", "exit": 0})
 
 
@@ -30,9 +34,12 @@ class Node:
     """A booting node, seen over SSH.
 
     `states` is what the node looks like at each readiness poll, in order; the
-    last one repeats. Each is (marker_root_owned, marker_text, installed),
-    where marker_text None means no marker and installed None means the
-    helper does not import.
+    last one repeats. Each is (marker_root_owned, marker_version, installed
+    [, marker_nonce [, run_nonce]]): marker_version None means no marker,
+    installed None means the helper does not import. The marker file is the
+    version then marker_nonce (default NONCE, this run's; None means a marker
+    with no nonce line, as b8bc808a's stage1 wrote it). /run/mojo-stage1/run
+    holds run_nonce (default NONCE; None means no such file).
     """
 
     def __init__(self, states, first=(1, "", SIGNATURE), repair=(0, REPAIRED, ""),
@@ -61,6 +68,18 @@ class Node:
     def _state(self):
         return self.states[min(self.poll, len(self.states) - 1)]
 
+    def _files(self):
+        state = self._state()
+        owned, marker, _ = state[:3]
+        marker_nonce = state[3] if len(state) > 3 else NONCE
+        run_nonce = state[4] if len(state) > 4 else NONCE
+        files = {}
+        if marker is not None:
+            files[MARKER_PATH] = (f"{marker}\n" + (f"{marker_nonce}\n" if marker_nonce else ""), owned)
+        if run_nonce is not None:
+            files[RUN_PATH] = (f"{run_nonce}\n", True)
+        return files
+
     def run(self, cmd, timeout=900):
         self.calls.append(cmd)
         self.timeouts.append((cmd, timeout))
@@ -71,14 +90,22 @@ class Node:
             return self.first
         if cmd.startswith("sudo test -O "):
             self.poll += 1
-            owned, marker, _ = self._state()
-            return (0, "", "") if (owned and marker is not None) else (1, "", "")
+            files = self._files()
+            paths = [w for w in cmd.split() if w.startswith("/run/")]
+            good = all(p in files and files[p][1] for p in paths)
+            return (0, "", "") if good else (1, "", "")
         if cmd.startswith("sudo cat "):
-            _, marker, _ = self._state()
-            return (0, marker, "") if marker is not None else (1, "", "No such file")
+            files = self._files()
+            out, rc = "", 0
+            for path in cmd.split()[2:]:
+                if path in files:
+                    out += files[path][0]
+                else:
+                    rc = 1
+            return rc, out, ("" if rc == 0 else "No such file")
         if cmd.startswith(("/usr/bin/python3 -E -P", "sudo /usr/bin/python3 -E -P")) \
                 and " -c " in cmd:
-            _, _, installed = self._state()
+            installed = self._state()[2]
             if cmd.startswith("sudo ") and self.root_installed is not None:
                 installed = self.root_installed
             if installed is None:
@@ -159,7 +186,7 @@ def test_marker_installed_mismatch_is_not_ready(opts):
 def test_untrusted_marker_is_not_ready(opts):
     for label, state in (
             ("not root-owned", (False, APPLY_PIN, APPLY_PIN)),
-            ("two lines", (True, APPLY_PIN + "\n1.0.0", APPLY_PIN)),
+            ("an extra line", (True, APPLY_PIN + "\n1.0.0", APPLY_PIN)),
             ("spaces", (True, "1.40.2 && reboot", "1.40.2 && reboot")),
             ("empty", (True, "", ""))):
         node = Node([state])
@@ -321,3 +348,85 @@ def test_removed_old_marker_is_not_ready(opts):
     th.assert_true(not ok, "no marker must not pass")
     th.assert_eq(node.count("os_python repair"), 0, "no repair")
     th.assert_true(_blind(findings), "stays BLIND")
+
+
+# ── review 315231 (Brenda), Lead decisions 315237 ──
+
+@th.django_unit_test("#14765 315231 #1: an old marker left by a failed removal never counts during bootstrap")
+def test_old_marker_after_failed_removal_is_not_ready(opts):
+    from mojo.deploy.provision import remote
+    # Brenda's overlap: the previous release (1.40.2) is installed and its
+    # marker survived a failed removal; this run has already written its own
+    # nonce, and converge polls mid-bootstrap.
+    for label, state in (
+            ("marker without a nonce (as b8bc808a wrote it)", (True, APPLY_PIN, APPLY_PIN, None, NONCE)),
+            ("marker with an earlier run's nonce", (True, APPLY_PIN, APPLY_PIN, OLD_NONCE, NONCE))):
+        node = Node([state])
+        ok, findings = _wait(node)
+        th.assert_true(not ok, f"{label}: must not pass")
+        th.assert_eq(node.count("os_python repair"), 0, f"{label}: zero repairs: {node.calls}")
+        th.assert_eq(node.count(SECOND), 0, f"{label}: no second wait")
+        blind = _blind(findings)
+        th.assert_true(blind and blind[-1].code == "cloud_init.failed", f"{label}: BLIND: {findings}")
+        node = Node([state])
+        remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
+        th.assert_eq(node.count("os_python repair"), 0, f"{label}: converge makes zero repairs")
+        th.assert_eq(node.count("config_sync"), 0, f"{label}: and no config_sync")
+
+
+@th.django_unit_test("#14765 315237 #1: a failed nonce write or an early exit is never ready")
+def test_failed_nonce_or_early_exit_is_not_ready(opts):
+    for label, state in (
+            # removal worked, nonce write failed: no marker, no nonce file
+            ("failed nonce write", (False, None, APPLY_PIN, NONCE, None)),
+            # removal worked, nonce write failed, an older nonce file remains
+            ("failed nonce write over an older nonce", (False, None, APPLY_PIN, NONCE, OLD_NONCE)),
+            # exited after the nonce (fetch or pin failed) with a stale marker
+            ("early exit after the nonce", (True, APPLY_PIN, APPLY_PIN, OLD_NONCE, NONCE)),
+            # a marker but the run file is gone
+            ("no run file", (True, APPLY_PIN, APPLY_PIN, NONCE, None))):
+        node = Node([state])
+        ok, findings = _wait(node)
+        th.assert_true(not ok, f"{label}: must not pass")
+        th.assert_eq(node.count("os_python repair"), 0, f"{label}: zero repairs: {node.calls}")
+        th.assert_true(_blind(findings), f"{label}: stays BLIND")
+
+
+@th.django_unit_test("#14765 315237 #1: the normal path is ready only after this run publishes")
+def test_ready_only_after_publication(opts):
+    node = Node([
+        (False, None, None, NONCE, NONCE),              # nonce written, bootstrap running
+        (False, None, APPLY_PIN, NONCE, NONCE),         # pinned, not yet published
+        (True, APPLY_PIN, APPLY_PIN, NONCE, NONCE),     # published with this run's nonce
+    ])
+    ok, findings = _wait(node)
+    th.assert_true(ok, f"must pass once published: {findings}")
+    th.assert_eq(node.count("os_python repair"), 1, "exactly one repair")
+    th.assert_eq(node.count("sudo test -O"), 3, "ready only on the third poll")
+    reads = [c for c in node.calls if c.startswith("sudo cat ")]
+    th.assert_true(reads and all(MARKER_PATH in c and RUN_PATH in c for c in reads),
+                   f"the marker and this run's nonce are read together: {reads}")
+
+
+@th.django_unit_test("#14765 315231 #2: only the exact cloud-init package name is the known error")
+def test_similar_package_names_are_left_alone(opts):
+    from mojo.deploy.provision import remote
+    for name in ("cloud-init-fixture", "cloud-init2"):
+        first = (1, "", "Traceback (most recent call last):\n"
+                 "importlib.metadata.PackageNotFoundError: "
+                 f"No package metadata was found for {name}")
+        node = Node([(True, APPLY_PIN, APPLY_PIN)], first=first)
+        ok, findings = _wait(node)
+        th.assert_true(not ok, f"{name}: must not pass")
+        th.assert_eq(node.calls, ["cloud-init status --wait"], f"{name}: the first wait is the only call: {node.calls}")
+        blind = _blind(findings)
+        th.assert_true(blind and blind[-1].code == "cloud_init.failed", f"{name}: BLIND: {findings}")
+        node = Node([(True, APPLY_PIN, APPLY_PIN)], first=first)
+        remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
+        th.assert_eq(node.count("os_python repair"), 0, f"{name}: zero repairs")
+        th.assert_eq(node.count("config_sync"), 0, f"{name}: zero syncs")
+    # control: the exact name, as the last line or followed by trailing space
+    for text in (SIGNATURE, SIGNATURE + "  \n", SIGNATURE + "\nstatus: error"):
+        node = Node([(True, APPLY_PIN, APPLY_PIN)], first=(1, "", text))
+        ok, _ = _wait(node)
+        th.assert_true(ok, f"the exact cloud-init error still recovers: {text!r}")

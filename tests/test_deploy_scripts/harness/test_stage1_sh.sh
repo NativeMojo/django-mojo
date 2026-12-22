@@ -88,6 +88,7 @@ fi
 # or a temp dir — after proving the shipped script names every one of them, so
 # the rewrite is known to hit.
 RUNDIR="$TMP/run/mojo-stage1"
+export RUNDIR
 for path in /usr/bin/python3.9 "/usr/bin/python3 " /usr/bin/dnf /run/mojo-stage1; do
     if ! grep -qF -- "$path" "$SHIPPED"; then
         echo "FATAL: the shipped stage1.sh no longer names $path; the harness rewrite would miss"
@@ -146,6 +147,10 @@ setup_tree() {
 #!/bin/bash
 echo "CMD ec2_bootstrap.sh" >> "$CALLLOG"
 echo "PROFILE_AT_BOOTSTRAP $(cat "$PROJ_PATH/var/profile" 2>/dev/null || echo none)" >> "$CALLLOG"
+# What a converge polling mid-bootstrap would find under /run (315231 #1).
+rm -rf "$CALLLOG.at_bootstrap"; mkdir -p "$CALLLOG.at_bootstrap"
+for f in pinned run; do [ -f "$RUNDIR/$f" ] && cp "$RUNDIR/$f" "$CALLLOG.at_bootstrap/$f"; done
+exit 0
 EOF
     cat > "$TMP/fixture/aws/ec2_deploy.sh" <<'EOF'
 #!/bin/bash
@@ -168,29 +173,41 @@ setup_stubs() {
     rm -rf "$STUB"
     mkdir -p "$STUB"
     : > "$CALLLOG"
-    rm -f "$CALLLOG".fail_* "$CALLLOG.repair_rc" "$CALLLOG.framework_fail"
+    rm -f "$CALLLOG".fail_* "$CALLLOG.repair_rc" "$CALLLOG.framework_fail" "$CALLLOG.install_n"
+    rm -rf "$CALLLOG.at_bootstrap"
 
-    # The pin marker's directory (#14765): records its flags, and makes the
-    # directory without a real chown. $CALLLOG.fail_dir fails the step;
-    # $CALLLOG.fail_write leaves the directory unwritable, so the temp file
-    # cannot be created.
+    # The /run/mojo-stage1 directory (#14765): records its flags, and makes
+    # the directory without a real chown. Its first call in a run is for the
+    # run nonce, its second for the pin marker. $CALLLOG.fail_dir and
+    # fail_write fail the marker's call (fail_write leaves the directory
+    # unwritable, so the marker's temp file cannot be created);
+    # $CALLLOG.fail_nonce_dir fails the nonce's call.
     cat > "$STUB/install" <<'EOF'
 #!/bin/bash
 echo "CMD install $*" >> "$CALLLOG"
-[ -f "$CALLLOG.fail_dir" ] && exit 1
+n=$(( $(cat "$CALLLOG.install_n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CALLLOG.install_n"
+if [ "$n" = 1 ]; then which=nonce_; else which=; fi
+[ -f "$CALLLOG.fail_${which}dir" ] && exit 1
 dir="${@: -1}"
 mkdir -p "$dir" || exit 1
-if [ -f "$CALLLOG.fail_write" ]; then "$REAL_CHMOD" 0555 "$dir"; else "$REAL_CHMOD" 0755 "$dir"; fi
+if [ -z "$which" ] && [ -f "$CALLLOG.fail_write" ]; then "$REAL_CHMOD" 0555 "$dir"; else "$REAL_CHMOD" 0755 "$dir"; fi
 EOF
-    # chmod and mv pass through, except for the marker when told to fail.
+    # chmod and mv pass through, except for the marker (fail_chmod, fail_mv)
+    # or the nonce (fail_nonce_chmod, fail_nonce_mv) when told to fail.
     cat > "$STUB/chmod" <<'EOF'
 #!/bin/bash
-case "$*" in *mojo-stage1*) [ -f "$CALLLOG.fail_chmod" ] && exit 1 ;; esac
+case "$*" in
+    *mojo-stage1/.pinned.*) [ -f "$CALLLOG.fail_chmod" ] && exit 1 ;;
+    *mojo-stage1/.run.*) [ -f "$CALLLOG.fail_nonce_chmod" ] && exit 1 ;;
+esac
 exec "$REAL_CHMOD" "$@"
 EOF
     cat > "$STUB/mv" <<'EOF'
 #!/bin/bash
-case "$*" in *mojo-stage1*) echo "CMD mv $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_mv" ] && exit 1 ;; esac
+case "$*" in
+    *mojo-stage1/pinned) echo "CMD mv $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_mv" ] && exit 1 ;;
+    *mojo-stage1/run) echo "CMD mv $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_nonce_mv" ] && exit 1 ;;
+esac
 exec "$REAL_MV" "$@"
 EOF
     # rm passes through; removing the published marker itself is logged, and
@@ -440,9 +457,72 @@ REPAIR_CALL="CMD python3 -E -P -s -m mojo.deploy.os_python repair --no-reload --
 CLEAR_CALL="CMD rm -f $RUNDIR/pinned"
 CLEAR_WARN="could not remove the previous boot pin marker"
 OLD_PIN="1.40.2"
-seed_old_marker() { mkdir -p "$RUNDIR" && echo "$OLD_PIN" > "$RUNDIR/pinned"; }
+OLD_NONCE="0123456789abcdef0123456789abcdef"
+# The previous run's marker and nonce, as a run of this stage1 leaves them.
+seed_old_marker() {
+    mkdir -p "$RUNDIR" && printf '%s\n%s\n' "$OLD_PIN" "$OLD_NONCE" > "$RUNDIR/pinned" \
+        && echo "$OLD_NONCE" > "$RUNDIR/run"
+}
 MARKER_WARN="could not publish the boot pin marker"
+NONCE_WARN="could not write this run's nonce"
 INSTALL_CALL="CMD install -d -m 0755 -o root -g root $RUNDIR"
+MARKER_MV="CMD mv -f $RUNDIR/.pinned."
+NONCE_MV="CMD mv -f $RUNDIR/.run."
+marker_version() { sed -n 1p "$RUNDIR/pinned" 2>/dev/null; }
+marker_nonce() { sed -n 2p "$RUNDIR/pinned" 2>/dev/null; }
+run_nonce() { cat "$RUNDIR/run" 2>/dev/null; }
+
+# remote.wait_for_cloud_init against the /run files in $1, as a converge would
+# see them over SSH, with $2 (default: the previous release, $OLD_PIN) installed and
+# cloud-init failing with the known error. Prints the number of repairs.
+remote_repairs() {
+    runpy - "$1" "${2:-$OLD_PIN}" <<'PY'
+import os
+import sys
+from mojo.deploy.provision import remote
+
+snap, installed = sys.argv[1], sys.argv[2]
+SIG = (1, "", "importlib.metadata.PackageNotFoundError: "
+              "No package metadata was found for cloud-init")
+calls = []
+now = [0.0]
+
+
+def local(path):
+    return os.path.join(snap, os.path.basename(path))
+
+
+def run(cmd, timeout=900):
+    calls.append(cmd)
+    now[0] += 1
+    if cmd == "cloud-init status --wait":
+        return SIG
+    if cmd.startswith("sudo test -O "):
+        paths = [w for w in cmd.split() if w.startswith("/run/")]
+        return (0, "", "") if all(os.path.isfile(local(p)) for p in paths) else (1, "", "")
+    if cmd.startswith("sudo cat "):
+        out, rc = "", 0
+        for path in cmd.split()[2:]:
+            if os.path.isfile(local(path)):
+                out += open(local(path)).read()
+            else:
+                rc = 1
+        return rc, out, ""
+    if " -c " in cmd and "importlib.metadata" in cmd:
+        return 0, installed, ""
+    if "os_python repair" in cmd:
+        return 0, '{"outcome": "repaired"}', ""
+    return 0, "", ""
+
+
+def sleeper(seconds):
+    now[0] += seconds
+
+
+remote.wait_for_cloud_init(run, "node-1", [], sleeper=sleeper, clock=lambda: now[0])
+print(sum(1 for c in calls if "os_python repair" in c))
+PY
+}
 
 echo "stage1.sh: the shipped script"
 assert_has "$SHIPPED" "/usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair --no-reload --json || warn" \
@@ -455,13 +535,24 @@ setup_stubs
 run_stage1; rc=$?
 assert_eq "$rc" 0 "a clean first run exits 0"
 assert_has "$CALLLOG" "$INSTALL_CALL" "the marker directory is root-owned, mode 0755"
-assert_eq "$(cat "$RUNDIR/pinned" 2>/dev/null)" "$VERSION" "the marker holds apply's stamped pin"
+assert_eq "$(marker_version)" "$VERSION" "the marker holds apply's stamped pin"
+if [[ "$(run_nonce)" =~ ^[0-9a-f]{32}$ ]]; then ok "this run's nonce is 32 hex digits"; else fail "bad run nonce: '$(run_nonce)'"; fi
+assert_eq "$(marker_nonce)" "$(run_nonce)" "the marker carries this run's nonce"
+assert_eq "$(wc -l < "$RUNDIR/pinned" | tr -d ' ')" "2" "the marker is exactly version and nonce"
 assert_eq "$(stat -c '%a' "$RUNDIR/pinned" 2>/dev/null || stat -f '%Lp' "$RUNDIR/pinned" 2>/dev/null)" \
     "644" "the marker is mode 0644"
-assert_eq "$(ls -A "$RUNDIR" | tr '\n' ' ')" "pinned " "no temporary file is left beside it"
-assert_before "CMD pip install --upgrade django-mojo==${VERSION}" "$INSTALL_CALL" \
+assert_eq "$(stat -c '%a' "$RUNDIR/run" 2>/dev/null || stat -f '%Lp' "$RUNDIR/run" 2>/dev/null)" \
+    "644" "the nonce file is mode 0644"
+assert_eq "$(ls -A "$RUNDIR" | tr '\n' ' ')" "pinned run " "no temporary file is left beside them"
+assert_before "$NONCE_MV" "CMD aws " "the nonce is written before anything is fetched"
+assert_before "$NONCE_MV" "CMD ec2_bootstrap.sh" "and before bootstrap"
+assert_eq "$(ls -A "$CALLLOG.at_bootstrap" | tr '\n' ' ')" "run " "during bootstrap there is a nonce and no marker"
+assert_eq "$(remote_repairs "$CALLLOG.at_bootstrap")" "0" "a converge during bootstrap is not ready"
+assert_eq "$(remote_repairs "$RUNDIR" "$VERSION")" "1" "after publication, with the pin installed, it is ready for exactly one repair (control)"
+first_nonce="$(run_nonce)"
+assert_before "CMD pip install --upgrade django-mojo==${VERSION}" "$MARKER_MV" \
     "the marker is written only after the pin succeeded"
-assert_before "$INSTALL_CALL" "$REPAIR_CALL" "the repair runs after the marker step"
+assert_before "$MARKER_MV" "$REPAIR_CALL" "the repair runs after the marker step"
 assert_before "$REPAIR_CALL" "$RENDER_CALL" "and before the contract render"
 assert_before "CMD ec2_bootstrap.sh" "$REPAIR_CALL" "and never before bootstrap"
 assert_lacks "$OUT" "$MARKER_WARN" "no marker warning on a clean run"
@@ -471,7 +562,9 @@ echo "0.0.1-old" > "$RUNDIR/pinned"
 setup_stubs
 run_stage1; rc=$?
 assert_eq "$rc" 0 "a re-run exits 0"
-assert_eq "$(cat "$RUNDIR/pinned" 2>/dev/null)" "$VERSION" "the old marker is replaced"
+assert_eq "$(marker_version)" "$VERSION" "the old marker is replaced"
+if [ "$(run_nonce)" != "$first_nonce" ]; then ok "each run writes a fresh nonce"; else fail "the nonce was reused: $first_nonce"; fi
+assert_eq "$(marker_nonce)" "$(run_nonce)" "and the marker carries the new one"
 
 echo "stage1.sh: a rerun clears the previous marker before bootstrap (315158 #1)"
 setup_tree
@@ -481,7 +574,7 @@ run_stage1; rc=$?
 assert_eq "$rc" 0 "a re-run exits 0"
 assert_before "$CLEAR_CALL" "CMD ec2_bootstrap.sh" "the old marker is removed before bootstrap"
 assert_before "$CLEAR_CALL" "CMD pip install --upgrade django-mojo==${VERSION}" "and before the pin"
-assert_eq "$(cat "$RUNDIR/pinned" 2>/dev/null)" "$VERSION" "then this run's pin is published"
+assert_eq "$(marker_version)" "$VERSION" "then this run's pin is published"
 
 echo "stage1.sh: a marker that cannot be removed is never refreshed (315158 #1)"
 setup_tree
@@ -492,8 +585,12 @@ touch "$CALLLOG.fail_rm"
 run_stage1; rc=$?
 assert_eq "$rc" 0 "a failed removal never fails stage 1"
 assert_eq "$(grep -cF -- "$CLEAR_WARN" "$OUT")" "1" "it warns once"
-assert_lacks "$CALLLOG" "CMD install -d" "no new marker is published this run"
-assert_lacks "$CALLLOG" "CMD mv " "nothing is renamed over it"
+assert_lacks "$CALLLOG" "$MARKER_MV" "no new marker is published this run"
+assert_eq "$(marker_version)" "$OLD_PIN" "the old marker is still there"
+if [ "$(run_nonce)" != "$OLD_NONCE" ] && [ -n "$(run_nonce)" ]; then ok "but this run's nonce replaced the old one"; else fail "the old nonce survived: $(run_nonce)"; fi
+assert_eq "$(remote_repairs "$CALLLOG.at_bootstrap")" "0" \
+    "Brenda's overlap: a converge during bootstrap does not repair from the old marker (315231 #1)"
+assert_eq "$(remote_repairs "$RUNDIR")" "0" "nor after stage 1 finishes"
 assert_has "$OUT" "remote cloud-init recovery stays off" "and says remote recovery is off"
 assert_has "$CALLLOG" "$REPAIR_CALL" "the repair is still reached"
 assert_has "$CALLLOG" "$RENDER_CALL" "the render is still reached"
@@ -509,7 +606,8 @@ echo 99 > "$CALLLOG.framework_fail"
     DJANGO_MOJO_RETRIES=1 DJANGO_MOJO_RETRY_DELAY=0 bash "$STAGE1" ); rc=$?
 if [ "$rc" -ne 0 ]; then ok "a pin that never resolves exits non-zero"; else fail "a failed pin was tolerated"; fi
 if [ -e "$RUNDIR/pinned" ]; then fail "a marker survived a failed pin: $(cat "$RUNDIR/pinned")"; else ok "no marker after a failed pin, not even the previous run's"; fi
-assert_lacks "$CALLLOG" "CMD install -d" "the marker step never started"
+assert_lacks "$CALLLOG" "$MARKER_MV" "the marker step never started"
+assert_eq "$(remote_repairs "$RUNDIR")" "0" "a converge after the failed pin is not ready"
 assert_lacks "$CALLLOG" "mojo.deploy.os_python" "and no repair ran"
 
 for step in dir write chmod mv; do
@@ -523,11 +621,54 @@ for step in dir write chmod mv; do
     assert_eq "$rc" 0 "$step: the marker step never fails stage 1"
     assert_eq "$(grep -cF -- "$MARKER_WARN" "$OUT")" "1" "$step: exactly one warning"
     if [ -e "$RUNDIR/pinned" ]; then fail "$step: a marker remains: $(cat "$RUNDIR/pinned")"; else ok "$step: no marker, not even the previous run's"; fi
-    leftovers="$(ls -A "$RUNDIR" 2>/dev/null | tr '\n' ' ')"
+    leftovers="$(ls -A "$RUNDIR" 2>/dev/null | grep -vx run | tr '\n' ' ')"
     assert_eq "$leftovers" "" "$step: no partial or temporary marker left"
     assert_has "$CALLLOG" "$REPAIR_CALL" "$step: the repair is still reached"
     assert_has "$CALLLOG" "$RENDER_CALL" "$step: the render is still reached"
 done
+
+for step in nonce_dir nonce_chmod nonce_mv; do
+    echo "stage1.sh: a failing nonce step ($step) publishes no marker and boot goes on (315237 #1)"
+    setup_tree
+    setup_stubs
+    seed_old_marker
+    : > "$OUT"
+    touch "$CALLLOG.fail_$step"
+    run_stage1; rc=$?
+    assert_eq "$rc" 0 "$step: the nonce step never fails stage 1"
+    assert_eq "$(grep -cF -- "$NONCE_WARN" "$OUT")" "1" "$step: exactly one warning"
+    assert_lacks "$CALLLOG" "$MARKER_MV" "$step: no marker is published"
+    if [ -e "$RUNDIR/pinned" ]; then fail "$step: a marker remains: $(cat "$RUNDIR/pinned")"; else ok "$step: the old marker was removed and none replaced it"; fi
+    leftovers="$(ls -A "$RUNDIR" 2>/dev/null | grep -vx run | tr '\n' ' ')"
+    assert_eq "$leftovers" "" "$step: no temporary file left"
+    assert_eq "$(remote_repairs "$CALLLOG.at_bootstrap")" "0" "$step: not ready during bootstrap"
+    assert_eq "$(remote_repairs "$RUNDIR")" "0" "$step: not ready after stage 1"
+    assert_has "$CALLLOG" "$REPAIR_CALL" "$step: the local repair is still reached"
+    assert_has "$CALLLOG" "$RENDER_CALL" "$step: the render is still reached"
+done
+
+echo "stage1.sh: an early exit after the nonce leaves the old marker unmatched (315237 #1)"
+setup_tree
+setup_stubs
+seed_old_marker
+touch "$CALLLOG.fail_rm"
+rm -f "$PAYLOAD/app.tar.gz"
+run_stage1; rc=$?
+if [ "$rc" -ne 0 ]; then ok "a missing archive exits non-zero"; else fail "a missing archive was tolerated"; fi
+assert_lacks "$CALLLOG" "CMD ec2_bootstrap.sh" "it exited before bootstrap"
+assert_eq "$(marker_version)" "$OLD_PIN" "the old marker is still there"
+if [ -n "$(run_nonce)" ] && [ "$(run_nonce)" != "$(marker_nonce)" ]; then ok "the nonce already changed"; else fail "the nonce still matches the old marker"; fi
+assert_eq "$(remote_repairs "$RUNDIR")" "0" "a converge after the early exit is not ready"
+
+echo "stage1.sh: the accepted double fault (removal and nonce write both fail)"
+setup_tree
+setup_stubs
+seed_old_marker
+touch "$CALLLOG.fail_rm" "$CALLLOG.fail_nonce_mv"
+run_stage1; rc=$?
+assert_eq "$rc" 0 "stage 1 still finishes"
+assert_eq "$(run_nonce)" "$OLD_NONCE" "both old files remain, so the old pin still matches (documented gap)"
+assert_has "$SHIPPED" "double fault" "the gap is documented in stage1.sh"
 
 echo "stage1.sh: a failed repair warns and boot goes on"
 setup_tree
