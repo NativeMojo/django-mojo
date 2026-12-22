@@ -1,6 +1,6 @@
 # Billing REST API
 
-Billing accounts, plans and subscriptions, invoices, discounts, shipping, credit notes, recorded and online payments, autopay, account credit and a spreadsheet for accounting. Rules are in the [developer pages](../../django_developer/billing/README.md).
+Billing accounts, plans and subscriptions, invoices, discounts, shipping, credit notes, recorded and online payments, autopay, pay links, customer emails, account credit and a spreadsheet for accounting. Rules are in the [developer pages](../../django_developer/billing/README.md).
 
 **What exists now**
 
