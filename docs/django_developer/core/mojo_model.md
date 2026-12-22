@@ -636,7 +636,11 @@ A number sent for an integer or decimal column that is past the column's range i
 400 that names the field and the range:
 `"order_priority must be between -2147483648 and 2147483647"`. Like the text length,
 this is decided only after the database refuses the save, so a setter,
-`on_rest_pre_save` or `save()` may still cap the number first. A value sent for a date
+`on_rest_pre_save` or `save()` may still cap the number first. A value such a column
+cannot read as a number at all (a list, an object, or text like `"abc"`) is likewise
+refused only once the save has failed, so the same places may convert it:
+`"order_priority must be a whole number"`, or `"latitude must be a number"` for a float
+or decimal column. A value sent for a date
 field that is not a date, or is past the range of a date, is the 400
 `"last_activity is not a valid date"`.
 

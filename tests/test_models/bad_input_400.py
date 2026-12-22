@@ -1,6 +1,6 @@
 """Input PostgreSQL cannot store or count with is a 400, never a 500.
 
-Nine kinds of bad input used to come back as an unhandled error, a 500 with a
+Ten kinds of bad input used to come back as an unhandled error, a 500 with a
 severe incident:
 
   * a NUL character (``\\u0000``) in a posted value or a filter;
@@ -9,6 +9,7 @@ severe incident:
   * an infinite number (``1e309``, too large for a float) or a NaN;
   * the id of a related record that does not exist;
   * a number past the range of its column;
+  * a value that is no number, such as a list, for a number column;
   * a date past the range of a date, or one that is not a date at all;
   * JSON nested deeper than the framework can walk. Sent as text it was saved,
     and then no request could read the row;
@@ -564,7 +565,8 @@ def test_range_matches_database(opts):
             (dm.SmallIntegerField(), "smallint", (32767, 32768, -32768, -32769)),
             (dm.IntegerField(), "integer", (2 ** 31 - 1, 2 ** 31, -2 ** 31, -2 ** 31 - 1)),
             (dm.BigIntegerField(), "bigint", (2 ** 63 - 1, 2 ** 63, -2 ** 63, -2 ** 63 - 1)),
-            (money, "numeric(5,2)", ("999.99", "999.994", "999.995", 1000, -1000, "-999.995", "1e400", 0)),
+            (money, "numeric(5,2)", ("999.99", "999.994", "999.995", 1000, -1000, "-999.995", "1e400", 0,
+                                     "1e-16383", "1e-16384", "1.5e-16383", "0e-20000", "0e20000")),
             (whole, "numeric(3,0)", (999, "999.4", "999.5", 1000))):
         for value in values:
             assert_eq(_out_of_range_reason(field, value) is not None, refused(kind, value),
@@ -597,6 +599,82 @@ def test_decimal_and_positive_out_of_range(opts):
                     f"{data} must be a 400, got {err!r}")
         assert_eq(err.reason, reason, "the error must name the field and its range")
         assert_true(err.__suppress_context__, "the database's message must not reach the stack trace")
+
+
+@th.django_unit_test("a value that is no number is a 400 naming the field, and saves nothing")
+def test_no_number_posted(opts):
+    from mojo.apps.docit.models import Book
+    _login(opts)
+    book = _new_book(opts, title=f"{PREFIX}type", order_priority=7)
+    book.save()
+    for value in ("[1]", "[]", '{"zz": 1}', '"zz"', '"1.5"', '" "', '"[1]"', '"%s"' % ("9" * 5000)):
+        for path in (f"{BOOK_URL}/{book.pk}", BOOK_URL):
+            body = '{"title": "%snew", "group": %s, "order_priority": %s}' % (PREFIX, opts.bi4_group_id, value)
+            resp = _post_raw(opts, body, path=path)
+            label = f"{path} {value[:20]}"
+            assert_eq(resp.status_code, 400, f"{label}: expected 400, got {resp.status_code}: {resp.response}")
+            assert_eq(resp.response.get("error"), "order_priority must be a whole number",
+                      f"{label}: the error must name the field and not quote the value")
+    book.refresh_from_db()
+    assert_eq((book.title, book.order_priority), (f"{PREFIX}type", 7), "nothing refused may be saved")
+    assert_eq(Book.objects.filter(title=f"{PREFIX}new").count(), 0, "a refused create must leave no row")
+    for value, stored in (("12", 12), (" 13 ", 13), (14.9, 14), (True, 1), ("", 0)):
+        resp = opts.client.post(f"{BOOK_URL}/{book.pk}", {"order_priority": value})
+        assert_eq(resp.status_code, 200, f"{value!r} is read as a number and must save: {resp.response}")
+        book.refresh_from_db()
+        assert_eq(book.order_priority, stored, f"{value!r} must be stored as before")
+
+
+@th.django_unit_test("a value that is no number is a 400 for a float and a decimal column too")
+def test_no_number_float_and_decimal(opts):
+    from mojo import errors as me
+    from mojo.apps.account.models import GeoLocatedIP
+    from mojo.apps.dnsman.models import DomainPurchase
+
+    for model, key, values, reason in (
+            (GeoLocatedIP, "latitude", ([1], {"a": 1}, "abc", "1,5"), "must be a number"),
+            (GeoLocatedIP, "firewall_generation", ([1], "abc"), "must be a whole number"),
+            (DomainPurchase, "price", ([1], [], {"a": 1}, "abc", "1,5", " ", "sNaN"), "must be a number"),
+            (DomainPurchase, "price", ("1e-20000", "0e-20000"), "cannot have more than 16383 decimal places")):
+        for value in values:
+            row = model()
+            # REST may not write some of these columns; the save path is the same.
+            row.get_no_save_fields = lambda: []
+            err = _saved_by(row, {key: value})
+            assert_true(isinstance(err, me.ValueException) and err.status == 400,
+                        f"{key} {value!r} must be a 400, got {err!r}")
+            assert_eq(err.reason, f"{key} {reason}", f"{value!r}: the error must name the field")
+            assert_true(err.__suppress_context__, "a message that quotes the value must not reach the stack trace")
+
+
+@th.django_unit_test("a wrong type our own code supplied, or an error of our own, is not the caller's fault")
+def test_own_wrong_type_stays(opts):
+    from mojo.apps.docit.models import Book
+
+    for body in ({"title": "ok"}, {"qty": [1]}, {"order_priority": 5}, {"order_priority": [2]}):
+        err = _saved_by(_new_book(opts), body, {"order_priority": [1]})
+        assert_true(isinstance(err, TypeError), f"{body}: our own list must stay unhandled, got {err!r}")
+
+    def counted(title):
+        book = _new_book(opts, title=f"{PREFIX}{title}")
+        book.set_order_priority = lambda value: setattr(book, "order_priority", len(value))
+        return book
+
+    book = counted("counted")
+    assert_eq(_saved_by(book, {"order_priority": [1, 2]}), None, "a list the model turns into a number must save")
+    assert_eq(Book.objects.get(pk=book.pk).order_priority, 2, "the number the model made must be stored")
+    book = _new_book(opts, title=f"{PREFIX}hooked")
+    book.on_rest_pre_save = lambda changed, created: setattr(book, "order_priority", 3)
+    assert_eq(_saved_by(book, {"order_priority": "abc"}), None, "text a hook replaces before the save must save")
+
+    def broken():
+        raise TypeError("our own bug")
+
+    for make, body in ((_new_book, {"order_priority": 5}), (lambda _: counted("broken"), {"order_priority": [1, 2]})):
+        book = make(opts)
+        book.atomic_save = broken
+        err = _saved_by(book, body)
+        assert_true(isinstance(err, TypeError), f"{body}: a bug of our own must stay unhandled, got {err!r}")
 
 
 @th.django_unit_test("a number or a date our own code supplied is not the caller's fault")

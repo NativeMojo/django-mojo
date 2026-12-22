@@ -87,7 +87,7 @@ Stored text cannot hold a NUL character (`\u0000`) or a lone surrogate (half of 
 
 Text longer than its field allows is refused with `400` and an `error` that names the field and its limit (`"name cannot be longer than 200 characters"`); the record you addressed is not saved.
 
-Numbers must be finite. A number too large for a float (`1e309`), `Infinity` and `NaN` are refused with `400` and `"priority must be a finite number"`, or `"Numbers must be finite"` when the number is inside a JSON field. A number past the range of its field is refused with `400` and an `error` that names the field and the range (`"order_priority must be between -2147483648 and 2147483647"`, `"price cannot have more than 7 digits before the decimal point"`).
+Numbers must be finite. A number too large for a float (`1e309`), `Infinity` and `NaN` are refused with `400` and `"priority must be a finite number"`, or `"Numbers must be finite"` when the number is inside a JSON field. A number past the range of its field is refused with `400` and an `error` that names the field and the range (`"order_priority must be between -2147483648 and 2147483647"`, `"price cannot have more than 7 digits before the decimal point"`). A value that is not a number, such as a list, an object or `"abc"`, is refused with `400` and `"order_priority must be a whole number"`, or `"latitude must be a number"` for a field that takes decimals. A number sent as text (`"12"`) is accepted.
 
 A date field refuses a value that is not a date or is past the range of a date (the years 1 to 9999, in UTC) with `400`, for example `"last_activity is not a valid date"`.
 

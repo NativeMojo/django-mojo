@@ -4,7 +4,7 @@ from mojo.middleware.mojo import ANONYMOUS_USER
 from mojo.serializers import get_serializer_manager
 from mojo.helpers.settings import settings
 from mojo import errors as me
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import DataError, IntegrityError, connection, transaction, models as dm
 from django.db.models import ForeignObjectRel
 import json
@@ -389,6 +389,10 @@ def _too_long_reason(field, value):
     return f"cannot be longer than {field.max_length} characters"
 
 
+# The most decimal places PostgreSQL reads in a number, before it rounds.
+_DECIMAL_PLACES = 16383
+
+
 def _out_of_range_reason(field, value):
     """Why the number `field` would store for `value` does not fit its column, or None."""
     kind = field.get_internal_type() if field is not None else None
@@ -397,14 +401,30 @@ def _out_of_range_reason(field, value):
             digits = field.max_digits - field.decimal_places
             # PostgreSQL rounds to the column's places first, half away from zero.
             limit = 10 ** digits - decimal.Decimal(5).scaleb(-field.decimal_places - 1)
-            if abs(decimal.Decimal(str(value))) >= limit:
+            number = decimal.Decimal(str(value))
+            if abs(number) >= limit:
                 return f"cannot have more than {digits} digits before the decimal point"
+            if number.as_tuple().exponent < -_DECIMAL_PLACES:
+                return f"cannot have more than {_DECIMAL_PLACES} decimal places"
         elif kind in connection.ops.integer_field_ranges:
             low, high = connection.ops.integer_field_range(kind)
             if not low <= int(value) <= high:
                 return f"must be between {low} and {high}"
     except (TypeError, ValueError, ArithmeticError):
         pass  # not a number at all
+    return None
+
+
+def _no_number_reason(field, value):
+    """Why the number column of `field` cannot read `value`, or None."""
+    kind = field.get_internal_type() if field is not None else None
+    whole = kind in connection.ops.integer_field_ranges
+    if not whole and kind not in ("FloatField", "DecimalField"):
+        return None
+    try:
+        field.get_prep_value(value)
+    except (TypeError, ValueError, ValidationError):
+        return "must be a whole number" if whole else "must be a number"
     return None
 
 
@@ -2900,7 +2920,7 @@ class MojoModel:
                 self.on_rest_save_files(data_dict["files"])
             try:
                 self.atomic_save()
-            except (DataError, IntegrityError) as err:
+            except (DataError, IntegrityError, TypeError, ValueError, ValidationError) as err:
                 self._refuse_misfit(err, request, field_data)
                 raise
             self.on_rest_saved(self.__changed_fields__, created)
@@ -2916,17 +2936,19 @@ class MojoModel:
 
     def _refuse_misfit(self, err, request, field_data):
         """Answer 400, naming the field, for text or a number the caller sent
-        that its column has no room for. Returns when that is not why the save
-        failed.
+        that its column has no room for, or a value that is no number at all.
+        Returns when that is not why the save failed.
 
-        Asked only once the database has refused the save: a setter,
-        on_rest_pre_save or save() may shorten the text or cap the number, and
-        that still saves. The value must have come with the request and still not
-        fit on the row. Any other misfit was written by our own code, so the
-        caller re-raises and it stays a 500.
+        Asked only once the save has failed: a setter, on_rest_pre_save or
+        save() may shorten the text, or cap or convert the number, and that
+        still saves. The value must have come with the request and still not fit
+        on the row. Any other misfit was written by our own code, so the caller
+        re-raises it.
         """
         state = getattr(err.__cause__, "sqlstate", None)
-        reason_for = _MISFIT_REASONS.get(state)
+        # Django itself refuses what is no number, before the database sees it.
+        reason_for = (_MISFIT_REASONS.get(state) if isinstance(err, (DataError, IntegrityError))
+                      else _no_number_reason)
         if reason_for is None:
             return
         data = getattr(request, "DATA", None)
