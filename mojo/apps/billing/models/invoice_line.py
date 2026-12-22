@@ -2,29 +2,50 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F, Q
 
 from mojo.models import MojoModel
 from .revisioned import MONEY
 
+LINE_KINDS = [("item", "Item"), ("subscription", "Subscription"), ("charge", "Charge"),
+              ("shipping", "Shipping")]
+
 
 class InvoiceLine(models.Model, MojoModel):
-    """One line of an invoice. Read through the invoice, it has no route."""
+    """One line of an invoice. Read through the invoice, it has no route.
+
+    `net = list - discount - waived`. `waived_amount` is shipping that became
+    free. `discounts` says which discount took what.
+    """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
     modified = models.DateTimeField(auto_now=True, db_index=True)
     invoice = models.ForeignKey("billing.Invoice", on_delete=models.PROTECT, related_name="lines")
     position = models.PositiveIntegerField()
+    kind = models.CharField(max_length=12, choices=LINE_KINDS, default="item")
     description = models.CharField(max_length=500, blank=True, default="")
     quantity = models.DecimalField(max_digits=14, decimal_places=4,
                                    validators=[MinValueValidator(Decimal("0.0001"))])
     unit_amount = models.BigIntegerField(default=0, validators=MONEY)
+    list_amount = models.BigIntegerField(default=0, validators=MONEY)
+    discount_amount = models.BigIntegerField(default=0, validators=MONEY)
+    waived_amount = models.BigIntegerField(default=0, validators=MONEY)
     net_amount = models.BigIntegerField(default=0, validators=MONEY)
+    discounts = models.JSONField(blank=True, default=list)
+    tax_category = models.CharField(max_length=64, blank=True, default="")
     detail = models.JSONField(blank=True, default=dict)
 
     class Meta:
         ordering = ["position"]
-        constraints = [models.UniqueConstraint(
-            fields=["invoice", "position"], name="billing_line_position")]
+        constraints = [
+            models.UniqueConstraint(fields=["invoice", "position"], name="billing_line_position"),
+            models.CheckConstraint(
+                condition=Q(list_amount__gte=0, discount_amount__gte=0, waived_amount__gte=0,
+                            net_amount__gte=0,
+                            net_amount=F("list_amount") - F("discount_amount")
+                            - F("waived_amount")),
+                name="billing_line_net"),
+        ]
 
     class RestMeta:
         GROUP_FIELD = "invoice__account__group"
@@ -37,13 +58,20 @@ class InvoiceLine(models.Model, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = []
         SEARCH_FIELDS = ["description"]
-        NO_SAVE_FIELDS = ["modified", "invoice", "position", "description", "quantity",
-                          "unit_amount", "net_amount", "detail"]
+        NO_SAVE_FIELDS = ["modified", "invoice", "position", "kind", "description", "quantity",
+                          "unit_amount", "list_amount", "discount_amount", "waived_amount",
+                          "net_amount", "discounts", "tax_category", "detail", "credits"]
         GRAPHS = {
-            "default": {"fields": ["id", "position", "description", "quantity", "unit_amount",
-                                   "net_amount", "detail"]},
-            "customer": {"fields": ["description", "quantity", "unit_amount", "net_amount",
-                                    "detail"]},
+            "default": {"fields": ["id", "position", "kind", "description", "quantity",
+                                   "unit_amount", "list_amount", "discount_amount",
+                                   "waived_amount", "net_amount", "discounts", "tax_category",
+                                   "detail"]},
+            "preview": {"fields": ["position", "kind", "description", "quantity", "unit_amount",
+                                   "list_amount", "discount_amount", "waived_amount",
+                                   "net_amount", "discounts", "tax_category", "detail"]},
+            "customer": {"fields": ["kind", "description", "quantity", "unit_amount",
+                                    "list_amount", "discount_amount", "waived_amount",
+                                    "net_amount", "detail"]},
         }
 
     def __str__(self):

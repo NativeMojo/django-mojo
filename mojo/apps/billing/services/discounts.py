@@ -1,0 +1,87 @@
+"""Discounts an account keeps. Drafts take a copy, see drafts.py."""
+from django.db import transaction
+from django.db.models import Q
+
+from mojo.apps.billing.errors import BillingError
+from mojo.apps.billing.models import Discount
+from mojo.apps.billing.models.invoice_line import LINE_KINDS
+from mojo.apps.billing.services import inputs, ledger, pricing
+
+TERMS = ("name", "percent_bps", "fixed_amount", "covers", "reason")
+
+
+def read(account, name=None, percent_bps=None, fixed_amount=None, covers=None, reason=None):
+    """An unsaved discount from posted values."""
+    if (percent_bps is None) == (fixed_amount is None):
+        raise BillingError("invalid_field", "Send percent_bps or fixed_amount, not both")
+    covers = [] if covers is None else covers
+    kinds = [kind for kind, _ in LINE_KINDS]
+    if not isinstance(covers, (list, tuple)) or any(kind not in kinds for kind in covers):
+        raise BillingError("invalid_field", f"covers takes only {', '.join(kinds)}")
+    if pricing.SHIPPING in covers and set(covers) != {pricing.SHIPPING}:
+        raise BillingError("invalid_field", "A shipping discount cannot cover anything else")
+    row = Discount(
+        account=account, name=inputs.text(name, "name"), reason=inputs.text(reason, "reason"),
+        percent_bps=None if percent_bps is None else inputs.amount(percent_bps, "percent_bps"),
+        fixed_amount=None if fixed_amount is None else inputs.amount(fixed_amount, "fixed_amount"),
+        covers=sorted(set(covers)))
+    inputs.clean(row)
+    return row
+
+
+def in_force(account, day, next_invoice=False):
+    """The discounts a draft made on `day` takes, oldest first. Those for the
+    next invoice only come along when `next_invoice` is set."""
+    rows = Discount.objects.filter(
+        Q(starts_on=None) | Q(starts_on__lte=day), Q(ends_on=None) | Q(ends_on__gte=day),
+        account=account, is_active=True, used_on=None)
+    if not next_invoice:
+        rows = rows.filter(next_invoice_only=False)
+    return list(rows.order_by("pk"))
+
+
+@transaction.atomic
+def add_discount(account, starts_on=None, ends_on=None, next_invoice_only=False, key=None,
+                 request=None, **terms):
+    """Give an account a discount until `ends_on`, until it is ended, or once."""
+    account, event, fingerprint = ledger.begin(account.pk, "discount.created", key, {
+        "account": account.pk, "starts_on": starts_on, "ends_on": ends_on,
+        "next_invoice_only": next_invoice_only, **terms})
+    if event:
+        return Discount.objects.get(pk=event.data["discount"])
+    row = read(account, **terms)
+    row.starts_on = None if starts_on is None else inputs.day(starts_on, "starts_on")
+    row.ends_on = None if ends_on is None else inputs.day(ends_on, "ends_on")
+    if row.starts_on and row.ends_on and row.ends_on < row.starts_on:
+        raise BillingError("invalid_field", "ends_on is before starts_on")
+    row.next_invoice_only = inputs.flag(next_invoice_only, "next_invoice_only")
+    row.save()
+    ledger.finish(account, "discount.created", fingerprint, key, request, reason=row.reason,
+                  discount=row.pk)
+    return row
+
+
+@transaction.atomic
+def end_discount(discount, reason=None, ends_on=None, key=None, expected_revision=None,
+                 request=None):
+    """Stop a discount now, or after `ends_on`. Drafts and invoices keep their copy."""
+    account, event, fingerprint = ledger.begin(
+        discount.account_id, "discount.ended", key,
+        {"discount": discount.pk, "reason": reason, "ends_on": ends_on})
+    if event:
+        return Discount.objects.get(pk=event.data["discount"])
+    reason = inputs.text(reason, "reason")
+    row = Discount.objects.get(pk=discount.pk)
+    ledger.check(row, expected_revision)
+    if not row.is_active:
+        raise BillingError("wrong_state", "This discount has ended")
+    if ends_on is None:
+        row.is_active = False
+    else:
+        row.ends_on = inputs.day(ends_on, "ends_on")
+        if row.starts_on and row.ends_on < row.starts_on:
+            raise BillingError("invalid_field", "ends_on is before starts_on")
+    ledger.save(row)
+    ledger.finish(account, "discount.ended", fingerprint, key, request, reason=reason,
+                  discount=row.pk)
+    return row

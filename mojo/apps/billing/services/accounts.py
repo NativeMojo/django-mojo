@@ -5,7 +5,8 @@ from mojo.apps.billing.models import BillingAccount, IssuerProfile
 from mojo.apps.billing.services import inputs, ledger
 
 
-def _issuer(issuer):
+def find_issuer(issuer):
+    """The issuer, given itself or its slug. Without one, the only active issuer."""
     if isinstance(issuer, IssuerProfile):
         return issuer
     rows = IssuerProfile.objects.filter(is_active=True)
@@ -21,7 +22,7 @@ def _identity(group, user, issuer, currency, mode):
     """The columns that make an account unique."""
     if (group is None) == (user is None):
         raise BillingError("invalid_field", "Name a group or a user, not both")
-    issuer = _issuer(issuer)
+    issuer = find_issuer(issuer)
     return dict(issuer=issuer, group=group, user=user,
                 currency=issuer.currency if currency is None else currency,
                 mode="live" if mode is None else mode)

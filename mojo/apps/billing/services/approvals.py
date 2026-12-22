@@ -1,0 +1,223 @@
+"""A second person for money calls above the issuer's `second_approval_amount`.
+
+This is a rule for REST callers. A project's own Python calls are trusted and
+call the services directly.
+"""
+import datetime
+
+from django.db import transaction
+
+from mojo.apps.account.services import group_hierarchy
+from mojo.helpers import dates
+from mojo.models.rest import _resolve_stamp_actor
+from mojo.apps.billing.errors import ApprovalNeeded, BillingError
+from mojo.apps.billing.models import ApprovalRequest, BillingEvent, IssuerProfile
+from mojo.apps.billing.services import (
+    credits, discounts, drafts, inputs, invoices, ledger, payments, pending)
+
+EXPIRES_DAYS = 7
+WINDOW = datetime.timedelta(hours=24)
+LIMIT = "second_approval_amount"
+# kind: the call, what it is called on, its event, and the amount it moves
+CALLS = {
+    "manual_payment": (payments.record_payment, "account", "payment.cleared", lambda r: r.amount),
+    "goodwill": (payments.record_payment, "account", "credit.granted", lambda r: r.amount),
+    "payment_return": (payments.return_payment, "payment", "payment.returned", lambda r: r.amount),
+    "credit_note": (credits.credit, "invoice", "credit_note.issued", lambda r: r.total_amount),
+    # A percent discount has no amount yet, so it always needs a second person.
+    "discount": (discounts.add_discount, "account", "discount.created", lambda r: r.fixed_amount),
+    "pending_item": (pending.add_pending, "account", "pending_item.created", pending.amount),
+    "invoice_issue": (invoices.issue, "invoice", "invoice.issued", drafts.manual_amount),
+}
+
+
+class _Undo(Exception):
+    pass
+
+
+def who(user_id, actor):
+    """The person or key behind a call. A key linked to a person is that person."""
+    if user_id is not None:
+        return "user", user_id
+    return ("key", actor["api_key_id"]) if actor.get("api_key_id") else None
+
+
+def _note(account, key, **found):
+    """Add to the event a call just wrote, in the same transaction."""
+    event = BillingEvent.objects.get(account=account, request_key=key)
+    event.data.update(found)
+    event.save(update_fields=["data", "modified"])
+
+
+def _recent(account, event_kind):
+    """What went through without a second person in the last 24 hours."""
+    return sum(BillingEvent.objects.filter(
+        account=account, kind=event_kind, created__gte=dates.utcnow() - WINDOW,
+        data__has_key="limit_amount").values_list("data__limit_amount", flat=True))
+
+
+def _save_request(request, issuer, kind, values, event_reason="", **fields):
+    row = ApprovalRequest(
+        issuer=issuer, kind=kind, values=values, reason=event_reason,
+        requested_by=_resolve_stamp_actor(request), requested_actor=ledger.actor_of(request),
+        expires_at=dates.utcnow() + datetime.timedelta(days=EXPIRES_DAYS), **fields)
+    inputs.clean(row)
+    row.save()
+    _record(row, request, "requested", row.reason)
+    return row
+
+
+def _record(row, request, verb, reason=""):
+    ledger.record(request, issuer_id=row.issuer_id, account_id=row.account_id,
+                  invoice_id=row.invoice_id, payment_id=row.payment_id, kind=f"approval.{verb}",
+                  reason=reason, data={"approval": row.pk, "kind": row.kind, "amount": row.amount})
+
+
+def run_or_ask(request, kind, target, key, expected_revision=None, **values):
+    """Run the call, or save it for a second person and raise `ApprovalNeeded`.
+
+    The account is locked before anything else, so a repeat with the same
+    request ID finds either the finished call or the waiting request.
+    """
+    call, link, event_kind, amount_of = CALLS[kind]
+    key = inputs.request_key(key)
+    revision = {} if expected_revision is None else {"expected_revision": expected_revision}
+
+    def run():
+        return call(target, key=key, request=request, **revision, **values)
+    with transaction.atomic():
+        account = ledger.lock_account(target.pk if link == "account" else target.account_id)
+        if BillingEvent.objects.filter(account=account, request_key=key).exists():
+            return run()        # answered from the first result
+        fingerprint = ledger.fingerprint_of(kind, [target.pk, values])
+        waiting = ApprovalRequest.objects.filter(account=account, request_key=key).first()
+        if waiting is not None and waiting.fingerprint != fingerprint:
+            raise BillingError("idempotency_conflict", "This request ID was used for something else")
+        limit = account.issuer.second_approval_amount
+        if waiting is None and limit is None:
+            return run()
+        if waiting is None:
+            try:
+                # A trial run checks everything and gives the amount.
+                with transaction.atomic():
+                    result = run()
+                    amount = amount_of(result)
+                    if amount == 0:
+                        return result
+                    if amount is not None and amount + _recent(account, event_kind) < limit:
+                        _note(account, key, limit_amount=amount)
+                        return result
+                    raise _Undo
+            except _Undo:
+                pass
+            if kind == "invoice_issue":     # what is approved is this draft, as it is now
+                values = {**values, **revision}
+            waiting = _save_request(
+                request, account.issuer, kind, values, values.get("reason") or "", account=account,
+                amount=amount, currency=account.currency, request_key=key, fingerprint=fingerprint,
+                **({} if link == "account" else {link: target}))
+    raise ApprovalNeeded(waiting)
+
+
+def _lock(approval):
+    """The row as stored, under the lock its call takes."""
+    if approval.account_id:
+        ledger.lock_account(approval.account_id)
+    else:
+        group_hierarchy.lock_rows(IssuerProfile.objects.filter(pk=approval.issuer_id)).get()
+    return ApprovalRequest.objects.select_related(
+        "issuer", "account", "invoice", "payment").get(pk=approval.pk)
+
+
+def _involved(row):
+    """Everyone who may not approve: whoever asked, and for a draft whoever worked on it."""
+    calls = [(row.requested_by_id, row.requested_actor)]
+    if row.kind == "invoice_issue":
+        calls += BillingEvent.objects.filter(invoice=row.invoice).values_list("user", "actor")
+    return {who(*call) for call in calls}
+
+
+def _decide(row, state, request, reason="", **found):
+    for name, value in found.items():
+        setattr(row, name, value)
+    row.state, row.decision_reason, row.decided_at = state, reason, dates.utcnow()
+    row.decided_by, row.decided_actor = _resolve_stamp_actor(request), ledger.actor_of(request)
+    inputs.clean(row)
+    ledger.save(row)
+    _record(row, request, state, reason)
+    return row
+
+
+def _run_saved(row, request):
+    call, link, event_kind, amount_of = CALLS[row.kind]
+    result = call(getattr(row, link), key=row.request_key, request=request, **row.values)
+    if amount_of(result) != row.amount:
+        raise BillingError("record_changed", "The amount changed since this was asked for")
+    _note(row.account, row.request_key, approval=row.pk)
+    return result.pk
+
+
+@transaction.atomic
+def approve(approval, request, expected_revision=None):
+    """Do what was asked for. If it is refused now, the request fails and nothing moves."""
+    row = _lock(approval)
+    if row.state == "approved":
+        return row
+    if row.shown_status() != "waiting":
+        raise BillingError("wrong_state", f"This request is {row.shown_status()}")
+    ledger.check(row, expected_revision)
+    user = _resolve_stamp_actor(request)
+    if who(user and user.pk, ledger.actor_of(request)) in _involved(row) | {None}:
+        raise BillingError("own_request", "Someone who was not part of this must approve it")
+    try:
+        with transaction.atomic():
+            result = _raise_limit(row, request) if row.kind == "limit_change" \
+                else _run_saved(row, request)
+    except BillingError as err:
+        return _decide(row, "failed", request, error=err.reason)
+    return _decide(row, "approved", request, result_id=result)
+
+
+@transaction.atomic
+def reject(approval, request, reason=None, expected_revision=None):
+    """Refuse it. Whoever asked may also use this to take the request back."""
+    row = _lock(approval)
+    if row.state == "rejected":
+        return row
+    if row.shown_status() != "waiting":
+        raise BillingError("wrong_state", f"This request is {row.shown_status()}")
+    ledger.check(row, expected_revision)
+    return _decide(row, "rejected", request, inputs.text(reason, "reason"))
+
+
+def ask_to_raise_limit(issuer):
+    """Called before an issuer is saved. Lowering the limit is an ordinary edit.
+    Raising or removing it waits for a second person, or one person could lift
+    the limit, act, and put it back."""
+    inputs.clean(issuer)
+    new, request = getattr(issuer, LIMIT), issuer.active_request
+    with transaction.atomic():
+        stored = issuer.lock_stored()
+        old = getattr(stored, LIMIT)
+        if old is None or (new is not None and new <= old):
+            return
+        if issuer.changed_from(stored) != [LIMIT]:
+            raise BillingError("invalid_field", "Raise the approval limit in an edit of its own")
+        ledger.check(stored, inputs.revision(issuer._expected_revision))
+        values, actor = {LIMIT: new, "was": old}, ledger.actor_of(request)
+        waiting = ApprovalRequest.objects.filter(
+            issuer=stored, kind="limit_change", state="waiting", expires_at__gt=dates.utcnow(),
+            values=values, requested_actor=actor).first()
+        waiting = waiting or _save_request(request, stored, "limit_change", values)
+    raise ApprovalNeeded(waiting)
+
+
+def _raise_limit(row, request):
+    issuer = row.issuer
+    if getattr(issuer, LIMIT) != row.values["was"]:
+        raise BillingError("record_changed", "The limit changed since this was asked for")
+    setattr(issuer, LIMIT, row.values[LIMIT])
+    ledger.save(issuer)
+    ledger.record(request, issuer=issuer, kind="issuer.updated",
+                  data={"fields": [LIMIT], "approval": row.pk})
+    return issuer.pk

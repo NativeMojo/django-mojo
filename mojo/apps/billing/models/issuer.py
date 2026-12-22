@@ -3,11 +3,14 @@ from django.db import models
 from mojo.apps.account.services import fresh_auth, group_hierarchy
 from mojo.models import MojoModel
 from mojo.apps.billing.errors import BillingError
-from .revisioned import CURRENCY, Revisioned
+from .revisioned import CURRENCY, MONEY, Revisioned
 
 
 class IssuerProfile(Revisioned, MojoModel):
-    """A company that sends invoices."""
+    """A company that sends invoices.
+
+    At or above `second_approval_amount`, someone else must approve. Empty means never.
+    """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
     modified = models.DateTimeField(auto_now=True, db_index=True)
@@ -21,6 +24,7 @@ class IssuerProfile(Revisioned, MojoModel):
     credit_prefix = models.CharField(max_length=16, blank=True, default="CN-")
     terms_days = models.PositiveSmallIntegerField(default=30)
     payment_instructions = models.TextField(blank=True, default="")
+    second_approval_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
     is_active = models.BooleanField(default=True)
 
     class RestMeta:
@@ -39,7 +43,7 @@ class IssuerProfile(Revisioned, MojoModel):
             "default": {"fields": [
                 "id", "created", "modified", "revision", "slug", "legal_name", "address", "email",
                 "timezone", "currency", "invoice_prefix", "credit_prefix", "terms_days",
-                "payment_instructions", "is_active"]},
+                "payment_instructions", "second_approval_amount", "is_active"]},
         }
 
     def lock_stored(self):
@@ -49,3 +53,9 @@ class IssuerProfile(Revisioned, MojoModel):
         fresh_auth.require_fresh(self.active_request, 900)
         if IssuerProfile.objects.exclude(pk=self.pk).filter(slug=self.slug).exists():
             raise BillingError("already_exists", "That slug is taken")
+
+    def atomic_save(self):
+        from mojo.apps.billing.services import approvals
+        if self.pk is not None:
+            approvals.ask_to_raise_limit(self)
+        super().atomic_save()

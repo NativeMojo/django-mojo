@@ -2,9 +2,22 @@
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
 
-ACTIONS = {"issue": {}, "void": {"reason": "x"}, "write_off": {"reason": "x"},
-           "use_credit": {"amount": 5}, "return_payment": {"reason": "x"}}
-AUDIT = {   # the event each action writes
+CHARGE = {"description": "Rush", "quantity": 1, "unit_amount": 50}
+ACTIONS = {
+    "issue": {}, "void": {"reason": "x"}, "write_off": {"reason": "x"}, "use_credit": {"amount": 5},
+    "return_payment": {"reason": "x"}, "credit": {"reason": "x"},
+    "add_line": {**CHARGE, "reason": "x"}, "remove_line": lambda row: {"line": row.lines.first().pk},
+    "add_discount": {"name": "Off", "percent_bps": 5000, "reason": "x"},
+    "remove_discount": {"discount": 1}, "set_shipping": {"option": "ground"},
+    "end": {"reason": "x"}, "remove": {"reason": "x"}}
+AUDIT = {   # the event each action writes, and what its data must hold
+    "credit": ("credit_note.issued", {"amount": 100}),
+    "add_line": ("invoice.line_added", {"total_amount": 150, "values": CHARGE}),
+    "remove_line": ("invoice.line_removed", {"total_amount": 0}),
+    "add_discount": ("invoice.discount_added", {"total_amount": 50}),
+    "remove_discount": ("invoice.discount_removed", {"total_amount": 100, "values": {"discount": 1}}),
+    "set_shipping": ("invoice.shipping_set", {"total_amount": 850}),
+    "end": ("discount.ended", {}), "remove": ("pending_item.removed", {}),
     "issue": ("invoice.issued", {"total_amount": 100}), "void": ("invoice.voided", {}),
     "write_off": ("invoice.written_off", {"amount": 100}),
     "use_credit": ("invoice.credit_used", {"amount": 5}),
@@ -12,15 +25,28 @@ AUDIT = {   # the event each action writes
 
 
 def _target(w, account, name):
-    if name == "issue":
+    from mojo.apps.billing.services import discounts, drafts, pending
+    if name in ("issue", "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping"):
         row = w.draft(account)
+        if name == "remove_discount":
+            drafts.add_discount(row, "x", name="Off", percent_bps=5000)
     elif name == "return_payment":
         row = w.pay(account, 10)
+    elif name == "end":
+        row = discounts.add_discount(account, name="Old", fixed_amount=1, starts_on="2099-01-01", reason="x")
+    elif name == "remove":
+        row = pending.add_pending(account, "Overage", 5, reason="x")
     else:
         row = w.issued(account)
         if name == "use_credit":
             w.pay(account, 50)
-    return row, f"{'payment' if name == 'return_payment' else 'invoice'}/{row.pk}"
+    path = {"return_payment": "payment", "end": "discount", "remove": "pending_item"}.get(name, "invoice")
+    return row, f"{path}/{row.pk}"
+
+
+def _values(name, row):
+    values = ACTIONS[name]
+    return values(row) if callable(values) else values
 
 
 def _events(account):
@@ -31,12 +57,14 @@ def _events(account):
 @th.django_unit_test("actions: request ID, revision and a body of their own are required")
 def test_every_action(opts):
     w = bt.World(opts, "act")
+    w.option()
     account = w.account(w.group())
     person = w.user(*bt.STAFF)
     boss, key = w.signed_in(person), w.key(account.group, *bt.STAFF)
     assert _events(account).get().kind == "account.created", "creating an account writes an event"
-    for name, values in ACTIONS.items():
+    for name in ACTIONS:
         row, path = _target(w, account, name)
+        values = _values(name, row)
         good = bt.action(row, **values)
         revision, before = good["expected_revision"], _events(account).count()
         no_key = {k: v for k, v in good.items() if k != "idempotency_key"}
@@ -62,14 +90,17 @@ def test_every_action(opts):
         event = _events(account).first()
         assert _events(account).count() == before + 1 and event.user_id == person.pk, \
             f"{name} must write one event with the person who did it"
-        assert (event.kind, event.data, event.reason) == (*AUDIT[name], values.get("reason", "")) and \
-            row.pk in (event.invoice_id, event.payment_id), \
+        kind, held = AUDIT[name]
+        assert (event.kind, {**event.data, **held}, event.reason) == (
+            kind, event.data, values.get("reason", "")) and row.pk in (
+            event.invoice_id, event.payment_id, event.data.get("discount"), event.data.get("pending_item")), \
             f"{name} wrote the wrong event: {event.kind} {event.data} {event.reason!r}"
         again = boss.post(path, {name: good})
         assert again.status_code == 200 and again.json["data"] == done.json["data"], \
             f"a repeated {name} must return the same record"
         assert _events(account).count() == before + 1, f"a repeated {name} must write no second event"
         row, path = _target(w, account, name)
+        values = _values(name, row)
         assert key.post(path, {name: bt.action(row, **values)}).status_code == 200, f"a key must {name}"
         event = _events(account).first()
         assert event.user_id is None and event.actor.get("api_key_id") and "user_id" not in event.actor, \
@@ -83,14 +114,16 @@ def test_every_action(opts):
 def test_reason(opts):
     w = bt.World(opts, "act-why")
     account, boss = w.account(), w.staff()
-    for name in ("void", "write_off", "return_payment"):
+    for name in ("void", "write_off", "return_payment", "credit", "add_line", "add_discount", "end", "remove"):
+        others = {k: v for k, v in ACTIONS[name].items() if k != "reason"}
         row, path = _target(w, account, name)
+        revision = bt.fresh(row).revision
         for bad in (None, "", "   ", 5, ["x"], "x" * 501):
-            got = bt.answer(boss.post(path, {name: bt.action(row, reason=bad)}))
+            got = bt.answer(boss.post(path, {name: bt.action(row, **others, reason=bad)}))
             assert got == (400, "invalid_field"), f"{name} with reason {str(bad)[:9]!r}: {got}"
-        assert bt.answer(boss.post(path, {name: bt.action(row)})) == (400, "invalid_field"), \
+        assert bt.answer(boss.post(path, {name: bt.action(row, **others)})) == (400, "invalid_field"), \
             f"{name} without a reason must be refused"
-        assert bt.fresh(row).state in ("issued", "cleared"), f"a refused {name} changed the record"
+        assert bt.fresh(row).revision == revision, f"a refused {name} changed the record"
 
 
 @th.django_unit_test("payment over REST: checks, one event, retry and hold times")

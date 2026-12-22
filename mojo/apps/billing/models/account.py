@@ -25,6 +25,7 @@ class BillingAccount(Revisioned, MojoModel):
     email = models.EmailField(blank=True, default="")
     extra_emails = models.JSONField(blank=True, default=list)
     billing_address = models.JSONField(blank=True, default=dict)
+    shipping_address = models.JSONField(blank=True, default=dict)
     currency = models.CharField(max_length=3, validators=CURRENCY)
     mode = models.CharField(max_length=8, choices=MODES, default="live")
     terms_days = models.PositiveSmallIntegerField(null=True, blank=True)
@@ -56,7 +57,7 @@ class BillingAccount(Revisioned, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = []
         SEARCH_FIELDS = ["name", "email", "po_number"]
-        JSON_REPLACE_FIELDS = ["billing_address"]
+        JSON_REPLACE_FIELDS = ["billing_address", "shipping_address"]
         NO_SAVE_FIELDS = ["modified", "revision", "issuer", "group", "user", "currency", "mode",
                           "credit_amount"]
         GRAPHS = {
@@ -69,7 +70,8 @@ class BillingAccount(Revisioned, MojoModel):
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "group", "user", "name",
-                    "email", "extra_emails", "billing_address", "currency", "mode", "terms_days",
+                    "email", "extra_emails", "billing_address", "shipping_address", "currency",
+                    "mode", "terms_days",
                     "po_number", "internal_notes", "credit_amount"],
                 "graphs": {"issuer": "basic"}},
             "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount"]},
@@ -84,8 +86,8 @@ class BillingAccount(Revisioned, MojoModel):
         from mojo.apps.account.models import Group, User
         from mojo.apps.billing.services import accounts, inputs
         data = inputs.only(request.DATA, "group", "user", "name", "issuer", "currency", "mode",
-                           "email", "extra_emails", "billing_address", "terms_days", "po_number",
-                           "internal_notes")
+                           "email", "extra_emails", "billing_address", "shipping_address",
+                           "terms_days", "po_number", "internal_notes")
         group, user = data.pop("group", None), data.pop("user", None)
         if (group is None) == (user is None):
             raise BillingError("invalid_field", "Send a group or a user, not both")

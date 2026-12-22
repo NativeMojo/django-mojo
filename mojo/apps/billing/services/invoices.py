@@ -1,5 +1,4 @@
 import datetime
-from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import transaction
 from django.db.models import OuterRef, Subquery, Sum
@@ -8,61 +7,61 @@ from objict import objict
 from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import Invoice, InvoiceLine, Payment, PaymentAllocation
-from mojo.apps.billing.services import inputs, ledger
+from mojo.apps.billing.models import Invoice, Payment, PaymentAllocation
+from mojo.apps.billing.services import drafts, inputs, ledger
 
 
-def _line(position, values):
-    # quantity goes in as text, because JSON gives a float: 1.15 x 10 is 12, not 11.
-    values = inputs.only(values, "description", "quantity", "unit_amount", "detail")
-    line = InvoiceLine(
-        position=position, description=values.get("description", ""),
-        quantity=str(values.get("quantity")), detail=values.get("detail", {}),
-        unit_amount=inputs.amount(values.get("unit_amount"), "unit_amount"))
-    inputs.clean(line)
-    line.net_amount = int((line.quantity * line.unit_amount).quantize(Decimal(1), ROUND_HALF_UP))
-    return line
+def _fields(account, reference="", po_number=None, due_on=None, customer_note="",
+            internal_notes="", payment_instructions=""):
+    return {"reference": reference, "customer_note": customer_note,
+            "internal_notes": internal_notes, "payment_instructions": payment_instructions,
+            "po_number": account.po_number if po_number is None else po_number,
+            "due_on": None if due_on is None else inputs.day(due_on, "due_on")}
+
+
+def preview(account, lines=None, discounts=None, shipping=None, ship_to=None,
+            include_pending=False):
+    """What `create_invoice` would charge. Takes no lock and saves nothing."""
+    invoice, rows = drafts.build(account, lines, discounts, shipping, ship_to, include_pending)
+    return {"currency": invoice.currency,
+            **{name: getattr(invoice, name) for name in (
+                "subtotal_amount", "discount_amount", "shipping_amount", "total_amount",
+                "discounts", "shipping", "ship_to")},
+            "lines": [line.to_dict("preview") for line in rows]}
 
 
 @transaction.atomic
-def create_invoice(account, lines, reference="", po_number=None, due_on=None, customer_note="",
-                   internal_notes="", payment_instructions="", key=None, request=None):
-    """Create a draft with its lines. It has no number and owes nothing yet."""
+def create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None,
+                   include_pending=False, key=None, request=None, **fields):
+    """Create a draft. It has no number and owes nothing yet.
+
+    `fields` are `reference`, `po_number`, `due_on`, `customer_note`,
+    `internal_notes` and `payment_instructions`."""
     account, event, fingerprint = ledger.begin(account.pk, "invoice.created", key, {
-        "account": account.pk, "lines": lines, "reference": reference, "po_number": po_number,
-        "due_on": due_on, "customer_note": customer_note, "internal_notes": internal_notes,
-        "payment_instructions": payment_instructions})
+        "account": account.pk, "lines": lines, "discounts": discounts, "shipping": shipping,
+        "ship_to": ship_to, "include_pending": include_pending, **fields})
     if event:
         return event.invoice
-    if not isinstance(lines, (list, tuple)) or not lines:
-        raise BillingError("invalid_field", "lines must be a list with at least one line")
-    lines = [_line(position, values) for position, values in enumerate(lines, 1)]
-    total = sum(line.net_amount for line in lines)
-    invoice = Invoice(
-        account=account, issuer_id=account.issuer_id, mode=account.mode, currency=account.currency,
-        reference=reference, po_number=account.po_number if po_number is None else po_number,
-        due_on=None if due_on is None else inputs.day(due_on, "due_on"),
-        customer_note=customer_note, internal_notes=internal_notes,
-        payment_instructions=payment_instructions, subtotal_amount=total, total_amount=total)
-    inputs.clean(invoice)
-    invoice.save()
-    for line in lines:
-        line.invoice = invoice
-    InvoiceLine.objects.bulk_create(lines)
+    invoice, rows = drafts.build(account, lines, discounts, shipping, ship_to, include_pending,
+                                 **_fields(account, **fields))
+    drafts.save_new(invoice, rows)
     ledger.finish(account, "invoice.created", fingerprint, key, request, invoice=invoice,
-                  total_amount=total)
+                  total_amount=invoice.total_amount)
     return invoice
 
 
 @transaction.atomic
 def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
-    """Turn a draft into a bill: freeze both parties, date it and number it."""
+    """Turn a draft into a bill: freeze both parties, date it and number it.
+    Its amounts are the draft's. Nothing is priced again."""
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "invoice.issued", key, {"invoice": invoice.pk, "due_on": due_on})
     if event:
         return event.invoice
     row = Invoice.objects.select_related("issuer").get(pk=invoice.pk)
     ledger.check(row, expected_revision, "draft")
+    if not row.lines.exists():
+        raise BillingError("wrong_state", "This invoice has no lines")
     issuer = row.issuer
     row.bill_to = {"name": account.name, "address": account.billing_address, "email": account.email}
     row.issued_by_profile = {"name": issuer.legal_name, "address": issuer.address,
@@ -86,7 +85,8 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
 
 @transaction.atomic
 def void(invoice, reason=None, key=None, expected_revision=None, request=None):
-    """Cancel an invoice. It keeps its number, and credit used on it goes back."""
+    """Cancel an invoice. It keeps its number. Credit used on it goes back, and
+    so do charges and discounts that were waiting for the next invoice."""
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "invoice.voided", key, {"invoice": invoice.pk, "reason": reason})
     if event:
@@ -94,6 +94,9 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
     reason = inputs.text(reason, "reason")
     row = Invoice.objects.get(pk=invoice.pk)
     ledger.check(row, expected_revision, "draft", "issued")
+    if row.credited_amount:
+        # Voiding would free charges the credit note already settled.
+        raise BillingError("wrong_state", "This invoice has a credit note. Credit the rest instead.")
     used = ledger.net_rows(row)
     if any(part["kind"] == "payment" for part in used):
         raise BillingError("wrong_state", "Return the payment on this invoice first")
@@ -101,6 +104,7 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
         payment = Payment.objects.get(pk=part["payment"])
         ledger.move(payment, row, -part["net"], "credit")
         ledger.recount_payment(payment)
+    drafts.release(row)
     row.state = "void"
     ledger.recount_invoice(row)
     if used:
@@ -145,6 +149,7 @@ def status(invoice):
     paid = row.shown_status() == "paid"
     return objict(state=row.state, status=row.shown_status(), mode=row.mode,
                   currency=row.currency, total_amount=row.total_amount,
-                  balance_amount=row.balance_amount, is_paid=paid,
+                  balance_amount=row.balance_amount, credited_amount=row.credited_amount,
+                  is_paid=paid,
                   funds_cleared=paid and not row.held_until,
                   hold_until=row.held_until)

@@ -1,13 +1,27 @@
 """Who reaches which billing records: their own group and its children, nothing else."""
+import datetime
+
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
 
 
+DECIDE = "approve_money"
+
+
 def _rows(w, account):
     """One of each record on an account, enough to try every request once."""
+    from mojo.apps.billing.models import ApprovalRequest
+    from mojo.apps.billing.services import credits, discounts, pending
+    from mojo.helpers import dates
     w.pay(account, 50)
-    return dict(draft=w.draft(account), bill=w.issued(account), second=w.issued(account),
-                payment=w.pay(account, 10))
+    third = w.issued(account)
+    return dict(
+        draft=w.draft(account), bill=w.issued(account), second=w.issued(account), third=third,
+        payment=w.pay(account, 10), note=credits.credit(third, "x", [{"line": third.lines.get().pk, "amount": 5}]),
+        discount=discounts.add_discount(account, name="Off", fixed_amount=1, starts_on="2099-01-01", reason="x"),
+        charge=pending.add_pending(account, "Overage", 5, reason="x"),
+        ask=ApprovalRequest.objects.create(issuer_id=account.issuer_id, account=account, kind="goodwill",
+                                           expires_at=dates.utcnow() + datetime.timedelta(days=1)))
 
 
 def _requests(account, rows, group):
@@ -17,6 +31,22 @@ def _requests(account, rows, group):
     yield "read account", f"account/{account.pk}", None
     yield "read invoice", f"invoice/{bill.pk}", None
     yield "read payment", f"payment/{payment.pk}", None
+    yield "read discount", f"discount/{rows['discount'].pk}", None
+    yield "read charge", f"pending_item/{rows['charge'].pk}", None
+    yield "read credit note", f"credit_note/{rows['note'].pk}", None
+    yield "read approval", f"approval/{rows['ask'].pk}", None
+    new = {**where, "account": account.pk, "reason": "x"}
+    yield "preview", "preview", {**where, "account": account.pk, "lines": bt.lines(5)}
+    yield "create discount", "discount", {
+        **new, "idempotency_key": bt.new_key(), "name": "Off", "fixed_amount": 1, "starts_on": "2099-01-01"}
+    yield "create charge", "pending_item", {
+        **new, "idempotency_key": bt.new_key(), "description": "Overage", "unit_amount": 5}
+    yield "end", f"discount/{rows['discount'].pk}", {**where, "end": bt.action(rows["discount"], reason="x")}
+    yield "remove", f"pending_item/{rows['charge'].pk}", {**where, "remove": bt.action(rows["charge"], reason="x")}
+    yield "credit", f"invoice/{rows['third'].pk}", {**where, "credit": bt.action(rows["third"], reason="x")}
+    yield "reject", f"approval/{rows['ask'].pk}", {**where, "reject": bt.action(rows["ask"], reason="x")}
+    yield "add_line", f"invoice/{draft.pk}", {**where, "add_line": bt.action(
+        draft, description="Rush", quantity=1, unit_amount=5, reason="x")}
     yield "edit account", f"account/{account.pk}", {
         **where, "name": "Changed", "expected_revision": bt.fresh(account).revision}
     yield "edit invoice", f"invoice/{draft.pk}", {
@@ -40,10 +70,11 @@ def _send(caller, path, body, group):
 
 
 def _stored(account):
-    from mojo.apps.billing.models import BillingAccount, BillingEvent, Invoice, Payment
+    from mojo.apps.billing.models import (
+        ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Discount, Invoice, Payment, PendingItem)
     return [list(BillingAccount.objects.filter(pk=account.pk).values())] + [
         list(model.objects.filter(account=account).order_by("pk").values())
-        for model in (Invoice, Payment, BillingEvent)]
+        for model in (Invoice, Payment, BillingEvent, Discount, PendingItem, CreditNote, ApprovalRequest)]
 
 
 def _family(w):
@@ -58,8 +89,8 @@ def _family(w):
 
 
 def _callers(w, own):
-    person = w.member(own, *bt.STAFF)
-    return dict(member=w.signed_in(person), key=w.key(own, *bt.STAFF),
+    person = w.member(own, *bt.STAFF, DECIDE)
+    return dict(member=w.signed_in(person), key=w.key(own, *bt.STAFF, DECIDE),
                 key_as_member=w.key(own, user=person, override_user=True))
 
 
@@ -110,7 +141,8 @@ def test_lists(opts):
         rows = got.json["data"] if got.status_code == 200 else []
         return {names.get(row["id" if path == "account" else "account_id"]) for row in rows}
     for who, caller in _callers(w, groups["own"]).items():
-        for path in ("account", "invoice", "payment", "event"):
+        for path in ("account", "invoice", "payment", "event", "discount", "pending_item", "credit_note",
+                     "approval"):
             mine = seen(caller, path)
             assert "own" in mine and mine <= {"own", "child"}, f"{who} listing {path} saw {mine}"
             assert seen(caller, path, group=groups["child"].pk) == {"child"}, \
@@ -118,8 +150,9 @@ def test_lists(opts):
             for name, group in groups.items():
                 found = seen(caller, path, group=group.pk)
                 assert found <= {"own", "child"}, f"{who} listing {path} for {name} saw {found}"
-        issuers = caller.get("issuer")
-        assert issuers.status_code == 403 or not issuers.json["data"], f"{who} must not list issuers"
+        for path in ("issuer", "shipping_option"):
+            hidden = caller.get(path)
+            assert hidden.status_code == 403 or not hidden.json["data"], f"{who} must not list {path}"
         assert caller.get(f"issuer/{w.issuer.pk}").status_code == 403, f"{who} must not read an issuer"
     staff = w.staff("view_billing")
     everything = set().union(*(seen(staff, "account", issuer=issuer) for issuer in (
@@ -157,16 +190,18 @@ def test_each_permission(opts):
     group = w.group()
     account = w.account(group)
     rows = _rows(w, account)
-    reads = {"read account", "read invoice", "read payment"}
+    reads = {"read account", "read invoice", "read payment", "read approval"}
+    office = reads | {"read discount", "read charge", "read credit note"}
     money_in = {"record payment", "return_payment"}
     before = _stored(account)
-    for perms, allowed in ((["view_billing"], reads), (["record_payments"], reads | money_in),
+    for perms, allowed in ((["view_billing"], office), (["record_payments"], reads | money_in),
+                           ([DECIDE], {"read approval", "reject"}),
                            (["manage_billing"], None), (["billing"], set()),
                            (["view_account_billing"], set()), ([], set())):
         caller = w.signed_in(w.member(group, *perms))
         for what, path, body in _requests(account, rows, group):
             if allowed is None:
-                if what not in money_in:
+                if what not in money_in | {"reject"}:
                     continue
             elif what in allowed:
                 if body is None:
@@ -188,10 +223,16 @@ def test_no_delete(opts):
     boss = w.staff(*bt.STAFF, "configure_billing")
     before = _stored(account)
     for path in (f"account/{account.pk}", f"invoice/{rows['draft'].pk}",
-                 f"payment/{rows['payment'].pk}", f"issuer/{w.issuer.pk}"):
+                 f"payment/{rows['payment'].pk}", f"issuer/{w.issuer.pk}", f"discount/{rows['discount'].pk}",
+                 f"pending_item/{rows['charge'].pk}", f"credit_note/{rows['note'].pk}",
+                 f"approval/{rows['ask'].pk}", f"shipping_option/{w.option().pk}"):
         assert boss.delete(path).status_code in (403, 404, 405), f"DELETE {path} must be refused"
     event = boss.get("event", account=account.pk).json["data"][0]["id"]
     assert boss.post(f"event/{event}", {"reason": "x"}).status_code in (403, 404, 405), \
         "an event cannot be edited"
     assert boss.post("event", {"kind": "x"}).status_code in (403, 404, 405), "an event cannot be posted"
+    assert boss.post("credit_note", {"account": account.pk, "invoice": rows["third"].pk, "total_amount": 5}
+                     ).status_code in (403, 404, 405), "a credit note is made by its invoice only"
+    assert boss.post(f"credit_note/{rows['note'].pk}", {"reason": "y"}).status_code in (403, 404, 405), \
+        "and is never edited"
     assert _stored(account) == before, "a refused request changed something"

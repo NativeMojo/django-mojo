@@ -50,6 +50,10 @@ class Revisioned(models.Model):
         ledger.lock_account(self.account_id)
         return type(self).objects.get(pk=self.pk)
 
+    def changed_from(self, stored):
+        return [f.name for f in self._meta.concrete_fields
+                if getattr(self, f.attname) != getattr(stored, f.attname)]
+
     def atomic_save(self):
         """Save only what changed, under the lock. The framework version writes
         every column of the loaded copy, which could undo a payment update."""
@@ -60,8 +64,7 @@ class Revisioned(models.Model):
                 self.save()
                 return ledger.log_edit(self, "created")
             stored = self.lock_stored()
-            changed = [f.name for f in self._meta.concrete_fields
-                       if getattr(self, f.attname) != getattr(stored, f.attname)]
+            changed = self.changed_from(stored)
             if not changed:
                 return
             expected = inputs.revision(self._expected_revision)

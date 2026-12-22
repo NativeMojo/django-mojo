@@ -18,7 +18,7 @@ from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import (
     BillingAccount, BillingEvent, Invoice, IssuerProfile, NumberSequence, Payment,
-    PaymentAllocation)
+    PaymentAllocation, ShippingOption)
 from mojo.apps.billing.services import inputs
 
 
@@ -26,10 +26,14 @@ def lock_account(account_id):
     return group_hierarchy.lock_rows(BillingAccount.objects.filter(pk=account_id)).get()
 
 
+def fingerprint_of(kind, values):
+    return hash_to_hex(json.dumps([kind, values], sort_keys=True, default=str))
+
+
 def begin(account_id, kind, key, values):
     """Lock the account. Returns it, an earlier event with this key, and the fingerprint."""
     account = lock_account(account_id)
-    fingerprint = hash_to_hex(json.dumps([kind, values], sort_keys=True, default=str))
+    fingerprint = fingerprint_of(kind, values)
     event = None
     if key is not None:
         event = BillingEvent.objects.filter(
@@ -46,7 +50,7 @@ def check(row, expected_revision, *states):
         raise BillingError("wrong_state", f"This record is {row.state}")
 
 
-def _actor(request):
+def actor_of(request):
     if request is None:
         return {"credential_kind": "system"}
     actor = safe_actor_context(request)
@@ -56,25 +60,33 @@ def _actor(request):
     return actor
 
 
-def _event(request, **values):
-    event = BillingEvent(user=_resolve_stamp_actor(request), actor=_actor(request), **values)
+def record(request, **values):
+    """Write one audit event."""
+    event = BillingEvent(user=_resolve_stamp_actor(request), actor=actor_of(request), **values)
     inputs.clean(event)
     event.save()
 
 
 def finish(account, kind, fingerprint, key, request, reason="", invoice=None, payment=None, **data):
-    _event(request, issuer_id=account.issuer_id, account=account, invoice=invoice, payment=payment,
+    record(request, issuer_id=account.issuer_id, account=account, invoice=invoice, payment=payment,
            kind=kind, reason=reason, data=data, fingerprint=fingerprint,
            request_key=None if key is None else inputs.request_key(key))
 
 
 def log_edit(row, verb, changed=()):
     """Record a plain create or edit, with field names only."""
-    record = {IssuerProfile: "issuer", BillingAccount: "account", Invoice: "invoice"}[type(row)]
-    links = {"issuer": row} if record == "issuer" else {"issuer_id": row.issuer_id, record: row}
-    if record == "invoice":
+    name = {IssuerProfile: "issuer", BillingAccount: "account", Invoice: "invoice",
+            ShippingOption: "shipping_option"}[type(row)]
+    data = {"fields": list(changed)}
+    if name == "issuer":
+        links = {"issuer": row}
+    elif name == "shipping_option":
+        links, data[name] = {"issuer_id": row.issuer_id}, row.pk
+    else:
+        links = {"issuer_id": row.issuer_id, name: row}
+    if name == "invoice":
         links["account_id"] = row.account_id
-    _event(row.active_request, kind=f"{record}.{verb}", data={"fields": list(changed)}, **links)
+    record(row.active_request, kind=f"{name}.{verb}", data=data, **links)
 
 
 def next_number(issuer, mode, kind):
@@ -103,25 +115,50 @@ def net_rows(row):
                 .annotate(net=Sum("amount")).filter(net__gt=0).order_by("payment", "invoice", "kind"))
 
 
-def _save(row):
+def release(invoice, amount):
+    """Take money off an invoice, goodwill first, then the newest payment. It is
+    the account's credit again. Each row keeps its kind, or a payment that is
+    returned later would take back more than it put in."""
+    rows = net_rows(invoice)
+    payments = {row.pk: row for row in Payment.objects.filter(pk__in=[r["payment"] for r in rows])}
+
+    def newest(row):
+        payment = payments[row["payment"]]
+        return payment.method_kind == "goodwill", payment.received_on, payment.pk
+    changed = {}
+    for row in sorted(rows, key=newest, reverse=True):
+        take = min(amount, row["net"])
+        if take:
+            payment = changed[row["payment"]] = payments[row["payment"]]
+            move(payment, invoice, -take, row["kind"])
+            amount -= take
+    for payment in changed.values():
+        recount_payment(payment)
+
+
+def save(row):
     row.revision += 1
     row.save()
 
 
 def recount_payment(payment):
     payment.unused_amount = payment.amount - net(payment) if payment.state == "cleared" else 0
-    _save(payment)
+    save(payment)
 
 
 def recount_invoice(invoice):
-    # Money that arrives after a write-off shrinks the write-off.
-    owed = invoice.total_amount - net(invoice) if invoice.state == "issued" else 0
+    # Money or a credit note that arrives after a write-off shrinks the write-off.
+    owed = 0
+    if invoice.state == "issued":
+        invoice.credited_amount = invoice.credit_notes.aggregate(
+            total=Sum("total_amount"))["total"] or 0
+        owed = invoice.total_amount - invoice.credited_amount - net(invoice)
     invoice.written_off_amount = min(invoice.written_off_amount, owed)
     invoice.balance_amount = owed - invoice.written_off_amount
-    _save(invoice)
+    save(invoice)
 
 
 def recount_account(account):
     account.credit_amount = Payment.objects.filter(account=account).aggregate(
         credit=Sum("unused_amount"))["credit"] or 0
-    _save(account)
+    save(account)

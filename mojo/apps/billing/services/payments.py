@@ -13,7 +13,7 @@ def _pay(account, payment, values, left):
     if invoice is None:
         raise BillingError("not_found", "Invoice not found on this account")
     ledger.check(invoice, None, "issued")
-    limit = min(left, invoice.total_amount - ledger.net(invoice))
+    limit = min(left, invoice.balance_amount + invoice.written_off_amount)
     amount = values.get("amount")
     amount = limit if amount is None else inputs.amount(amount)
     if not 0 < amount <= limit:
@@ -25,17 +25,23 @@ def _pay(account, payment, values, left):
 
 @transaction.atomic
 def record_payment(account, amount, method_kind, received_on, key, invoices=(), reference="",
-                   hold_until=None, expected_revision=None, request=None):
+                   hold_until=None, reason="", expected_revision=None, request=None):
     """Record money received. `invoices` is [{"invoice": id, "amount": n}], paid
-    in that order. What is left over is the account's credit."""
+    in that order. What is left over is the account's credit.
+
+    `method_kind="goodwill"` gives credit instead. It needs a reason, and its
+    event is `credit.granted`, so nobody books it as money received."""
     key = inputs.request_key(key)
-    account, event, fingerprint = ledger.begin(account.pk, "payment.cleared", key, {
+    kind = "credit.granted" if method_kind == "goodwill" else "payment.cleared"
+    account, event, fingerprint = ledger.begin(account.pk, kind, key, {
         "account": account.pk, "amount": amount, "method_kind": method_kind,
         "received_on": received_on, "invoices": invoices, "reference": reference,
-        "hold_until": hold_until})
+        "hold_until": hold_until, "reason": reason})
     if event:
         return event.payment
     ledger.check(account, expected_revision)
+    if method_kind == "goodwill":
+        inputs.text(reason, "reason")
     if not isinstance(invoices, (list, tuple)):
         raise BillingError("invalid_field", "invoices must be a list")
     payment = Payment(
@@ -50,7 +56,7 @@ def record_payment(account, amount, method_kind, received_on, key, invoices=(), 
         left = _pay(account, payment, values, left)
     ledger.recount_payment(payment)
     ledger.recount_account(account)
-    ledger.finish(account, "payment.cleared", fingerprint, key, request, payment=payment,
+    ledger.finish(account, kind, fingerprint, key, request, reason=reason, payment=payment,
                   amount=amount)
     return payment
 

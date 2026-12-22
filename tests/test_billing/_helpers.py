@@ -19,11 +19,18 @@ def reset(name):
     """Delete a test's rows. Every link is PROTECT, so the order matters."""
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
-        BillingAccount, BillingEvent, Invoice, InvoiceLine, IssuerProfile, NumberSequence,
-        Payment, PaymentAllocation)
+        ApprovalRequest, BillingAccount, BillingEvent, CreditNote, CreditNoteLine, Discount,
+        Invoice, InvoiceLine, IssuerProfile, NumberSequence, Payment, PaymentAllocation,
+        PendingItem, ShippingOption)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
     BillingEvent.objects.filter(issuer__in=issuers).delete()
+    ApprovalRequest.objects.filter(issuer__in=issuers).delete()
+    CreditNoteLine.objects.filter(credit_note__account__in=accounts).delete()
+    CreditNote.objects.filter(account__in=accounts).delete()
+    PendingItem.objects.filter(account__in=accounts).delete()
+    Discount.objects.filter(account__in=accounts).delete()
+    ShippingOption.objects.filter(issuer__in=issuers).delete()
     PaymentAllocation.objects.filter(payment__account__in=accounts).delete()
     InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
     Payment.objects.filter(account__in=accounts).delete()
@@ -113,6 +120,12 @@ class World:
         return invoices.create_invoice(
             account, [{"description": "Work", "quantity": 1, "unit_amount": amount}], **fields)
 
+    def option(self, slug="ground", **fields):
+        from mojo.apps.billing.models import ShippingOption
+        return ShippingOption.objects.create(
+            issuer=self.issuer, slug=slug, **{"name": "Ground", "currency": self.issuer.currency,
+                                              "amount": 750, **fields})
+
     def issued(self, account, amount=100, **fields):
         from mojo.apps.billing.services import invoices
         return invoices.issue(self.draft(account, amount, **fields))
@@ -135,6 +148,12 @@ def payment_body(account, amount, **values):
     return {"account": account.pk, "expected_revision": fresh(account).revision,
             "idempotency_key": new_key(), "amount": amount, "method_kind": "bank",
             "received_on": "2026-12-01", **values}
+
+
+def lines(*amounts, **values):
+    """Item lines as they are posted, one per amount."""
+    return [{"description": "Work", "quantity": 1, "unit_amount": amount, **values}
+            for amount in amounts]
 
 
 def refusal(call, *args, **kwargs):
@@ -195,7 +214,24 @@ def assert_books(account):
         net = invoice.allocations.aggregate(net=Sum("amount"))["net"] or 0
         assert invoice.state == "issued" or net == 0, \
             f"{invoice.state} invoice {invoice.pk} still holds {net}"
-        expected = invoice.total_amount - net if invoice.state == "issued" else 0
+        rows = list(invoice.lines.all())
+        goods = [row for row in rows if row.kind != "shipping"]
+        assert invoice.total_amount == sum(row.net_amount for row in rows), \
+            f"invoice {invoice.pk} total is {invoice.total_amount}, its lines add up to something else"
+        assert (invoice.subtotal_amount, invoice.discount_amount) == (
+            sum(row.list_amount for row in goods), sum(row.discount_amount for row in goods)), \
+            f"invoice {invoice.pk} subtotal and discount do not match its lines"
+        for row in rows:
+            assert row.discount_amount == sum(share["amount"] for share in row.discounts), \
+                f"line {row.pk} takes off {row.discount_amount}, its shares say {row.discounts}"
+        credited = 0
+        for note in invoice.credit_notes.all():
+            assert note.total_amount == sum(row.net_amount for row in note.lines.all()), \
+                f"credit note {note.pk} is {note.total_amount}, its lines add up to something else"
+            credited += note.total_amount
+        assert invoice.credited_amount == credited, \
+            f"invoice {invoice.pk} says {invoice.credited_amount} was credited, its notes {credited}"
+        expected = invoice.total_amount - credited - net if invoice.state == "issued" else 0
         owed = invoice.balance_amount + invoice.written_off_amount
         assert owed == expected, f"invoice {invoice.pk} owes {owed}, rows say {expected}"
     assert account.credit_amount == credit, \

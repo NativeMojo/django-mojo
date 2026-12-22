@@ -1,6 +1,10 @@
 import mojo.decorators as md
 from mojo.apps.billing.errors import billing_errors
-from mojo.apps.billing.models import BillingAccount, BillingEvent, Invoice, IssuerProfile, Payment
+from mojo.apps.billing.models import (
+    ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Discount, Invoice, IssuerProfile,
+    Payment, PendingItem, ShippingOption)
+from mojo.apps.billing.models.invoice import PRICED
+from mojo.apps.billing.services import inputs, invoices
 
 
 @md.URL('issuer')
@@ -41,3 +45,54 @@ def on_payment(request, pk=None):
 @billing_errors
 def on_event(request, pk=None):
     return BillingEvent.on_rest_request(request, pk)
+
+
+@md.URL('discount')
+@md.URL('discount/<int:pk>')
+@md.uses_model_security(Discount)
+@billing_errors
+def on_discount(request, pk=None):
+    return Discount.on_rest_request(request, pk)
+
+
+@md.URL('pending_item')
+@md.URL('pending_item/<int:pk>')
+@md.uses_model_security(PendingItem)
+@billing_errors
+def on_pending_item(request, pk=None):
+    return PendingItem.on_rest_request(request, pk)
+
+
+@md.URL('shipping_option')
+@md.URL('shipping_option/<int:pk>')
+@md.uses_model_security(ShippingOption)
+@billing_errors
+def on_shipping_option(request, pk=None):
+    return ShippingOption.on_rest_request(request, pk)
+
+
+@md.URL('credit_note')
+@md.URL('credit_note/<int:pk>')
+@md.uses_model_security(CreditNote)
+@billing_errors
+def on_credit_note(request, pk=None):
+    return CreditNote.on_rest_request(request, pk)
+
+
+@md.URL('approval')
+@md.URL('approval/<int:pk>')
+@md.uses_model_security(ApprovalRequest)
+@billing_errors
+def on_approval(request, pk=None):
+    return ApprovalRequest.on_rest_request(request, pk)
+
+
+@md.POST('preview')
+@md.requires_auth()
+@billing_errors
+def on_preview(request):
+    """The price of an invoice that is not saved. It needs what creating one needs."""
+    account = inputs.account(request, Invoice)
+    values = inputs.only(request.DATA, "account", *PRICED)
+    values.pop("account")
+    return {"status": True, "data": invoices.preview(account, **values)}

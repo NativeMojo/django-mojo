@@ -5,4 +5,10 @@ from .invoice import Invoice
 from .invoice_line import InvoiceLine
 from .payment import Payment
 from .allocation import PaymentAllocation
+from .discount import Discount
+from .pending_item import PendingItem
+from .shipping_option import ShippingOption
+from .credit_note import CreditNote
+from .credit_note_line import CreditNoteLine
+from .approval import ApprovalRequest
 from .event import BillingEvent

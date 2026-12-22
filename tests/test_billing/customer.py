@@ -23,6 +23,20 @@ def _bills(w, account):
     return dict(shown=[paid, void, forgiven], hidden=[w.draft(account), dropped])
 
 
+def _priced(w, account):
+    """An issued invoice with a discount, shipping, a charge and a credit note."""
+    from mojo.apps.billing.services import credits, discounts, drafts, invoices
+    w.option(description="NOTE-SECRET")
+    discounts.add_discount(account, name="Ten", percent_bps=1000, reason="WHY-SECRET")
+    bill = invoices.create_invoice(account, bt.lines(1000), shipping={"option": "ground"},
+                                   ship_to={"country": "US"})
+    drafts.add_line(bill, "WHY-SECRET", description="Rush", quantity=1, unit_amount=50)
+    invoices.issue(bill)
+    credits.credit(bill, "WHY-SECRET", [{"line": bill.lines.first().pk, "amount": 400}],
+                   customer_note="Sorry")
+    return bill
+
+
 def _world(opts, name):
     w = bt.World(opts, name, legal_name="Issuer Ltd")
     top = w.group()
@@ -147,6 +161,7 @@ def test_nothing_private(opts):
     clerk = w.user(*bt.STAFF)
     User.objects.filter(pk=clerk.pk).update(display_name="STAFF-SECRET")
     bills = _bills(w, account)
+    bills["shown"].append(_priced(w, account))
     done = w.signed_in(clerk).post("payment", bt.payment_body(
         account, 5, reference="REFERENCE-SECRET", invoices=[{"invoice": bills["shown"][0].pk}]))
     assert done.status_code == 200, f"the clerk records a payment: {done.json}"
@@ -186,20 +201,33 @@ def test_shapes(opts):
     IssuerProfile.objects.filter(pk=w.issuer.pk).update(legal_name="New", address={}, email="")
     BillingAccount.objects.filter(pk=account.pk).update(name="New", email="")
     full = caller.get(f"my/invoice/{paid.uuid}").json["data"]
-    assert set(full) == listed | {"subtotal_amount", "paid_amount", "po_number", "reference", "bill_to", "issuer",
-                                  "customer_note", "payment_instructions", "lines", "payments"}, \
+    assert set(full) == listed | {
+        "subtotal_amount", "discount_amount", "shipping_amount", "credited_amount", "paid_amount",
+        "po_number", "reference", "bill_to", "ship_to", "shipping_name", "issuer", "customer_note",
+        "payment_instructions", "lines", "payments", "credit_notes"}, \
         f"invoice fields: {sorted(full)}"
     assert full["po_number"] == "PO-5" and full["issuer"] == {
         "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC"}, \
         f"the issuer is shown as it was at issue: {full['issuer']}"
     assert full["bill_to"] == {"name": "Customer", "address": {}, "email": "ap@example.com"}, \
         f"and so is the customer: {full['bill_to']}"
-    assert set(full["lines"][0]) == {"description", "quantity", "unit_amount", "net_amount", "detail"}, "line fields"
+    assert set(full["lines"][0]) == {
+        "kind", "description", "quantity", "unit_amount", "list_amount", "discount_amount",
+        "waived_amount", "net_amount", "detail"}, f"line fields: {sorted(full['lines'][0])}"
     assert set(full["payments"][0]) == {"uuid", "status", "amount", "currency", "method_kind", "received_on"}, \
         "payment fields"
     assert [p["amount"] for p in full["payments"]] == [10, 60] and full["paid_amount"] == 70, \
         f"payments are oldest first, without the returned one: {full['payments']}"
     assert full["payments"][0]["received_on"] == "2026-11-01", "dates are plain text"
+    full = caller.get(f"my/invoice/{_priced(w, account).uuid}").json["data"]
+    assert [full[name] for name in ("subtotal_amount", "discount_amount", "shipping_amount", "total_amount",
+                                    "credited_amount", "balance_amount", "paid_amount")] == \
+        [1050, 100, 750, 1700, 400, 1300, 0], f"the amounts add up: {full}"
+    assert (full["shipping_name"], full["ship_to"], full["status"]) == ("Ground", {"country": "US"}, "open"), \
+        f"how and where it ships: {full}"
+    note = full["credit_notes"][0]
+    assert set(note) == {"number", "issued_on", "total_amount", "customer_note"} and \
+        (note["total_amount"], note["customer_note"]) == (400, "Sorry"), f"credit note fields: {note}"
 
 
 @th.django_unit_test("customer: pages are bounded")

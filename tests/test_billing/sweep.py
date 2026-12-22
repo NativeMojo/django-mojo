@@ -4,13 +4,17 @@ from testit import helpers as th
 EDITABLE = {
     "IssuerProfile": {"slug", "legal_name", "address", "email", "timezone", "currency",
                       "invoice_prefix", "credit_prefix", "terms_days", "payment_instructions",
-                      "is_active"},
-    "BillingAccount": {"name", "email", "extra_emails", "billing_address", "terms_days",
-                       "po_number", "internal_notes"},
+                      "second_approval_amount", "is_active"},
+    "BillingAccount": {"name", "email", "extra_emails", "billing_address", "shipping_address",
+                       "terms_days", "po_number", "internal_notes"},
+    "ShippingOption": {"slug", "name", "speed", "description", "currency", "rule", "amount",
+                       "unit_amount", "free_over_amount", "min_days", "max_days", "regions",
+                       "tax_category", "is_active"},
     "Invoice": {"reference", "po_number", "customer_note", "internal_notes",
                 "payment_instructions"},
 }
 READ = {"view_billing", "manage_billing", "record_payments"}
+OFFICE = {"view_billing", "manage_billing"}
 PERMS = {   # who may read, who may write
     "IssuerProfile": ({"view_billing", "manage_billing", "configure_billing"}, {"configure_billing"}),
     "BillingAccount": (READ, {"manage_billing"}),
@@ -18,7 +22,13 @@ PERMS = {   # who may read, who may write
     "InvoiceLine": (READ, {"manage_billing"}),
     "Payment": (READ, {"record_payments"}),
     "PaymentAllocation": (READ, {"manage_billing"}),
-    "BillingEvent": ({"view_billing", "manage_billing"}, {"manage_billing"}),
+    "Discount": (OFFICE, {"manage_billing"}),
+    "PendingItem": (OFFICE, {"manage_billing"}),
+    "ShippingOption": (OFFICE, {"manage_billing"}),
+    "CreditNote": (OFFICE, {"manage_billing"}),
+    "CreditNoteLine": (OFFICE, {"manage_billing"}),
+    "ApprovalRequest": (READ | {"approve_money"}, {"approve_money"}),
+    "BillingEvent": (OFFICE, {"manage_billing"}),
 }
 
 
@@ -68,9 +78,10 @@ def test_no_field_is_editable_by_accident(opts):
 
 @th.django_unit_test("billing graphs: what customers see, and no nested issuer details")
 def test_graphs(opts):
-    from mojo.apps.billing.models import BillingAccount, BillingEvent, Invoice, InvoiceLine, Payment
-    private = {"id", "internal_notes", "account", "account_id", "issuer_id", "email", "group", "user"}
-    for model in (BillingAccount, Invoice, InvoiceLine):
+    from mojo.apps.billing.models import (
+        ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Invoice, InvoiceLine)
+    private = {"id", "internal_notes", "reason", "discounts", "shipping", "account", "account_id", "issuer_id", "email", "group", "user"}
+    for model in (BillingAccount, Invoice, InvoiceLine, CreditNote):
         assert "customer" in model.RestMeta.GRAPHS, f"{model.__name__} needs a customer graph"
     assert "customer_detail" in Invoice.RestMeta.GRAPHS, "Invoice needs a customer_detail graph"
     for model in _models():
@@ -80,14 +91,16 @@ def test_graphs(opts):
                 assert not shown, f"{model.__name__}.{graph} shows customers {shown}"
             nested = spec.get("graphs", {}).get("issuer", "basic")
             assert nested == "basic", f"{model.__name__}.{graph} nests the issuer as {nested}"
-    for model in (BillingAccount, Invoice, Payment):
-        for graph in ("basic", "list", "default"):
+    for model in [m for m in _models() if any(f.name == "revision" for f in m._meta.fields)]:
+        # The issuer's basic graph is what other records nest. Nobody edits from it.
+        for graph in ("list", "default") if model.__name__ == "IssuerProfile" else ("basic", "list", "default"):
             assert "revision" in model.RestMeta.GRAPHS[graph]["fields"], \
                 f"{model.__name__}.{graph} must carry the revision a write has to send back"
-    shown = str(BillingEvent.RestMeta.GRAPHS)
-    assert "request_key" not in shown and "fingerprint" not in shown, "retry receipts must stay private"
-    assert {"request_key", "fingerprint"} <= set(BillingEvent.RestMeta.SENSITIVE_FIELDS), \
-        "retry receipts must not be filterable"
+    for model in (BillingEvent, ApprovalRequest):
+        shown = str(model.RestMeta.GRAPHS)
+        assert "request_key" not in shown and "fingerprint" not in shown, "retry receipts must stay private"
+        assert {"request_key", "fingerprint"} <= set(model.RestMeta.SENSITIVE_FIELDS), \
+            "retry receipts must not be filterable"
 
 
 @th.django_unit_test("billing lists: 20 rows take as many queries as one")
@@ -95,11 +108,21 @@ def test_list_queries(opts):
     from django.db import connection
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
+    from mojo.apps.billing.models import ApprovalRequest, ShippingOption
+    from mojo.apps.billing.services import credits, discounts, pending
+    from mojo.helpers import dates
     from tests.test_billing import _helpers as bt
     w = bt.World(opts, "sweep")
     for _ in range(20):
         account = w.account(issuer=w.new_issuer())
-        w.pay(account, 100, w.issued(account))
+        bill = w.issued(account)
+        w.pay(account, 100, bill)
+        credits.credit(bill, "x")
+        discounts.add_discount(account, name="x", percent_bps=1, reason="x")
+        pending.add_pending(account, "x", 5, reason="x")
+        ShippingOption.objects.create(issuer=account.issuer, slug="x", name="x", currency="USD")
+        ApprovalRequest.objects.create(issuer=account.issuer, account=account, kind="goodwill",
+                                       expires_at=dates.utcnow())
     headers = w.staff(*bt.STAFF, "configure_billing").headers
     client = Client(HTTP_AUTHORIZATION=headers["Authorization"])
 
@@ -111,7 +134,8 @@ def test_list_queries(opts):
             got = client.get(url).json()
         assert len(got["data"]) == size, f"{url} returned {len(got['data'])} rows"
         return len(queries)
-    for path in ("issuer", "account", "invoice", "payment", "event"):
+    for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
+                 "shipping_option", "credit_note", "approval"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())

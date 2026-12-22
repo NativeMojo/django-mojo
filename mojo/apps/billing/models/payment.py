@@ -6,7 +6,9 @@ from mojo.apps.account.services import fresh_auth
 from mojo.models import MojoModel
 from .revisioned import CURRENCY, MAX_AMOUNT, MONEY, Revisioned, new_uuid
 
-METHODS = [("bank", "Bank"), ("check", "Check"), ("cash", "Cash"), ("other", "Other")]
+# `goodwill` is credit the business gives. Nobody paid it, so it is never income.
+METHODS = [("bank", "Bank"), ("check", "Check"), ("cash", "Cash"), ("other", "Other"),
+           ("goodwill", "Goodwill")]
 STATES = [("cleared", "Cleared"), ("returned", "Returned")]
 
 
@@ -76,23 +78,24 @@ class Payment(Revisioned, MojoModel):
 
     @classmethod
     def create_from_request(cls, request, **kwargs):
-        from mojo.apps.billing.models import BillingAccount
-        from mojo.apps.billing.services import inputs, payments
-        data = request.DATA
-        account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account"), "account"))
-        # The framework only checked the group in the request, not the account's.
-        cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(account=account))
+        from mojo.apps.billing.services import approvals, inputs
+        account = inputs.account(request, cls)
         fresh_auth.require_fresh(request, 900)
-        data = inputs.only(data, "account", "expected_revision", "idempotency_key", "amount",
-                           "method_kind", "received_on", "reference", "hold_until", "invoices")
-        return payments.record_payment(
-            account, data.get("amount"), data.get("method_kind"), data.get("received_on"),
-            inputs.request_key(data.get("idempotency_key")), invoices=data.get("invoices") or (),
+        data = inputs.only(request.DATA, "account", "expected_revision", "idempotency_key",
+                           "amount", "method_kind", "received_on", "reference", "hold_until",
+                           "invoices", "reason")
+        kind = "goodwill" if data.get("method_kind") == "goodwill" else "manual_payment"
+        return approvals.run_or_ask(
+            request, kind, account, inputs.request_key(data.get("idempotency_key")),
+            inputs.revision(data.get("expected_revision")),
+            amount=data.get("amount"), method_kind=data.get("method_kind"),
+            received_on=data.get("received_on"), invoices=data.get("invoices") or [],
             reference=data.get("reference", ""), hold_until=data.get("hold_until"),
-            expected_revision=inputs.revision(data.get("expected_revision")), request=request)
+            reason=data.get("reason", ""))
 
     def on_action_return_payment(self, value):
-        from mojo.apps.billing.services import inputs, payments
+        from mojo.apps.billing.services import approvals, inputs
         fresh_auth.require_fresh(self.active_request, 900)
-        payments.return_payment(self, request=self.active_request, **inputs.action(value, "reason"))
+        approvals.run_or_ask(self.active_request, "payment_return", self,
+                             **inputs.action(value, "reason"))
         self.refresh_from_db()

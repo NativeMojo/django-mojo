@@ -1,0 +1,235 @@
+"""Pricing and changing an invoice before it is issued.
+
+A draft holds its own copy of each discount and of the shipping choice. So
+pricing it again never depends on a record that changed since, and `issue`
+sends exactly what staff saw.
+"""
+import json
+
+from django.db import transaction
+
+from mojo.helpers import dates
+from mojo.apps.billing.errors import BillingError
+from mojo.apps.billing.models import Discount, Invoice, InvoiceLine, PendingItem
+from mojo.apps.billing.services import discounts, inputs, ledger, pending, pricing, shipping
+
+PRICES = ["list_amount", "discount_amount", "waived_amount", "net_amount", "discounts"]
+
+
+def _line(position, values):
+    # quantity goes in as text, because JSON gives a float: 1.15 x 10 is 12, not 11.
+    values = inputs.only(values, "kind", "description", "quantity", "unit_amount",
+                         "tax_category", "detail")
+    if values.get("kind") == pricing.SHIPPING:
+        raise BillingError("invalid_field", "Shipping is set with a shipping option")
+    line = InvoiceLine(
+        position=position, kind=values.get("kind", "item"),
+        description=values.get("description", ""), quantity=str(values.get("quantity")),
+        tax_category=values.get("tax_category", ""), detail=values.get("detail", {}),
+        unit_amount=inputs.amount(values.get("unit_amount"), "unit_amount"))
+    inputs.clean(line)
+    return line
+
+
+def _next(rows, field):
+    return max([row[field] if isinstance(row, dict) else getattr(row, field) for row in rows],
+               default=0) + 1
+
+
+def _copy(discount, taken):
+    """A discount as a draft keeps it. `discount` is empty when it was added by hand."""
+    return {"key": _next(taken, "key"), "discount": discount.pk,
+            **{name: getattr(discount, name) for name in discounts.TERMS}}
+
+
+def price(invoice, lines):
+    """Set every amount on a draft. Returns its lines, shipping last."""
+    lines = [line for line in lines if line.kind != pricing.SHIPPING]
+    if invoice.shipping:
+        lines.append(shipping.line(invoice.shipping, lines, _next(lines, "position")))
+    for line in lines:
+        line.list_amount = pricing.line_amount(line.quantity, line.unit_amount)
+    priced = pricing.price([{"kind": line.kind, "amount": line.list_amount} for line in lines],
+                           invoice.discounts, invoice.shipping.get("free_over_amount"))
+    for line, found in zip(lines, priced):
+        line.waived_amount, line.net_amount = found["waived"], found["net"]
+        line.discount_amount = found["discount"]
+        line.discounts = [{"key": row["key"], "name": row["name"], "amount": share}
+                          for row, share in zip(invoice.discounts, found["shares"]) if share]
+    goods = [line for line in lines if line.kind != pricing.SHIPPING]
+    invoice.subtotal_amount = sum(line.list_amount for line in goods)
+    invoice.discount_amount = sum(line.discount_amount for line in goods)
+    invoice.shipping_amount = sum(line.net_amount for line in lines[len(goods):])
+    invoice.total_amount = (invoice.subtotal_amount - invoice.discount_amount
+                            + invoice.shipping_amount)
+    inputs.clean(invoice)
+    return lines
+
+
+def build(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False,
+          **fields):
+    """A priced draft and its lines, not saved. It takes the discounts in force
+    today, and with `include_pending` what waits for the next invoice."""
+    invoice = Invoice(account=account, issuer_id=account.issuer_id, mode=account.mode,
+                      currency=account.currency, ship_to={} if ship_to is None else ship_to, **fields)
+    include_pending = inputs.flag(include_pending, "include_pending")
+    rows = [_line(position, values)
+            for position, values in enumerate(inputs.rows(lines, "lines"), 1)]
+    for item in pending.waiting(account) if include_pending else ():
+        rows.append(InvoiceLine(
+            position=len(rows) + 1, kind="charge", description=item.description,
+            quantity=item.quantity, unit_amount=item.unit_amount, detail=item.detail,
+            tax_category=item.tax_category))
+        rows[-1].pending = item
+    if not rows:
+        raise BillingError("invalid_field", "lines must be a list with at least one line")
+    invoice.discounts = _discounts(account, discounts, include_pending)
+    if shipping is not None:
+        _set_shipping(account, invoice, ship_to, **inputs.only(shipping, "option", "weight", "amount"))
+    return invoice, price(invoice, rows)
+
+
+def _discounts(account, posted, include_pending):
+    today = dates.get_local_time(account.issuer.timezone).date()
+    found = discounts.in_force(account, today, include_pending)
+    for values in inputs.rows(posted, "discounts"):
+        found.append(discounts.read(account, **inputs.only(values, *discounts.TERMS)))
+    copies = []
+    for discount in found:
+        copies.append(_copy(discount, copies))
+    return copies
+
+
+def _set_shipping(account, invoice, ship_to, **choice):
+    invoice.ship_to = ship_to or account.shipping_address or account.billing_address
+    inputs.clean(invoice)
+    invoice.shipping = shipping.choose(account, invoice.ship_to, **choice)
+
+
+def save_new(invoice, lines):
+    """Save a built draft, and mark what it used up."""
+    invoice.save()
+    for line in lines:
+        line.invoice = invoice
+    InvoiceLine.objects.bulk_create(lines)
+    for line in lines:
+        if hasattr(line, "pending"):
+            line.pending.line = line
+            ledger.save(line.pending)
+    for discount in Discount.objects.filter(
+            pk__in=[row["discount"] for row in invoice.discounts], next_invoice_only=True):
+        discount.used_on = invoice
+        ledger.save(discount)
+
+
+def release(invoice):
+    """Put back what a draft or voided invoice used up."""
+    for item in PendingItem.objects.filter(line__invoice=invoice):
+        item.line = None
+        ledger.save(item)
+    for discount in Discount.objects.filter(used_on=invoice):
+        discount.used_on = None
+        ledger.save(discount)
+
+
+def manual_amount(invoice):
+    """Discounts and charges added by hand to this invoice. Those copied from a
+    standing discount or a waiting charge had their own check."""
+    by_hand = {row["key"] for row in invoice.discounts if row["discount"] is None}
+    lines = list(invoice.lines.all())
+    billed = set(PendingItem.objects.filter(line__in=lines).values_list("line", flat=True))
+    return sum(share["amount"] for line in lines for share in line.discounts
+               if share["key"] in by_hand) + sum(
+        line.list_amount for line in lines if line.kind == "charge" and line.pk not in billed)
+
+
+@transaction.atomic
+def _edit(invoice, kind, change, values, key, expected_revision, request, reason=""):
+    """Change a draft and price it again. `values` is what was asked for."""
+    account, event, fingerprint = ledger.begin(
+        invoice.account_id, kind, key,
+        {"invoice": invoice.pk, "reason": reason, "values": values})
+    if event:
+        return event.invoice
+    row = Invoice.objects.get(pk=invoice.pk)
+    ledger.check(row, expected_revision, "draft")
+    lines = list(row.lines.exclude(kind=pricing.SHIPPING))
+    change(account, row, lines)
+    lines = price(row, lines)
+    row.lines.filter(kind=pricing.SHIPPING).delete()
+    InvoiceLine.objects.bulk_update([line for line in lines if line.pk], PRICES)
+    for line in lines:
+        line.invoice = row
+    InvoiceLine.objects.bulk_create([line for line in lines if not line.pk])
+    ledger.save(row)
+    ledger.finish(account, kind, fingerprint, key, request, reason=reason, invoice=row,
+                  total_amount=row.total_amount,
+                  values=json.loads(json.dumps(values, default=str)))
+    return row
+
+
+def add_line(invoice, reason=None, key=None, expected_revision=None, request=None, **values):
+    """Add a line to a draft. It is a `charge` unless `kind` says otherwise."""
+    reason = inputs.text(reason, "reason")
+
+    def change(account, row, lines):
+        lines.append(_line(_next(lines, "position"), {"kind": "charge", **values}))
+    return _edit(invoice, "invoice.line_added", change, values, key, expected_revision, request,
+                 reason)
+
+
+def remove_line(invoice, line=None, key=None, expected_revision=None, request=None):
+    """Take a line off a draft. A waiting charge goes back to waiting."""
+    line = inputs.pk(line, "line")
+
+    def change(account, row, lines):
+        found = next((each for each in lines if each.pk == line), None)
+        if found is None:
+            raise BillingError("not_found", "Line not found. Shipping is changed with set_shipping.")
+        for item in PendingItem.objects.filter(line=found):
+            item.line = None
+            ledger.save(item)
+        lines.remove(found)
+        found.delete()
+    return _edit(invoice, "invoice.line_removed", change, {"line": line}, key, expected_revision,
+                 request)
+
+
+def add_discount(invoice, reason=None, key=None, expected_revision=None, request=None, **terms):
+    """Add a one-invoice discount to a draft."""
+    reason = inputs.text(reason, "reason")
+
+    def change(account, row, lines):
+        row.discounts.append(_copy(discounts.read(account, reason=reason, **terms), row.discounts))
+    return _edit(invoice, "invoice.discount_added", change, terms, key, expected_revision, request,
+                 reason)
+
+
+def remove_discount(invoice, discount=None, key=None, expected_revision=None, request=None):
+    """Take a discount off a draft. `discount` is its `key` there."""
+    discount = inputs.pk(discount, "discount")
+
+    def change(account, row, lines):
+        found = next((each for each in row.discounts if each["key"] == discount), None)
+        if found is None:
+            raise BillingError("not_found", "Discount not found on this draft")
+        for used in Discount.objects.filter(pk=found["discount"], used_on=row):
+            used.used_on = None
+            ledger.save(used)
+        row.discounts.remove(found)
+    return _edit(invoice, "invoice.discount_removed", change, {"discount": discount}, key,
+                 expected_revision, request)
+
+
+def set_shipping(invoice, option=None, weight=None, amount=None, ship_to=None, key=None,
+                 expected_revision=None, request=None):
+    """Choose how a draft ships. Without an option it has no shipping."""
+    def change(account, row, lines):
+        if option is None:
+            row.shipping, row.ship_to = {}, {} if ship_to is None else ship_to
+        else:
+            _set_shipping(account, row, ship_to or row.ship_to, option=option, weight=weight,
+                          amount=amount)
+    return _edit(invoice, "invoice.shipping_set", change,
+                 {"option": option, "weight": weight, "amount": amount, "ship_to": ship_to},
+                 key, expected_revision, request)

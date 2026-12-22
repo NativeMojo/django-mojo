@@ -4,6 +4,7 @@ from mojo import errors as me
 
 STATUS = {
     "invalid_field": 400,
+    "own_request": 403,
     "idempotency_key_required": 400,
     "not_found": 404,
     "record_changed": 409,
@@ -23,13 +24,24 @@ class BillingError(me.ValueException):
         self.error_code = error_code
 
 
+class ApprovalNeeded(Exception):
+    """The call waits for a second person. Raised after the request is saved."""
+
+    def __init__(self, approval):
+        super().__init__("This needs a second person")
+        self.approval = approval
+
+
 def billing_errors(func):
     """Innermost on every billing route. A refusal is sent with its own HTTP
-    status and error_code, and files no incident."""
+    status and error_code, and files no incident. A call that waits for a
+    second person is not an error: 200, with the request and no record."""
     @wraps(func)
     def wrapper(*args, **kwargs):
         try:
             return func(*args, **kwargs)
+        except ApprovalNeeded as wait:
+            return {"status": True, "data": {"approval": wait.approval.to_dict("basic")}}
         except BillingError as err:
             return {"status": False, "error": err.reason, "code": err.status,
                     "error_code": err.error_code}

@@ -1,7 +1,9 @@
 """Strict readers for posted values. Anything unexpected is `invalid_field`."""
 import datetime
 import json
+import re
 import uuid
+from decimal import Decimal
 
 import pytz
 from django.core.exceptions import ValidationError
@@ -12,9 +14,12 @@ from django.utils.dateparse import parse_datetime
 from mojo.models.rest import REST_TRANSPORT_KEYS
 from mojo.apps.billing.errors import BillingError
 
+ADDRESS_FIELDS = {"address", "billing_address", "shipping_address", "ship_to"}
 ADDRESS_KEYS = {"line1", "line2", "city", "region", "postal_code", "country"}
 MAX_EXTRA_EMAILS = 20
 MAX_DETAIL_BYTES = 4096
+MAX_REGIONS = 300
+REGION = re.compile(r"[A-Z]{2}(-[A-Z0-9]{1,3})?")
 
 
 def _bad(message):
@@ -39,6 +44,38 @@ def pk(value, name):
     if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) < 20:
         value = int(value)
     return _whole(value, name)
+
+
+def account(request, model):
+    """The account named in a create. The framework only checked the group in
+    the request, so this checks the permission on the account's own group."""
+    from mojo.apps.billing.models import BillingAccount
+    row = BillingAccount.get_instance_or_404(pk(request.DATA.get("account"), "account"))
+    model.rest_check_permission_or_raise(request, "CREATE_PERMS", model(account=row))
+    return row
+
+
+def flag(value, name):
+    if not isinstance(value, bool):
+        _bad(f"{name} must be true or false")
+    return value
+
+
+def rows(value, name):
+    if value is not None and not isinstance(value, (list, tuple)):
+        _bad(f"{name} must be a list")
+    return value or []
+
+
+def decimal(value, name):
+    """A number above zero with at most four decimal places."""
+    try:
+        found = Decimal(str(value))
+        if found.is_finite() and 0 < found < 10 ** 10 and found == round(found, 4):
+            return found
+    except ArithmeticError:
+        pass
+    _bad(f"{name} must be a number above zero with at most four decimal places")
 
 
 def day(value, name):
@@ -117,7 +154,7 @@ def clean(row):
     except ValidationError as err:
         problems = getattr(err, "message_dict", None) or {"extra_emails": err.messages}
         _bad("; ".join(f"{name}: {' '.join(found)}" for name, found in problems.items()))
-    for name in {"address", "billing_address"} & set(fields):
+    for name in ADDRESS_FIELDS & set(fields):
         value = getattr(row, name)
         if not isinstance(value, dict) or set(value) - ADDRESS_KEYS:
             _bad(f"{name} takes only {', '.join(sorted(ADDRESS_KEYS))}")
@@ -125,8 +162,15 @@ def clean(row):
             _bad(f"{name} values must be text of at most 255 characters")
     if "detail" in fields and not _is_small_object(row.detail):
         _bad("detail must be an object of at most 4 KB")
+    if "regions" in fields and not _is_region_list(row.regions):
+        _bad("regions must be a list of codes such as US or US-CA")
     if "timezone" in fields and row.timezone not in pytz.all_timezones_set:
         _bad("timezone is not known")
+
+
+def _is_region_list(value):
+    return (isinstance(value, list) and len(value) <= MAX_REGIONS and
+            all(isinstance(code, str) and REGION.fullmatch(code) for code in value))
 
 
 def _is_small_object(value):
