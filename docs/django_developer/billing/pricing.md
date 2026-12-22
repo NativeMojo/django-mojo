@@ -1,6 +1,6 @@
 # Billing pricing rules
 
-> Parts marked **Later** are a design contract. The number is the maestro task that adds them. Everything else is built. `services/pricing.py` can already work out part periods, plan changes and monthly income, but nothing uses it for them yet. See [README.md](README.md).
+> Parts marked **Later** are a design contract. The number is the maestro task that adds them. Everything else is built. `services/pricing.py` can already work out plan changes, credits for an early downgrade and monthly income, but nothing uses it for them yet. See [README.md](README.md).
 
 Every amount is a whole number of the currency's smallest unit (cents for USD). No floats anywhere. One invoice has one currency.
 
@@ -8,7 +8,7 @@ Every amount is a whole number of the currency's smallest unit (cents for USD). 
 
 `lines -> percent discounts -> fixed discounts -> free-shipping test -> shipping discounts -> tax -> total -> account credit -> amount due`
 
-1. **Line amount** = quantity x unit amount. Quantity allows four decimal places. Halves round up. Sell very small units in packs, for example "per 1,000 checks".
+1. **Line amount** = quantity x unit amount. Quantity allows four decimal places. Halves round up. Sell very small units in packs, for example "per 1,000 checks". A subscription line for a [part period](#part-periods) is the share for the days used.
 2. **Percent discounts** covering a line are added together, capped at 100%, and applied once to the original line amount.
 3. **Fixed discounts** follow in the order they are listed on the invoice: the account's own first, oldest first, then those given to this invoice. Each is shared across what remains on the lines it covers.
 4. **Shipping** is priced last. A free-shipping threshold is tested against `item` lines after discounts. Reaching it is enough. If shipping is still charged, shipping discounts apply to it now.
@@ -22,6 +22,8 @@ Listed prices do not include tax. Tax-inclusive prices are out of scope for the 
 
 - A discount covers items and subscriptions by default. Manual charges are covered only when chosen.
 - A shipping discount covers shipping and nothing else. Mixing shipping with other kinds in one discount is refused, so no part of a discount is lost on shipping that turns out to be free.
+- A discount for one subscription covers every line of it whose period **starts** inside the discount's dates. So half off until January 31 halves a part of January, and not the February that is billed beside it. It is always a percentage, and works together with the other percent discounts.
+- A discount is not an agreed price. For a customer who pays 89.00 in place of 99.00, set the subscription's `custom_unit_amount`.
 - A share is `amount * line / total of covered lines`. Odd cents go to the largest remainder, then to the earliest line.
 - A line never goes below zero. Any unused part of a fixed discount lapses.
 - A staff member who takes something off a draft by hand adds a one-invoice discount, a percent or a fixed amount. It is never stored as a negative line, because a negative line has no correct tax.
@@ -44,16 +46,20 @@ A shipping option has a `rule`, a base `amount` and a `unit_amount`:
 
 ## Part periods
 
-Later, #14834.
+Plans are billed ahead, a whole month or year at a time. A period is shorter when a subscription starts or ends inside it.
 
 - A period includes its first day and excludes its last. April is `2027-04-01` to `2027-05-01`.
 - Dates use the biller's time zone, not the customer's or the server's.
-- Part charge = `(amount * days * 2 + length) // (length * 2)`, for the whole line and not per seat.
-- Annual periods run from the start date. A start on the 29th to 31st uses the last day of shorter months, then returns to the original day.
+- A plan with `calendar_month` has periods from the 1st to the 1st. A start on another day gives a part of that month first.
+- Any other plan has periods that run from the start date, so only an end can cut one. A start on the 29th to 31st uses the last day of shorter months, then returns to the original day. From January 31: to February 28, March 31, April 30.
+- Part charge = `(amount * days * 2 + length) // (length * 2)`, for the whole line and not per seat. `length` is the whole month or year that the part belongs to.
+- The price is the one in force on the first day of the period: the subscription's agreed price (`custom_unit_amount`), or else the plan's. A new price never changes a period that has started. An agreed price is shared out over a part month in the same way.
+- The line says so: `Kiosk plan: K-1042 (22 of 31 days)`. A whole period has only `Kiosk plan: K-1042`, the plan's name and the subscription's `reference`.
+- Ending a subscription gives nothing back for days that were billed. Staff can [credit](records.md#credit-notes) them.
 
 ## Plan changes
 
-Later, #14834.
+Later, #14835.
 
 | Change | When it applies | What is charged |
 |---|---|---|
@@ -68,7 +74,7 @@ Later, #14834.
 - The change day belongs to the new plan.
 - With `upgrade_when = "paid"` (the default for a customer's own upgrade), the difference is invoiced at once for any plan length. The upgrade starts when that invoice is paid.
 - With `upgrade_when = "now"` (always used for staff changes), the upgrade starts at once. A monthly difference goes on the next invoice. An annual difference is invoiced at once.
-- `change_timing = "next_period"` makes every change wait for the next period. MojoWare uses this.
+- `change_timing = "next_period"` makes every change wait for the next period.
 - Percent discounts carry to the difference line, which starts from prices before discounts so the discount is applied once. Fixed discounts do not touch difference lines.
 - Fixed and time-limited discounts end on a switch between monthly and annual. Unlimited percent discounts stay.
 - A subscription has at most one waiting change. A new one replaces it.
@@ -83,7 +89,7 @@ Later, #14834.
 
 ## Credits
 
-Later, #14834. These rules are for a downgrade that staff force early. Any other credit note is described in [records.md](records.md#credit-notes).
+Later, #14835. These rules are for a downgrade that staff force early. Any other credit note is described in [records.md](records.md#credit-notes).
 
 - A forced change looks at **every** line that covers the days left: the period's own line, any difference lines, and charges still waiting for the next invoice. Earlier forced credits for the same days count against them.
 - `credit = unused net on those lines - earlier credits for those days - new net for those days`, never below zero. All figures are after percent discounts.
@@ -125,6 +131,7 @@ Money is in cents. `bps` is hundredths of a percent, so `1000` is 10%. `covers` 
 | 23 | Half-price shipping | lines [kind item, amount 12000, tax_bps 0; kind shipping, amount 1500, tax_bps 0], discounts [bps 5000, covers [shipping]] | **discounts [0; 750], nets [12000; 750], taxes [0; 0], total 12750, due 12750** | A shipping discount touches shipping only. |
 | 24 | Part quantity | lines [kind item, quantity 2.5, unit_amount 3333, tax_bps 0], discounts [] | **discounts [0], nets [8333], taxes [0], total 8333, due 8333** | 2.5 hours at $33.33 is 8,332.5 cents, which rounds up. |
 | 25 | Second early downgrade after a waiting charge was reduced | unused [net 3333, tax 0, start 2027-04-11, credited_net 1667; net 9900, tax 0, start 2027-04-01], earlier [net 1667, start 2027-04-21], new 4900, bps 0, on 2027-04-26, period_start 2027-04-01, period_end 2027-05-01 | **credits [net 832, tax 0, total 832; net 0, tax 0, total 0], total 832** | Follows example 21. The waiting charge still counts as $33.33, with the $16.67 reduction as an earlier credit. |
+| 26 | Half off one subscription until the end of January | lines [kind subscription, subscription K-1, start 2027-02-01, amount 9900, tax_bps 0; kind subscription, subscription K-2, start 2027-01-10, amount 7026, tax_bps 0; kind subscription, subscription K-2, start 2027-02-01, amount 9900, tax_bps 0], discounts [bps 5000, subscription K-2, ends_on 2027-01-31] | **discounts [0; 3513; 0], nets [9900; 3513; 9900], taxes [0; 0; 0], total 23313, due 23313** | The February invoice of a customer who added a second kiosk on January 10. $70.26 is 22 of 31 days of $99.00. The first day of the period decides, not the day of the invoice. |
 <!-- examples:end -->
 
 [`examples.json`](examples.json) holds the same cases for the calculator's tests. Check them with:

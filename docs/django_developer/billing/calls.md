@@ -1,6 +1,6 @@
 # Billing calls and events
 
-> Everything up to [Settings](#settings) is built. From [Later calls](#later-calls) on it is a design contract. The number is the maestro task that adds it. See [README.md](README.md).
+> Everything up to and including [Settings](#settings) is built. From [Later calls](#later-calls) on it is a design contract. The number is the maestro task that adds it. See [README.md](README.md).
 
 ## Built
 
@@ -32,7 +32,7 @@ Each one prices the draft again and returns it.
 
 | `discounts` | What it does |
 |---|---|
-| `add_discount(account, name, percent_bps=None, fixed_amount=None, covers=None, starts_on=None, ends_on=None, next_invoice_only=False, reason=None, key=None, request=None)` | Give an account a discount. New drafts take it. Needs a `reason`, and exactly one of `percent_bps` and `fixed_amount`. Send everything after `account` by name. |
+| `add_discount(account, name, percent_bps=None, fixed_amount=None, covers=None, starts_on=None, ends_on=None, next_invoice_only=False, subscription=None, reason=None, key=None, request=None)` | Give an account a discount. New drafts take it. Needs a `reason`, and exactly one of `percent_bps` and `fixed_amount`. With `subscription`, its id, it is a percentage of that subscription only. Send everything after `account` by name. |
 | `end_discount(discount, reason, ends_on=None, key=None, expected_revision=None, request=None)` | Stop it now, or after the day `ends_on`, which can only come sooner than the day it has. Drafts and invoices keep their copy. |
 
 | `pending` | What it does |
@@ -57,6 +57,49 @@ Each one prices the draft again and returns it.
 | `run(call)` | Run a money call, and close an open online payment that is in its way. See [below](#an-open-online-payment). |
 | `close_open(attempt)` | Close one open attempt at the provider and return it, or raise `PaymentInProgress` |
 
+| `plans` | What it does |
+|---|---|
+| `add_price(plan, currency, unit_amount, starts_on, request=None, expected_revision=None)` | A price for every period that starts on `starts_on` or later. It can be a future day. For a day that has a price it replaces that one. Returns the plan. |
+| `price_on(plan, currency, day)` | The price of a period that starts on `day`, or `None` |
+| `prices_on(plan, day)` | The same for each currency, as a dict |
+| `options(account)` | The plans the account can start today, each with its price in the account's currency |
+
+| `subscriptions` | What it does |
+|---|---|
+| `subscribe(account, plan, quantity=1, starts_on=None, custom_unit_amount=None, pay_first=False, reference="", detail=None, key=None, request=None, today=None)` | Start a plan. `plan` is a `Plan`, or its slug at the account's issuer. It starts today, or on `starts_on`. Without a `custom_unit_amount` the plan needs a price in the account's currency on that day. With `pay_first` it starts when the first invoice is paid. See [A sign-up](#a-sign-up). |
+| `cancel(subscription, reason="", ends_on=None, today=None, key=None, expected_revision=None, request=None)` | End it on `ends_on`, the first day without service. Without one it ends when the paid period does, or now when nothing was billed. A day that has come ends it at once. The day can be moved until then. An unpaid sign-up ends at once, and its invoice is voided. Call it through [`attempts.run`](#an-open-online-payment). |
+| `undo_cancel(subscription, reason="", key=None, expected_revision=None, request=None)` | Let it go on without an end. Only until it has ended. |
+
+| `recurring` | What it does |
+|---|---|
+| `rebill(invoice, key=None, expected_revision=None, request=None)` | Bill the periods of a voided subscription invoice again, on a new draft that staff issue. See [Billing a period again](#billing-a-period-again). |
+| `upcoming(account)` | `(date, estimated total)` of the next invoice from subscriptions, or `None`. It saves nothing. |
+| `due_accounts(now=None)`, `run_account(account_id, today=None)` | [The billing run](#the-billing-run). Its job calls them. In your own tests, `today` sets the day. |
+
+| `autopay` | What it does |
+|---|---|
+| `text(account)` | `(words, version)`: the words a customer agrees to, and their version |
+| `find(account)` | The `AutopayConsent` in force, or `None` |
+| `turn_on(account, version, max_amount=None, key=None, request=None, today=None)` | Record that the customer agreed. An old `version` is refused with `record_changed`, and an account without a usable default method with `wrong_state`. Also sets a new limit. Call it only for the customer, never for staff. |
+| `turn_off(account, reason="", key=None, expected_revision=None, request=None)` | End it |
+| `approve(invoice, key=None, expected_revision=None, request=None)` | Let one invoice be charged that waits for the customer's approval |
+| `will_charge(invoice)` | The day it will be charged, or `None`. `charge_dates(invoices)` gives them for a list, by invoice id. |
+
+| `sources` | What it does |
+|---|---|
+| `add_line_source(source)` | Add your own lines to the invoices that subscriptions make. Also `billing.add_line_source`. See [Your own lines](#your-own-lines). |
+| `remove(source)` | Take it off again. Use it in tests. |
+
+| `shipping` | What it does |
+|---|---|
+| `available(account)` | The active `ShippingOption` rows in the account's currency that serve its address |
+
+| `money` | What it does |
+|---|---|
+| `text(amount, currency)` | A stored amount for people: `text(123450, "USD")` is `USD 1,234.50` |
+| `plain(amount, currency)` | For a spreadsheet: `plain(-3500, "USD")` is `-35.00` |
+| `decimals(currency)` | How many decimals the currency has: 2 for `USD`, 0 for `JPY` |
+
 `methods` has the calls for [saved methods](providers.md#saved-methods), and `keys` has [`set_keys`](providers.md#add-the-row-and-its-keys).
 
 | `approvals` | What it does |
@@ -66,7 +109,7 @@ Each one prices the draft again and returns it.
 | `reject(approval, request, reason, expected_revision=None)` | Refuse it |
 
 - **These are trusted calls.** They check state and money rules, not who is asking. The REST layer checks access first. A project that calls them for a user must do the same. They never ask for a second person either. Only the REST endpoints and `run_or_ask` do.
-- `key` is the request ID, a UUID. Repeating a call with the same key and the same input returns the same record and does nothing more. For `start_payment` a repeat also reads an open payment again, and a closed one stays closed: use a new key for a new try. The same key with other input is refused. Only `record_payment` and `run_or_ask` insist on one. Use one wherever a job can run twice.
+- `key` is the request ID, a UUID. Repeating a call with the same key and the same input returns the same record and does nothing more. For `start_payment` a repeat also reads an open payment again, and a closed one stays closed: use a new key for a new try. The same key with other input is refused. Only `record_payment` and `run_or_ask` insist on one. `add_price` takes none: send `expected_revision`, and a repeat is refused. Use one wherever a job can run twice.
 - `expected_revision` refuses the call when the record has moved on. Leave it out when nobody was looking at a page.
 - `request` records who did it. Without one the event says `system`. `approve` and `reject` always need it, because it says who decided.
 - A call returns the record as stored after it. The object you passed in is not updated.
@@ -91,9 +134,10 @@ They share these imports, and an `account` in US dollars.
 ```python
 import uuid
 
-from mojo.apps.billing.models import ShippingOption
+from mojo.apps.billing.models import Plan, ShippingOption
 from mojo.apps.billing.services import (
-    approvals, attempts, credits, discounts, drafts, invoices, payments, pending)
+    accounts, approvals, attempts, credits, discounts, drafts, invoices, payments, pending, plans,
+    recurring, subscriptions)
 
 lines = [{"description": "Reader", "quantity": 1, "unit_amount": 12000}]
 ```
@@ -188,9 +232,104 @@ if attempt._redirect_url:
 attempt.status                                  # "action_required", or "succeeded" for a saved card
 ```
 
+**A plan**, billed on the 1st, with a higher price from March on:
+
+```python
+kiosk = Plan(issuer=account.issuer, slug="kiosk", name="Kiosk plan", interval="month", calendar_month=True)
+kiosk.atomic_save()
+plans.add_price(kiosk, "USD", 9900, "2027-01-01")
+plans.add_price(kiosk, "USD", 10900, "2027-03-01")
+```
+
+**A subscription**, with half off until the end of January. The [billing run](#the-billing-run) does the rest:
+
+```python
+row = subscriptions.subscribe(account, "kiosk", reference="K-1042", starts_on="2027-01-10")
+discounts.add_discount(
+    account, name="Welcome", percent_bps=5000, ends_on="2027-01-31", subscription=row.pk, reason="Launch offer")
+recurring.upcoming(account)                     # (the next 1st, the estimated total)
+```
+
+**Ending it.** Without a date it ends when the paid period does:
+
+```python
+attempts.run(lambda: subscriptions.cancel(row, "Kiosk returned", ends_on="2027-05-15"))
+row = subscriptions.undo_cancel(row, "They keep it")
+```
+
+### A sign-up
+
+The project makes its own sign-up page. Its endpoint starts the plan and sends the customer to pay:
+
+```python
+@md.POST('shop/sign_up')
+@md.requires_auth()
+@billing_errors                                 # from mojo.apps.billing.errors
+def on_sign_up(request):
+    account = accounts.get_account(user=request.user, create=True, name=request.user.display_name)
+    row = subscriptions.subscribe(
+        account, "kiosk", pay_first=True, key=request.DATA.get("idempotency_key"), request=request)
+    return {"status": True, "data": {"pay_invoice": row.signup_invoice()}}
+```
+
+- With `pay_first` it starts today. The first period is billed at once, due today, and the state stays `pending`.
+- `pay_invoice` is the invoice's `uuid`. The page sends it to [`my/pay`](../../web_developer/billing/README.md#pay-an-invoice-online). It is `None` when nothing is owed, and then service has started.
+- **Turn service on when `subscription.started` arrives.** It is sent when the invoice is paid, however that happened. When it was paid by bank, that is when the money has arrived. The days before are not given back.
+- A sign-up that is not paid within 3 days is closed: its invoice is voided and it ends, with `subscription.ended`. It stays open while money is on its way, or when a part was paid or credited.
+- A sign-up's invoice takes the account's discounts, but no waiting charges and no lines of your own.
+
+### Your own lines
+
+A line source adds the project's own lines, such as usage, to each invoice the billing run makes:
+
+```python
+from mojo.apps import billing
+
+
+def usage_lines(account, day, periods):
+    found = []
+    for period in periods:
+        # Your code. Plans are billed ahead, so count the month before the period.
+        checks = count_checks(period.subscription.reference, before=period.start)
+        if checks:
+            found.append({"description": f"Checks: {period.subscription.reference}",
+                          "quantity": checks, "unit_amount": 5})
+    return found
+
+
+billing.add_line_source(usage_lines)            # in your AppConfig.ready
+```
+
+- It is called once per invoice, with every period on it. `day` is the billing date. Each period has a `subscription`, a `start`, and an `end`, the first day after it.
+- It returns lines as [`create_invoice`](#what-goes-on-a-draft) takes them, or `None`.
+- It runs under the account lock, so it must be quick and only read the project's own tables.
+- It is asked again for `upcoming` and `rebill`, and must give the same lines for the same periods. So never mark usage as billed in it.
+- When it raises, that invoice is not made. The next run tries again an hour later, and an incident is filed.
+- Register it where the jobs run, or the invoices go out without its lines.
+
+### The last usage
+
+Plans are billed ahead, so usage of the last period is not on any invoice when a subscription ends. The project bills it:
+
+```python
+from mojo.apps.billing.models import Subscription
+
+
+def last_usage(event):                          # billing.on("subscription.ended", last_usage)
+    row = Subscription.objects.get(pk=event.data["subscription"])
+    lines = usage_since_last_invoice(row)       # your code
+    if lines:
+        bill = invoices.create_invoice(
+            row.account, lines, include_pending=True, reference=row.reference, key=event.uuid)
+        if bill.state == "draft":               # the handler may run twice
+            invoices.issue(bill)
+```
+
+It also takes the charges that still wait. Autopay does not charge it, because only invoices of the billing run are charged. The customer gets it as an ordinary bill.
+
 ### An open online payment
 
-An open attempt could still take the customer's money. So `void`, `credit`, `use_credit`, and `record_payment` for that invoice are refused with `payment_in_progress` while there is one. They are plain database calls and never talk to the provider themselves.
+An open attempt could still take the customer's money. So `void`, `credit`, `use_credit`, ending a sign-up, and `record_payment` for that invoice are refused with `payment_in_progress` while there is one. They are plain database calls and never talk to the provider themselves.
 
 Wrap the call in `attempts.run`. It closes the open page at the provider and runs the call again:
 
@@ -226,9 +365,72 @@ attempts.run(cancel_order)
 
 ### Locks
 
-- Every call that changes something locks the `BillingAccount` row, and that is the only lock apart from the number sequence, which `issue` and `credit` take after it. A provider's keys lock the provider's own row. So two requests for one account wait for each other, and requests for different accounts do not.
+- Every call that changes something locks the `BillingAccount` row, and that is the only lock apart from the number sequence, which `issue` and `credit` take after it. A provider's keys lock the provider's own row, and `add_price` the plan's. So two requests for one account wait for each other, and requests for different accounts do not.
 - Work on one account per transaction, and keep it short. Issuing or crediting for several accounts in one outer transaction can deadlock on the number sequence. PostgreSQL then cancels one of them.
 - No lock and no transaction is held while a provider is called.
+
+## The billing run
+
+Once an hour, at minute 5, every account with something to do gets a job of its own. So the job engine and its schedule must be running. Something that comes due just after that waits up to an hour.
+
+A day is a day in the issuer's time zone. An account's run does this, in order:
+
+1. **Start and end.** A subscription whose first day has come becomes `active`. One whose `ends_on` has come becomes `ended`.
+2. **Bill.** Each billing date that has come gets one draft, oldest first, with a line for every period not billed yet. The draft also takes the waiting charges, the discounts in force on the billing date, and the project's [own lines](#your-own-lines). After an outage each missed date gets its own invoice.
+3. **Issue** the drafts that are `auto_issue_days` old. The days count from when the draft was made. When the field is empty, staff issue them.
+4. **Charge** what is due, where the customer agreed to [autopay](#autopay).
+5. **Close sign-ups** that were not paid within 3 days.
+
+- **No period is billed twice.** The run reads what is due again under the account lock, and the database refuses a second line for one period. Running it again changes nothing.
+- A draft that anybody touched is left to staff, also when they only asked for an approval. So is one from `rebill`.
+- A line that staff take off a draft is not billed again.
+- The run never asks for a [second approval](access.md#second-approval), because the plan and the price were already someone's decision.
+- Each invoice is its own transaction. When one fails, the others go on, an incident `billing:run_failed` is filed, at most once a day per account, and the next run tries again.
+- A closed issuer (`is_active` off) has no run.
+
+### Billing a period again
+
+When an invoice from the run is voided, its periods stay unbilled. If that was a mistake in the invoice, staff call `rebill`, or use the action of the same name. It makes a new draft for the same billing date and periods.
+
+- Each period gets the price in force on its first day, so a price that was corrected counts.
+- Waiting charges and one-time discounts that the void set free come along. Lines typed in by hand do not.
+- When the subscription now ends sooner, the period is cut at that day.
+- It is refused with `wrong_state` when one of the periods has been billed on another invoice that is not void, or when nothing is left to bill.
+- Staff must issue the draft. The run never does. When that draft is voided too, rebill the later one, because it knows about a cut.
+
+### Autopay
+
+Autopay charges the account's default [saved method](providers.md#saved-methods) for each invoice from the billing run, on its due date. Only the customer can turn it on, by agreeing to the words of `autopay.text(account)`. Those words, the person, the time, the address and the limit are [kept](records.md#who-is-billing-and-who-pays). Staff can stop it, with the account action `stop_autopay`. They cannot turn it on or approve a charge.
+
+It charges only what the customer agreed to:
+
+- Invoices due on or after the day they turned it on, and only those with a `recurring_on`. A sign-up's first invoice is never charged. The customer pays that one.
+- Nothing when the person who pays is inactive, or the group that pays is not active. The project must still end the subscription, or bills keep coming.
+
+**A charge that is too large waits.** The invoice becomes `held`, with the event `autopay.held`, until the customer approves it. The reason is `limit` when what it owes is over `max_amount`, and `unusual` when it is more than twice what is usual:
+
+- What is usual is the largest full price among the last invoice of each subscription on this one. When all of them are new, it is the last invoice of each other subscription of the account. Without any, only the limit counts.
+- Full price means without part months and discounts. So the first full month after a short or a free one is not unusual.
+- The first bill of an added subscription does not count, as long as it costs no more than the largest one the account already pays for. So a second kiosk is not unusual. A plan ten times as expensive is.
+
+A held invoice stays held when credit brings it under the limit. When the customer agrees again with a new limit, open invoices are looked at again. Without an approval it is never charged, and becomes overdue like any other.
+
+**On the due date** the account's credit is used first, and the method is charged for the rest. What happens then:
+
+| The provider says | What billing does |
+|---|---|
+| Paid, or money on its way | Nothing more |
+| `declined` or `insufficient_funds`, by card | Tries again 3 days later, then 2, then 2: at most 4 tries |
+| `insufficient_funds`, by bank | Tries once more, 3 days later |
+| Any other failure, such as an expired card | Gives up |
+| The bank wants the customer to confirm | Closes the try and gives up. It sends `payment.action_required`. |
+| No answer | Tries nothing else for 24 hours, or until the [sweep](providers.md#the-sweep) finds out. When nothing was charged by then, it charges again. |
+
+- **Giving up** sets the invoice to `failed` and sends `autopay.failed`. That comes with the first run after the last try. It also gives up when there is no usable default method (`no_method`), and when a payment on the invoice was taken back (`returned`).
+- After that the invoice is not charged again, also not when the customer turns autopay off and on. They can pay it themselves. The next invoice is charged as usual.
+- **Billing never stops service.** Listen for `autopay.failed` and `payment.action_required`, and decide.
+- A customer who turns it off stops every charge that has not been started.
+- A lost dispute or an unauthorized bank return will turn autopay off (Later, #14833).
 
 ## Events for projects
 
@@ -288,13 +490,24 @@ def start(event):
 | `approval.requested`, `approval.approved`, `approval.rejected`, `approval.failed` | A [second person](access.md#second-approval). `data.approval` is the request's id. |
 | `issuer.created`, `issuer.updated`, `shipping_option.created`, `shipping_option.updated` | No account |
 | `provider.created`, `provider.updated`, `provider.keys_set` | No account. `data.provider` is its id. Never holds a key. |
+| `plan.created`, `plan.updated`, `plan.price_added` | No account. `data.plan` is its id. |
+| `subscription.created`, `subscription.updated` | `data.subscription` is its id |
+| `subscription.started` | **Service may start.** Its first day has come, or its first invoice is paid. |
+| `subscription.end_set`, `subscription.end_cleared` | An end was set or moved, or taken back. `data.ends_on` is the first day without service. |
+| `subscription.ended` | **Service ends.** The day has come. Also sent for a sign-up that was never paid. |
+| `autopay.turned_on`, `autopay.turned_off` | `data.consent` is the id of the consent, and `data.max_amount` its limit |
+| `autopay.held`, `autopay.approved` | An invoice waits for the customer's approval, or has it. `data.amount`, and `data.why`: `limit` or `unusual`. |
+| `autopay.failed` | No more tries for this invoice. `data.failure_code` is the last one, or `returned` or `no_method`. Also `data.amount` and `data.tries`. |
+| `payment.action_required` | The bank wants the customer to confirm an autopay charge, and nothing was taken. Ask them to pay the invoice. `data.attempt` and `data.amount`. |
 
 - `invoice.paid` does not say that the money is safe. Before shipping, ask `invoices.status()`, as above. When a payment has a `hold_until`, nothing is sent when it ends (Later, #14833), so look again after `hold_until`.
 - `invoice.paid` and `invoice.reopened` come beside the event of the call that caused them, and name no person.
+- `invoice.created` has `data.recurring_on`, the billing date, when subscriptions made the invoice, and `data.rebill_of` when it bills a voided one again.
+- Every `subscription.` event but the first two has `data.ends_on`, or `null` there.
 - `payment.started`, `payment.pending`, `payment.failed`, and `payment.cleared` and `payment.returned` from a provider, carry `data.attempt`, the attempt's `uuid`. A payment page that is closed without money sends nothing.
 - A `payment.cleared` that staff or an integration recorded, and every `payment.returned`, name no `invoice`, because one payment can pay several. Read `event.payment.allocations`.
 
-Later: `invoice.overdue`, `invoice.final_notice` and `payment.action_required` (#14834), `payment.hold_ended`, `refund.succeeded`, `refund.failed`, `dispute.opened` and `dispute.closed` (#14833), and `subscription.started`, `subscription.changed`, `subscription.change_scheduled`, `subscription.renewal_notice`, `subscription.past_due` and `subscription.ended` (#14834).
+Later: `payment.hold_ended`, `refund.succeeded`, `refund.failed`, `dispute.opened` and `dispute.closed` (#14833), `subscription.changed` and `subscription.change_scheduled` (#14835), and `invoice.overdue`, `invoice.final_notice`, `subscription.past_due` and `subscription.renewal_notice` (#14837).
 
 ## Settings
 
@@ -304,46 +517,38 @@ Later: `invoice.overdue`, `invoice.final_notice` and `payment.action_required` (
 |---|---|---|
 | `BILLING_EMAIL_ENABLED` | `False` | Send customer email |
 | `BILLING_GUEST_LINK_DAYS` | `30` | Life of a pay-by-link |
-| `BILLING_AUTORUN_ENABLED` | `False` | Turn on the daily run |
 
-All are read from the settings file only, not from database settings. Business choices live on `IssuerProfile`.
+All are read from the settings file only, not from database settings. Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
 
 ## Later calls
 
 | Invoices | What it does |
 |---|---|
-| `rebill(invoice)` | Let the period of a voided invoice be billed again, at once or later (#14834) |
 | `send(invoice, key)` | Email the invoice or receipt (#14836) |
 
 | Money | What it does |
 |---|---|
 | `refund(payment, amount, reason, key, credit_note=None)` | Return unused money (#14833) |
-| `set_autopay(account, enabled, method=None, max_amount=None, consent_version=None)` | Customers turn it on or off. Staff can only turn it off. (#14834) |
-| `approve_autopay(invoice)` | The customer allows a charge that was held (#14834) |
 
 | Plans, accounts and links | What it does |
 |---|---|
-| `subscribe(account, plan, quantity=1, starts_on=None, custom_unit_amount=None, beneficiary_group=None, reference="", detail=None, key=None)` | Start a plan (#14834) |
-| `change(subscription, plan=None, quantity=None, custom_unit_amount=None, force=False, preview=False, expected_revision=None, key=None)` | Change a plan. `preview=True` returns the cost and date and saves nothing. (#14834) |
-| `cancel_change(subscription, expected_revision)` | Drop a waiting change (#14834) |
-| `cancel(subscription, at_period_end=True, reason="", expected_revision=None, key=None)` | End a plan (#14834) |
-| `add_price(plan, currency, unit_amount, starts_on)` | A price is added, never edited (#14834) |
-| `hold(account, reason)`, `release_hold(account)`, `close(account)` | Account state. Closing needs a zero balance and no active plans. (#14834) |
+| `change(subscription, plan=None, quantity=None, custom_unit_amount=None, force=False, preview=False, expected_revision=None, key=None)` | Change a plan. `preview=True` returns the cost and date and saves nothing. (#14835) |
+| `cancel_change(subscription, expected_revision)` | Drop a waiting change (#14835) |
+| `hold(account, reason)`, `release_hold(account)` | Put an account on hold (#14837) |
 | `submit_exemption(account, region, reason, certificate_number, certificate_file, starts_on, expires_on)`, `review_exemption(exemption, approved, reason)` | Tax certificates (#14832) |
 | `create_link(invoice, recipient)`, `revoke_links(invoice)` | Pay-by-link (#14836) |
 | `disconnect_accounting(connection, expected_revision)` | Accounting (#14838) |
-| `set_parent_access(account, parent, enabled)` | Allow one named parent group to see this account (no task yet) |
 
 - Later calls follow the built ones: `key`, `expected_revision` and `request` mean the same, and each locks the account first.
-- Plain records, such as plans and accounting connections, are saved with ordinary REST edits and have no call. Secrets can be set, never read.
+- Plain records, such as accounting connections, are saved with ordinary REST edits and have no call. Secrets can be set, never read.
 - Refunds and forced plan changes will use `run_or_ask` too. See [access.md](access.md#second-approval).
-- Lines later also take `period_start`, `period_end` and `reference` (#14834), and `accounting_code` (#14838).
+- Lines later also take `accounting_code` (#14838).
 
 ### Issue with tax (#14832)
 
 1. Outside any transaction, get the tax calculation for a fingerprint of the draft.
 2. In one transaction, lock the account, confirm the draft's revision and fingerprint still match, freeze everything, take the number, and write the `invoice.issued` event.
-3. Record the tax transaction with the provider using the invoice's `uuid` as the idempotency key. Confirm first that the invoice is not void. If the call fails, the invoice stays issued with `tax_status = "pending"` and the daily run retries.
+3. Record the tax transaction with the provider using the invoice's `uuid` as the idempotency key. Confirm first that the invoice is not void. If the call fails, the invoice stays issued with `tax_status = "pending"` and a job tries again.
 
 If tax cannot be calculated, the invoice stays a draft and staff see why. It is never issued with a guessed or zero tax.
 
@@ -351,21 +556,8 @@ If tax cannot be calculated, the invoice stays a draft and staff see why. It is 
 
 Tax is a separate interface from the [payment provider](providers.md), so a payment provider can be used with another tax service: `calculate`, `commit`, `reverse`, `validate_tax_id`. The same rules hold: no transaction during a call, and after a timeout ask by our own reference before doing anything else.
 
-## Daily run
+### Later in the billing run
 
-Later, #14834.
-
-It runs in each issuer's time zone, catches up missed days, and is safe to run twice:
-
-1. Apply changes and endings that are due.
-2. Send annual renewal notices 30 days ahead.
-3. Bill due periods, adding waiting charges and starting discounts.
-4. Charge autopay invoices that are due. Retry a failed card after 3, 5 and 7 days. Retry a failed bank debit once, after 3 days, and only for insufficient funds. An expired card or refused consent is not retried.
-5. Send reminders 3 days before, on the due date, then 7, 14 and 30 days after. One email per account per day covers all its invoices. Day 30 sends `invoice.final_notice`.
-6. Check provider records, payout totals and money rules (#14833).
-
-A separate hourly run ends upgrade offers that have expired. Payment attempts have their own [sweep](providers.md#the-sweep).
-
-Autopay does not charge when the account is on hold, the invoice is disputed, the amount is over the customer's ceiling, the annual notice was not sent in time, or the amount is more than twice the last invoice for the same subscription. The customer must then approve that one charge, or staff collect it another way.
-
-A lost dispute or an unauthorized bank return turns autopay off and ends the consent. That invoice is never charged automatically again. The customer has to turn autopay back on.
+- Reminders before and after the due date, with `invoice.overdue` and `invoice.final_notice`, and a notice before a yearly renewal (#14837). An account on hold is not charged.
+- Changes of plan that wait for the next period (#14835).
+- Checks of provider records, payout totals and the money rules (#14833).

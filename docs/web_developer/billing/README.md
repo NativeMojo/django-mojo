@@ -1,13 +1,13 @@
 # Billing REST API
 
-Billing accounts, invoices, discounts, shipping, credit notes, recorded and online payments and account credit. Rules are in the [developer pages](../../django_developer/billing/README.md).
+Billing accounts, plans and subscriptions, invoices, discounts, shipping, credit notes, recorded and online payments, autopay and account credit. Rules are in the [developer pages](../../django_developer/billing/README.md).
 
 **What exists now**
 
 | For | Endpoints |
 |---|---|
-| Staff and integrations | [`issuer`, `account`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `attempt`, `provider`, `provider_event`](#record-endpoints) and [`preview`](#preview) |
-| Customers | [`my/accounts`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/pay/<uuid>`, `my/payment/<uuid>`](#pay-an-invoice-online), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods) |
+| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `attempt`, `provider`, `provider_event`](#record-endpoints), [`preview`](#preview) and [`options`](#options) |
+| Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
 
 Everything marked **Later** is a design contract and does not exist yet.
@@ -15,10 +15,10 @@ Everything marked **Later** is a design contract and does not exist yet.
 ## Basics
 
 - Money is a whole number in the currency's smallest unit, always sent with `currency`. That is cents for US dollars and euros, but not every currency has a smaller unit: `3500` in `JPY` is 3,500 yen. Show it with the number of decimals ISO 4217 gives the currency. Keep that in a small table of your own: `Intl` in the browser shows none for some currencies that have two, such as `HUF` and `IDR`.
-- Only an issuer, a shipping option, and an account when it is created, accept a `currency`. Changing an issuer's affects new accounts only. Everything else uses its account's.
+- Only an issuer, a shipping option, a plan's price, and an account when it is created, accept a `currency`. Changing an issuer's affects new accounts only. Everything else uses its account's.
 - Dates are `YYYY-MM-DD`. Send `hold_until` as ISO 8601 text with a time zone, such as `2026-12-15T00:00:00Z`. In replies it has the same format as `created` and `modified`, the usual django-mojo one.
 - Staff records use the numeric `id`, like every other django-mojo model: `<endpoint>/<id>`, with `id` in each row. This fits `defineModel` in portal-mojo. Customers and guests only ever see `uuid`.
-- Creating an invoice, a discount or a waiting charge, recording a payment, paying online and every action need an `idempotency_key` (a UUID, new for each thing the person does). Repeating it returns the same record and does nothing more. In an action it goes inside the action's value. Creating an account, an issuer, a shipping option or a provider takes none: a repeat answers `already_exists`.
+- Creating a subscription, an invoice, a discount or a waiting charge, recording a payment, paying online and every action need an `idempotency_key` (a UUID, new for each thing the person does). Repeating it returns the same record and does nothing more. In an action it goes inside the action's value. Creating an account, an issuer, a plan, a shipping option or a provider takes none: a repeat answers `already_exists`.
 - Edits need `expected_revision`, the `revision` you loaded. A stale one returns 409 `record_changed`: reload and show the person what changed. In an action it also goes inside the value. When recording a payment it is the **account's** revision.
 - Success is `{"status": true, "data": {...}}`. Lists add `count`, `start` and `size`.
 - Errors are `{"status": false, "error": "plain message", "code": <HTTP status>}`. A refusal with a billing reason also has `error_code`, listed below. Ordinary framework refusals, such as a missing permission, have only `code`.
@@ -28,13 +28,13 @@ Everything marked **Later** is a design contract and does not exist yet.
 |---|---|---|
 | 400 | `invalid_field` | A value is missing, wrong or unknown. `error` says which. |
 | 400 | `idempotency_key_required` | Send a request ID |
-| 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On a provider, the server's settings do not allow it. `error` says which. |
+| 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider, the server's settings do not allow it. `error` says which. |
 | 403 | `own_request` | Someone else must approve this request |
-| 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. |
-| 409 | `record_changed` | Someone else changed it. Reload. |
+| 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On a new subscription, a plan that is not there or takes no new ones. |
+| 409 | `record_changed` | Someone else changed it. Reload. On `my/autopay`, the words changed: show them again. |
 | 409 | `idempotency_conflict` | This request ID was used for something else |
-| 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, or approving a rejected request |
-| 409 | `already_exists` | This payer already has an account, the `slug` of an issuer or shipping option is taken, or the issuer already has an active provider for this `mode` |
+| 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, approving a rejected request, turning on autopay without a saved method, or billing a period again that has been billed |
+| 409 | `already_exists` | This payer already has an account, the `slug` of an issuer, plan or shipping option is taken, or the issuer already has an active provider for this `mode` |
 | 409 | `payment_in_progress` | An online payment on this invoice is on its way or not settled yet. Wait for it. |
 | 422 | `over_limit` | More than the invoice owes, the payment has left, the credit, or what is left to credit on a line |
 | 422 | `payment_refused` | The provider refused the payment. `error` says why, in billing's own words. Try again with a new `idempotency_key`. |
@@ -50,11 +50,12 @@ Give the group's API key the billing permissions the integration needs, and call
 
 | The integration needs to | Permission |
 |---|---|
-| Read accounts, invoices, payments, online payment attempts, discounts and credit notes | `view_billing` |
-| Create accounts, price, create and issue invoices, give discounts and credit notes | `manage_billing` |
+| Read accounts, subscriptions, invoices, payments, online payment attempts, discounts and credit notes | `view_billing` |
+| Create accounts, start and end subscriptions, price, create and issue invoices, give discounts and credit notes | `manage_billing` |
 | Record payments, returns and goodwill | `record_payments` |
 | Approve or reject what waits for a second person | `approve_money` |
-| Let customers pay online from its own pages, through the [`my/` endpoints](#pay-an-invoice-online) | `view_account_billing` and `pay_account_billing` |
+| Let customers pay online, use autopay and approve charges from its own pages, through the [`my/` endpoints](#customer-endpoints) | `view_account_billing` and `pay_account_billing` |
+| Let customers end a subscription there | `change_account_plan` |
 
 On the `my/` endpoints a group key reaches only its own group's accounts, not those of the groups below it.
 
@@ -77,7 +78,7 @@ POST /api/billing/payment
 
 If the business has set an approval limit, a large payment can answer with `data.approval` instead. Keep the request ID: sending the same call again later returns the payment once someone has approved it.
 
-Business-wide records, such as issuers, shipping options and providers, need a global permission, so a group key cannot list them. The business gives the integrator each `slug`. The key sends the issuer's when it creates an account, which is needed only when there is more than one active issuer. It sends a shipping option's in `shipping`, and `preview` tells it the price. Later the same goes for plans.
+Business-wide records, such as issuers, plans, shipping options and providers, need a global permission, so a group key cannot list them. It names them by their `slug`. The business gives it the issuer's, which is needed only when there is more than one active issuer. [`options`](#options) lists the plans and shipping options an account can use, with their prices.
 
 ## Customer endpoints
 
@@ -85,26 +86,29 @@ Needs a signed-in person, or a group API key that holds the permission. The serv
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/billing/my/accounts` | Accounts this person can use |
-| `GET /api/billing/my/invoices` | Issued and void invoices, newest first. `account=<uuid>` narrows it to one account. |
+| `GET /api/billing/my/accounts` | Accounts this person can use, and what they may do there |
+| `GET /api/billing/my/overview?account=<uuid>` | What one account owes, its credit, and the next invoice |
+| `GET /api/billing/my/invoices` | Issued and void invoices, newest first. `account=<uuid>` narrows it to one account, and `open=1` to what is still owed. |
 | `GET /api/billing/my/invoice/<uuid>` | One invoice or receipt |
 
-- These three need `view_account_billing` on the caller's own membership of the group, or on the group's API key. A person's own account needs no permission. Staff permissions do not open these endpoints. A caller with nothing to see gets an empty list.
+- These four need `view_account_billing` on the caller's own membership of the group, or on the group's API key. A person's own account needs no permission. Staff permissions do not open these endpoints. A caller with nothing to see gets an empty list.
 - Being a member of a parent group does not show a child group's bills. Add the person to the child group.
-- On a list, only `start`, `size` (at most 100, default 10) and `account` are read. `graph`, `sort`, `search`, filters and `download_format` have no effect.
+- On a list, only `start`, `size` (at most 100, default 10), `account` and `open` are read. `graph`, `sort`, `search`, filters and `download_format` have no effect.
 
 ### What customers see
 
 This is the complete list. Anything else is staff only.
 
-- **Account**: `uuid`, `name`, `mode`, `currency`, `credit_amount`
-- **Invoice in a list**: `uuid`, `number`, `status`, `mode`, `currency`, `total_amount`, `balance_amount`, `issued_on`, `due_on`, `revision`
-- **Full invoice**: the list fields plus `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`
-- **Line**: `kind`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `detail`
+- **Account**: `uuid`, `name`, `mode`, `currency`, `credit_amount`, `group` (the id of the group that pays, or `null` for a person's own account), `can` (`pay` and `cancel`, whether this caller may)
+- **Overview**: `currency`, `balance_amount` (all that is owed), `overdue_amount`, `credit_amount`, `next_invoice` (`date` and `estimated_amount`, or `null` when no subscription brings one)
+- **Invoice in a list**: `uuid`, `number`, `status`, `mode`, `currency`, `total_amount`, `balance_amount`, `issued_on`, `due_on`, `revision`, `needs_approval` (an automatic charge waits for the customer), `charge_on` (the day autopay will charge it, or `null`)
+- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`
+- **Line**: `kind`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `detail`, `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`)
 - **Credit note**: `number`, `issued_on`, `total_amount`, `customer_note`
 - **Payment on an invoice**: `uuid`, `status`, `amount` (what it pays on this invoice), `currency`, `method_kind`, `received_on`. They add up to `paid_amount`. A returned payment is not listed. `method_kind` `goodwill` is credit from the business. Do not show it as money the customer paid. `card` always came through the provider.
 - **Online payment**: `uuid`, `status`, `amount`, `currency`
 - **Saved method**: `uuid`, `kind` (`card`, `bank`, `other`), `brand`, `last4`, `exp_month`, `exp_year`, `is_default`, `needs_action`
+- **Subscription** and **autopay**: [below](#subscriptions)
 
 | `status` | Show it as |
 |---|---|
@@ -172,6 +176,68 @@ An unknown field is refused.
 - After 503 `provider_unavailable`, send the same request again. The same `idempotency_key` never charges twice.
 - After 422 `payment_refused`, show `error` and use a new `idempotency_key`.
 
+`POST /api/billing/my/use_credit/<invoice uuid>` pays from the account's `credit_amount` instead. It needs `pay_account_billing` and an `idempotency_key`. Without `amount` it uses as much as it can. It returns the full invoice.
+
+### Subscriptions
+
+| Endpoint | Permission | Purpose |
+|---|---|---|
+| `GET /api/billing/my/subscriptions` | `view_account_billing` | Subscriptions, newest first. `account=<uuid>` narrows it to one account. |
+| `POST /api/billing/my/cancel/<subscription uuid>` | `change_account_plan` | End one |
+
+| Field | Notes |
+|---|---|
+| `uuid`, `revision` | |
+| `plan` | `name`, `description`, `interval` (`month` or `year`) |
+| `quantity`, `unit_amount`, `currency` | `unit_amount` is today's full price of one |
+| `status` | `pending` (not started yet), `active`, `past_due` (one of its invoices is overdue), `ended` |
+| `reference` | The project's name for it, such as an asset tag |
+| `starts_on`, `ends_on` | `ends_on` is the first day without service, or `null` |
+| `period_start`, `period_end` | The last period billed. `period_end` is the first day after it. |
+| `bills_on` | When the next invoice is made, or `null` |
+| `pay_invoice` | The `uuid` of the invoice that starts it, while that is not paid. Send the customer to [`my/pay`](#pay-an-invoice-online) with it. |
+
+- There is no sign-up endpoint here. The project has its own, and [starts the plan](../../django_developer/billing/calls.md#a-sign-up) on its server.
+- `my/cancel` needs `idempotency_key`, and takes `expected_revision` and a `reason`. It asks a signed-in person for a login within the last 15 minutes (440). It returns the subscription. Service goes on until the paid period ends, so show `ends_on`. A sign-up that is not paid ends at once.
+- Show a cancel button only when the account's `can.cancel` is `true`. Many businesses keep it off.
+
+### Autopay
+
+Autopay charges the default saved method for each invoice of a subscription, on its due date. The customer turns it on, and may set a limit.
+
+| Endpoint | Permission | Purpose |
+|---|---|---|
+| `GET /api/billing/my/autopay?account=<uuid>` | `view_account_billing` | How it stands |
+| `POST /api/billing/my/autopay` | `pay_account_billing` | Turn it on or off, or change the limit. Returns the same as the `GET`. |
+| `POST /api/billing/my/approve_charge/<invoice uuid>` | `pay_account_billing` | Allow one charge that waits. Needs `idempotency_key`. Returns the full invoice. |
+
+```json
+{"status": true, "data": {
+  "enabled": true, "max_amount": 50000, "starts_on": "2027-01-10",
+  "method": {"uuid": "9f3a...", "kind": "card", "brand": "visa", "last4": "4242", "...": "..."},
+  "text": "I allow Acme Ltd to charge my default payment method ...", "version": "3f2a9c1b7d04"}}
+```
+
+| Field | Notes |
+|---|---|
+| `max_amount` | A charge above it waits for the customer. `null` is no limit. |
+| `starts_on` | Invoices due from this day are charged. `null` when it is off. |
+| `method` | The default [saved method](#saved-methods) that would be charged, or `null` when there is none that works. Then nothing is charged. |
+| `text`, `version` | The words to agree to, and their version |
+
+To turn it on:
+
+1. Show `text` exactly as it is, with a box to tick.
+2. Send `{"account": "<uuid>", "enabled": true, "version": "<version>", "max_amount": 50000, "idempotency_key": "<uuid>"}`. Leave `max_amount` out for no limit.
+3. 409 `record_changed` means that the words changed. Read them again and ask again. 409 `wrong_state` means that a method has to be [saved](#saved-methods) first.
+
+Send the same to change the limit. `{"account": ..., "enabled": false, "idempotency_key": ...}` turns it off. Turning it on asks a signed-in person for a login within the last 15 minutes (440). Turning it off never does.
+
+- **`needs_approval`** on an invoice: the charge is over the limit or much larger than usual, so it waits. Show the amount and two buttons: approve, or pay now. Nothing is charged until then.
+- **`charge_on`** is the day it will be charged, also after a failed try. It is `null` when nothing will be: autopay is off, has given up, waits for approval, or has no working method. Then show how to pay.
+- When the customer's bank wants them to confirm, or all tries failed, the invoice stays open and `charge_on` is `null`. They pay it with `my/pay`.
+- The account's credit is used before the method is charged.
+
 ### Saved methods
 
 | Endpoint | Permission | Purpose |
@@ -183,36 +249,28 @@ An unknown field is refused.
 
 - `my/methods` needs `account`, and also takes `start` and `size`. Next to `data` it returns `can_save`, whether this account can save a method now.
 - When the customer comes back from the provider's page, call it once with `refresh=1`. That asks the provider for changes, at most once every 3 seconds. Without it a new method can be missing until the provider's webhook arrives.
-- The first usable method becomes the default. Removing the default leaves none. The default is only a suggestion for the page: `my/pay` charges a saved method only when you send `method`.
+- The first usable method becomes the default. Removing the default leaves none. [Autopay](#autopay) charges the default. `my/pay` charges a saved method only when you send `method`.
 - `needs_action` means that the method cannot be charged or made the default until the customer fixes it at the provider.
 - The three `POST` endpoints ask a signed-in person for a login within the last 15 minutes (440). API keys are not asked. They accept `idempotency_key` but do not need it. An unknown field is refused.
 
 ### Later customer endpoints
 
-A `POST` here sends `idempotency_key` at the top level of the body, because there is no action around it. A plan change also sends the subscription's `expected_revision` there. An upgrade invoice will take the full balance only, never a part.
+An upgrade invoice will take the full balance only, never a part.
 
 | Endpoint | Permission | Purpose |
 |---|---|---|
-| `GET /api/billing/my/overview?account=` | `view_account_billing` | Balance, next invoice, plans |
-| `GET /api/billing/my/subscriptions?account=` | `view_account_billing` | Plans |
-| `POST /api/billing/my/approve_charge/<uuid>` | `pay_account_billing` | Allow an automatic charge that was held |
-| `POST /api/billing/my/use_credit/<uuid>` | `pay_account_billing` | Use account credit |
-| `POST /api/billing/my/autopay` | `pay_account_billing` | Body: `account` (its `uuid`), `enabled`, `method`, `max_amount`, `consent_version` |
-| `POST /api/billing/my/preview_change/<uuid>` | `change_account_plan` | Cost and date of a plan change |
-| `POST /api/billing/my/change/<uuid>` | `change_account_plan` | Make the change |
-| `POST /api/billing/my/cancel_change/<uuid>` | `change_account_plan` | Drop a waiting change |
-| `GET /api/billing/my/covered` | `view_account_billing` in the child group | Plans a parent organization pays for |
-| `POST /api/billing/my/cancel/<uuid>` | `change_account_plan` | End the plan at period end |
+| `POST /api/billing/my/preview_change/<uuid>` | `change_account_plan` | Cost and date of a plan change (#14835) |
+| `POST /api/billing/my/change/<uuid>` | `change_account_plan` | Make the change (#14835) |
+| `POST /api/billing/my/cancel_change/<uuid>` | `change_account_plan` | Drop a waiting change (#14835) |
+| `GET /api/billing/my/covered` | `view_account_billing` in the child group | Plans a parent organization pays for. No task yet. |
 
 Later fields:
 
-- **Account**: `can` (`view`, `pay`, `change_plan`, `cancel`), `autopay`, `autopay_max_amount`
-- **Overview**: `balance_amount`, `overdue_amount`, `credit_amount`, `currency`, `next_invoice` (`date`, `estimated_amount`), `subscriptions`
-- **Invoice in a list**: `disputed`
-- **Full invoice**: `needs_approval` (an automatic charge is held), `tax_amount`, `period_start`, `period_end`, the issuer's tax numbers and logo, `tax_notes`
-- **Line**: `tax_amount`, `taxes` (name, rate, amount), `zero_tax_reason`, `period_start`, `period_end`
+- **Invoice in a list**: `disputed` (#14833)
+- **Full invoice**: `tax_amount`, the issuer's tax numbers, `tax_notes` (#14832), the issuer's logo and footer (#14836)
+- **Line**: `tax_amount`, `taxes` (name, rate, amount), `zero_tax_reason` (#14832)
 - **Payment**: `last4`
-- **Subscription**: `uuid`, `plan` (`uuid`, `name`, `interval`), `quantity`, `unit_amount`, `currency`, `status`, `period_start`, `period_end`, `ends_on`, `scheduled_change` (`plan`, `quantity`, `effective_on`, `invoice`, `expires_at`), `revision`
+- **Subscription**: `scheduled_change` (`plan`, `quantity`, `effective_on`, `invoice`, `expires_at`) (#14835)
 - **Covered plan**: `plan` (`name`), `status`, `billed_to` (always "Your parent organization")
 
 ## Pay-by-link endpoints
@@ -235,8 +293,10 @@ A permission held globally covers every account. One held on a group, by a membe
 
 | Record | Read | Create and edit | Actions |
 |---|---|---|---|
-| `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | None |
-| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`: `manage_billing` |
+| `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | `stop_autopay`: `manage_billing` |
+| `plan` | `view_billing`, `manage_billing`, global | `manage_billing`, global | `add_price`: `manage_billing`, global |
+| `subscription` | `view_billing`, `manage_billing` | `manage_billing` | `cancel`, `undo_cancel`: `manage_billing` |
+| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`: `manage_billing` |
 | `payment` | `view_billing`, `manage_billing`, `record_payments` | Create only, `record_payments` | `return_payment`: `record_payments` |
 | `discount` | `view_billing`, `manage_billing` | Create only, `manage_billing` | `end`: `manage_billing` |
 | `pending_item` | `view_billing`, `manage_billing` | Create only, `manage_billing` | `remove`: `manage_billing` |
@@ -250,6 +310,83 @@ A permission held globally covers every account. One held on a group, by a membe
 | `provider_event` | `view_billing`, `manage_billing` or `configure_billing`, global | None | None |
 
 `billing` alone opens none of these. Nothing can be deleted.
+
+### Finding and adding up
+
+- **Search.** `search=` finds what belongs to a customer by the account's name, on `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `credit_note`, `approval` and `attempt`. It also looks at the record's own number, reference, name or description.
+- **The customer.** Rows of all of these carry `account`, with its `id`, `uuid` and `name`.
+- **The invoice.** Rows of `approval` and `attempt` also carry `invoice_number`, or `null` when there is no invoice or it has no number yet.
+- **Test money.** An invoice and a credit note have a `mode`. For payments use `payment?account__mode=live`.
+
+#### Totals
+
+There is no endpoint for totals. Every list [adds up](../core/aggregation.md), over what the caller may see:
+
+```
+GET /api/billing/invoice?_mode=summary&_field=balance_amount&_agg=sum&_agg_field=balance_amount&state=issued&mode=live&currency=USD
+GET /api/billing/payment?_mode=top&_field=currency&_agg=sum&_agg_field=amount&account__mode=live&state=cleared
+```
+
+The first is what customers owe in dollars. The second is what was paid, for each currency. Never add amounts in different currencies. Add `method_kind__not=goodwill` to leave out credit that nobody paid.
+
+### Plans and subscriptions
+
+**`plan`** is what a customer can subscribe to.
+
+| Field | Create | Edit | Notes |
+|---|---|---|---|
+| `slug`, `name` | Required | Yes | `slug` is unique for the issuer |
+| `interval` | Required | No | `month` or `year`. Billed ahead. |
+| `calendar_month` | Optional, `false` | No | Bill on the 1st, with a part month when it starts on another day. For a monthly plan only. Without it, it is billed on the day it started. |
+| `issuer` | Optional | No | Its `slug`. Needed when more than one is active. |
+| `description`, `tax_category` | Optional | Yes | Customers see the `description` |
+| `is_active` | Optional, `true` | Yes | Off takes no new subscriptions. Those it has go on. |
+| `current_prices` | | | Read only: today's `unit_amount` for each `currency` |
+| `prices` | | | Read only, on one plan: every price with its `starts_on`, the latest first |
+
+A create refuses an unknown field, and an edit needs `expected_revision`. A new plan has no price. Add one, now or for a later day:
+
+```
+POST /api/billing/plan/3
+{"add_price": {"idempotency_key": "<uuid>", "expected_revision": 1,
+               "currency": "USD", "unit_amount": 9900, "starts_on": "2027-01-01"}}
+```
+
+It counts for every period that starts on that day or later. Prices are never edited. A second one for the same day replaces the first. A repeat of the call answers `record_changed`.
+
+**`subscription`** is a plan an account has. Its invoices make themselves, once an hour. A create refuses an unknown field.
+
+| Field | Create | Edit | Notes |
+|---|---|---|---|
+| `account`, `idempotency_key` | Required | No | |
+| `plan` | Required | No | Its `slug`. In a reply it is the plan: `id`, `slug`, `name`, `interval`, `calendar_month` and more. |
+| `quantity` | Optional, 1 | No | |
+| `starts_on` | Optional, today | No | It can be in the past or the future |
+| `custom_unit_amount` | Optional | Yes | An agreed price for one, in place of the plan's |
+| `pay_first` | Optional, `false` | No | It starts when its first invoice is paid. That invoice is issued at once and due today, and closed when it is not paid within 3 days. |
+| `reference`, `detail` | Optional | Yes | Shown on the invoice line. `detail` is an object of at most 4 KB. Customers see both. |
+| `state`, `status` | | | `pending`, `active`, `ended`. `status` can also be `past_due`: an invoice of it is overdue. Filter on `state`. |
+| `unit_amount`, `currency` | | | Today's full price of one |
+| `period_start`, `period_end` | | | The last period billed |
+| `bills_on` | | | When the next period is billed, or `null` |
+| `ends_on` | | | The first day without service, or `null` |
+| `pay_invoice` | | | On one subscription: the `uuid` of the invoice that starts it, or `null` |
+
+Edits count for what is billed afterwards. A draft that exists keeps its lines.
+
+| Action | Value | Result |
+|---|---|---|
+| `cancel` | Optional `reason` and `ends_on` | It ends on that day. Without one, when the paid period ends, or at once when nothing was billed. A day that has come ends it at once. The day can be moved until then. A sign-up that is not paid ends at once, and its invoice is voided. |
+| `undo_cancel` | Optional `reason` | It goes on. Only until it has ended. |
+
+Ending one gives no money back. Credit the days that were billed with a [credit note](#credit-notes), if that is what was agreed.
+
+### Options
+
+`GET options?account=<id>` lists what an account can use today, for staff who cannot list plans and shipping options themselves. It needs `manage_billing` on the account.
+
+- `plans`: `slug`, `name`, `interval`, `calendar_month`, `unit_amount`, in the account's currency
+- `shipping_options`: `slug`, `name`, `rule`, `amount`, `unit_amount`. Only those that serve the account's own address. `preview` gives the price.
 
 ### Accounts and issuers
 
@@ -267,6 +404,9 @@ A permission held globally covers every account. One held on a group, by a membe
 | `internal_notes` | Optional | Yes | Staff only |
 | `credit_amount` | | | Read only. Money and goodwill not used yet. |
 | `default_payment_method` | | | Read only, on one account, or `null`: `id`, `uuid`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `status`. Staff cannot choose it. |
+| `autopay` | | | Read only, on one account: `max_amount` and `starts_on`, or `null` when the customer has it off |
+
+`{"stop_autopay": {"idempotency_key": "...", "expected_revision": 3, "reason": "Asked by phone"}}` ends autopay for a customer who asks. Staff cannot turn it on, or approve a charge that waits.
 
 **`issuer`**. Here an unknown field is ignored, not refused. All fields can be edited.
 
@@ -279,7 +419,9 @@ A permission held globally covers every account. One held on a group, by a membe
 | `terms_days` | 30 | |
 | `second_approval_amount` | Empty | From this amount a second person must approve. Empty is never. Raising or removing it [waits](#second-approval), and must be the only change in the edit. |
 | `return_origins` | `[]` | Where a customer may be sent back to after paying: up to 20 addresses such as `https://app.example.com`. Scheme, host and port must match, and a path also allows the pages below it. Nobody can pay online while it is empty. |
-| `is_active` | `true` | |
+| `auto_issue_days` | Empty | Invoices from subscriptions are issued this many days after they were made. `0` is at once. Empty means staff issue them. |
+| `customer_can_cancel` | `false` | Customers may end their own subscriptions |
+| `is_active` | `true` | Off also stops the invoices of its subscriptions |
 
 Edits need `expected_revision`. An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`, and is replaced as a whole. So is `return_origins`. `null` clears an optional field. On an issuer, a `null` `timezone`, `currency`, prefix or `terms_days` goes back to its default.
 
@@ -323,6 +465,8 @@ Read only:
 | `pending_amount` | On its way through the provider. Still owed until it arrives. |
 | `discounts` | In a reply each also has its `key` on this invoice, and `discount`, the id of the account's discount or `null` |
 | `shipping` | The option as it was when chosen: `option`, `name`, `rule`, prices and days. `{}` without shipping. |
+| `recurring_on` | The billing date, when subscriptions made the invoice. `null` on any other. |
+| `autopay_state` | Empty, `held` (waits for the customer's approval), `approved`, or `failed` (autopay gave up) |
 | `lines`, `allocations`, `credit_notes` | On one invoice, not in a list |
 
 `status` and `paid_amount` are worked out for each reply, so lists cannot filter on them. Use `state=issued&balance_amount__gt=0` for what is owed, and add `due_on__lt=<today>` for what is overdue.
@@ -340,6 +484,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `detail` | Optional | An object of at most 4 KB. Customers see it. |
 | `list_amount`, `discount_amount`, `waived_amount`, `net_amount` | No | `net_amount` is the first less the other two. `waived_amount` is shipping that became free. |
 | `discounts` | No | Which discount took what: `key`, `name`, `amount` |
+| `subscription_id`, `period_start`, `period_end` | No | Which subscription a line is for, the first day it covers, and the first day after it |
 | `id`, `position` | No | The shipping line is always last, and gets a new `id` whenever the draft changes |
 
 **Actions.** Each value also needs `idempotency_key` and `expected_revision`. The reply is the invoice, or `data.approval` where it says so.
@@ -356,6 +501,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `void` | `reason` | Cancelled. Refused while a payment is on it, or when it has a credit note. Credit used on it goes back, and waiting charges and discounts wait again. |
 | `write_off` | `reason` | The rest of the balance is no longer expected |
 | `use_credit` | Optional `amount` | Paid from the account's credit, as much as possible without `amount` |
+| `rebill` | Nothing more | For a voided invoice with a `recurring_on`: a **new draft** for the same periods, at the prices that hold for them. **The reply is the new draft**, not this invoice. Staff issue it. Refused with `wrong_state` when a period was billed again already. |
 
 The first five work on a draft only and price it again.
 
@@ -377,6 +523,7 @@ The first five work on a draft only and price it again.
 | `percent_bps` or `fixed_amount` | One of them | `percent_bps` is hundredths of a percent, from 1 to 10000: `1000` is 10% |
 | `covers` | Optional | A list of line kinds: `item`, `subscription`, `charge`, or `shipping` alone. Empty means `item` and `subscription`. |
 | `starts_on`, `ends_on` | Optional | The first and last day it applies |
+| `subscription` | Optional | The `id` of one of the account's subscriptions, for a discount on that one only. It takes `percent_bps`, and no `covers`. The dates then go by the first day of each period billed. In a reply it is `subscription_id`. |
 | `next_invoice_only` | Optional, `false` | It waits for one invoice made with `include_pending`. If that invoice is issued and the discount took nothing off, it waits for the next one. |
 | `used_on_id`, `is_active` | No | The invoice that used it, and whether it was ended |
 
@@ -458,6 +605,7 @@ When the issuer has a `second_approval_amount`, these can wait for someone else:
 | `amount`, `currency` | `amount` is `null` for a percent discount and a limit change |
 | `account_id`, `invoice_id`, `payment_id` | What it is about |
 | `requested_by_id`, `expires_at` | |
+| `account`, `invoice_number`, `requested_by_name`, `decided_by_name` | Not in `data.approval`. A name is `API key <id>` for a key, and `null` for a person who was erased. |
 | `reason`, `decided_by_id`, `decided_at` | Not in `data.approval` |
 | `values`, `requested_actor`, `decided_actor`, `decision_reason`, `error`, `result_id` | On one approval only. `values` is what was asked for. |
 
@@ -491,7 +639,8 @@ When the issuer has a `second_approval_amount`, these can wait for someone else:
 | `status` | Open: `created`, `action_required`, `submitted`, `unknown`, `held`. Closed: `succeeded`, `failed`, `canceled`. See [what each means](../../django_developer/billing/providers.md#what-an-attempts-status-means). |
 | `account_id`, `invoice_id`, `provider_id` | |
 | `amount`, `currency` | |
-| `failure_code` | `declined`, `insufficient_funds`, `expired_card`, `canceled`, `other`, or empty |
+| `failure_code` | `declined`, `insufficient_funds`, `expired_card`, `canceled`, `other`, or empty. `action_required` when the customer's bank stopped an automatic charge. |
+| `source` | `autopay` for an automatic charge, otherwise empty |
 | `provider_ref` | What the provider calls it |
 | `expires_at`, `checked_at` | When its page ends, and when the provider was last asked |
 | `payment_method` | The saved method that was charged, or `null`. On one attempt, not in a list. |
@@ -516,13 +665,13 @@ A `held` attempt needs a person: the provider's record does not match. It blocks
 ### Edits and actions
 
 - An action is posted to the record as one key, as above. Send one action at a time and no other fields with it, except `group`. A reason is up to 500 characters. An unknown field inside the action is refused.
-- An action returns the whole record as it is now, so a portal can update its row from the reply. The exception is `data.approval`.
+- An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, and `rebill`, which returns the new draft.
 - In a plain edit, a blocked or unknown field is ignored, as on every django-mojo endpoint.
 - Recording or returning a payment, approving or rejecting, creating or changing an issuer or a provider, and setting its keys ask a signed-in person for a recent login (440). API keys are not asked.
 
 ### Events
 
-`event` is the history of every change. A list row has `kind`, `created`, `user_id` and `reason`. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A discount, waiting charge, shipping option, credit note, approval or provider is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
+`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval or provider is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
 
 These replies hold internal notes and staff names, so never show them to customers.
 
@@ -530,23 +679,18 @@ These replies hold internal notes and staff names, so never show them to custome
 
 | Record | Read | Create and edit | Actions |
 |---|---|---|---|
-| `account` | | | `hold`, `release_hold`, `close`, `stop_autopay`, `set_parent_access`: `manage_billing` |
-| `invoice` | | | `send`, `rebill`, `create_link`, `revoke_links`: `manage_billing` |
-| `subscription` | `view_billing` | Create only, `manage_billing` | `change` (with `preview`), `force_change`, `cancel_change`, `cancel`: `manage_billing` |
+| `account` | | | `hold`, `release_hold`: `manage_billing` (#14837) |
+| `invoice` | | | `send`, `create_link`, `revoke_links`: `manage_billing` (#14836) |
+| `subscription` | | | `change` (with `preview`), `force_change`, `cancel_change`: `manage_billing` (#14835) |
 | `payment` | | | `refund`: `refund_payments`. `return_payment` stays for manual payments only. |
 | `tax_exemption` | `view_billing` | Create only, `manage_billing` | `approve`, `reject`: `manage_billing` |
 | `refund`, `dispute`, `notice` | `view_billing` | None | None |
-| `plan` | `view_billing`, global | `manage_billing`, global | `add_price`: `manage_billing`, global |
 | `payout`, `accounting_link` | `view_billing`, global | None | None |
 | `accounting` | `configure_billing`, global | `configure_billing`, global | `connect`, `disconnect`: `configure_billing`, global |
 
 `manage_billing` can also read wherever `view_billing` can. Refunds and the later `configure_billing` changes also ask for a recent login. Someone who can refund but not read should also be given `view_billing` to find the payment.
 
-`GET /api/billing/summary`, also later, is not a record. It needs `view_billing`.
-
-Staff can stop autopay but never start it, and cannot choose a customer's payment method.
-
-Later replies add fees, payout, `tax_status` on an invoice, notice history and accounting state. They never include provider secrets, link tokens or their hashes, consent address or full tax certificates. A certificate file opens through a separate, logged download.
+Later replies add fees, payout, `tax_status` on an invoice, notice history and accounting state. They never include provider secrets, link tokens or their hashes, or full tax certificates. A certificate file opens through a separate, logged download.
 
 ## Webhooks
 

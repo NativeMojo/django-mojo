@@ -12,9 +12,11 @@ def _examples():
 def _invoice(lines, discounts, credit=None):
     from mojo.apps.billing.services import pricing
     rows = [{"kind": x["kind"], "amount": x["amount"] if "amount" in x else
-             pricing.line_amount(str(x["quantity"]), x["unit_amount"])} for x in lines]
-    cuts = [{"percent_bps": d.get("bps"), "fixed_amount": d.get("fixed"), "covers": d.get("covers")}
-            for d in discounts]
+             pricing.line_amount(str(x["quantity"]), x["unit_amount"]),
+             "subscription": x.get("subscription"), "start": str(x.get("start"))} for x in lines]
+    cuts = [{"percent_bps": d.get("bps"), "fixed_amount": d.get("fixed"), "covers": d.get("covers"),
+             "subscription": d.get("subscription"), "starts_on": d.get("starts_on"),
+             "ends_on": d.get("ends_on")} for d in discounts]
     free_over = next((x["free_over"] for x in lines if "free_over" in x), None)
     priced = pricing.price(rows, cuts, free_over)
     nets = [row["net"] for row in priced]
@@ -86,7 +88,7 @@ def test_examples(opts):
         got = RULES[row["kind"]](**_dated(row["in"]))
         assert got == row["out"], f"example {row['id']} ({row['title']}): expected {row['out']}, got {got}"
         ran += 1
-    assert ran == 23, f"every other example must run: {ran}"
+    assert ran == 24, f"every other example must run: {ran}"
 
 
 @th.django_unit_test("pricing: shares always add up and nothing goes below zero")

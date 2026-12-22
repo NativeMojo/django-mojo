@@ -1,12 +1,12 @@
 # Billing
 
-One shared billing app for any django-mojo project. `mojo.apps.billing` holds accounts, invoices, discounts, credit notes, payments, online payment and account credit, with numbering, an audit trail and safe retries.
+One shared billing app for any django-mojo project. `mojo.apps.billing` holds accounts, plans, subscriptions, invoices, discounts, credit notes, payments, online payment and account credit, with numbering, an audit trail and safe retries.
 
-**Built now:** issuers, accounts, draft and issued invoices, discounts, charges for the next invoice, shipping options, credit notes, payments recorded by staff or an integration, account credit, goodwill, returned payments, write-offs, a second person for large amounts, customer pages where people see and pay their bills, online payment and saved methods through a [provider](providers.md), and events sent to the project's own code.
+**Built now:** issuers, accounts, monthly and yearly plans with prices that can change on a future day, subscriptions, an hourly [billing run](calls.md#the-billing-run) that makes their invoices, sign-ups that start when the first invoice is paid, [autopay](calls.md#autopay) with the customer's consent, a project's own usage lines, draft and issued invoices, discounts, charges for the next invoice, shipping options, credit notes, payments recorded by staff or an integration, account credit, goodwill, returned payments, write-offs, a second person for large amounts, customer pages where people see and pay their bills, use autopay and end a plan, online payment and saved methods through a [provider](providers.md), and events sent to the project's own code.
 
 The only provider so far is a fake one for tests, so no real card or bank account can be charged yet.
 
-**Not built yet:** everything else on these pages, such as a real provider, plans, tax, refunds, autopay, email and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
+**Not built yet:** everything else on these pages, such as a real provider, tax, changing a plan or its quantity, refunds, email, reminders and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
 
 ## Turn it on
 
@@ -17,6 +17,7 @@ The only provider so far is a fake one for tests, so no real card or bank accoun
 5. Create an issuer, the company that sends the invoices, with `POST /api/billing/issuer`.
 6. If large amounts need a second person, set the issuer's `second_approval_amount` and give `approve_money` to whoever may approve. See [Second approval](access.md#second-approval).
 7. If customers pay online, add a [provider](providers.md#turn-it-on).
+8. For subscriptions, make sure jobs and scheduled tasks run. Set the issuer's `auto_issue_days`, or staff must issue every invoice. To let customers end a plan themselves, set `customer_can_cancel` and give them `change_account_plan`.
 
 ## Use it
 
@@ -39,24 +40,36 @@ if invoices.status(invoice).funds_cleared:
 
 Amounts are whole numbers in the currency's smallest unit: `50000` is 500.00 US dollars, and 50,000 yen, because yen has no smaller unit. See [Money and currency](records.md#money-and-currency). Discounts, shipping, credit notes and the rest have their own [examples](calls.md#examples).
 
+To bill every month, start a plan. The invoices then make themselves:
+
+```python
+from mojo.apps.billing.services import subscriptions
+
+subscriptions.subscribe(account, "kiosk", reference="K-1042")
+```
+
+See [the example with the plan and its prices](calls.md#examples), and [a sign-up](calls.md#a-sign-up) that is paid first.
+
 To act when something happens, listen for it. This goes in your own `AppConfig.ready`:
 
 ```python
 from mojo.apps import billing
 
 billing.on("invoice.paid", start_the_job)       # called with the BillingEvent, in a job
+billing.on("subscription.started", turn_service_on)
+billing.on("subscription.ended", turn_service_off)
 ```
 
 See [Events for projects](calls.md#events-for-projects).
 
 | Page | What it settles |
 |---|---|
-| [pricing.md](pricing.md) | Order of calculation, rounding, discounts, shipping, plan changes, worked examples |
+| [pricing.md](pricing.md) | Order of calculation, rounding, discounts, shipping, part periods, plan changes, worked examples |
 | [records.md](records.md) | Every record and field, and payment and invoice states |
-| [calls.md](calls.md) | Python calls with examples, events for projects, settings, then the later calls and the daily run |
-| [providers.md](providers.md) | Online payment: setup, keys, webhooks, what each attempt status means, saved methods, the fake provider, adding a provider |
+| [calls.md](calls.md) | Python calls with examples, sign-ups, your own lines, the billing run, autopay, events for projects, settings, then the later calls |
+| [providers.md](providers.md) | Online payment: setup, keys, webhooks, what each attempt status means, charging without the customer, saved methods, the fake provider, adding a provider |
 | [access.md](access.md) | Who can see and do what, second approval, parent and child groups, security rules |
-| [accounting.md](accounting.md) | QuickBooks sync, annual income, open questions for the accounting firm |
+| [accounting.md](accounting.md) | QuickBooks sync, annual income, and the defaults a business can change |
 | [REST API](../../web_developer/billing/README.md) | Endpoints and the fields customers see |
 
 ## Boundaries

@@ -14,6 +14,7 @@ A provider is the company that takes a card or bank payment. Billing talks to it
 - An attempt is a try. A `Payment` is money received. `pending` and `failed` exist only on the attempt.
 - What a browser or a webhook says never moves money. Only a fresh read does, so repeats and a wrong order change nothing.
 - The attempt's `uuid` is our reference at the provider. The same reference never charges twice.
+- [Autopay](#charging-without-the-customer) makes attempts too. From step 2 on they are like any other.
 - An answer that was read before the attempt last changed is thrown away and read again.
 - No provider call happens inside a database transaction. `BillingProviderBase.call` raises `RuntimeError` there. With Django's `ATOMIC_REQUESTS` on, every request is a transaction, so online payment does not work.
 
@@ -79,22 +80,32 @@ A repeat is the same `ProviderEvent`. It is handled again unless it is `done` or
 | `status` | Open? | Meaning | What happens next |
 |---|---|---|---|
 | `created` | Yes | Saved. The provider has not answered yet. | Read again |
-| `action_required` | Yes | The customer has a page to finish. A declined card stays here, so they can try another. | Canceled once its 30 minutes are over |
+| `action_required` | Yes | The customer has a page to finish. A declined card stays here, so they can try another. | Canceled once its 30 minutes are over. For autopay at once, because nobody is there to finish it. |
 | `submitted` | Yes | The money is on its way, for example a bank debit. The invoice's `pending_amount` holds it. | `succeeded` or `failed`, often days later. If it is canceled on its way, it is `failed` with the code `canceled`. |
 | `unknown` | Yes | The provider did not answer. Nobody knows whether it happened. | Only a read settles it |
 | `held` | Yes | The provider's record does not match ours. No money moved. | See [below](#when-a-person-is-needed) |
 | `succeeded` | No | The money arrived, and there is a `Payment` | |
 | `failed` | No | It did not go through. `failure_code` is `declined`, `insufficient_funds`, `expired_card`, `canceled` or `other`. | |
-| `canceled` | No | Closed without taking money | |
+| `canceled` | No | Closed without taking money. An autopay try whose bank wanted the customer has the `failure_code` `action_required`. | |
 
 - An invoice has at most one open attempt. The database enforces it.
-- When the provider knows nothing of an attempt, it stays open until its 30 minutes are over, and then becomes `canceled`.
+- When the provider knows nothing of an attempt, it stays open until its time is over, and then becomes `canceled`. That is 30 minutes, or 24 hours for autopay.
 - `failed` and `canceled` are not the last word on money. If the provider later says it did arrive, it is recorded. What the invoice no longer owes becomes the account's credit.
 - A full return by the bank turns the `Payment` into `returned` and opens the invoice again. The attempt stays `succeeded`. Staff cannot return such a payment by hand.
 - A payment through a provider gets no `hold_until`, so `funds_cleared` is true as soon as the invoice is paid.
 - It never waits for a [second person](access.md#second-approval).
 
 Voiding, crediting, using credit on, or recording a payment against an invoice with an open attempt has to close that attempt first. The REST endpoints do it by themselves. For your own code see [An open online payment](calls.md#an-open-online-payment).
+
+### Charging without the customer
+
+The [billing run](calls.md#the-billing-run) charges a saved method on the due date when the customer agreed to [autopay](calls.md#autopay), which says when it charges, tries again and gives up. For the provider it differs from a customer's own payment in three ways:
+
+- `charge_saved_method` gets no `return_url`. That tells the provider that the customer is not there.
+- When the bank wants the customer to confirm, the attempt is closed at once. Nothing is taken, `payment.action_required` is sent, and the customer pays by hand.
+- The attempt has 24 hours, not 30 minutes. While nobody knows whether a charge happened, it blocks the invoice, so nothing charges twice. The sweep reads it again every 5 minutes, and mostly settles it long before.
+
+A try with `source` `autopay` that failed is a new attempt the next time, with a new reference.
 
 ### The sweep
 
@@ -138,6 +149,7 @@ Each of these also files an incident. Incidents hold record ids only, and belong
 | `billing:webhook_refused` | A webhook had a bad signature |
 | `billing:webhook_stuck` | A webhook could not be handled for 3 days. One for each webhook. |
 | `billing:event_unsent` | For 3 days a project's own handler failed, or the job process did not know it. One for each event. |
+| `billing:run_failed` | The [billing run](calls.md#the-billing-run) failed for an account, for example when a line source raised. At most once a day for each account. It is tried again every hour. |
 
 ## Saved methods
 
@@ -152,7 +164,7 @@ The provider keeps the card or bank account. Billing stores what may be shown: k
 | `remove(method, request=None)` | Remove it at the provider, then here |
 
 - A new method shows up when the provider's webhook arrives, or when the page asks for `my/methods` with `refresh=1`.
-- The first usable method becomes the account's `default_payment_method`. So does the first one at a new provider. Removing the default leaves none. Nothing charges the default by itself: `start_payment` charges only the `method` it is given.
+- The first usable method becomes the account's `default_payment_method`. So does the first one at a new provider. Removing the default leaves none. [Autopay](#charging-without-the-customer) charges the default, when the customer agreed. `start_payment` charges only the `method` it is given.
 - Only the account's own `active` method at its active provider can be charged. Any other is `not_found`. `needs_action` means the customer must fix it at the provider first.
 - `removed` is final. The row stays, because old attempts name it.
 
@@ -199,7 +211,7 @@ The page it gives is not a real address. `Sandbox` does what the customer or the
 | `canceled` | An open page | Closed |
 | `returned`, `refunded` | Paid | Money back, by the bank or by the business. `amount` for a part. |
 
-- `bank.add_method(methods.customer(account, row).provider_ref, "bank")` saves a method. A card is charged at once. A bank account is `submitted`.
+- `bank.add_method(methods.customer(account, row).provider_ref, "bank")` saves a method. A card is charged at once. A bank account is `submitted`. With `confirm=True` its bank wants the customer to confirm every charge.
 - `bank.fail_next("start_payment", "timeout_after")` makes the next such call time out after it took effect. `timeout_before` is before, and a failure code such as `"declined"` is a refusal.
 - `bank.webhook(made.webhook_secret, "payment", attempt.provider_ref)` gives a signed body and its headers, to post to `webhook_path` as JSON.
 - Its state is in Redis for one day, so web, job and test processes see the same payments. After that its payments are gone.
@@ -233,6 +245,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 
 - A method outside `capabilities` is refused with `not_supported` before it is called. Billing does not use the last three capabilities yet. See [Later](#later).
 - The same `reference` never makes a second customer, payment, charge or refund. It returns the first one.
+- `charge_saved_method` without a `return_url` means the customer is not there. When the bank wants them, return the state `action_required`, not a refusal.
 - Raise `ProviderRefused(failure_code)` for a definite no. Raise `ProviderUnavailable()` whenever the outcome is not known, such as a timeout. Raise `WebhookRefused()` for a signature that is wrong or too old. When a read is refused, billing treats it as no answer, because it says nothing about the payment.
 - `object_kind` is `payment`, or `methods` with the customer as `object_ref`. Any other is stored as `ignored`. Report a bank return as `payment`.
 
@@ -264,7 +277,9 @@ class Driver:
         self.provider = ...                     # your class, with test keys
 
     def complete(self, ref, outcome): ...       # play the customer or the bank. False when it cannot happen
-    def add_method(self, customer, kind): ...   # save a "card" or a "bank", returns its reference
+    def add_method(self, customer, kind, confirm=False): ...
+                                                # save a "card" or a "bank", returns its reference.
+                                                # With confirm its bank wants the customer every time
     def webhook(self, object_ref, age=0, object_kind="payment"): ...
                                                 # a signed webhook, `age` seconds old: body, headers
     def pay_out(self): ...                      # pay out what is waiting, returns its reference
@@ -281,7 +296,6 @@ def test_suite(opts):
 ## Later
 
 - **#14833**: a real provider, refunds, disputes, part returns and their reversal, payouts, fees, and a daily check of recent payments, refunds, disputes and payouts against ours. The fake provider and the shared checks already cover refunds, transactions and payouts. `get_dispute` is still to be added.
-- **#14834**: autopay, with the customer's consent.
 
 A later webhook is matched by what it names:
 
