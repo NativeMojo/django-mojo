@@ -49,7 +49,10 @@ def active(account):
 
 
 def can(account, name):
-    """Whether this account's provider can do a call now."""
+    """Whether this account's provider can open a page for a call now. Without
+    return_origins there is no address to come back to."""
+    if not account.issuer.return_origins:
+        return False
     try:
         connect(active(account)).check(name)
     except BillingError:

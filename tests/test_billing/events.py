@@ -87,6 +87,10 @@ def test_no_listener(opts):
     event = _event(account, "payment.cleared")
     assert event.sent_at is not None, "it counts as sent, so the sweep does not see it"
     assert not Job.objects.filter(func=SEND, payload__event=event.pk).exists(), "and there is no job"
+    from mojo.apps.billing import asyncjobs
+    type(event).objects.filter(pk=event.pk).update(sent_at=None)
+    asyncjobs.send_event(th.objict(payload={"event": event.pk}))
+    assert bt.fresh(event).sent_at is None, "a job process without the handler must not count it as sent"
 
 
 @th.django_unit_test("events: an unknown kind is refused, to listen to and to write")
@@ -124,8 +128,14 @@ def test_paid_and_reopened(opts):
     payments.return_payment(rest, "Bounced")
     assert told(bill) == ["invoice.paid", "invoice.reopened"], "and now it is not"
     event = _event(account, "invoice.reopened")
-    assert event.actor == {"type": "system"} or event.user_id is None, f"nobody did it: {event.actor}"
+    assert (event.actor, event.user_id) == ({"credential_kind": "system"}, None), f"nobody did it: {event.actor}"
     assert event.data["balance_amount"] == 60, f"with what is owed: {event.data}"
+    both = w.issued(account)
+    mixed = w.pay(account, 100, (both, 40))
+    payments.use_credit(both, 60)
+    payments.return_payment(mixed, "Bounced")
+    assert told(both) == ["invoice.paid", "invoice.reopened"], f"once, though it paid in two parts: {told(both)}"
+    assert _event(account, "invoice.reopened").data["balance_amount"] == 100, "with all of what is owed"
     forgiven = w.issued(account)
     invoices.write_off(forgiven, "x")
     assert told(forgiven) == [], "a debt that is forgiven is not paid"

@@ -444,3 +444,192 @@ def test_sweep(opts):
     attempts.sweep(attempts.due(now).filter(invoice=bill))
     assert lost.get().status == "canceled", "once it has expired, nothing there means nothing happened"
     bt.assert_books(account)
+
+
+@th.django_unit_test("online payment: repeating the request ID of a held try never charges again")
+def test_repeat_of_held(opts):
+    from mojo.apps.billing.models import PaymentAttempt
+    w, sandbox, account = _world(opts, "att-held")
+    for name, value in (("amount", 99), ("customer_ref", "fcus_other")):
+        bill, key = w.issued(account), bt.new_key()
+        sandbox.fail_next("start_payment", "timeout_after")
+        assert bt.refusal(w.start, bill, key=key) == "provider_unavailable", "no answer"
+        ref = sandbox.find("payments", reference=PaymentAttempt.objects.get(invoice=bill).uuid).ref
+        sandbox.complete(ref, "succeeded")
+        sandbox.change(ref, **{name: value})
+        starts = sandbox.calls().count("start_payment")
+        sandbox.fail_next("start_payment", "declined")
+        for _ in range(2):
+            assert bt.refusal(w.start, bill, key=key) is None, f"a wrong {name}: the repeat is only told"
+            assert PaymentAttempt.objects.get(invoice=bill).status == "held", \
+                f"a wrong {name}: the provider has the money, so it must stay held"
+        assert sandbox.calls().count("start_payment") == starts, f"a wrong {name}: nothing is started again"
+        assert bt.refusal(w.start, bill) == "payment_in_progress", f"a wrong {name}: and no second charge"
+        sandbox.failure("start_payment")
+    bt.assert_books(account)
+
+
+@th.django_unit_test("online payment: a repeat may only come back to the issuer's own pages")
+def test_repeat_address(opts):
+    from mojo.apps.billing.services import attempts
+    w, sandbox, account = _world(opts, "att-url")
+    bill, key = w.issued(account), bt.new_key()
+    sandbox.fail_next("start_payment", "timeout_before")
+    assert bt.refusal(w.start, bill, key=key) == "provider_unavailable", "it never got there"
+    calls = len(sandbox.calls())
+    assert bt.refusal(attempts.start_payment, bill, "https://evil.example.com/x", key=key) == "invalid_field", \
+        "another address must be refused on a repeat too"
+    assert len(sandbox.calls()) == calls, "before the provider is called"
+    assert w.start(bill, key=key).status == "action_required", "with the right one it goes on"
+
+
+@th.django_unit_test("online payment: an answer that contradicts what was recorded moves no money")
+def test_contradictions(opts):
+    from mojo.apps.billing.models import Payment
+    from mojo.apps.billing.services import attempts, invoices
+    w, sandbox, account = _world(opts, "att-odd")
+
+    def started(*outcomes):
+        bill = w.issued(account)
+        attempt = w.start(bill)
+        for outcome in outcomes:
+            sandbox.complete(attempt.provider_ref, outcome)
+        return bill, attempts.sync(attempt) if outcomes else attempt
+    bill, attempt = started("succeeded")
+    for status in ("action_required", "failed", "canceled"):
+        sandbox.change(attempt.provider_ref, status=status)
+        assert attempts.sync(attempt)._problem == "went_back", f"paid, and now {status}: a person must look"
+        assert _money(bill) == ("paid", 0, 0), f"paid, and now {status}: nothing moves"
+    bill, attempt = started("succeeded")
+    sandbox.complete(attempt.provider_ref, "returned")
+    attempts.sync(attempt)
+    sandbox.change(attempt.provider_ref, returned_amount=0)
+    assert attempts.sync(attempt)._problem == "return_reversed", "a return that is undone needs a person"
+    assert _money(bill) == ("open", 100, 0), "and the invoice stays owed"
+    bill, attempt = started()
+    attempts.run(lambda: invoices.void(bill, "x"))
+    sandbox.change(attempt.provider_ref, status="submitted")
+    attempt = attempts.sync(attempt)
+    assert (attempt.status, attempt._problem) == ("canceled", "closed"), "money on its way for a closed try"
+    bill, attempt = started("succeeded", "refunded")
+    assert (attempt.status, attempt.failure_code) == ("failed", "canceled"), "paid and refunded before we read it"
+    assert not Payment.objects.filter(attempt=attempt).exists(), "so there is no payment to record"
+    bill, attempt = started("failed")
+    sandbox.change(attempt.provider_ref, status="action_required")
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    assert attempts.sync(attempt).status == "succeeded" and _money(bill) == ("paid", 0, 0), \
+        "money that did arrive after a failure is recorded"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("online payment: money on its way that is canceled is told as failed")
+def test_canceled_on_its_way(opts):
+    from mojo.apps.billing.services import attempts
+    w, sandbox, account = _world(opts, "att-stop")
+    bill = w.issued(account)
+    attempt = w.start(bill)
+    sandbox.complete(attempt.provider_ref, "submitted")
+    attempts.sync(attempt)
+    sandbox.change(attempt.provider_ref, status="canceled")
+    attempt = attempts.sync(attempt)
+    assert (attempt.status, attempt.failure_code) == ("failed", "canceled"), f"{attempt.status}"
+    assert _kinds(account)[-2:] == ["payment.pending", "payment.failed"], \
+        f"a project that heard it was on its way must hear that it is not: {_kinds(account)}"
+    assert _money(bill) == ("open", 100, 0), "and it is owed again"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("online payment: one the provider lost is held, and closed after two weeks")
+def test_lost(opts):
+    from mojo.apps.billing.models import PaymentAttempt
+    from mojo.apps.billing.services import attempts
+    from mojo.helpers import dates
+    w, sandbox, account = _world(opts, "att-lost")
+    bill = w.issued(account)
+    attempt = w.start(bill)
+    sandbox.complete(attempt.provider_ref, "submitted")
+    attempts.sync(attempt)
+    sandbox.redis.hdel(f"{sandbox.key}:payments", attempt.provider_ref)
+    row = PaymentAttempt.objects.filter(pk=attempt.pk)
+    day = datetime.timedelta(days=1)
+    for age in (0, 1, 13):
+        row.update(created=dates.utcnow() - age * day, expires_at=dates.utcnow() - day)
+        assert attempts.sync(attempt).status == "held", f"after {age} days the bank may still take it"
+        assert bt.refusal(w.start, bill) == "payment_in_progress", f"after {age} days: no second payment"
+    row.update(created=dates.utcnow() - 15 * day)
+    attempt = attempts.sync(attempt)
+    assert (attempt.status, attempt.failure_code) == ("failed", "other"), f"then it is over: {attempt.status}"
+    assert w.start(bill).status == "action_required", "and the customer can pay"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("online payment: other money calls wait for a try nobody can tell about")
+def test_money_calls_unsure(opts):
+    from mojo.apps.billing.models import PaymentAttempt
+    from mojo.apps.billing.services import attempts, invoices
+    w, sandbox, account = _world(opts, "att-unsure")
+
+    def lost(how, status):
+        bill = w.issued(account)
+        sandbox.fail_next("start_payment", how)
+        assert bt.refusal(w.start, bill) == "provider_unavailable", "no answer"
+        PaymentAttempt.objects.filter(invoice=bill).update(status=status)
+        return bill
+    for status in ("created", "unknown"):
+        bill = lost("timeout_before", status)
+        assert bt.refusal(attempts.run, lambda: invoices.void(bill, "x")) == "payment_in_progress", \
+            f"{status}, nothing there yet: our call may still arrive"
+        bill = lost("timeout_after", status)
+        attempts.run(lambda: invoices.void(bill, "x"))
+        assert PaymentAttempt.objects.get(invoice=bill).status == "canceled", f"{status}: found there, and closed"
+    bill = w.issued(account)
+    attempt = w.start(bill)
+    sandbox.change(attempt.provider_ref, amount=99)
+    attempts.sync(attempt)
+    assert bt.refusal(attempts.run, lambda: invoices.void(bill, "x")) == "payment_in_progress", "held: a person first"
+    assert not _payable(sandbox) or _payable(sandbox) == [attempt.provider_ref], "no other page is left open"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("online payment: one bad answer, or a provider that is down, stops no other")
+def test_sweep_goes_on(opts):
+    from mojo.apps.billing.models import PaymentAttempt
+    from mojo.apps.billing.services import attempts
+    from mojo.helpers import dates
+    w, sandbox, account = _world(opts, "att-go-on")
+    elsewhere = w.new_issuer()
+    till, other = w.provider(elsewhere), w.account(issuer=elsewhere, mode="test")
+    hour = datetime.timedelta(hours=1)
+    due = attempts.due().filter(account__in=[account, other])
+
+    def paid(box, payer, age):
+        attempt = w.start(w.issued(payer))
+        box.complete(attempt.provider_ref, "succeeded")
+        PaymentAttempt.objects.filter(pk=attempt.pk).update(
+            expires_at=dates.utcnow() - hour, checked_at=dates.utcnow() - age * hour)
+        return attempt
+    bad, good = paid(sandbox, account, 9), paid(sandbox, account, 8)
+    sandbox.change(bad.provider_ref, cleared_at="soon")
+    attempts.sweep(due)
+    assert bt.fresh(good).status == "succeeded", "an answer that cannot be read must not stop the next"
+    assert bt.fresh(bad).status == "action_required", "the bad one waits"
+    PaymentAttempt.objects.filter(pk=bad.pk).update(checked_at=dates.utcnow() - 9 * hour)
+    theirs = paid(till, other, 1)
+    sandbox.fail_next("get_payment", "timeout_before")
+    attempts.sweep(due, limit=1)
+    assert bt.fresh(theirs).status == "succeeded", "a provider that is down must not use up the turns of another"
+
+
+@th.django_unit_test("online payment: a page that polls gets what is stored when nothing can be read")
+def test_refresh(opts):
+    from mojo.apps.billing.models import BillingProvider, PaymentAttempt
+    from mojo.apps.billing.services import attempts, methods
+    w, sandbox, account = _world(opts, "att-poll")
+    attempt = w.start(w.issued(account))
+    methods.customer(account, sandbox.row)
+    BillingProvider.objects.filter(pk=sandbox.row.pk).update(mode="live")       # so it cannot be reached
+    PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
+    assert bt.refusal(attempts.sync, attempt) == "not_supported", "it really cannot be read"
+    assert bt.refusal(attempts.refresh, attempt) is None, "the page must still answer"
+    assert bt.fresh(attempt).status == "action_required", "with what is stored"
+    assert bt.refusal(methods.refresh, account, sandbox.row) is None, "and so must the list of saved methods"

@@ -25,8 +25,8 @@ class Driver:
     def pay_out(self):
         return self.sandbox.pay_out()
 
-    def webhook(self, object_ref, age=0):
-        return self.sandbox.webhook(self.secret, "payment", object_ref, age=age)
+    def webhook(self, object_ref, age=0, object_kind="payment"):
+        return self.sandbox.webhook(self.secret, object_kind, object_ref, age=age)
 
 
 @th.django_unit_test("fake provider: every shared provider check")
@@ -54,7 +54,11 @@ def test_interface(opts):
 @th.django_unit_test("providers: what a provider cannot do, live switch, no call in a transaction")
 def test_limits(opts):
     from django.db import transaction
-    from mojo.apps.billing.services.providers.base import STARTS, BillingProviderBase
+    from mojo.apps.billing.services.providers.base import (
+        STARTS, BillingProviderBase, ProviderRefused, payment_state)
+
+    def refuse(*args):
+        raise ProviderRefused("declined")
 
     class Small(BillingProviderBase):
         capabilities = frozenset(("hosted_payment",))
@@ -66,6 +70,10 @@ def test_limits(opts):
         assert bt.refusal(on.check, name) is None, f"live on must allow {name}"
     for name in ("get_payment", "find_payment", "cancel_payment", "verify_webhook", "check_connection"):
         assert bt.refusal(off.check, name) is None, f"live off must not stop {name}: money may be open there"
+    small.get_payment = small.cancel_payment = refuse
+    assert bt.refusal(small.call, "get_payment", "x") == "provider_unavailable", \
+        "a refused read says nothing about the payment"
+    assert bt.refusal(small.call, "cancel_payment", "x") == "payment_refused", "a refused change does"
     raised = False
     with transaction.atomic():
         try:
@@ -73,6 +81,11 @@ def test_limits(opts):
         except RuntimeError:
             raised = True
     assert raised, "a provider must never be called inside a transaction"
+    for sent, expected in ((("card", ""), ("card", "")), (("bank", "declined"), ("bank", "declined")),
+                           (("wallet", "do_not_honor"), ("other", "other")), ((None, ""), ("other", ""))):
+        found = payment_state(ref="x", reference="", account_ref="x", mode="test", customer_ref="x", amount=1,
+                              currency="USD", status="failed", method_kind=sent[0], failure_code=sent[1])
+        assert (found.method_kind, found.failure_code) == expected, f"{sent} became {found.method_kind}"
 
 
 @th.django_unit_test("providers: the fake one needs test money and its own switch")

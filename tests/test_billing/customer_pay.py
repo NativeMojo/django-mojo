@@ -123,6 +123,13 @@ def test_return_url(opts):
             assert bt.answer(caller.post(path, body)) == (400, "invalid_field"), f"{path} with {bad!r}"
     assert not PaymentAttempt.objects.filter(account=account).exists(), "a refused one leaves nothing"
     assert not {"start_payment", "start_save_method"} & set(sandbox.calls()), "and calls nobody"
+    boss, path = w.staff("configure_billing"), f"issuer/{w.issuer.pk}"
+    for bad in ("https://shop.example.com", ["shop.example.com"], ["*"], ["javascript:alert(1)"], [5], {"a": 1}):
+        got = boss.post(path, {"return_origins": bad, "expected_revision": bt.fresh(w.issuer).revision})
+        assert bt.answer(got) == (400, "invalid_field"), f"the list {bad!r}: {got.status_code} {got.json}"
+    new = ["https://portal.example.com"]
+    got = boss.post(path, {"return_origins": new, "expected_revision": bt.fresh(w.issuer).revision})
+    assert got.status_code == 200 and bt.fresh(w.issuer).return_origins == new, f"a good list is stored: {got.json}"
 
 
 @th.django_unit_test("customer pays: refusals have a code the page can use")
@@ -171,6 +178,9 @@ def test_methods(opts):
     card = sandbox.add_method(customer.provider_ref)
     assert caller.get("my/methods", account=account.uuid).json["data"] == [], "not read by itself"
     rows = caller.get("my/methods", account=account.uuid, refresh=1).json["data"]
+    reads = sandbox.calls().count("list_methods")
+    assert caller.get("my/methods", account=account.uuid, refresh=1).json["data"] == rows, "again at once"
+    assert sandbox.calls().count("list_methods") == reads, "is answered from what is stored"
     assert [set(row) for row in rows] == [{
         "uuid", "kind", "brand", "last4", "exp_month", "exp_year", "is_default", "needs_action"}], f"{rows}"
     assert rows[0]["is_default"] is True and card not in str(rows), "the first is the default, by our own id"
@@ -203,6 +213,9 @@ def test_methods(opts):
     none = caller.get("my/methods", account=live.uuid).json
     assert none["data"] == [] and none["can_save"] is False, f"an account nobody can pay online: {none}"
     assert bt.fresh(theirs).status == "active", "another customer's method was never touched"
+    methods.set_default(theirs)
+    shown = w.staff().get(f"account/{other.pk}").json["data"]["default_payment_method"]
+    assert (shown["id"], shown["last4"]) == (theirs.pk, "4242"), f"staff see it on the account: {shown}"
 
 
 @th.django_unit_test("customer pays: a provider that is switched off takes nothing new")
@@ -219,3 +232,59 @@ def test_switched_off(opts):
     sandbox.complete(attempt.provider_ref, "succeeded")
     assert attempts.sync(attempt).status == "succeeded", "but money that was on its way is not lost"
     bt.assert_books(account)
+
+
+@th.django_unit_test("customer pays: which saved method becomes the default by itself")
+def test_first_method(opts):
+    from mojo.apps.billing.models import BillingEvent, BillingProvider, PaymentMethod
+    from mojo.apps.billing.services import methods
+    w = bt.World(opts, "pay-first")
+    sandbox, account = w.provider(), w.account(mode="test")
+    customer = methods.customer(account, sandbox.row)
+
+    def default():
+        method = bt.fresh(account).default_payment_method
+        return method and method.provider_ref
+    bank = sandbox.add_method(customer.provider_ref, "bank", needs_action=True)
+    methods.sync(customer)
+    assert PaymentMethod.objects.get(provider_ref=bank).status == "needs_action" and default() is None, \
+        "one that cannot be used yet is no default"
+    sandbox.put("methods", bank, dict(sandbox.find("methods", ref=bank), needs_action=False))
+    for _ in range(2):
+        methods.sync(customer)
+    assert default() == bank, "once it can be used it is the default"
+    assert BillingEvent.objects.filter(account=account, kind="method.default_changed").count() == 1, "told once"
+    sandbox.add_method(customer.provider_ref)
+    methods.sync(customer)
+    assert default() == bank, "a second one changes nothing"
+    BillingProvider.objects.filter(pk=sandbox.row.pk).update(is_active=False)
+    newer = w.provider()
+    there = methods.customer(account, newer.row)
+    card = newer.add_method(there.provider_ref)
+    methods.sync(there)
+    assert default() == card, "at a new provider the old default is of no use"
+    methods.sync(customer)
+    assert default() == card, "and reading the old provider does not bring it back"
+
+
+@th.django_unit_test("customer pays: no pay button when paying cannot work")
+def test_button(opts):
+    from mojo.apps.billing.models import IssuerProfile
+    from mojo.apps.billing.services import attempts
+    w = bt.World(opts, "pay-button")
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    bill, caller = w.issued(account), w.signed_in(w.member(group, SEE, PAY))
+
+    def shown():
+        return (caller.get(f"my/invoice/{bill.uuid}").json["data"]["can_pay_online"],
+                caller.get("my/methods", account=account.uuid).json["can_save"])
+    assert shown() == (True, True), "both work"
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(return_origins=[])
+    assert shown() == (False, False), "no page to come back to"
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(return_origins=["https://shop.example.com"])
+    attempt = w.start(bill)
+    assert shown() == (True, True), "an open page can be opened again"
+    sandbox.change(attempt.provider_ref, amount=99)
+    assert attempts.sync(attempt).status == "held", "one that needs a person"
+    assert shown() == (False, True), "would refuse every new try"

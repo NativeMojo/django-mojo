@@ -42,7 +42,7 @@ class PaymentMethod(models.Model, MojoModel):
         NO_SAVE_FIELDS = ["modified", "account", "provider", "provider_ref", "kind", "brand",
                           "last4", "exp_month", "exp_year", "status"]
         GRAPHS = {
-            "default": {"fields": ["uuid", "kind", "brand", "last4", "exp_month", "exp_year",
+            "default": {"fields": ["id", "uuid", "kind", "brand", "last4", "exp_month", "exp_year",
                                    "status"]},
             "customer": {
                 "fields": ["uuid", "kind", "brand", "last4", "exp_month", "exp_year"],

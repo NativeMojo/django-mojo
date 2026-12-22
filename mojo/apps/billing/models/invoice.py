@@ -168,8 +168,10 @@ class Invoice(Revisioned, MojoModel):
         return "closed" if status == "written_off" else status
 
     def payable_online(self):
+        from mojo.apps.billing.models import PaymentAttempt
         from mojo.apps.billing.services import providers
         return bool(self.state == "issued" and self.balance_amount and not self.pending_amount
+                    and not PaymentAttempt.objects.filter(invoice=self, status="held").exists()
                     and providers.can(self.account, "start_payment"))
 
     def shipping_label(self):

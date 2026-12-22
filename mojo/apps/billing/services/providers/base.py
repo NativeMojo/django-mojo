@@ -20,6 +20,9 @@ NEEDS = {       # method: the capability it belongs to. Any other is required.
 }
 # With live payments off, what was started before can still be read and canceled.
 STARTS = {"create_customer", "start_payment", "charge_saved_method", "start_save_method", "refund"}
+READS = {"get_payment", "find_payment", "list_methods", "get_refund", "list_transactions",
+         "list_payouts", "get_payout_items"}
+METHOD_KINDS = ("card", "bank", "other")
 FAILURES = {
     "declined": "The payment was declined",
     "insufficient_funds": "There is not enough money in the account",
@@ -56,15 +59,19 @@ def payment_state(ref, reference, account_ref, mode, customer_ref, amount, curre
     status: `action_required`, `submitted`, `succeeded`, `failed` or `canceled`.
     The last two are final: this object can never take money. A declined card on
     a page that is still open is `action_required`.
+    method_kind and failure_code: a word that is not in METHOD_KINDS or FAILURES
+    becomes `other`, so a new one can never keep money out of the books.
     reference: the one we gave. Empty for a payment billing did not start.
     payment_ref: what a refund or a payout names, when it is not `ref`.
     returned_amount: taken back by the bank. refunded_amount: given back by the business.
     """
     return objict(
         ref=ref, reference=reference, account_ref=account_ref, mode=mode, status=status,
-        customer_ref=customer_ref, amount=amount, currency=currency, method_kind=method_kind,
+        customer_ref=customer_ref, amount=amount, currency=currency,
+        method_kind=method_kind if method_kind in METHOD_KINDS else "other",
         payment_ref=payment_ref or ref, returned_amount=returned_amount,
-        refunded_amount=refunded_amount, failure_code=failure_code, redirect_url=redirect_url,
+        refunded_amount=refunded_amount, redirect_url=redirect_url,
+        failure_code=failure_code if not failure_code or failure_code in FAILURES else "other",
         cleared_at=cleared_at)
 
 
@@ -89,7 +96,12 @@ class BillingProviderBase:
         if connection.in_atomic_block:
             raise RuntimeError("A payment provider was called inside a database transaction")
         self.check(name)
-        return self._send(name, *args, **kwargs)
+        try:
+            return self._send(name, *args, **kwargs)
+        except ProviderRefused:
+            if name in READS:       # our question was refused, not the payment
+                raise ProviderUnavailable()
+            raise
 
     def _send(self, name, /, *args, **kwargs):
         return getattr(self, name)(*args, **kwargs)

@@ -20,7 +20,8 @@ def handle_event(job):
 
 def send_event(job):
     event = BillingEvent.objects.filter(pk=job.payload["event"], sent_at=None).first()
-    if event is not None:
+    # Without its handler, as in a process still on the old code, it stays unsent.
+    if event is not None and events.has_handler(event.kind):
         events.send(event)
         BillingEvent.objects.filter(pk=event.pk).update(sent_at=dates.utcnow())
 
@@ -37,7 +38,8 @@ def sweep(job):
 def again(rows, name, category, details):
     """Publish each row's job again, once an hour for 3 days. Then one incident."""
     now = dates.utcnow()
-    waiting = rows.filter(created__lte=now - WAIT, created__gt=now - GIVE_UP).order_by("pk")
+    # In any order, so that rows which always fail cannot take every turn.
+    waiting = rows.filter(created__lte=now - WAIT, created__gt=now - GIVE_UP).order_by("?")
     for pk in waiting.values_list("pk", flat=True)[:MAX_ROWS]:
         jobs.publish(f"mojo.apps.billing.asyncjobs.{name}", {"event": pk}, max_retries=0,
                      idempotency_key=f"billing-{name}-{pk}-{now:%Y%m%d%H}")

@@ -6,7 +6,8 @@ A driver stands between these checks and one provider's test account:
     driver.complete(ref, outcome)        play the customer or the bank. False when
                                          the provider does not let it happen
     driver.add_method(customer, kind)    save a method, returns its reference
-    driver.webhook(object_ref, age=0)    a signed webhook: body, headers
+    driver.webhook(object_ref, age=0, object_kind="payment")
+                                         a signed webhook: body, headers
     driver.pay_out()                     pay out what is waiting, returns its reference
 
 `outcome` is one of OUTCOMES in the fake provider. A check is skipped when the
@@ -73,6 +74,7 @@ def check_payment(driver):
     for found in (provider.call("get_payment", first.ref), provider.call("find_payment", reference)):
         assert (found.ref, found.status) == (first.ref, "action_required"), f"both reads find it: {found}"
     assert provider.call("find_payment", uuid.uuid4().hex) is None, "an unknown reference is None"
+    assert provider.call("get_payment", f"{first.ref}x") is None, "and so is an unknown payment"
     assert driver.complete(first.ref, "declined") is not False, "a card can be declined"
     assert provider.call("get_payment", first.ref).status == "action_required", \
         "a declined card on an open page is not final"
@@ -80,6 +82,7 @@ def check_payment(driver):
     paid = provider.call("get_payment", first.ref)
     assert (paid.status, paid.returned_amount, paid.refunded_amount) == ("succeeded", 0, 0), f"then paid: {paid}"
     assert paid.cleared_at.tzinfo is not None and paid.payment_ref, f"with a time and a reference: {paid}"
+    assert paid.method_kind in ("card", "bank"), f"and how it was paid: {paid.method_kind}"
     assert provider.call("get_payment", paid.payment_ref).ref == first.ref, "its payment_ref finds it too"
     from mojo.apps.billing.services.providers.base import ProviderRefused
     assert _raises(ProviderRefused, provider.call, "cancel_payment", first.ref), "too late to cancel"
@@ -89,6 +92,7 @@ def check_final(driver):
     """`failed` and `canceled` can never take money. Billing opens a new payment then."""
     if "hosted_payment" not in driver.provider.capabilities:
         return
+    from mojo.apps.billing.services.providers.base import FAILURES
     customer = _customer(driver)
     failed, canceled = _start(driver, customer), _start(driver, customer)
     driver.complete(failed.ref, "submitted")
@@ -99,6 +103,7 @@ def check_final(driver):
         driver.complete(payment.ref, "succeeded")
         found = driver.provider.call("get_payment", payment.ref)
         assert found.status == status, f"a {status} payment was completed: {found.status}"
+        assert status != "failed" or found.failure_code in FAILURES, f"with one of our reasons: {found.failure_code}"
         assert found.redirect_url is None, f"a {status} payment must have no page"
 
 
@@ -194,6 +199,8 @@ def check_webhooks(driver):
     assert (found.object_kind, found.object_ref, found.account_ref, found.mode) == (
         "payment", "some_ref", account.account_ref, account.mode), f"what it is about: {found}"
     assert found.event_ref and found.kind, f"and which event: {found}"
+    saved = provider.call("verify_webhook", *driver.webhook("some_customer", object_kind="methods"))
+    assert (saved.object_kind, saved.object_ref) == ("methods", "some_customer"), f"a saved method names whose: {saved}"
     old, old_headers = driver.webhook("some_ref", age=3600)
     bad = {name: "x" for name in headers}
     for why, sent in (("a changed body", (body + b" ", headers)), ("no signature", (body, {})),

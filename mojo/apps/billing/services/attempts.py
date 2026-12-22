@@ -10,10 +10,9 @@ from django.db import connection, transaction
 from django.db.models import F, Q
 
 from mojo.apps.incident import report_event_suppressed
-from mojo.helpers import dates
+from mojo.helpers import dates, logit
 from mojo.apps.billing.errors import BillingError, PaymentInProgress
 from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt, PaymentMethod
-from mojo.apps.billing.models.payment_attempt import OPEN
 from mojo.apps.billing.services import inputs, ledger, methods, payments, providers
 from mojo.apps.billing.services.providers.base import ProviderRefused, ProviderUnavailable
 
@@ -22,6 +21,7 @@ RETRY = datetime.timedelta(minutes=5)       # nobody knows yet, or it has expire
 WAIT = datetime.timedelta(hours=6)          # a bank debit takes days
 POLL = datetime.timedelta(seconds=3)
 TRIES = 6                   # several requests may read one attempt at once
+LOST = datetime.timedelta(days=14)          # longer than any bank debit takes
 MAX_DUE = 200
 
 
@@ -53,8 +53,8 @@ def start_payment(invoice, return_url, method=None, amount=None, key=None, expec
         if not attempt.is_open() or attempt.expires_at <= dates.utcnow():
             return attempt
         attempt = sync(attempt)
-        if attempt.provider_ref or not attempt.is_open():
-            return attempt
+        if attempt.status not in ("created", "unknown"):
+            return attempt          # the provider has it, or a person must look first
     return _start(attempt, return_url)
 
 
@@ -65,6 +65,7 @@ def _open(invoice, return_url, method, amount, key, expected_revision, request):
         invoice.account_id, "payment.started", key,
         {"invoice": invoice.pk, "method": method, "amount": amount})
     if event:
+        inputs.return_url(return_url, account.issuer)       # a repeat may use it too
         return PaymentAttempt.objects.get(uuid=event.data["attempt"]), False
     row = Invoice.objects.select_related("issuer").get(pk=invoice.pk)
     ledger.check(row, expected_revision, "issued")
@@ -187,7 +188,7 @@ def refresh(attempt):
             Q(checked_at=None) | Q(checked_at__lte=now - POLL), pk=attempt.pk).update(checked_at=now):
         try:
             return sync(attempt)
-        except ProviderUnavailable:
+        except BillingError:
             pass
     return attempt
 
@@ -204,23 +205,25 @@ def due(now=None):
     ).order_by(F("checked_at").asc(nulls_first=True), "pk")
 
 
-def sweep(rows):
-    """Read each one again. A provider that does not answer is left for the next run."""
-    down = set()
-    for attempt in rows[:MAX_DUE]:
-        if attempt.provider_id in down:
-            continue
-        # First, so an attempt that cannot be read goes to the back of the line.
-        PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=dates.utcnow())
-        try:
-            if attempt.expires_at <= dates.utcnow() and attempt.status not in ("submitted", "held"):
-                close_open(attempt)
-            else:
-                sync(attempt)
-        except PaymentInProgress:
-            pass
-        except ProviderUnavailable:
-            down.add(attempt.provider_id)
+def sweep(rows, limit=MAX_DUE):
+    """Read each one again, at most `limit` for each provider. One that does not
+    answer is left for the next run."""
+    for provider in rows.order_by().values_list("provider", flat=True).distinct():
+        for attempt in rows.filter(provider=provider)[:limit]:
+            # First, so an attempt that cannot be read goes to the back of the line.
+            PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=dates.utcnow())
+            try:
+                if attempt.expires_at <= dates.utcnow() \
+                        and attempt.status not in ("submitted", "held"):
+                    close_open(attempt)
+                else:
+                    sync(attempt)
+            except PaymentInProgress:
+                pass
+            except ProviderUnavailable:
+                break
+            except Exception:       # one bad answer must not stop the others
+                logit.exception(f"billing: payment attempt {attempt.pk} could not be read")
 
 
 # ---- applying an answer, under the account lock ----
@@ -237,7 +240,7 @@ def _apply(attempt, state):
         was = row.status
         row.checked_at = dates.utcnow()
         if state is None:
-            _nothing_there(row)
+            _nothing_there(account, row)
         elif was == "held" and _nothing_kept(state):
             _fail(account, row, state.failure_code)
         elif not _is_ours(row, state):
@@ -255,9 +258,11 @@ def _apply(attempt, state):
         return row
 
 
-def _nothing_there(row):
+def _nothing_there(account, row):
     if row.status == "submitted":
         _hold(row, "missing")       # it was there before
+    elif row.status == "held" and row.provider_ref and row.created <= dates.utcnow() - LOST:
+        _fail(account, row, "other")
     elif row.status in ("created", "action_required", "unknown") \
             and row.expires_at <= dates.utcnow():
         row.status = "canceled"
@@ -312,7 +317,9 @@ def _failed(account, row, state):
 
 
 def _canceled(account, row, state):
-    if row.is_open():
+    if row.status == "submitted":
+        _fail(account, row, "canceled")     # projects were told that it was on its way
+    elif row.is_open():
         row.status = "canceled"
     elif row.status == "succeeded":
         row._problem = "went_back"

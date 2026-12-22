@@ -96,9 +96,13 @@ def take_back(account, payment):
     """Take a payment off every invoice it paid, and off the account's credit."""
     # One row per invoice and kind. One row for both would let a later void
     # strand another payment's money.
-    for part in ledger.net_rows(payment):
-        invoice = Invoice.objects.get(pk=part["invoice"])
-        ledger.move(payment, invoice, -part["net"], part["kind"])
+    parts = ledger.net_rows(payment)
+    invoices = {row.pk: row for row in Invoice.objects.filter(
+        pk__in=[part["invoice"] for part in parts])}
+    for part in parts:
+        ledger.move(payment, invoices[part["invoice"]], -part["net"], part["kind"])
+    # Once each, when all of it is off, so `invoice.reopened` names what is owed.
+    for invoice in invoices.values():
         ledger.recount_invoice(invoice)
     payment.state = "returned"
     ledger.recount_payment(payment)

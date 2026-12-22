@@ -73,8 +73,10 @@ def _payment(event):
         return "held", "not_found"
     attempt = attempts.sync(attempt)
     if attempt._problem or attempt.status == "held":
-        _incident(event.provider, "billing:webhook_held",
-                  "A payment webhook needs a person. See the provider events.")
+        report_event_suppressed(
+            "A payment webhook needs a person. See the provider events.", key=attempt.pk,
+            category="billing:webhook_held", level=6, group=None, attempt=attempt.pk,
+            event=event.pk, provider=event.provider_id)
         return "held", attempt._problem or "mismatch"
     return "done", ""
 

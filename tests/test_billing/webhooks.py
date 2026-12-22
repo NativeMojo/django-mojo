@@ -37,15 +37,18 @@ def test_signature(opts):
 
     def post(body, headers, path=path, kind="application/json"):
         return opts.client.post(path, data=body, headers={**headers, "Content-Type": kind})
-    good = sandbox.webhook(sandbox.secret, "payment", attempt.provider_ref)
+    # `group` is the provider's own word, and must not be taken for one of ours.
+    good = sandbox.webhook(sandbox.secret, "payment", attempt.provider_ref, group="gold")
     other = sandbox.webhook("another secret", "payment", attempt.provider_ref)
     old = sandbox.webhook(sandbox.secret, "payment", attempt.provider_ref, age=600)
     big = sandbox.webhook(sandbox.secret, "payment", attempt.provider_ref, padding="x" * 300000)
+    huge = sandbox.webhook(sandbox.secret, "payment", attempt.provider_ref, padding="x" * 3000000)
     for why, sent, expected in (
             ("no signature", (good[0], {}), (400, "invalid_field")),
             ("a changed body", (good[0].replace(b"payment", b"methods"), good[1]), (400, "invalid_field")),
             ("another secret", other, (400, "invalid_field")), ("an old one", old, (400, "invalid_field")),
-            ("too large", big, (400, "invalid_field")),
+            ("too large", big, (400, "invalid_field")), ("far too large", huge, (400, "invalid_field")),
+            ("a time that is no time", (good[0], {"X-Fake-Signature": f"t={'9' * 400},v1=00"}), (400, "invalid_field")),
             ("not JSON", (*good, path, "text/plain"), (400, "invalid_field")),
             ("an unknown address", (*good, f"/api/billing/webhook/{'0' * 32}"), (404, "not_found"))):
         got = post(*sent)
@@ -98,6 +101,38 @@ def test_not_ours(opts):
         assert not Job.objects.filter(func=bt.JOBS + "handle_event", payload__event=event.pk).exists(), \
             f"{values}: nothing is queued"
     assert bt.fresh(attempt).status == "action_required", "and nothing is read"
+    from mojo.apps.incident.models import Event
+    found = Event.objects.filter(category="billing:webhook_wrong_account", metadata__provider=sandbox.row.pk)
+    assert found.count() == 1, f"one incident for both, got {found.count()}"
+
+
+@th.django_unit_test("webhook: a secret that was replaced opens nothing")
+def test_old_secret(opts):
+    from mojo.apps.billing.services import keys, webhooks
+    w, sandbox, account = _world(opts, "hook-secret")
+    for secret, expected in ((sandbox.secret, None), ("fwh_new", "invalid_field")):
+        assert bt.refusal(webhooks.receive, sandbox.row.uuid, *sandbox.webhook(secret, "payment", "x")) == expected, \
+            f"before the change: {expected}"
+    keys.set_keys(bt.fresh(sandbox.row), webhook_secret="fwh_new")
+    for secret, expected in ((sandbox.secret, "invalid_field"), ("fwh_new", None)):
+        assert bt.refusal(webhooks.receive, sandbox.row.uuid, *sandbox.webhook(secret, "payment", "x")) == expected, \
+            f"after the change: {expected}"
+
+
+@th.django_unit_test("webhook: each payment that needs a person has its own incident")
+def test_held_incidents(opts):
+    from mojo.apps.incident.models import Event
+    w, sandbox, account = _world(opts, "hook-held")
+    for _ in range(2):
+        attempt = w.start(w.issued(account))
+        sandbox.complete(attempt.provider_ref, "succeeded")
+        assert _handle(_receive(sandbox, "payment", attempt.provider_ref)) == ("done", ""), "paid"
+        sandbox.complete(attempt.provider_ref, "returned", 40)
+        for _ in range(2):
+            assert _handle(_receive(sandbox, "payment", attempt.provider_ref)) == ("held", "part_returned"), "a part"
+        found = Event.objects.filter(category="billing:webhook_held", metadata__attempt=attempt.pk)
+        assert found.count() == 1, f"one for this payment, got {found.count()}"
+        assert found.get().group_id is None, "and not for the customer's group"
 
 
 @th.django_unit_test("webhook: what it names decides, not what it says")

@@ -56,7 +56,7 @@ def refresh(account, provider):
             Q(checked_at=None) | Q(checked_at__lte=now - POLL), pk=row.pk).update(checked_at=now):
         try:
             sync(row)
-        except ProviderUnavailable:
+        except BillingError:
             pass
 
 
@@ -76,8 +76,11 @@ def _apply(row, found):
         if method is None:
             _add(account, row.provider, values)
         elif method.status != "removed":        # removed is final
+            was = method.status
             _fill(method, values)
             method.save()
+            if was != "active" and _is_first(account, method):
+                _make_default(account, method, None)
     for method in known.values():
         if method.status != "removed":
             _remove(account, method, None)
@@ -91,11 +94,25 @@ def _fill(method, values):
     inputs.clean(method)
 
 
+def _is_first(account, method):
+    """The first method that can be used becomes the default, also the first one at
+    a new provider."""
+    default = account.default_payment_method
+    return method.status == "active" and method.provider.is_active and (
+        default is None or default.provider_id != method.provider_id)
+
+
+def _make_default(account, method, request):
+    account.default_payment_method = method
+    ledger.save(account)
+    _note(account, "method.default_changed", method, request)
+
+
 def _add(account, provider, values):
     method = PaymentMethod(account=account, provider=provider, provider_ref=values.ref)
     _fill(method, values)
     method.save()
-    first = account.default_payment_method_id is None and method.status == "active"
+    first = _is_first(account, method)
     if first:
         account.default_payment_method = method
         ledger.save(account)
@@ -122,9 +139,7 @@ def set_default(method, request=None):
     if PaymentMethod.objects.get(pk=method.pk).status != "active":
         raise BillingError("wrong_state", "This payment method cannot be used")
     if account.default_payment_method_id != method.pk:
-        account.default_payment_method = method
-        ledger.save(account)
-        _note(account, "method.default_changed", method, request)
+        _make_default(account, method, request)
 
 
 def remove(method, request=None):

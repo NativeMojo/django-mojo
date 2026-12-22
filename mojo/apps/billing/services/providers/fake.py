@@ -294,7 +294,7 @@ class FakeProvider(BillingProviderBase):
         try:
             parts = dict(part.split("=", 1) for part in headers.get(SIGNATURE, "").split(","))
             signed = parts["t"].encode() + b"." + body
-            fresh = abs(time.time() - int(parts["t"])) <= MAX_AGE
+            fresh = abs(int(time.time()) - int(parts["t"])) <= MAX_AGE
             signature = parts["v1"]
         except (KeyError, ValueError):
             raise WebhookRefused()
