@@ -216,3 +216,23 @@ def test_post_deploy_call(opts):
     assert call > check, "the report runs after manage.py check, where Django is known to load"
     line = body[call:body.index("\n", call)]
     assert "|| log" in line and "WARNING" in line, f"a reporting failure only warns: {line!r}"
+
+
+@th.django_unit_test("#14766 Lead 315549: files an undo left aside are shown, capped")
+def test_kept_aside_shown(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    _clean()
+    aside = [f"/usr/local/bin/.os-python-undo-dnf-{n}-abc" for n in range(rep.LIST_LIMIT + 5)]
+    items = {"dnf": {"status": "failed", "reason": "stranded_from_earlier_undo"}}
+    result = _report(opts, _record("failed", action="undo", items=items, kept_aside=aside))
+    assert result["reported"], result
+    event = _events()[-1]
+    assert event.metadata.get("kept_aside") == aside[:rep.LIST_LIMIT], event.metadata.get("kept_aside")
+    assert aside[0] in event.details, event.details
+    assert aside[rep.LIST_LIMIT] not in event.details, "the list is capped"
+    assert "5 more" in event.details, event.details
+    # A record without the field reports as before.
+    _clean()
+    _report(opts, _record("failed", problems=["x"]))
+    event = _events()[-1]
+    assert "kept_aside" not in event.metadata and "kept aside" not in event.details, event.details
