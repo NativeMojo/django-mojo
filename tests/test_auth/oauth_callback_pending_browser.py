@@ -295,7 +295,9 @@ def test_hosted_mfa_in_chrome(opts):
     MFA_SHOTS.mkdir(parents=True, exist_ok=True)
     # Each endpoint answers from a queue the test fills, so every request is counted.
     # A provider begin is held on its own event until the test releases it.
-    state = {'posts': [], 'answers': {}, 'begins': [], 'holds': {}}
+    # A POST path in post_holds holds its next request (with the answer it
+    # already took) until the test releases it.
+    state = {'posts': [], 'answers': {}, 'begins': [], 'holds': {}, 'post_holds': {}}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -308,7 +310,10 @@ def test_hosted_mfa_in_chrome(opts):
             if csp:
                 self.send_header('Content-Security-Policy', csp)
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the page aborted a held request; that is the point
 
         def do_GET(self):
             path = self.path.split('?', 1)[0]
@@ -344,6 +349,9 @@ def test_hosted_mfa_in_chrome(opts):
                 return self._send(404, b'{"status": false, "error": "unexpected"}', 'application/json')
             status, payload = queue.pop(0)
             wrapped = {'status': True, 'data': payload} if status == 200 else payload
+            post_hold = state['post_holds'].pop(path, None)
+            if post_hold is not None:
+                post_hold.wait(10)
             return self._send(status, json.dumps(wrapped).encode(), 'application/json')
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -572,6 +580,51 @@ def test_hosted_mfa_in_chrome(opts):
             state['holds'] = {}
             page.evaluate("document.getElementById('btn-github').click();true")
             page.wait("location.pathname==='/provider/github'", 'GitHub after another method')
+
+            # 5c. Review 315000: a held password sign-in, then Forgot password
+            # and Back. Sign In is usable again, the late answer (success or
+            # failure) changes nothing, and a fresh submit sends one new login.
+            late_answers = {
+                'success': (200, SESSION),
+                'failure': (401, {'status': False, 'code': 401, 'error': 'Invalid credentials'}),
+            }
+            for late, late_reply in late_answers.items():
+                label = f'5c {late}'
+                held = threading.Event()
+                answer('/api/login', late_reply, (200, CHALLENGE))
+                state['post_holds'] = {'/api/login': held}
+                open_page('/auth')
+                page.wait("!!document.getElementById('form-signin') && "
+                          "document.getElementById('form-signin').getClientRects().length>0", 'the sign-in form')
+                page.evaluate("document.getElementById('signin-username').value='mfa-person';"
+                              "document.getElementById('signin-password').value='first-try';"
+                              "document.getElementById('form-signin').requestSubmit();true")
+                page.wait("document.getElementById('btn-signin').disabled", f'{label}: Sign In busy')
+                deadline = time.monotonic() + 10
+                while not posts('/api/login'):
+                    assert time.monotonic() < deadline, f"{label}: the held login never arrived"
+                    time.sleep(0.02)
+                page.evaluate("document.getElementById('link-forgot').click();true")
+                page.evaluate("document.getElementById('btn-back-signin').click();true")
+                assert page.evaluate("!document.getElementById('btn-signin').disabled && "
+                                     "!document.getElementById('btn-signin').classList.contains('is-loading')"), \
+                    f"{label}: Sign In must be usable again after Back"
+                held.set()
+                time.sleep(0.6)
+                assert page.evaluate("location.pathname==='/auth'"), f"{label}: the late login navigated"
+                assert not stored_session(), f"{label}: the late login must store nothing"
+                assert page.evaluate("document.getElementById('mat-message').textContent") == '', \
+                    f"{label}: the late login must show nothing"
+                assert page.evaluate("!document.getElementById('btn-signin').disabled"), \
+                    f"{label}: the late answer must leave Sign In usable"
+                page.evaluate("document.getElementById('signin-password').value='second-try';"
+                              "document.getElementById('form-signin').requestSubmit();true")
+                page.wait("!!document.getElementById('view-mfa')", f'{label}: the fresh login reaches MFA')
+                logins = posts('/api/login')
+                assert len(logins) == 2, f"{label}: exactly one fresh login, got {len(logins)} in total"
+                assert logins[1].get('password') == 'second-try', f"{label}: the fresh login uses the new password"
+                assert not stored_session(), f"{label}: a challenge stores nothing"
+            state['post_holds'] = {}
     finally:
         if page:
             page.close()
