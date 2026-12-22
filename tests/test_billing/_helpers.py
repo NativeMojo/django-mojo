@@ -105,8 +105,8 @@ class World:
     def account(self, group=None, issuer=None, user=None, **fields):
         from mojo.apps.billing.services import accounts
         payer = {"user": user} if user else {"group": group or self.group()}
-        return accounts.get_account(issuer=issuer or self.issuer, create=True,
-                                    **{"name": "Customer", "email": "ap@example.com"}, **payer, **fields)
+        fields = {"name": "Customer", "email": "ap@example.com", **fields}
+        return accounts.get_account(issuer=issuer or self.issuer, create=True, **payer, **fields)
 
     def draft(self, account, amount=100, **fields):
         from mojo.apps.billing.services import invoices

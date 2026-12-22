@@ -1,0 +1,86 @@
+"""invoices.status(): paid, cleared, and safe anywhere."""
+import datetime
+
+from testit import helpers as th
+from tests.test_billing import _helpers as bt
+
+
+@th.django_unit_test("status: every shown status")
+def test_each_status(opts):
+    from mojo.apps.billing.models import Invoice
+    from mojo.apps.billing.services import invoices, payments
+    w = bt.World(opts, "status")
+    account = w.account()
+
+    def shown(row):
+        return invoices.status(row).status
+    bill = w.draft(account)
+    assert shown(bill) == "draft", "draft"
+    invoices.issue(bill)
+    assert shown(bill) == "open", "issued and not due"
+    part = w.pay(account, 60, bill)
+    assert shown(bill) == "part_paid", "some money has arrived"
+    invoices.write_off(bill, "The rest is forgiven")
+    assert shown(bill) == "written_off", "no balance, but not all of it was paid"
+    payments.return_payment(part, "Bounced")
+    assert shown(bill) == "open", "with nothing paid it is open, not part paid"
+    late = w.issued(account)
+    Invoice.objects.filter(pk=late.pk).update(due_on=late.issued_on - datetime.timedelta(days=2))
+    assert shown(late) == "overdue", "past its due date"
+    w.pay(account, 100, late)
+    assert shown(late) == "paid", "a paid invoice is never overdue"
+    gone = w.issued(account)
+    invoices.void(gone, "Mistake")
+    status = invoices.status(gone)
+    assert status.status == status.state == "void" and not status.is_paid, "a void invoice is not paid"
+
+
+@th.django_unit_test("status: held money is paid but not cleared")
+def test_hold(opts):
+    from mojo.apps.billing.services import invoices, payments
+    w = bt.World(opts, "hold")
+    account = w.account()
+    until = datetime.datetime(2099, 1, 1, tzinfo=datetime.timezone.utc)
+    bill, other = w.issued(account, 100), w.issued(account, 50)
+    held = w.pay(account, 150, bill, hold_until="2098-12-31T16:00:00-08:00")
+    assert held.hold_until == until, "a hold is stored in UTC"
+    status = invoices.status(bill)
+    assert status.is_paid and not status.funds_cleared and status.hold_until == until, \
+        f"held money must not release goods: {status}"
+    payments.use_credit(other)
+    status = invoices.status(other)
+    assert status.is_paid and not status.funds_cleared, "credit from a held payment is held too"
+    payments.return_payment(held, "Bounced")
+    w.pay(account, 100, bill, hold_until="2020-01-01T00:00:00Z")
+    status = invoices.status(bill)
+    assert status.funds_cleared and status.hold_until is None, \
+        "a returned payment's hold is gone, and one in the past is over"
+    for bad in (True, False, 0, 25, "25", "2099-01-01", "2099-01-01T10:00:00", "soon", "",
+                "9999-12-31T23:59:59-08:00", datetime.datetime(2099, 1, 1)):
+        assert bt.refusal(w.pay, account, 5, hold_until=bad) == "invalid_field", f"hold_until {bad!r} must be refused"
+    assert w.pay(account, 5, hold_until=until).hold_until == until, "an aware datetime is accepted"
+
+
+@th.django_unit_test("status: one query, no commit, and sees the caller's own changes")
+def test_inside_a_transaction(opts):
+    from django.db import connection, transaction
+    from django.test.utils import CaptureQueriesContext
+    from mojo.apps.billing.models import Payment
+    from mojo.apps.billing.services import invoices
+    w = bt.World(opts, "status-tx")
+    account = w.account()
+    bill = w.issued(account)
+    try:
+        with transaction.atomic():
+            w.pay(account, 100, bill)
+            with CaptureQueriesContext(connection) as queries:
+                assert invoices.status(bill).is_paid, "it must see the caller's uncommitted payment"
+            assert connection.in_atomic_block, "it must leave the caller's transaction open"
+            assert len(queries) == 1, \
+                f"a second query could report a returned payment as cleared: {len(queries)}"
+            assert "FOR UPDATE" not in queries[0]["sql"].upper(), "it must take no lock"
+            raise RuntimeError("rolled back")
+    except RuntimeError:
+        pass
+    assert not Payment.objects.filter(account=account).exists(), "it committed the caller's work"
+    assert not invoices.status(bill).is_paid, "after the rollback the invoice is unpaid"

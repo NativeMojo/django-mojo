@@ -1,0 +1,109 @@
+from django.db import transaction
+
+from mojo.apps.billing.errors import BillingError
+from mojo.apps.billing.models import Invoice, Payment
+from mojo.apps.billing.services import inputs, ledger
+
+
+def _pay(account, payment, values, left):
+    """Put money on one invoice. Returns what is left of the payment."""
+    values = inputs.only(values, "invoice", "amount")
+    invoice = Invoice.objects.filter(
+        pk=inputs.pk(values.get("invoice"), "invoice"), account=account).first()
+    if invoice is None:
+        raise BillingError("not_found", "Invoice not found on this account")
+    ledger.check(invoice, None, "issued")
+    limit = min(left, invoice.total_amount - ledger.net(invoice))
+    amount = values.get("amount")
+    amount = limit if amount is None else inputs.amount(amount)
+    if not 0 < amount <= limit:
+        raise BillingError("over_limit", "More than the invoice owes or the payment has left")
+    ledger.move(payment, invoice, amount, "payment")
+    ledger.recount_invoice(invoice)
+    return left - amount
+
+
+@transaction.atomic
+def record_payment(account, amount, method_kind, received_on, key, invoices=(), reference="",
+                   hold_until=None, expected_revision=None, request=None):
+    """Record money received. `invoices` is [{"invoice": id, "amount": n}], paid
+    in that order. What is left over is the account's credit."""
+    key = inputs.request_key(key)
+    account, event, fingerprint = ledger.begin(account.pk, "payment.cleared", key, {
+        "account": account.pk, "amount": amount, "method_kind": method_kind,
+        "received_on": received_on, "invoices": invoices, "reference": reference,
+        "hold_until": hold_until})
+    if event:
+        return event.payment
+    ledger.check(account, expected_revision)
+    if not isinstance(invoices, (list, tuple)):
+        raise BillingError("invalid_field", "invoices must be a list")
+    payment = Payment(
+        account=account, amount=inputs.amount(amount), unused_amount=amount,
+        currency=account.currency, method_kind=method_kind, reference=reference,
+        received_on=inputs.day(received_on, "received_on"),
+        hold_until=inputs.moment(hold_until, "hold_until"))
+    inputs.clean(payment)
+    payment.save()
+    left = amount
+    for values in invoices:
+        left = _pay(account, payment, values, left)
+    ledger.recount_payment(payment)
+    ledger.recount_account(account)
+    ledger.finish(account, "payment.cleared", fingerprint, key, request, payment=payment,
+                  amount=amount)
+    return payment
+
+
+@transaction.atomic
+def use_credit(invoice, amount=None, key=None, expected_revision=None, request=None):
+    """Pay an invoice from the account's credit, oldest payment first."""
+    account, event, fingerprint = ledger.begin(
+        invoice.account_id, "invoice.credit_used", key, {"invoice": invoice.pk, "amount": amount})
+    if event:
+        return event.invoice
+    row = Invoice.objects.get(pk=invoice.pk)
+    ledger.check(row, expected_revision, "issued")
+    limit = min(row.balance_amount, account.credit_amount)
+    amount = limit if amount is None else inputs.amount(amount)
+    if not 0 < amount <= limit:
+        raise BillingError("over_limit", "More than the balance or the credit")
+    left = amount
+    for payment in Payment.objects.filter(
+            account=account, state="cleared", unused_amount__gt=0).order_by("received_on", "pk"):
+        used = min(left, payment.unused_amount)
+        ledger.move(payment, row, used, "credit")
+        ledger.recount_payment(payment)
+        left -= used
+        if not left:
+            break
+    ledger.recount_invoice(row)
+    ledger.recount_account(account)
+    ledger.finish(account, "invoice.credit_used", fingerprint, key, request, invoice=row,
+                  amount=amount)
+    return row
+
+
+@transaction.atomic
+def return_payment(payment, reason=None, key=None, expected_revision=None, request=None):
+    """Take back a payment that bounced, including credit from it spent on
+    other invoices. Every invoice it paid opens again."""
+    account, event, fingerprint = ledger.begin(
+        payment.account_id, "payment.returned", key, {"payment": payment.pk, "reason": reason})
+    if event:
+        return event.payment
+    reason = inputs.text(reason, "reason")
+    row = Payment.objects.get(pk=payment.pk)
+    ledger.check(row, expected_revision, "cleared")
+    # One row per invoice and kind. One row for both would let a later void
+    # strand another payment's money.
+    for part in ledger.net_rows(row):
+        invoice = Invoice.objects.get(pk=part["invoice"])
+        ledger.move(row, invoice, -part["net"], part["kind"])
+        ledger.recount_invoice(invoice)
+    row.state = "returned"
+    ledger.recount_payment(row)
+    ledger.recount_account(account)
+    ledger.finish(account, "payment.returned", fingerprint, key, request, reason=reason,
+                  payment=row, amount=row.amount)
+    return row

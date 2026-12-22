@@ -1,3 +1,4 @@
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
 
@@ -21,7 +22,8 @@ class Payment(Revisioned, MojoModel):
     uuid = models.CharField(max_length=32, unique=True, editable=False, default=new_uuid)
     account = models.ForeignKey("billing.BillingAccount", on_delete=models.PROTECT, related_name="+")
     method_kind = models.CharField(max_length=8, choices=METHODS)
-    amount = models.BigIntegerField(default=0, validators=MONEY)
+    amount = models.BigIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(MAX_AMOUNT)])
     unused_amount = models.BigIntegerField(default=0, validators=MONEY)
     currency = models.CharField(max_length=3, validators=CURRENCY)
     state = models.CharField(max_length=8, choices=STATES, default="cleared", db_index=True)
