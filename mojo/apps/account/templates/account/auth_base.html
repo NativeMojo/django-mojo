@@ -715,10 +715,17 @@
             window._mat.hideOverlay();
             window._mat.hideMessage();
             if (old && old.origin === "oauth" && old.provider) {
+                // The provider begin is an attempt like any other: a newer
+                // sign-in or leaving the page aborts it, and a late answer
+                // neither navigates nor shows an error (#13060 review).
+                var restart = beginAttempt();
                 var begun;
-                try { begun = MojoAuth.startOAuthLogin(old.provider, undefined, { group_uuid: GROUP_UUID }); }
-                catch (e) { begun = Promise.reject(e); }
+                try {
+                    begun = MojoAuth.startOAuthLogin(old.provider, undefined,
+                        { group_uuid: GROUP_UUID, signal: restart.signal });
+                } catch (e) { begun = Promise.reject(e); }
                 Promise.resolve(begun).catch(function (err) {
+                    if (!restart.live()) return;
                     window._mat.showMessage(MojoAuth.getError(err)
                         || "Could not start " + (PROVIDER_LABELS[old.provider] || "provider") + " sign-in.", "error");
                     focusForm();
@@ -752,7 +759,9 @@
                 label: "Authentication code",
                 placeholder: "Authenticator code",
                 inputmode: "numeric",
-                maxlength: "6",
+                // No maxlength: a browser would cut seven pasted digits to
+                // six and send them. The whole value is checked instead.
+                maxlength: null,
                 toggle: "Use a recovery code instead",
                 empty: "Enter the code from your authenticator app.",
                 // The server spends the challenge before it compares, so a
@@ -785,7 +794,8 @@
             mfa.code.value = "";
             mfa.code.setAttribute("placeholder", copy.placeholder);
             mfa.code.setAttribute("inputmode", copy.inputmode);
-            mfa.code.setAttribute("maxlength", copy.maxlength);
+            if (copy.maxlength) mfa.code.setAttribute("maxlength", copy.maxlength);
+            else mfa.code.removeAttribute("maxlength");
             mfa.code.setAttribute("autocomplete", mode === "totp" ? "one-time-code" : "off");
             mfa.toggle.textContent = copy.toggle;
         }
@@ -1198,10 +1208,14 @@
                 retryBtn.addEventListener("click", function () {
                     if (!pending.retryProvider || retryBtn.disabled) return;
                     window._mat.setLoading(retryBtn, true);
+                    var retryAttempt = beginAttempt();
                     var begun;
-                    try { begun = MojoAuth.startOAuthLogin(pending.retryProvider, undefined, { group_uuid: GROUP_UUID }); }
-                    catch (e) { begun = Promise.reject(e); }
+                    try {
+                        begun = MojoAuth.startOAuthLogin(pending.retryProvider, undefined,
+                            { group_uuid: GROUP_UUID, signal: retryAttempt.signal });
+                    } catch (e) { begun = Promise.reject(e); }
                     Promise.resolve(begun).catch(function (err) {
+                        if (!retryAttempt.live()) return;
                         window._mat.setLoading(retryBtn, false);
                         pending.lastError = MojoAuth.getError(err)
                             || "Could not start " + PROVIDER_LABELS[pending.retryProvider] + " sign-in.";

@@ -171,11 +171,14 @@
         return attempt(false);
     }
 
-    function get(url, headers) {
-        return fetch(url, {
+    function get(url, headers, signal) {
+        if (signal && signal.aborted) return Promise.reject(_abortError());
+        var init = {
             method: 'GET',
             headers: Object.assign({ 'Content-Type': 'application/json' }, headers || {})
-        }).then(function (res) {
+        };
+        if (signal) init.signal = signal;
+        return fetch(url, init).then(function (res) {
             return res.json().then(function (json) {
                 if (!res.ok) throw json;
                 return json;
@@ -970,6 +973,11 @@
          * @returns {Promise<void>}
          */
         startOAuthLogin: function (provider, callbackUrl, options) {
+            // options.signal: a begin abandoned while in flight never
+            // navigates (#13060), so a newer sign-in on the page is not
+            // carried off to the provider.
+            var signal = options && options.signal;
+            if (signal && signal.aborted) return Promise.reject(_abortError());
             sessionStorage.setItem('oauth_provider', provider);
             // Preserve the page's query string (e.g. ?redirect=) so the user
             // returns to the right place after the provider round-trip. Drop
@@ -982,8 +990,9 @@
                 (window.location.origin + window.location.pathname + (qs ? '?' + qs : ''));
             var url = ep('oauthBegin', { provider: provider }) + '?redirect_uri=' + encodeURIComponent(redirectUri);
             if (options && options.group_uuid) url += '&group_uuid=' + encodeURIComponent(options.group_uuid);
-            return get(url)
+            return get(url, null, signal)
                 .then(function (resp) {
+                    _live(signal);
                     var d = resp.data || resp;
                     if (!d.auth_url) throw new Error('No auth_url in OAuth begin response');
                     window.location.href = d.auth_url;
