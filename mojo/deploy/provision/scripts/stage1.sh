@@ -135,6 +135,22 @@ else
     warn 'no app.sha in the boot payload — this node cannot name its own commit, so "provision configure" will not wire it to origin. Re-run "provision apply" to republish the payload.'
 fi
 
+# ── 1b. forget the previous run's pin (#14765) ──────────────────────────────
+# /run/mojo-stage1/pinned tells `provision configure` that a pin succeeded.
+# Clear it before anything else, so only a pin published by THIS run can
+# count: a rerun whose pin or publication fails must not leave an older
+# release's marker looking current. Warn-only; if it cannot be removed, this
+# run publishes no new marker either, and remote recovery stays off.
+PIN_MARKER_CLEARED=1
+clear_pin_marker() {
+    rm -f /run/mojo-stage1/pinned || return 1
+    [ ! -e /run/mojo-stage1/pinned ] || return 1
+}
+clear_pin_marker || {
+    PIN_MARKER_CLEARED=0
+    warn "could not remove the previous boot pin marker; no new marker this run, so remote cloud-init recovery stays off for this boot"
+}
+
 # ── 2. the OS ────────────────────────────────────────────────────────────────
 
 log "running ec2_bootstrap.sh (users, packages, nginx, certbot)"
@@ -174,7 +190,7 @@ done
 # is guarded as ONE call: inside a `||` list neither `set -e` nor the ERR trap
 # fires, so each step ends in `|| return 1`, and a failure only warns —
 # remote recovery then stays off for this boot. A failed pin above already
-# exited, so no marker is ever written for it.
+# exited, and step 1b already removed any older marker, so none remains for it.
 publish_pin_marker() {
     local dir=/run/mojo-stage1 tmp
     install -d -m 0755 -o root -g root "$dir" || return 1
@@ -183,16 +199,20 @@ publish_pin_marker() {
     chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
     mv -f "$tmp" "$dir/pinned" || { rm -f "$tmp"; return 1; }
 }
-publish_pin_marker || warn "could not publish the boot pin marker; remote cloud-init recovery stays off for this boot"
+if [ "$PIN_MARKER_CLEARED" = 1 ]; then
+    publish_pin_marker || warn "could not publish the boot pin marker; remote cloud-init recovery stays off for this boot"
+fi
 
 # AL2023's cloud-init, dnf and aws are packaged for Python 3.9 and break when
 # the system python3 is newer. The just-pinned framework shadows them (see
-# mojo/deploy/os_python.py). Warn-only: a refused or failed repair leaves the
-# node as it was, and check_node's os_tools section reports it. --no-reload:
-# this runs inside cloud-final, where a daemon-reload is not ours to make.
+# mojo/deploy/os_python.py). Warn-only: a refused or failed repair may still
+# have written some shadows (its outcome record lists them), and check_node's
+# os_tools section reports the state. --no-reload: this runs inside
+# cloud-final, where a daemon-reload is not ours to make. -s: no user
+# site-packages, the same interpreter context `configure` checks.
 log "checking the OS tools' Python"
-/usr/bin/python3 -E -P -m mojo.deploy.os_python repair --no-reload --json || warn \
-    "OS Python repair did not complete; run \`sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python check\` on this node"
+/usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair --no-reload --json || warn \
+    "OS Python repair did not complete; run \`sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python check\` on this node"
 
 # ── 4. the installed node contract ───────────────────────────────────────────
 
@@ -247,7 +267,7 @@ elif cw_agent_install; then
 else
     warn "could not install amazon-cloudwatch-agent — continuing without it. \
 If dnf failed with \"No module named 'dnf'\", the system python3 is newer than \
-the 3.9 dnf is packaged for: run \`sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python check\`. \
+the 3.9 dnf is packaged for: run \`sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python check\`. \
 Otherwise re-run stage1 once the node can reach the package repositories"
 fi
 

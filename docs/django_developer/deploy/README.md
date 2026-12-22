@@ -784,6 +784,10 @@ sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair   # [--json] [--n
 sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python undo
 ```
 
+`-s` keeps root's user site-packages out, so the framework that runs is the
+one the system Python has installed; the deploy plane's own calls (stage 1,
+`post_deploy.sh`, `provision configure`) all use these exact flags.
+
 `repair` writes only the three `10-python39.conf` drop-ins for
 `cloud-init`/`cloud-config`/`cloud-final` and wrappers in `/usr/local/bin` for
 `cloud-init`, `cloud-id`, `dnf` and (with awscli-2) `aws`, each running the

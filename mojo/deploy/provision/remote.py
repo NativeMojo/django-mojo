@@ -27,7 +27,6 @@ import re
 import subprocess
 import time
 
-from mojo.deploy import os_python
 from mojo.deploy.provision import report
 
 
@@ -46,18 +45,21 @@ CLOUD_INIT_TIMEOUT = 1800
 
 # #14765: the one recovery a fresh build makes when cloud-init fails with the
 # known OS Python error (AL2023's cloud-init run under a newer system python3).
-# stage1 writes apply's pin to this per-boot, root-owned marker after its own
-# successful pin; the node is "ready" for the repair only when the installed
-# framework imports the repair helper at exactly that version. The configure
-# CLI's own version plays no part: apply and configure are separate runs.
-CLOUD_INIT_SIGNATURES = os_python.TOOLS["cloud-init"]["signatures"]
+# stage1 removes, then after its own successful pin writes, apply's pin to this
+# per-boot, root-owned marker; the node is "ready" for the repair only when
+# root's system Python, run exactly as the repair runs (-E -P -s: no user
+# site-packages), imports the repair helper at exactly that version. The
+# configure CLI's own version plays no part: apply and configure are separate
+# runs. Only cloud-init's own missing-metadata text counts as the known error:
+# the bare PackageNotFoundError would match any package (315158 #4).
+CLOUD_INIT_SIGNATURE = "No package metadata was found for cloud-init"
 PIN_MARKER = "/run/mojo-stage1/pinned"
 READY_POLL = 15
 VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+!_-]{0,63}$")
-READY_VERSION = ("/usr/bin/python3 -E -P -c \"import importlib.metadata as m, "
+OS_PYTHON = "sudo /usr/bin/python3 -E -P -s"
+READY_VERSION = (f"{OS_PYTHON} -c \"import importlib.metadata as m, "
                  "mojo.deploy.os_python; print(m.version('django-mojo'))\"")
-OS_PYTHON_REPAIR = ("sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python "
-                    "repair --no-reload --json")
+OS_PYTHON_REPAIR = f"{OS_PYTHON} -m mojo.deploy.os_python repair --no-reload --json"
 SHADOWED_STATUS = "/usr/local/bin/cloud-init status --wait"
 COMMAND_TIMEOUT = 900
 MIGRATE_TIMEOUT = 1800
@@ -127,18 +129,30 @@ def _cloud_init_failed(findings, host, detail):
     return False
 
 
-def _pinned_helper_ready(run):
+def _pinned_helper_ready(run, left):
     """This boot's pin marker, root-owned and well formed, matches the
-    framework the system Python imports the repair helper from."""
-    rc, _, _ = run(f"sudo test -O {PIN_MARKER}", timeout=30)
-    if rc != 0:
+    framework root's system Python imports the repair helper from.
+
+    `left()` is the whole seconds left before the deadline. No probe starts
+    without at least one, and none may run past it (315158 #3).
+    """
+    def probe(cmd, cap):
+        budget = left()
+        if budget < 1:
+            return None
+        return run(cmd, timeout=min(cap, budget))
+
+    done = probe(f"sudo test -O {PIN_MARKER}", 30)
+    if not done or done[0] != 0:
         return False
-    rc, marker, _ = run(f"sudo cat {PIN_MARKER}", timeout=30)
-    marker = marker if rc == 0 else ""
+    done = probe(f"sudo cat {PIN_MARKER}", 30)
+    if not done:
+        return False
+    marker = done[1] if done[0] == 0 else ""
     if "\n" in marker.strip() or not VERSION_RE.match(marker.strip()):
         return False
-    rc, installed, _ = run(READY_VERSION, timeout=60)
-    return rc == 0 and installed.strip() == marker.strip()
+    done = probe(READY_VERSION, 60)
+    return bool(done) and done[0] == 0 and done[1].strip() == marker.strip()
 
 
 def _repair_outcome(out):
@@ -163,23 +177,25 @@ def wait_for_cloud_init(run, host, findings, sleeper=time.sleep,
     BLIND, and converge stops before config sync.
     """
     deadline = clock() + CLOUD_INIT_TIMEOUT
+
+    def left():
+        return int(deadline - clock())
+
     rc, out, err = run("cloud-init status --wait", timeout=CLOUD_INIT_TIMEOUT)
     if rc == 0:
         findings.append(report.existing(
             STEP, "cloud_init.done", f"{host}: cloud-init finished"))
         return True
-    known = rc not in (124, 255) and any(
-        sig in f"{out}\n{err}" for sig in CLOUD_INIT_SIGNATURES)
+    known = rc not in (124, 255) and CLOUD_INIT_SIGNATURE in f"{out}\n{err}"
     if not known:
         return _cloud_init_failed(findings, host, _tail(err) or _tail(out) or f"exit {rc}")
 
     ready = False
     while True:
-        if _pinned_helper_ready(run):
+        if _pinned_helper_ready(run, left):
             ready = True
             break
-        remaining = deadline - clock()
-        if remaining <= READY_POLL:
+        if left() <= READY_POLL:
             break
         sleeper(READY_POLL)
     if not ready:
@@ -189,7 +205,11 @@ def wait_for_cloud_init(run, host, findings, sleeper=time.sleep,
             f"no root-owned {PIN_MARKER} matching the installed django-mojo "
             f"before the deadline")
 
-    remaining = max(1, int(deadline - clock()))
+    remaining = left()
+    if remaining < 1:
+        return _cloud_init_failed(
+            findings, host, "the OS Python error; the pinned repair helper was "
+            "ready, but no time was left before the deadline to run it")
     rc, out, err = run(OS_PYTHON_REPAIR, timeout=min(COMMAND_TIMEOUT, remaining))
     outcome = _repair_outcome(out)
     if rc != 0 or outcome not in ("ok", "repaired"):
@@ -198,8 +218,8 @@ def wait_for_cloud_init(run, host, findings, sleeper=time.sleep,
             f"the OS Python error; the repair outcome was {outcome or 'unknown'} "
             f"(exit {rc}): {_tail(err) or _tail(out)}")
 
-    remaining = int(deadline - clock())
-    if remaining <= 0:
+    remaining = left()
+    if remaining < 1:
         return _cloud_init_failed(
             findings, host, "the OS Python error was repaired, but no time "
             "was left to wait for cloud-init again")

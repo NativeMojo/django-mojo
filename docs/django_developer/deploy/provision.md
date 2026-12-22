@@ -751,13 +751,21 @@ under a newer system `python3`: `PackageNotFoundError … cloud-init`), the
 converge step recovers once, inside the same 30-minute deadline:
 
 1. It polls every 15 s until this boot is ready: `/run/mojo-stage1/pinned`
-   exists, is owned by root and holds one version, and the system Python
-   imports `mojo.deploy.os_python` from exactly that installed django-mojo.
-   The version running `configure` plays no part (`apply` and `configure` can
-   be different releases).
-2. It runs `sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python repair
+   exists, is owned by root and holds one version, and root's system Python,
+   run exactly as the repair runs (`sudo /usr/bin/python3 -E -P -s`), imports
+   `mojo.deploy.os_python` from exactly that installed django-mojo. The
+   version running `configure` plays no part (`apply` and `configure` can be
+   different releases). stage 1 removes the marker before bootstrap, so only
+   a pin from its latest run counts.
+2. It runs `sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair
    --no-reload --json` once.
 3. It waits once more with `/usr/local/bin/cloud-init status --wait`.
+
+Every probe, the repair and the second wait are bounded by the time left: no
+command starts after the deadline, so a node that becomes ready too late
+stays BLIND without a repair. Only cloud-init's own text, `No package
+metadata was found for cloud-init`, counts as the OS Python error; a missing
+package of any other name gets no repair.
 
 If the node is never ready, the repair is refused or fails, or the second wait
 fails, the node stays BLIND (`cloud_init.failed`, with the outcome and the
@@ -824,7 +832,7 @@ published to the config bucket with the version pin substituted, and logged to
 | 1 | untar the app tarball into `/opt/api` | `ec2_bootstrap.sh` and `ec2_deploy.sh` are files **inside** it |
 | 2 | `aws/ec2_bootstrap.sh` | the OS: users, packages, nginx, certbot, and an **unpinned** `pip install django-mojo` |
 | 3 | `pip install --upgrade "django-mojo==<version>"`, converged with bounded retries (`--no-cache-dir` after the first attempt) | **after** step 2, precisely so it overwrites that unpinned install; a freshly published version can lag pip's Simple-index caches, and a fresh node has nothing to fall back on, so exhaustion stays fatal here |
-| 3b | publish the pin to `/run/mojo-stage1/pinned`, then `/usr/bin/python3 -E -P -m mojo.deploy.os_python repair --no-reload --json` | both **warn-only**. The marker (root-owned, on tmpfs, so this boot only) tells `configure` this boot has apply's pinned framework; it is written only after a successful pin. The repair shadows AL2023's cloud-init, dnf and aws onto Python 3.9 ([OS Python repair](README.md#os-python-repair-mojodeployos_python)), never reloading systemd mid-boot. After step 3, because bootstrap can switch `python3` and installs an unpinned framework first |
+| 3b | publish the pin to `/run/mojo-stage1/pinned`, then `/usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair --no-reload --json` | both **warn-only**. The marker (root-owned, on tmpfs, so this boot only) tells `configure` this boot has apply's pinned framework; any earlier marker is removed before step 2, and a new one is written only after a successful pin (never, if that removal failed). The repair shadows AL2023's cloud-init, dnf and aws onto Python 3.9 ([OS Python repair](README.md#os-python-repair-mojodeployos_python)), never reloading systemd mid-boot. After step 3, because bootstrap can switch `python3` and installs an unpinned framework first |
 | 4 | `python3 -m mojo.deploy render --dest /opt/api/var/deploy …` | materializes the JUST-PINNED package's cron/systemd templates before the project tries to converge them; a fresh node has no earlier post-deploy render to inherit |
 | 5 | `echo prod > var/profile`, then `aws/ec2_deploy.sh` | the project: nginx vhosts, systemd units, `var/` ownership. The profile goes first because this script starts the config-sync timer and the jobs cron |
 | 6 | `echo prod > var/profile` again, chown `ec2-user:www`, chmod 640 | after step 5's ownership sweep, which changes the owner and mode; before step 8's restart |
