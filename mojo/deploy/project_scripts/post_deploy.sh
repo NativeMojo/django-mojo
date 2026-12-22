@@ -472,7 +472,7 @@ if [ "$ACTION" = "activate" ] && [ "$(id -u)" = "0" ]; then
     if (cd / && /usr/bin/python3 -E -P -m mojo.deploy.os_python repair --json); then
         log "OS tools checked for the Python 3.9 mismatch"
     else
-        log "WARNING: OS Python repair did not complete; run \`sudo python3 -m mojo.deploy.os_python check\` on this node"
+        log "WARNING: OS Python repair did not complete; run \`sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python check\` on this node"
     fi
 fi
 # Earliest N-1 adoption boundary: retain rollback support before any candidate

@@ -192,7 +192,7 @@ publish_pin_marker || warn "could not publish the boot pin marker; remote cloud-
 # this runs inside cloud-final, where a daemon-reload is not ours to make.
 log "checking the OS tools' Python"
 /usr/bin/python3 -E -P -m mojo.deploy.os_python repair --no-reload --json || warn \
-    "OS Python repair did not complete; run \`sudo python3 -m mojo.deploy.os_python check\` on this node"
+    "OS Python repair did not complete; run \`sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python check\` on this node"
 
 # ── 4. the installed node contract ───────────────────────────────────────────
 
@@ -247,7 +247,7 @@ elif cw_agent_install; then
 else
     warn "could not install amazon-cloudwatch-agent — continuing without it. \
 If dnf failed with \"No module named 'dnf'\", the system python3 is newer than \
-the 3.9 dnf is packaged for: run \`sudo python3 -m mojo.deploy.os_python check\`. \
+the 3.9 dnf is packaged for: run \`sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python check\`. \
 Otherwise re-run stage1 once the node can reach the package repositories"
 fi
 
