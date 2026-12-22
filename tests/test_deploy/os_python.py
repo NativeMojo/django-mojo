@@ -1258,3 +1258,29 @@ def test_undo_remove_failure_link_back_fails(opts):
         assert retry["exit"] == 1 and retry["items"]["dnf"]["reason"] == "stranded_from_earlier_undo", retry
     finally:
         shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315542: a failed move of a verified file leaves it in place and undo carries on")
+def test_undo_rename_failure_carries_on(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+
+        def denied(src, dst):
+            if src.endswith("/usr/local/bin/cloud-id"):
+                raise OSError(13, "Permission denied")
+            os.rename(src, dst)
+
+        result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid(), rename=denied)
+        assert _read(root, "/usr/local/bin/cloud-id") == MAESTRO_WRAPPER.format(name="cloud-id")
+        assert _aside(root) == []
+        item = result["items"]["cloud-init"]
+        assert item["status"] == "failed" and item["reason"] == "remove_failed", item
+        assert result["items"]["dnf"]["status"] == "undone", result["items"]
+        assert result["items"]["aws"]["status"] == "undone", result["items"]
+        assert _destinations(root) == ["/usr/local/bin/cloud-id"], _destinations(root)
+        assert "Permission denied" in json.dumps(result["problems"]), result["problems"]
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+    finally:
+        shutil.rmtree(root)
