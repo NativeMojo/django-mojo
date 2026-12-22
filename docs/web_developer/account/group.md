@@ -254,8 +254,9 @@ the caller also has a plainer membership closer to the group. Without manage
 rights on the destination the request gets `403` and the membership stays
 where it was. An allowed move is recorded in the audit log.
 
-A membership's person is fixed: sending `user` or `user_id` for an existing
-membership returns `400`. Creating a membership puts it in the group the
+A membership's person is fixed: sending `user` or `user_id` with a different
+person for an existing membership returns `400`, and nothing is saved. Sending
+the membership's own person unchanged is allowed. Creating a membership puts it in the group the
 request names (`?group=`); a body `group` that differs returns `403`.
 
 ### Guest Members (view-only)

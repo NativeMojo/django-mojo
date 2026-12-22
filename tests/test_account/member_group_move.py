@@ -225,10 +225,15 @@ def test_member_user_cannot_change(opts):
 def test_member_batch_does_not_move(opts):
     world, actor, source, target, admin_row = _reported_fixture()
     try:
+        from mojo.apps.account.models import GroupMember
         _login(opts, actor)
-        _post(opts, f"/api/group/member?group={source.pk}",
-              {"batched": [{"id": admin_row.pk, "group": target.pk}]})
+        members = GroupMember.objects.filter(group__in=[source, target]).count()
+        status, body = _post(opts, f"/api/group/member?group={source.pk}",
+                             {"batched": [{"id": admin_row.pk, "group": target.pk}]})
+        assert status >= 400, f"batch: expected a refusal, got {status} {body}"
         _assert_stayed(admin_row, source, "batch")
+        assert GroupMember.objects.filter(group__in=[source, target]).count() == members, \
+            "batch: a refused member batch created a membership"
     finally:
         opts.client.logout()
         world.cleanup()

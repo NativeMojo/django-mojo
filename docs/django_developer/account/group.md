@@ -494,7 +494,14 @@ directly or through any ancestor (see
 Without rights on the destination the update gets 403 and a
 `group_move_denied` incident, and the row stays. An allowed move writes one
 `Log` record, kind `member:moved`, after the save: `member_id`, `user_id`,
-`from_group_id`, `to_group_id`, `actor_id`.
+`from_group_id`, `to_group_id`, `actor_id`. The two group ids are the group
+the row was stored in and the group it ends in, whichever of `group` and
+`group_id` the body used; a body that ends where it started logs nothing.
+
+A refused request writes nothing. During a REST save `set_permissions` leaves
+its write to the framework's single save, which runs only after the move,
+person and create checks pass. Called from server code it still saves at
+once.
 
 A REST create lands in `request.group` only; a body `group` that differs is
 refused with 403, the same rule as `Setting`. Server code that saves a
