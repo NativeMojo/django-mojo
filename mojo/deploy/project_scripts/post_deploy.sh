@@ -462,6 +462,20 @@ activate_previous() {
 }
 
 cd "$PROJ_PATH"
+# #14765: an AL2023 package update can put cloud-init, dnf or aws back on the
+# system python3, which the app moved to a newer release. Re-check on every
+# activation (the tool writes nothing when the shadows are already in place).
+# Root only, after the argument and account checks above, and only for
+# --activate: never on a rollback or a rejected call. Warn-only: a refused or
+# failed repair may still have written some shadows (its outcome record lists
+# them), and the activation goes on. -s: no user site-packages.
+if [ "$ACTION" = "activate" ] && [ "$(id -u)" = "0" ]; then
+    if (cd / && /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair --json); then
+        log "OS tools checked for the Python 3.9 mismatch"
+    else
+        log "WARNING: OS Python repair did not complete; run \`sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python check\` on this node"
+    fi
+fi
 # Earliest N-1 adoption boundary: retain rollback support before any candidate
 # API/code/custom activation. The previous updater cannot execute this code
 # before it reaches this activation body.

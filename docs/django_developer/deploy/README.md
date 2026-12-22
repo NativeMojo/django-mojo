@@ -784,6 +784,10 @@ sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair   # [--json] [--n
 sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python undo
 ```
 
+`-s` keeps root's user site-packages out, so the framework that runs is the
+one the system Python has installed; the deploy plane's own calls (stage 1,
+`post_deploy.sh`, `provision configure`) all use these exact flags.
+
 `repair` writes only the three `10-python39.conf` drop-ins for
 `cloud-init`/`cloud-config`/`cloud-final` and wrappers in `/usr/local/bin` for
 `cloud-init`, `cloud-id`, `dnf` and (with awscli-2) `aws`, each running the
@@ -877,6 +881,13 @@ tool whose files were only partly written when a foreign file appeared is
 | 2 | `mismatch` (check only) |
 | 3 | `refused`, `unknown` |
 | 1 | `failed`: something changed, but a write, removal, reload or the record failed, or cloud-init, the unit or dnf still does not verify |
+
+It runs by itself (#14765), always warn-only: in stage 1 on first boot (with
+`--no-reload`, see [provision.md](provision.md)), and as root at the start of
+every `post_deploy.sh --activate`, after its argument checks — never on
+`--rollback-candidate` or `--activate-previous`. Projects on the locator shim
+get the deploy-time run with their next framework update; a vendored full
+`post_deploy.sh` copy does not, and check_node's `shims` section reports it.
 
 Every WARN and FAIL names its remedy. A duplicate entry usually means
 `/etc/logrotate.d/nginx` globs `/var/log/nginx/*.log` and so also claims
