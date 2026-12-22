@@ -1412,7 +1412,8 @@ def test_os_tools_cloud_init_broken_names_cause_and_fix(opts):
     th.assert_eq(finding["status"], cn.WARN, f"{finding}")
     th.assert_in("Python 3.12.3", finding["detail"], "the cause names python3 and its version")
     th.assert_in("python3.9", finding["detail"], "the cause names 3.9")
-    th.assert_in("python3 -m mojo.deploy.os_python repair", finding["fix"], "fix names the module")
+    th.assert_in("sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python repair", finding["fix"],
+                 "fix names the module in its documented form (review 315071 #2)")
     _no_fail_no_repair(report, run, "cloud-init broken")
 
     report, run = _os_tools([("cloud-init --version", (1, CLOUD_INIT_BROKEN, "")),

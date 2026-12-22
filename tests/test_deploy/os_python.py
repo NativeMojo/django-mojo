@@ -322,3 +322,89 @@ def test_undo(opts):
         assert _read(root, "/usr/bin/cloud-init").startswith("#!/usr/bin/python3"), "vendor files untouched"
     finally:
         shutil.rmtree(root)
+
+
+# ── review 315071 #1: a failure after a write is never "refused, nothing written" ──
+
+@th.django_unit_test("#14764 review 315071: a write failing after the first file is failed, exit 1, with the written paths")
+def test_write_fails_after_first_file(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    real = os_python._atomic_write  # read, never patched
+    calls = []
+
+    def flaky(full, content, mode):
+        calls.append(full)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        return real(full, content, mode)
+
+    try:
+        run = _broken_runner()
+        result = os_python.repair(root=root, run=run, owner_uid=os.geteuid(), write=flaky)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        written = result.get("written")
+        assert written and len(written) == 1 and written[0].endswith(".conf"), result
+        assert _destinations(root) == written, (_destinations(root), written)
+        assert "No space left on device" in json.dumps(result["problems"]), result
+        assert [c for c in run.commands if "daemon-reload" in c], "a changed drop-in is still reloaded"
+        record = json.loads(_read(root, "/var/lib/mojo/os_python.json"))
+        assert record["outcome"] == "failed" and record["written"] == written, record
+        _no_forbidden(run, "partial write")
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315071: a partial write with --no-reload issues no systemctl")
+def test_write_fails_no_reload(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    real = os_python._atomic_write  # read, never patched
+    calls = []
+
+    def flaky(full, content, mode):
+        calls.append(full)
+        if len(calls) == 2:
+            raise OSError(30, "Read-only file system")
+        return real(full, content, mode)
+
+    try:
+        run = _broken_runner()
+        result = os_python.repair(root=root, run=run, reload=False, owner_uid=os.geteuid(), write=flaky)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert not [c for c in run.commands if "daemon-reload" in c or "reset-failed" in c], run.commands
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315071: an unsafe record found before repair is refused with nothing written")
+def test_unsafe_record_preflight(opts):
+    root = _node()
+    try:
+        os.makedirs(root + "/var/lib/mojo", mode=0o700, exist_ok=True)
+        os.symlink(root + "/etc/os-release", root + "/var/lib/mojo/os_python.json")
+        run = _broken_runner()
+        result = _repair(root, run)
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+        assert "outcome record" in json.dumps(result["problems"]), result
+        assert _destinations(root) == [], f"nothing written: {_destinations(root)}"
+        assert os.path.islink(root + "/var/lib/mojo/os_python.json"), "the record is left as is"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315071: a record that cannot be written after a repair is failed, exit 1")
+def test_record_fails_after_repair(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        run = _broken_runner()
+        def no_space(full, content, mode):
+            raise OSError(28, "No space left on device")
+
+        result = os_python.repair(root=root, run=run, owner_uid=os.geteuid(), write_record=no_space)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert "outcome record" in json.dumps(result["problems"]), result
+        assert len(_destinations(root)) == 7, "the repair itself was written"
+    finally:
+        shutil.rmtree(root)
