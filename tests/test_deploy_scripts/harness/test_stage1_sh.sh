@@ -75,12 +75,39 @@ import sys
 from mojo.deploy.provision import storage
 sys.stdout.write(storage.stage1_script(sys.argv[1]))
 PY
-STAGE1="$TMP/stage1.sh"
+SHIPPED="$TMP/stage1.sh"
 
-if [ ! -s "$STAGE1" ]; then
+if [ ! -s "$SHIPPED" ]; then
     echo "FATAL: storage.stage1_script() produced nothing"
     exit 1
 fi
+
+# #14765: stage1 calls some tools by absolute path (the system Python, 3.9,
+# dnf) and writes its pin marker under /run. A PATH stub never reaches those,
+# so the harness runs a disposable copy with each one rewritten onto the stubs
+# or a temp dir — after proving the shipped script names every one of them, so
+# the rewrite is known to hit.
+RUNDIR="$TMP/run/mojo-stage1"
+for path in /usr/bin/python3.9 "/usr/bin/python3 " /usr/bin/dnf /run/mojo-stage1; do
+    if ! grep -qF -- "$path" "$SHIPPED"; then
+        echo "FATAL: the shipped stage1.sh no longer names $path; the harness rewrite would miss"
+        exit 1
+    fi
+done
+STAGE1="$TMP/stage1.run.sh"
+sed -e "s|/usr/bin/python3\.9|$STUB/python3.9|g" \
+    -e "s|/usr/bin/python3 |$STUB/python3 |g" \
+    -e "s|/usr/bin/dnf|$STUB/dnf|g" \
+    -e "s|/run/mojo-stage1|$RUNDIR|g" "$SHIPPED" > "$STAGE1"
+for path in /usr/bin/python3 /usr/bin/dnf /run/mojo-stage1; do
+    if grep -qF -- "$path" "$STAGE1"; then
+        echo "FATAL: the harness copy still names $path"
+        exit 1
+    fi
+done
+REAL_MV="$(command -v mv)"
+REAL_CHMOD="$(command -v chmod)"
+export REAL_MV REAL_CHMOD
 
 # The agent config the CLI would publish, plus the three log-group names it
 # must carry — both derived from spec.names(), the same source
@@ -109,6 +136,8 @@ PY
 
 setup_tree() {
     rm -rf "$TMP/fixture" "$PROJ" "$CWETC"
+    [ -d "$TMP/run" ] && "$(command -v chmod)" -R u+w "$TMP/run"
+    rm -rf "$TMP/run"
     mkdir -p "$TMP/fixture/aws" "$PROJ/var" "$CWETC"
 
     cat > "$TMP/fixture/aws/ec2_bootstrap.sh" <<'EOF'
@@ -137,6 +166,37 @@ setup_stubs() {
     rm -rf "$STUB"
     mkdir -p "$STUB"
     : > "$CALLLOG"
+    rm -f "$CALLLOG".fail_* "$CALLLOG.repair_rc"
+
+    # The pin marker's directory (#14765): records its flags, and makes the
+    # directory without a real chown. $CALLLOG.fail_dir fails the step;
+    # $CALLLOG.fail_write leaves the directory unwritable, so the temp file
+    # cannot be created.
+    cat > "$STUB/install" <<'EOF'
+#!/bin/bash
+echo "CMD install $*" >> "$CALLLOG"
+[ -f "$CALLLOG.fail_dir" ] && exit 1
+dir="${@: -1}"
+mkdir -p "$dir" || exit 1
+if [ -f "$CALLLOG.fail_write" ]; then "$REAL_CHMOD" 0555 "$dir"; else "$REAL_CHMOD" 0755 "$dir"; fi
+EOF
+    # chmod and mv pass through, except for the marker when told to fail.
+    cat > "$STUB/chmod" <<'EOF'
+#!/bin/bash
+case "$*" in *mojo-stage1*) [ -f "$CALLLOG.fail_chmod" ] && exit 1 ;; esac
+exec "$REAL_CHMOD" "$@"
+EOF
+    cat > "$STUB/mv" <<'EOF'
+#!/bin/bash
+case "$*" in *mojo-stage1*) echo "CMD mv $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_mv" ] && exit 1 ;; esac
+exec "$REAL_MV" "$@"
+EOF
+    # /usr/bin/python3.9, rewritten: runs the dnf it is handed.
+    cat > "$STUB/python3.9" <<'EOF'
+#!/bin/bash
+echo "CMD python3.9 $*" >> "$CALLLOG"
+case "${1:-}" in */dnf) script="$1"; shift; exec "$script" "$@" ;; esac
+EOF
 
     # `aws s3 cp [--region R] <uri> <dest>` — serves whatever the CLI would
     # have published, by object name.
@@ -191,6 +251,9 @@ case "$*" in
     -m\ mojo.deploy\ render\ *)
         env -u DJANGO_SETTINGS_MODULE PYTHONPATH="$FRAMEWORK_REPO" \
             "$FRAMEWORK_PY3" "$@"
+        ;;
+    *mojo.deploy.os_python\ repair*)
+        exit "$(cat "$CALLLOG.repair_rc" 2>/dev/null || echo 0)"
         ;;
 esac
 EOF
@@ -361,6 +424,94 @@ run_stage1; rc=$?
 assert_eq "$rc" 0 "an unpublished django.conf must not fail stage 1"
 assert_has "$CALLLOG" "CMD python3 -m mojo.deploy.config_sync" "config_sync was still attempted"
 assert_has "$OUT" "not published yet" "and the log says why it went on without it"
+
+# ── Group D: the OS Python repair and the boot pin marker (#14765) ───────────
+
+REPAIR_CALL="CMD python3 -E -P -m mojo.deploy.os_python repair --no-reload --json"
+MARKER_WARN="could not publish the boot pin marker"
+INSTALL_CALL="CMD install -d -m 0755 -o root -g root $RUNDIR"
+
+echo "stage1.sh: the shipped script"
+assert_has "$SHIPPED" "/usr/bin/python3 -E -P -m mojo.deploy.os_python repair --no-reload --json || warn" \
+    "the repair is warn-only and never reloads systemd mid-boot"
+assert_has "$SHIPPED" "publish_pin_marker || warn" "the marker publication is guarded as one call"
+
+echo "stage1.sh: first boot publishes this boot's pin, then repairs, then renders"
+setup_tree
+setup_stubs
+run_stage1; rc=$?
+assert_eq "$rc" 0 "a clean first run exits 0"
+assert_has "$CALLLOG" "$INSTALL_CALL" "the marker directory is root-owned, mode 0755"
+assert_eq "$(cat "$RUNDIR/pinned" 2>/dev/null)" "$VERSION" "the marker holds apply's stamped pin"
+assert_eq "$(stat -c '%a' "$RUNDIR/pinned" 2>/dev/null || stat -f '%Lp' "$RUNDIR/pinned" 2>/dev/null)" \
+    "644" "the marker is mode 0644"
+assert_eq "$(ls -A "$RUNDIR" | tr '\n' ' ')" "pinned " "no temporary file is left beside it"
+assert_before "CMD pip install --upgrade django-mojo==${VERSION}" "$INSTALL_CALL" \
+    "the marker is written only after the pin succeeded"
+assert_before "$INSTALL_CALL" "$REPAIR_CALL" "the repair runs after the marker step"
+assert_before "$REPAIR_CALL" "$RENDER_CALL" "and before the contract render"
+assert_before "CMD ec2_bootstrap.sh" "$REPAIR_CALL" "and never before bootstrap"
+assert_lacks "$OUT" "$MARKER_WARN" "no marker warning on a clean run"
+
+echo "stage1.sh: an existing marker is replaced"
+echo "0.0.1-old" > "$RUNDIR/pinned"
+setup_stubs
+run_stage1; rc=$?
+assert_eq "$rc" 0 "a re-run exits 0"
+assert_eq "$(cat "$RUNDIR/pinned" 2>/dev/null)" "$VERSION" "the old marker is replaced"
+
+echo "stage1.sh: a failed pin is still fatal and publishes nothing"
+setup_tree
+setup_stubs
+echo 99 > "$CALLLOG.framework_fail"
+( env -u DJANGO_SETTINGS_MODULE PATH="$STUB:$PATH" PROJ_PATH="$PROJ" \
+    BOOTSTRAP_CONF="$PROJ/var/bootstrap.conf" STAGE1_LOG="$OUT" \
+    CW_AGENT_ETC="$CWETC" CALLLOG="$CALLLOG" \
+    DJANGO_MOJO_RETRIES=1 DJANGO_MOJO_RETRY_DELAY=0 bash "$STAGE1" ); rc=$?
+if [ "$rc" -ne 0 ]; then ok "a pin that never resolves exits non-zero"; else fail "a failed pin was tolerated"; fi
+if [ -e "$RUNDIR/pinned" ]; then fail "a failed pin published a marker"; else ok "no marker after a failed pin"; fi
+assert_lacks "$CALLLOG" "CMD install -d" "the marker step never started"
+assert_lacks "$CALLLOG" "mojo.deploy.os_python" "and no repair ran"
+
+for step in dir write chmod mv; do
+    echo "stage1.sh: a failing marker step ($step) warns once and boot goes on"
+    setup_tree
+    setup_stubs
+    : > "$OUT"
+    touch "$CALLLOG.fail_$step"
+    run_stage1; rc=$?
+    assert_eq "$rc" 0 "$step: the marker step never fails stage 1"
+    assert_eq "$(grep -cF -- "$MARKER_WARN" "$OUT")" "1" "$step: exactly one warning"
+    if [ -e "$RUNDIR/pinned" ]; then fail "$step: a marker was published"; else ok "$step: no published marker"; fi
+    leftovers="$(ls -A "$RUNDIR" 2>/dev/null | tr '\n' ' ')"
+    assert_eq "$leftovers" "" "$step: no partial or temporary marker left"
+    assert_has "$CALLLOG" "$REPAIR_CALL" "$step: the repair is still reached"
+    assert_has "$CALLLOG" "$RENDER_CALL" "$step: the render is still reached"
+done
+
+echo "stage1.sh: a failed repair warns and boot goes on"
+setup_tree
+setup_stubs
+: > "$OUT"
+echo 3 > "$CALLLOG.repair_rc"
+run_stage1; rc=$?
+assert_eq "$rc" 0 "a refused repair never fails stage 1"
+assert_has "$OUT" "OS Python repair did not complete" "the log says so"
+assert_has "$CALLLOG" "$RENDER_CALL" "the render still runs"
+
+echo "stage1.sh: dnf runs under Python 3.9 when it is present"
+setup_tree
+setup_stubs
+run_stage1; rc=$?
+assert_has "$CALLLOG" "CMD python3.9 $STUB/dnf install -y amazon-cloudwatch-agent" \
+    "the CloudWatch install calls dnf through /usr/bin/python3.9"
+setup_tree
+setup_stubs
+rm -f "$STUB/python3.9"
+run_stage1; rc=$?
+assert_eq "$rc" 0 "without Python 3.9 stage 1 still runs"
+assert_lacks "$CALLLOG" "CMD python3.9" "and dnf is called directly"
+assert_has "$CALLLOG" "CMD dnf install -y amazon-cloudwatch-agent" "the plain dnf install still happens"
 
 # ── result ───────────────────────────────────────────────────────────────────
 
