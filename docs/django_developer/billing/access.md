@@ -17,19 +17,19 @@ The billing app protects its own records. The framework knows nothing about bill
 | `view_billing` | Read every staff record |
 | `manage_billing` | Create and edit accounts and drafts, and preview a price. Issue, void, credit, write off and use credit. Discounts, waiting charges and shipping options. Later also subscriptions. |
 | `record_payments` | Record a payment received outside a provider or goodwill credit, and return one |
-| `configure_billing` | Create and edit issuers. Later also provider keys, tax and accounting connections. |
+| `configure_billing` | Create and edit issuers and payment providers, and set provider keys. Later also tax and accounting connections. |
 | `approve_money` | Approve or reject what [waits for a second person](#second-approval) |
 | `refund_payments` | Later, #14833: send money back |
 
 - `billing` alone opens nothing here. Some projects already give it to group members for their own pages, so it must not open staff records when billing is switched on. This is a deliberate exception to the usual rule that a model accepts its category permission.
-- Today, whoever can write can read what they write. So `manage_billing` reads everything `view_billing` does, `record_payments` reads accounts, invoices, payments and approval requests, `configure_billing` reads issuers, and `approve_money` reads approval requests. Someone who approves should also get `view_billing`, to see the invoice behind the request.
+- Today, whoever can write can read what they write. So `manage_billing` reads everything `view_billing` does, `record_payments` reads accounts, invoices, payments, online payment attempts and approval requests, `configure_billing` reads issuers, providers and provider events, and `approve_money` reads approval requests. Someone who approves should also get `view_billing`, to see the invoice behind the request.
 - `manage_billing` cannot record or return a payment, and `record_payments` cannot create or change an invoice.
 
 ### Who can grant them
 
 The normal framework rules decide. A project tightens them with the settings the framework already has: `USER_PERMS_PROTECTION`, `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`.
 
-**Set these before turning billing on.** An account belongs to the paying customer's group. A project whose customers manage their own members or keys must decide who may grant `view_billing`, `manage_billing`, `record_payments`, `refund_payments` and `approve_money` in those groups. `view_billing` shows internal notes and events. Customers need only `view_account_billing`.
+**Set these before turning billing on.** An account belongs to the paying customer's group. A project whose customers manage their own members or keys must decide who may grant `view_billing`, `manage_billing`, `record_payments`, `refund_payments` and `approve_money` in those groups. `view_billing` shows internal notes and events. Customers need only `view_account_billing`, and `pay_account_billing` for whoever pays.
 
 - In `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`, `"record_payments": "sys.manage_billing"` asks for the granter's global `manage_billing`.
 - In `USER_PERMS_PROTECTION`, write the plain name: `"record_payments": "manage_billing"`.
@@ -52,7 +52,7 @@ def on_payment(request, pk=None):
 
 - `VIEW_PERMS`, `SAVE_PERMS` and `CREATE_PERMS` are always filled in. The framework treats an empty list as open.
 - `BillingAccount` is scoped by its own `group`. Records under it set `GROUP_FIELD`, for example `"account__group"`. An account that belongs to a user has no group, so only a global permission reaches it.
-- Records of the business itself have no group: issuer and shipping option, and later provider, plan, payout and accounting connection. An approval request for the limit itself has none either. The framework therefore needs a global permission for them, and group keys cannot reach them.
+- Records of the business itself have no group: issuer, shipping option, provider and provider event, and later plan, payout and accounting connection. An approval request for the limit itself has none either. The framework therefore needs a global permission for them, and group keys cannot reach them.
 - `CAN_DELETE` and `CAN_BATCH` are `False` everywhere. `CAN_CREATE` and `CAN_UPDATE` are `False` unless the table in the [REST API](../../web_developer/billing/README.md) lists a create, edit or action. A record with an action needs `CAN_UPDATE = True`, because the framework checks it before running the action.
 - `DENY_AI = True`. The Assistant does not use billing records.
 - `LOG_CHANGES` stays off, because it writes field values to the log. Billing writes its own `BillingEvent`.
@@ -64,18 +64,19 @@ def on_payment(request, pk=None):
 - `RestMeta.GRAPHS` decides what is returned. `list`, `basic` and `default` hold only what the read permissions may see. Anything more sensitive goes in a separately named graph with `GRAPH_PERMISSIONS`.
 - A spreadsheet export uses the `basic` graph, so `basic` holds plain columns and never notes or addresses.
 - Lists and exports carry foreign keys as numbers, such as `issuer_id`, and nest only `account`. So a list costs the same number of queries for one row or a hundred.
-- The request ID and fingerprint on an event and on an approval request are in `SENSITIVE_FIELDS`, so they can be neither read nor searched, and no graph lists them. Later, secrets, token hashes, consent addresses and certificate numbers go in both `NO_SHOW_FIELDS` and `SENSITIVE_FIELDS`.
+- The request ID and fingerprint on an event and on an approval request are in `SENSITIVE_FIELDS`, so they can be neither read nor searched, and no graph lists them. Later, token hashes, consent addresses and certificate numbers go in both `NO_SHOW_FIELDS` and `SENSITIVE_FIELDS`.
 - `NO_SAVE_FIELDS` lists every field that is not meant to be edited, including `group`, `account`, `mode`, `state`, `revision` and all money fields. A test fails when a model field is neither on that list nor on the short list of editable fields, so a new field is never editable by accident.
-- The framework calls a `set_<name>` method for any matching key in the request, so a billing model has one only for an editable field, and for `expected_revision`. Later, models that use `MojoSecrets` inherit `set_secret` and `set_secrets`, so they list `secret`, `secrets` and `mojo_secrets` in `NO_SAVE_FIELDS`, and provider keys change only through their action.
+- The framework calls a `set_<name>` method for any matching key in the request, so a billing model has one only for an editable field, and for `expected_revision`. `BillingProvider` uses `MojoSecrets` and inherits `set_secret` and `set_secrets`, so it lists `secret`, `secrets` and `mojo_secrets` in `NO_SAVE_FIELDS`. Its keys change only through the `set_keys` action, and a reply shows only `has_keys`.
 
 ### Changes
 
-`Revisioned`, a small base class in the billing app, is behind every record that has a `revision`: `IssuerProfile`, `BillingAccount`, `Invoice`, `Payment`, `Discount`, `PendingItem`, `ShippingOption` and `ApprovalRequest`.
+`Revisioned`, a small base class in the billing app, is behind every record that has a `revision`: `IssuerProfile`, `BillingAccount`, `Invoice`, `Payment`, `Discount`, `PendingItem`, `ShippingOption`, `ApprovalRequest`, `BillingProvider`, `PaymentAttempt` and `ProviderCustomer`.
 
-- **An edit** sends the fields and `expected_revision`. Billing locks the account (or the row itself, for an issuer or a shipping option), reads the row again, compares the revision, and saves only the columns that changed. A row that moved on gives 409 `record_changed`. The normal framework save writes every column of the loaded row, which could undo a payment made a moment earlier.
+- **An edit** sends the fields and `expected_revision`. Billing locks the account (or the row itself, for an issuer, a shipping option or a provider), reads the row again, compares the revision, and saves only the columns that changed. A row that moved on gives 409 `record_changed`. The normal framework save writes every column of the loaded row, which could undo a payment made a moment earlier.
 - **An action** goes alone. Fields beside it, or a second action, are refused, because the framework saves fields before it runs the action.
 - Otherwise edits behave as everywhere in django-mojo: a blocked or unknown field is ignored, and an edit that changes nothing saves nothing.
 - An invoice can be edited only while it is a draft. Once issued, no field can change.
+- On a provider only `is_active` can be edited. Attempts, saved methods and provider events cannot be edited at all.
 
 **A create** of an account, invoice, payment, discount or waiting charge goes through the billing calls, not a plain save, so the model overrides `create_from_request`. The framework's first check only knows the group in the request. `inputs.account(request, cls)` finds the account and checks the real one with an unsaved row:
 
@@ -90,7 +91,7 @@ A key names a shipping option by its `slug`, because it cannot list them. Later 
 
 ### Actions and who may run them
 
-`SAVE_PERMS` opens the door to the record's actions. Today each record needs one permission for all of its actions, so nothing more is checked: `manage_billing` for an invoice, a discount and a waiting charge, `record_payments` for a payment, and `approve_money` for an approval request.
+`SAVE_PERMS` opens the door to the record's actions. Today each record needs one permission for all of its actions, so nothing more is checked: `manage_billing` for an invoice, a discount and a waiting charge, `record_payments` for a payment, `approve_money` for an approval request, and `configure_billing` for a provider.
 
 When a later action needs a different permission, `SAVE_PERMS` lists every permission any action needs, and each action then checks its own. For example, a refund (#14833):
 
@@ -115,11 +116,11 @@ class Payment(Revisioned, MojoModel):
 - No record has this yet: where `SAVE_PERMS` is wider than the permission to edit, a field edit also needs its own `EDIT_PERMS` check.
 - An action may return nothing when everyone who can run it can also read the record. The framework then sends the record, so the action calls `self.refresh_from_db()` first. Every action built today does this. Otherwise it returns the full reply itself, `{"status": True, "data": {...}}`, with a small result instead of the record.
 - No action shares a name with an entry in `NO_SAVE_FIELDS`. The framework skips blocked names first, so the action would silently do nothing. A test checks this. For the same reason a later `Refund.payment` uses the related name `refunds`.
-- `idempotency_key` and `expected_revision` go inside the action's value.
+- `idempotency_key` and `expected_revision` go inside the action's value. `set_keys` takes them too, but a repeat is refused with `record_changed`, not answered from the first.
 
 ### Recent login
 
-Recording or returning a payment, goodwill included, approving or rejecting a request, and creating or changing an issuer ask for a login within the last 15 minutes. Later, so do refunds and the other `configure_billing` changes. This uses the framework's own step-up check, `fresh_auth.require_fresh(request, 900)`, after the permission check. API keys pass it, and a project can switch it off, both as the framework already works.
+Recording or returning a payment, goodwill included, approving or rejecting a request, creating or changing an issuer or a provider, and setting its keys ask for a login within the last 15 minutes. So do saving, choosing and removing a payment method on the customer pages. Paying an invoice does not. Later, so do refunds and the other `configure_billing` changes. This uses the framework's own step-up check, `fresh_auth.require_fresh(request, 900)`, after the permission check. API keys pass it, and a project can switch it off, both as the framework already works.
 
 ### Second approval
 
@@ -142,6 +143,8 @@ This is a rule for the REST endpoints. A project's own Python calls, and its own
 - Whoever asked can never approve, even a superuser. For an issue, neither can anyone who created or changed that draft. Someone who only decided an earlier request for it still can. The others get `own_request`. A key linked to a person counts as that person. An unlinked key counts as itself.
 - `approve_money` is enough to approve. Held on a group it covers that group's accounts. A `limit_change` has no account, so it needs the permission held globally.
 - A request that is approved but no longer works, or would now move another amount, becomes `failed`. An issue also fails when the draft changed after it was asked for.
+- When an [online payment](calls.md#an-open-online-payment) is on its way for that invoice, `approve` answers `payment_in_progress` and the request keeps waiting.
+- An online payment never waits for a second person.
 - A request ends 7 days after it was made.
 - Raising the limit must be an edit of the issuer with nothing else in it.
 
@@ -154,29 +157,29 @@ Standard refusals from the framework are unchanged: `error` and `code`, where `c
 | Part | Why |
 |---|---|
 | `idempotency_key`, `expected_revision` | The framework has no equivalent, and repeating a money request must be safe |
-| Starting a payment (Later) | It talks to the provider and returns a short-lived token |
+| Paying and saved methods on the customer pages | They talk to the provider and return the page to go to |
+| Provider webhooks | There is no signed-in caller, and the signature is on the raw body |
 | Pay-by-link (Later) | There is no signed-in caller |
-| Provider webhooks (Later) | The signature is on the raw body |
 | Price preview | It saves nothing and has no record |
 
 ## Customer pages
 
-These are for a customer looking at their own account. They use thin handlers of their own, in `rest/customer.py`. Today they only read accounts and invoices.
+These are for a customer looking at their own account. They use thin handlers of their own, in `rest/customer.py`. They read accounts, invoices, online payments and saved methods, and they start a payment or change a saved method.
 
 | Permission on the group | Allows |
 |---|---|
-| `view_account_billing` | See accounts, issued and void invoices, and their payments and credit notes. Later also plans and masked payment methods. |
-| `pay_account_billing` | Later, #14831: pay, and manage saved methods and autopay |
+| `view_account_billing` | See accounts, issued and void invoices with their payments and credit notes, how an online payment is doing, and masked saved methods. Later also plans. |
+| `pay_account_billing` | Pay an invoice online, and save, choose and remove payment methods. It does not open the pages that only read, so give `view_account_billing` with it. Later also autopay. |
 | `change_account_plan` | Later, #14834: change plan or seats when the account allows it. Cancel when `customer_can_cancel` is on. |
 
 - The server finds the accounts from the caller: the active groups a person is a direct member of, or the group an API key belongs to. It never takes an account from a `group` parameter. Someone in several groups picks from the accounts already found for them.
-- A group API key with one of these permissions can use these endpoints too.
-- For a personal account, only that user has access, with all three abilities. A group API key never reaches it, not even one linked to that user. A personal API key acts as its user, so it does.
+- A group API key with one of these permissions can use these endpoints too, for its own group's accounts only. This is how a third party's own page lets customers pay.
+- For a personal account, only that user has access, and may do everything. A group API key never reaches it, not even one linked to that user. A personal API key acts as its user, so it does.
 - Where someone has two memberships in one group, the newest decides, as in the framework.
-- Each handler returns one **fixed** graph: `customer` for a list and `customer_detail` for one invoice. It never passes a customer request to `on_rest_get` or `on_rest_list`, because those follow the caller's own `graph` and filters.
+- Each handler returns one **fixed** graph: `customer`, or `customer_detail` for one invoice. It never passes a customer request to `on_rest_get` or `on_rest_list`, because those follow the caller's own `graph` and filters.
 - The customer graph shows `uuid`, never the numeric `id`, and lists no raw foreign key. A test checks that every customer graph exists, because the serializer falls back to `default` when one is missing.
-- An unknown, malformed or draft invoice and someone else's give the same 404.
-- Later: changing a saved method, autopay or a plan asks for a recent login and emails the billing contact.
+- An unknown, malformed or draft invoice and someone else's give the same 404. So does an invoice the caller may see but not pay. The same goes for a payment and a saved method.
+- Later: changing autopay or a plan also asks for a recent login, and a changed saved method emails the billing contact (#14836).
 
 ## Parent and child groups
 
@@ -209,14 +212,16 @@ Later, #14836.
 
 ## Payments and providers
 
-Later, #14831.
+How it works is in [providers.md](providers.md).
 
-- The browser never sends a currency, provider or account reference. A signed-in customer may ask to pay part of an invoice, and the server requires more than zero and no more than the balance. Guests and autopay always pay the full balance.
-- Card and bank details go straight to the provider's hosted fields.
-- Return addresses must be on the issuer's allowed list. No open redirects.
-- Test keys are refused in `live` rows, and live keys in `test` rows. The provider's account id is confirmed when keys are saved and on every daily check.
-- Keys can be replaced but never read back. Error text shown to users never includes a raw provider response.
-- Autopay consent text, version, person, time and address are kept.
+- The browser never sends a currency, provider or account reference. A signed-in customer may ask to pay part of an invoice, and the server requires more than zero and no more than the balance.
+- Card and bank details are typed on the provider's page. They never reach the project.
+- `return_url` must be on the issuer's `return_origins`. No open redirects.
+- Money is recorded only from a fresh read of the provider. The provider's account, mode, customer, our reference, the amount and the currency must all match the attempt.
+- The provider's mode and account are checked when keys are saved. Test keys are refused in `live` rows, and live keys in `test` rows.
+- Keys can be replaced but never read back. Error text shown to users is billing's own and never includes a provider's.
+- A webhook has no signed-in caller, so only a valid signature counts. It only says which record to read.
+- Later: guests and autopay always pay the full balance (#14836, #14834). Autopay consent text, version, person, time and address are kept (#14834). A daily check also confirms the provider's account (#14833).
 
 ## Output and stored data
 
@@ -225,7 +230,7 @@ Later, #14831.
 - Descriptions, names, notes and `detail` are plain text, returned exactly as stored. Whoever shows them must escape them. Later, billing's own email and printed invoices do this too (#14836), and logos come from the project's own file storage.
 - Later, #14838: spreadsheet exports put an apostrophe before any text cell that starts with `=`, `+`, `-`, `@`, tab or return.
 - Later, #14836: email subjects contain the invoice number and business name only.
-- Logs and incidents contain record ids, never names, addresses, tokens or provider bodies. The framework copies request bodies into error incidents, so a project that turns billing on lists the billing path in the existing `MOJO_SENSITIVE_BODY_PATHS` setting. Billing warns at startup when it is missing, and never puts a token or address in an error message or log line itself. Later, with the setting on, a test posts a guest token to a failing endpoint and checks that no incident stores it.
+- Logs and incidents contain record ids, never names, addresses, tokens or provider bodies. The framework copies request bodies into error incidents, so a project that turns billing on lists the billing path in the existing `MOJO_SENSITIVE_BODY_PATHS` setting. Billing warns at startup when it is missing, refuses to add a provider or its keys, and never puts a token or address in an error message or log line itself. Later, with the setting on, a test posts a guest token to a failing endpoint and checks that no incident stores it.
 - Later, with no task yet: erasing a person removes contact details from the account. Issued invoices are kept for the legal retention period.
 
 ## Accounting connection
@@ -322,3 +327,16 @@ The review above covers the earlier version of those parts.
 | Waiting requests count towards the 24-hour total | Only what went through without a second person counts, per kind |
 | Void reverses what is left after credit notes | An invoice with a credit note cannot be voided |
 | An hourly run ends old approval requests | Checked when a request is read and when it is decided |
+
+### Changed when online payment was built
+
+| Before | Now |
+|---|---|
+| A `Payment` that is `pending` or `failed` | Those live on the `PaymentAttempt`. A `Payment` exists only once the money arrived. |
+| `my/pay` returns a short-lived token for the browser | It returns `redirect_url`, a page of the provider |
+| `IssuerProfile.provider` | The provider row names its issuer and `mode`, one active row for each |
+| The previous webhook secret is kept for a while | One secret. The provider sends a refused webhook again. |
+| A second idempotency key on the attempt | Its `uuid` |
+| A provider lists what changed since a time | Billing reads its own open attempts again |
+| A handler gets a small list of fields | It gets the `BillingEvent` |
+| Autopay, disputes and payouts in the same part | Autopay is #14834. Disputes and payouts are #14833. |

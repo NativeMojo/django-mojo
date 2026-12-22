@@ -407,6 +407,11 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
 - `BEDROCK_EMBED_MODEL`
 - `BEDROCK_REGION` — falls back to `AWS_REGION`
 
+### BILLING
+
+- `BILLING_LIVE_ENABLED` — default `False`. Allow new live payments through a payment provider. **File-only** (`settings.get_static`). See [billing providers](../billing/providers.md#turn-it-on).
+- `BILLING_ALLOW_FAKE_PROVIDER` — default `False`. Allow the `fake` provider, always with test money only. **File-only**.
+
 ### BOUNCER
 
 - `BOUNCER_ACCENT_COLOR`

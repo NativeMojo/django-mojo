@@ -1,0 +1,295 @@
+# Billing providers and online payment
+
+> Everything here is built, except the last section, [Later](#later). See [README.md](README.md).
+
+A provider is the company that takes a card or bank payment. Billing talks to it through one interface, so nothing else in the app knows which one it is. The only one today is `fake`. It moves no money and is for tests and for trying things out. The first real one is #14833.
+
+## How a payment works
+
+1. `attempts.start_payment` saves a `PaymentAttempt`, then asks the provider for a page to pay on. A saved method is charged at once, normally without a page.
+2. The customer pays on the provider's page. Card and bank details never reach the project.
+3. A webhook arrives, the customer comes back, or the [sweep](#the-sweep) runs. Each one only makes billing **read the payment again**, with `attempts.sync`.
+4. When that read says the money arrived, billing creates the `Payment` and puts it on the invoice.
+
+- An attempt is a try. A `Payment` is money received. `pending` and `failed` exist only on the attempt.
+- What a browser or a webhook says never moves money. Only a fresh read does, so repeats and a wrong order change nothing.
+- The attempt's `uuid` is our reference at the provider. The same reference never charges twice.
+- An answer that was read before the attempt last changed is thrown away and read again.
+- No provider call happens inside a database transaction. `BillingProviderBase.call` raises `RuntimeError` there. With Django's `ATOMIC_REQUESTS` on, every request is a transaction, so online payment does not work.
+
+## Turn it on
+
+1. List the billing path in `MOJO_SENSITIVE_BODY_PATHS`. Adding a provider or its keys is refused with `not_supported` until it is there.
+2. Set the issuer's `return_origins`, the web addresses a customer may come back to. Until it is set, nobody can pay online or save a method.
+3. [Add the provider and its keys](#add-the-row-and-its-keys).
+4. [Send its webhooks to billing](#webhooks).
+5. For live money, set `BILLING_LIVE_ENABLED`.
+6. Give the customers `view_account_billing` and `pay_account_billing`. A group API key can hold them too.
+7. Make sure jobs and scheduled tasks run. Webhooks, events and the sweep need them.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `BILLING_LIVE_ENABLED` | `False` | Allow new live payments. When off, a `live` provider starts nothing: no customer, page, charge, saved method or refund. What was started before can still be read and canceled, and webhooks still work. |
+| `BILLING_ALLOW_FAKE_PROVIDER` | `False` | Allow the `fake` provider, always with test money only |
+| `MOJO_SENSITIVE_BODY_PATHS` | `[]` | Must cover the billing path, such as `["/api/billing"]`. Keeps keys and webhook bodies out of logs and incidents. |
+
+All three are read from the settings file only. A database setting cannot turn them on.
+
+`return_origins` is a list of up to 20 addresses, such as `https://app.example.com`. The scheme, host and port must match exactly. An address with a path also allows the pages below it. There are no wildcards.
+
+### Add the row and its keys
+
+```
+POST /api/billing/provider
+{"issuer": "main", "kind": "fake", "mode": "test"}
+
+POST /api/billing/provider/3
+{"set_keys": {"idempotency_key": "<uuid>", "expected_revision": 1,
+              "api_key": "...", "webhook_secret": "..."}}
+```
+
+Both need `configure_billing`, held globally, and a login within 15 minutes. From Python use `keys.set_keys(provider, api_key=None, webhook_secret=None)`.
+
+- An issuer has at most one active provider for `live` and one for `test`. An account always uses the active one of its own issuer and `mode`. Without one, or without keys, the answer is `not_supported`.
+- The new `api_key` is tried before it is saved. It is refused when the provider does not accept it, when it is for the other `mode`, or when it belongs to another account at the provider than the one already stored.
+- To move to another account at the provider, switch this row off and add a new one. `is_active` off only stops new payments. Open ones are still read through the old row.
+- Send one key or both, but the `api_key` first. After a change of `webhook_secret`, a webhook signed with the old one is refused. Nothing is lost: the provider sends it again, and the sweep reads open attempts anyway.
+- Keys are stored encrypted and never sent back. Replies show `has_keys`.
+
+### Webhooks
+
+At the provider, send webhooks to the project's host plus the row's `webhook_path`, which is `/api/billing/webhook/<provider uuid>`.
+
+1. The body must be JSON of at most 256 KB, with a valid and recent signature. Anything else gets 400 and is not stored. One address may send 600 a minute.
+2. A webhook for another account or mode is stored as `held` and not used.
+3. Otherwise a `ProviderEvent` is saved, a job is queued, and the answer is 200. The body is not kept.
+4. The job reads the object the webhook names. When the provider does not answer, the event stays `received` and is tried again, once an hour for 3 days.
+
+A repeat is the same `ProviderEvent`. It is handled again unless it is `done` or `ignored`.
+
+| Event `status` | Meaning |
+|---|---|
+| `received` | Waiting for its job |
+| `done` | Read, and applied when there was something to apply |
+| `ignored` | Nothing for billing: another kind of object, or a payment billing did not start |
+| `held` | Needs a person. See [When a person is needed](#when-a-person-is-needed). |
+
+## What an attempt's status means
+
+| `status` | Open? | Meaning | What happens next |
+|---|---|---|---|
+| `created` | Yes | Saved. The provider has not answered yet. | Read again |
+| `action_required` | Yes | The customer has a page to finish. A declined card stays here, so they can try another. | Canceled once its 30 minutes are over |
+| `submitted` | Yes | The money is on its way, for example a bank debit. The invoice's `pending_amount` holds it. | `succeeded` or `failed`, often days later. If it is canceled on its way, it is `failed` with the code `canceled`. |
+| `unknown` | Yes | The provider did not answer. Nobody knows whether it happened. | Only a read settles it |
+| `held` | Yes | The provider's record does not match ours. No money moved. | See [below](#when-a-person-is-needed) |
+| `succeeded` | No | The money arrived, and there is a `Payment` | |
+| `failed` | No | It did not go through. `failure_code` is `declined`, `insufficient_funds`, `expired_card`, `canceled` or `other`. | |
+| `canceled` | No | Closed without taking money | |
+
+- An invoice has at most one open attempt. The database enforces it.
+- When the provider knows nothing of an attempt, it stays open until its 30 minutes are over, and then becomes `canceled`.
+- `failed` and `canceled` are not the last word on money. If the provider later says it did arrive, it is recorded. What the invoice no longer owes becomes the account's credit.
+- A full return by the bank turns the `Payment` into `returned` and opens the invoice again. The attempt stays `succeeded`. Staff cannot return such a payment by hand.
+- A payment through a provider gets no `hold_until`, so `funds_cleared` is true as soon as the invoice is paid.
+- It never waits for a [second person](access.md#second-approval).
+
+Voiding, crediting, using credit on, or recording a payment against an invoice with an open attempt has to close that attempt first. The REST endpoints do it by themselves. For your own code see [An open online payment](calls.md#an-open-online-payment).
+
+### The sweep
+
+Every 5 minutes a job reads what a webhook missed, at most 200 attempts of each provider, the one that waited longest first.
+
+| Attempt | Read again |
+|---|---|
+| `created`, `unknown` | After 5 minutes |
+| `action_required` | Once it has expired. It is then canceled at the provider. |
+| `submitted`, `held` | Every 6 hours |
+
+It skips the rest of a provider's attempts after the first one that gets no answer. An answer that cannot be used is logged, and the next attempt is read. It also queues webhooks and [events](calls.md#events-for-projects) again that were not handled.
+
+### When a person is needed
+
+There is no button for this in billing. Settle it at the provider, usually with a refund there.
+
+A `held` attempt blocks its invoice, and `can_pay_online` is false. It closes as `failed` when a later read shows that none of the money is left with the business: the payment failed, was canceled, or was wholly returned or refunded. If the records match again, it goes on as normal. One that the provider no longer has closes as `failed` 14 days after it was started, because a bank debit could still arrive before that.
+
+A `held` provider event says why in `error`:
+
+| `error` | Meaning |
+|---|---|
+| `wrong_account` | The webhook is for another account at the provider, or for the other `mode` |
+| `not_found` | Billing does not know this payment |
+| `mismatch` | The account, mode, customer, reference, amount or currency differs from the attempt |
+| `missing` | The provider no longer has a payment that was on its way |
+| `part_returned` | The bank took back a part. Nothing moved in billing. |
+| `refunded` | Money was sent back at the provider. Nothing moved in billing. |
+| `return_reversed` | Money that was returned came back. Nothing moved in billing. |
+| `closed` | A closed attempt shows as on its way again |
+| `went_back` | A paid attempt no longer shows as paid |
+
+Each of these also files an incident. Incidents hold record ids only, and belong to no group. `billing:webhook_held` comes at most once an hour for each payment, and the other three about held or refused webhooks at most once an hour for each provider.
+
+| Incident category | When |
+|---|---|
+| `billing:payment_held` | An attempt became `held` |
+| `billing:payment_left_over` | Money arrived that its invoice no longer owed. It is the account's credit. |
+| `billing:webhook_held`, `billing:webhook_unknown`, `billing:webhook_wrong_account` | A webhook was held |
+| `billing:webhook_refused` | A webhook had a bad signature |
+| `billing:webhook_stuck` | A webhook could not be handled for 3 days. One for each webhook. |
+| `billing:event_unsent` | For 3 days a project's own handler failed, or the job process did not know it. One for each event. |
+
+## Saved methods
+
+The provider keeps the card or bank account. Billing stores what may be shown: kind, brand, last four digits and expiry.
+
+| `methods` | What it does |
+|---|---|
+| `start_save(account, return_url)` | The provider's page where the customer adds a method |
+| `customer(account, provider)` | The `ProviderCustomer`, made at the provider on first use. The provider gets the account's `uuid`, `name` and `email`. |
+| `sync(customer)` | Make our list match the provider's |
+| `set_default(method, request=None)` | Choose the default |
+| `remove(method, request=None)` | Remove it at the provider, then here |
+
+- A new method shows up when the provider's webhook arrives, or when the page asks for `my/methods` with `refresh=1`.
+- The first usable method becomes the account's `default_payment_method`. So does the first one at a new provider. Removing the default leaves none. Nothing charges the default by itself: `start_payment` charges only the `method` it is given.
+- Only the account's own `active` method at its active provider can be charged. Any other is `not_found`. `needs_action` means the customer must fix it at the provider first.
+- `removed` is final. The row stays, because old attempts name it.
+
+## Try it with the fake provider
+
+Set `BILLING_ALLOW_FAKE_PROVIDER = True` and `MOJO_SENSITIVE_BODY_PATHS = ["/api/billing"]`. `bin/create_testproject` does this for the test project. This needs an `issuer` and a `group`:
+
+```python
+import uuid
+
+from mojo.apps.billing.models import BillingProvider
+from mojo.apps.billing.services import accounts, attempts, invoices, keys, methods
+from mojo.apps.billing.services.providers import fake
+
+issuer.return_origins = ["https://shop.example.com"]
+issuer.set_expected_revision(issuer.revision)
+issuer.atomic_save()
+
+made = fake.new_account()                       # account_ref, api_key, webhook_secret
+row = BillingProvider(issuer=issuer, kind="fake", mode="test")
+row.atomic_save()
+row = keys.set_keys(row, api_key=made.api_key, webhook_secret=made.webhook_secret)
+
+account = accounts.get_account(group=group, issuer=issuer, mode="test", create=True, name="Acme Ltd")
+bill = invoices.issue(invoices.create_invoice(
+    account, [{"description": "Setup", "quantity": 1, "unit_amount": 5000}]))
+attempt = attempts.start_payment(bill, "https://shop.example.com/billing", key=str(uuid.uuid4()))
+attempt.status, attempt._redirect_url           # "action_required", and the page to send them to
+
+bank = fake.Sandbox(made.account_ref)           # plays the customer and the bank
+bank.complete(attempt.provider_ref, "succeeded")
+attempts.sync(attempt).status                   # "succeeded"
+invoices.status(bill).status                    # "paid"
+```
+
+The page it gives is not a real address. `Sandbox` does what the customer or the bank would do:
+
+| `complete(ref, outcome)` | From | What it plays |
+|---|---|---|
+| `declined` | An open page | A declined card. The page stays open. |
+| `submitted` | An open page | A bank debit on its way |
+| `succeeded` | An open page, or on its way | Paid |
+| `failed` | An open page, or on its way | It can never be paid now |
+| `canceled` | An open page | Closed |
+| `returned`, `refunded` | Paid | Money back, by the bank or by the business. `amount` for a part. |
+
+- `bank.add_method(methods.customer(account, row).provider_ref, "bank")` saves a method. A card is charged at once. A bank account is `submitted`.
+- `bank.fail_next("start_payment", "timeout_after")` makes the next such call time out after it took effect. `timeout_before` is before, and a failure code such as `"declined"` is a refusal.
+- `bank.webhook(made.webhook_secret, "payment", attempt.provider_ref)` gives a signed body and its headers, to post to `webhook_path` as JSON.
+- Its state is in Redis for one day, so web, job and test processes see the same payments. After that its payments are gone.
+- There is no endpoint for any of this. It is Python only.
+
+## Add a provider
+
+1. Write `mojo/apps/billing/services/providers/<name>.py` with a class based on `BillingProviderBase`. Set its `capabilities`.
+2. Add one line to `PROVIDERS` in `services/providers/__init__.py`. No migration is needed, because `kind` is checked against that list.
+3. Run the [shared checks](#run-the-shared-checks) for it.
+
+Keep the provider's own names, words and error text inside its module. A test checks that no name in `PROVIDERS` appears in a billing field, choice, graph or error code.
+
+`providers.connect(row)` makes the object, with `mode`, `api_key`, `webhook_secret` and `live_enabled`. It is the only way to reach a provider. Every call then goes through `provider.call("<method>", ...)`.
+
+| Capability | Method | Returns |
+|---|---|---|
+| Required | `check_connection()` | `account_ref` and `mode` of the key |
+| Required | `create_customer(reference, name, email)` | The customer's reference |
+| Required | `get_payment(ref)`, `find_payment(reference)` | A payment state, or `None`. `ref` is the payment's `ref` or `payment_ref`. `reference` is ours. |
+| Required | `cancel_payment(ref)` | Nothing. Refused when it is too late. Billing reads again either way. |
+| Required | `verify_webhook(body, headers)` | `event_ref`, `kind`, `object_kind`, `object_ref`, `account_ref`, `mode` |
+| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at)` | A payment state |
+| `charge_saved_method` | `charge_saved_method(reference, customer_ref, method_ref, amount, currency, description, return_url)` | A payment state |
+| `save_method` | `start_save_method(customer_ref, return_url)` | The address of the page |
+| `save_method` | `list_methods(customer_ref)` | Rows of `ref`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `needs_action` |
+| `save_method` | `remove_method(ref)` | Nothing. No error when it is already gone. |
+| `refund` | `refund(reference, payment_ref, amount, currency)`, `get_refund(ref=None, reference=None)` | A refund state |
+| `transactions` | `list_transactions(since, until)` | Rows with `gross`, `fee` and `net` |
+| `payouts` | `list_payouts(since)`, `get_payout_items(ref)` | Payouts, and the transactions in one |
+
+- A method outside `capabilities` is refused with `not_supported` before it is called. Billing does not use the last three capabilities yet. See [Later](#later).
+- The same `reference` never makes a second customer, payment, charge or refund. It returns the first one.
+- Raise `ProviderRefused(failure_code)` for a definite no. Raise `ProviderUnavailable()` whenever the outcome is not known, such as a timeout. Raise `WebhookRefused()` for a signature that is wrong or too old. When a read is refused, billing treats it as no answer, because it says nothing about the payment.
+- `object_kind` is `payment`, or `methods` with the customer as `object_ref`. Any other is stored as `ignored`. Report a bank return as `payment`.
+
+`payment_state(...)` in `providers/base.py` builds a payment state:
+
+| Field | Meaning |
+|---|---|
+| `status` | `action_required`, `submitted`, `succeeded`, `failed` or `canceled`. The last two are final: this object can never take money. A declined card on an open page is `action_required`. |
+| `ref`, `reference` | The provider's name for it, and ours. `reference` is empty for a payment billing did not start. |
+| `account_ref`, `mode`, `customer_ref`, `amount`, `currency` | Compared with the attempt |
+| `method_kind` | `card`, `bank` or `other`. Any other word becomes `other`. |
+| `payment_ref` | What a refund or a payout names, when it is not `ref` |
+| `returned_amount`, `refunded_amount` | Taken back by the bank, and given back by the business. Never mix them. |
+| `failure_code` | One of the codes [above](#what-an-attempts-status-means). Any other word becomes `other`. |
+| `redirect_url` | The page to send the customer to, or `None` |
+| `cleared_at` | When the money arrived. Its day in the issuer's time zone is the payment's `received_on`. |
+
+### Run the shared checks
+
+`tests/test_billing/_provider_suite.py` holds what every provider must do. Give it a driver for one test account at the provider:
+
+```python
+from testit import helpers as th
+from tests.test_billing import _provider_suite as suite
+
+
+class Driver:
+    def __init__(self):
+        self.provider = ...                     # your class, with test keys
+
+    def complete(self, ref, outcome): ...       # play the customer or the bank. False when it cannot happen
+    def add_method(self, customer, kind): ...   # save a "card" or a "bank", returns its reference
+    def webhook(self, object_ref, age=0, object_kind="payment"): ...
+                                                # a signed webhook, `age` seconds old: body, headers
+    def pay_out(self): ...                      # pay out what is waiting, returns its reference
+
+
+@th.django_unit_test("my provider: every shared provider check")
+def test_suite(opts):
+    for check in suite.CHECKS:
+        check(Driver())
+```
+
+`outcome` is one from the [table above](#try-it-with-the-fake-provider). A check is skipped when the provider does not have the capability. `tests/test_billing/fake_provider.py` is the example to copy. Run one file with `bin/run_tests --agent -t test_billing.fake_provider`.
+
+## Later
+
+- **#14833**: a real provider, refunds, disputes, part returns and their reversal, payouts, fees, and a daily check of recent payments, refunds, disputes and payouts against ours. The fake provider and the shared checks already cover refunds, transactions and payouts. `get_dispute` is still to be added.
+- **#14834**: autopay, with the customer's consent.
+
+A later webhook is matched by what it names:
+
+| Object | Must match |
+|---|---|
+| Refund or dispute | A saved payment, through the provider's payment reference, in the same currency |
+| Payout | Provider, mode and provider account |
+
+Every refund we send will carry our `Refund` `uuid`. A refund with our `uuid` updates that row, even when our own call timed out. Only a refund without one is imported.
+
+A refund made in the provider's own dashboard will be saved as a `Refund` with `source = "provider"`. It takes unused money from that payment. Anything missing is recorded as a shortfall. It always raises an incident, because it skipped our approval rules.

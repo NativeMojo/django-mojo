@@ -8,7 +8,7 @@ QuickBooks Online is the first connection. A spreadsheet export carries the same
 
 1. Every issued invoice is sent, with our number and one line per invoice line.
 2. Sync adds records. A correction is a new credit note or reversing entry, never an edit or deletion.
-3. Card and bank payments through a provider go to a clearing account. Each payout becomes one deposit: payments, less refunds, disputes and fees. The clearing account should return to zero.
+3. Card and bank payments through a provider go to a clearing account. Each payout becomes one deposit: payments, less refunds, disputes and fees. The clearing account should return to zero. A payment that came through a provider has an `attempt`.
 4. A lost dispute always posts its cash side: out of clearing and back onto the customer's unpaid invoice. Only writing off the debt is left to the firm.
 5. Voiding an invoice already sent posts a reversing credit. An invoice with a credit note cannot be voided.
 6. Manual checks and wires go to undeposited funds unless staff choose an account. A payment with `method_kind` `goodwill` is not money and goes to no bank or clearing account. See question 14.
@@ -31,7 +31,7 @@ With `over_period`:
 
 ## Questions for the accounting firm
 
-The system can be built with these defaults. Each one is a setting or can change before the first live sync.
+The system can be built with these defaults. Each one is a setting or can change before the first live sync. None of them is a decision. The questions about annual income (3, 4 and 12) and tax (9) are still open.
 
 | # | Question | Safe default until answered |
 |---|---|---|

@@ -302,10 +302,11 @@ Use these when you need read-only access or scoped access within a domain:
 | `manage_shortlinks` | Shortlink | Manage short links and read click history. In no category, so role presets grant it by name |
 | `view_billing` | Billing | Read billing records, including internal notes |
 | `manage_billing` | Billing | Accounts and invoices: create, edit, issue, void, credit, write off, use credit. Also discounts, waiting charges and shipping options |
-| `record_payments` | Billing | Record money received or goodwill credit, and return a payment. Also reads accounts, invoices, payments and approval requests |
-| `configure_billing` | Billing | Create and edit issuers. Global grants only |
+| `record_payments` | Billing | Record money received or goodwill credit, and return a payment. Also reads accounts, invoices, payments, online payment attempts and approval requests |
+| `configure_billing` | Billing | Create and edit issuers and payment providers, and set provider keys. Global grants only |
 | `approve_money` | Billing | Approve or reject a money call that waits for a second person |
-| `view_account_billing` | Billing | A customer reads their own group's bills on the `my/` endpoints. Opens no staff record |
+| `view_account_billing` | Billing | A customer reads their own group's bills, online payments and saved methods on the `my/` endpoints. Opens no staff record |
+| `pay_account_billing` | Billing | A customer pays their own group's bills online and manages its saved methods on the `my/` endpoints. Grant it with `view_account_billing`. Opens no staff record |
 
 ## Permission Map — All Models
 
@@ -418,6 +419,10 @@ The `metrics` category grants full read+write access to all metrics operations. 
 | CreditNote | view_billing, manage_billing | (read-only) | GROUP_FIELD=`account__group`. Made with the invoice's `credit` action |
 | ShippingOption | view_billing, manage_billing | manage_billing | Groupless: only a global grant reads it |
 | ApprovalRequest | view_billing, manage_billing, record_payments, approve_money | approve_money | GROUP_FIELD=`account__group`. Only its `approve` and `reject` actions change it |
+| BillingProvider | view_billing, manage_billing, configure_billing | configure_billing | Groupless: only a global grant reads it. Keys are set with its `set_keys` action and never returned |
+| PaymentAttempt | view_billing, manage_billing, record_payments | (read-only) | GROUP_FIELD=`account__group` |
+| PaymentMethod | view_billing, manage_billing, record_payments | (read-only) | GROUP_FIELD=`account__group`. No endpoint of its own: shown on an attempt and an account |
+| ProviderEvent | view_billing, manage_billing, configure_billing | (read-only) | Groupless: only a global grant reads it |
 | BillingEvent | view_billing, manage_billing | (read-only) | GROUP_FIELD=`account__group` |
 
 ## Resolved Issues
