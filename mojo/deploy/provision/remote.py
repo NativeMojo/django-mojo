@@ -53,8 +53,12 @@ CLOUD_INIT_TIMEOUT = 1800
 # imports the repair helper at exactly the marker's version. So a marker left
 # by an earlier run never counts: a failed removal, a failed nonce write or an
 # early exit all leave the two nonces different or the marker absent (Rick
-# 315237 #1). The one gap is a run in which BOTH the removal and the nonce
-# write fail; that double fault is accepted. The configure CLI's own version
+# 315237 #1); stage1 writes the nonce, then removes the marker, before any
+# other statement (315327). Each file is read on its own, `pinned` first, and
+# must have exactly its own format. Two gaps are accepted: a run in which BOTH
+# the nonce write and the removal fail (a double fault), and a poll whose two
+# reads both finish before a second same-boot run's nonce rename, which sees
+# exactly what a poll just before that run started would. The configure CLI's own version
 # plays no part: apply and configure are separate runs. Only a line ending in
 # cloud-init's own missing-metadata text counts as the known error, so another
 # package (cloud-init2, cloud-init-fixture) never does (315158 #4, 315237 #2).
@@ -137,6 +141,17 @@ def _cloud_init_failed(findings, host, detail):
     return False
 
 
+def _read_root_file(probe, path):
+    """The text of ``path`` if it exists and is owned by root, else None."""
+    done = probe(f"sudo test -O {path}", 30)
+    if not done or done[0] != 0:
+        return None
+    done = probe(f"sudo cat {path}", 30)
+    if not done or done[0] != 0:
+        return None
+    return done[1] or ""
+
+
 def _pinned_helper_ready(run, left):
     """This stage1 run's pin marker (root-owned, its nonce equal to this run's
     nonce, well formed) matches the framework root's system Python imports the
@@ -151,20 +166,26 @@ def _pinned_helper_ready(run, left):
             return None
         return run(cmd, timeout=min(cap, budget))
 
-    done = probe(f"sudo test -O {PIN_MARKER} -a -O {RUN_NONCE}", 30)
-    if not done or done[0] != 0:
+    # One root-owned read per file, `pinned` FIRST (315327 #2, #3): an
+    # earlier run's pair is then accepted only if both reads finish before
+    # the new run's nonce rename, the same as a poll just before it started.
+    marker = _read_root_file(probe, PIN_MARKER)
+    if marker is None:
         return False
-    # The marker (version, nonce) followed by this run's nonce: exactly three
-    # lines, or it is not this run's pin.
-    done = probe(f"sudo cat {PIN_MARKER} {RUN_NONCE}", 30)
-    if not done or done[0] != 0:
+    run_file = _read_root_file(probe, RUN_NONCE)
+    if run_file is None:
         return False
-    lines = (done[1] or "").rstrip("\n").split("\n")
-    if len(lines) != 3:
+    # `pinned` is exactly two lines, a version then a nonce; `run` is exactly
+    # one nonce line. Anything else is not this run's pin. build_runner strips
+    # stdout, so only trailing newlines are dropped before counting lines.
+    marker_lines = marker.rstrip("\n").split("\n")
+    run_lines = run_file.rstrip("\n").split("\n")
+    if len(marker_lines) != 2 or len(run_lines) != 1:
         return False
-    version, marker_nonce, run_nonce = (line.strip() for line in lines)
-    if (not VERSION_RE.match(version) or not NONCE_RE.match(run_nonce)
-            or marker_nonce != run_nonce):
+    version, marker_nonce = marker_lines
+    run_nonce = run_lines[0]
+    if (not VERSION_RE.fullmatch(version) or not NONCE_RE.fullmatch(marker_nonce)
+            or not NONCE_RE.fullmatch(run_nonce) or marker_nonce != run_nonce):
         return False
     done = probe(READY_VERSION, 60)
     return bool(done) and done[0] == 0 and done[1].strip() == version

@@ -54,6 +54,56 @@
 
 set -euo pipefail
 
+# ── 0. name this run, then forget the previous run's pin (#14765) ───────────
+# FIRST, before every other statement: the variable defaults, the log
+# redirect, the ERR trap and the version check all come after it, because
+# any of them can exit, and an exit must never leave an earlier run's pin
+# trusted (Rick 315327 #1, Brenda 315313). /run/mojo-stage1/pinned tells
+# `provision configure` that a pin succeeded, and it counts only if it carries
+# the nonce in /run/mojo-stage1/run. Step 0 first replaces that nonce with a
+# fresh random one (temp file + rename), then removes the old marker: once
+# the rename lands, an old marker can no longer match, even if its removal
+# fails (315327 #2). A marker is published later only if both steps worked.
+# Nothing here may fail the boot or log in a way that can fail: warnings go to
+# stderr with `|| true`, and are repeated into the log once it is open.
+#
+# Accepted gaps (documented in remote.py and provision.md too):
+#   * a double fault: the same run fails both to write its nonce and to remove
+#     the old marker, so the previous run's matching pair still counts;
+#   * the window before this step's rename lands, during a second stage1 run
+#     in the same boot that has done nothing yet: a poll then sees exactly
+#     what it would have seen just before this run started. remote.py reads
+#     `pinned` before `run`, so the old pair is accepted only if both reads
+#     finish before the rename.
+STEP0_WARNINGS=()
+step0_warn() {
+    STEP0_WARNINGS+=("$*")
+    echo "stage1: WARN: $*" >&2 || true
+}
+RUN_NONCE=""
+write_run_nonce() {
+    local dir=/run/mojo-stage1 tmp nonce
+    install -d -m 0755 -o root -g root "$dir" || return 1
+    nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || return 1
+    [[ "$nonce" =~ ^[0-9a-f]{32}$ ]] || return 1
+    tmp="$(mktemp "$dir/.run.XXXXXX")" || return 1
+    printf '%s\n' "$nonce" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$dir/run" || { rm -f "$tmp"; return 1; }
+    RUN_NONCE="$nonce"
+}
+write_run_nonce || step0_warn "could not write this run's nonce; no boot pin marker this run, so remote cloud-init recovery stays off for this boot"
+PIN_MARKER_CLEARED=1
+clear_pin_marker() {
+    rm -f /run/mojo-stage1/pinned || return 1
+    [ ! -e /run/mojo-stage1/pinned ] || return 1
+}
+clear_pin_marker || {
+    PIN_MARKER_CLEARED=0
+    step0_warn "could not remove the previous boot pin marker; no new marker this run, so remote cloud-init recovery stays off for this boot"
+}
+# ── end of step 0 ────────────────────────────────────────────────────────────
+
 PROJ_PATH="${PROJ_PATH:-/opt/api}"
 BOOTSTRAP_CONF="${BOOTSTRAP_CONF:-${PROJ_PATH}/var/bootstrap.conf}"
 STAGE1_LOG="${STAGE1_LOG:-/var/log/mojo-stage1.log}"
@@ -72,46 +122,16 @@ die()  { echo "[$(date '+%Y-%m-%d %H:%M:%S')] FATAL: $*"; exit 1; }
 
 trap 'die "stage1 failed at line $LINENO — see $STAGE1_LOG"' ERR
 
+for step0_warning in ${STEP0_WARNINGS[@]+"${STEP0_WARNINGS[@]}"}; do
+    warn "$step0_warning"
+done
+
 log "stage1 starting (django-mojo ${DJANGO_MOJO_VERSION})"
 
 case "$DJANGO_MOJO_VERSION" in
     *@*) die "this stage1.sh was never substituted with a django-mojo version — \
 it was copied out of the package rather than published by \`provision apply\`" ;;
 esac
-
-# ── 0. forget the previous run's pin; name this run (#14765) ────────────────
-# /run/mojo-stage1/pinned tells `provision configure` that a pin succeeded,
-# and it counts only if it carries the nonce in /run/mojo-stage1/run, which
-# each run replaces here with a fresh random one. So only a pin published by
-# THIS run can count (Rick 315237 #1): an old marker left by a failed removal
-# carries an older nonce, a run whose nonce write fails publishes no marker,
-# and this runs first, so a run that exits early (a failed fetch, a failed
-# pin) has already replaced the nonce an old marker would need. The one gap
-# is a run where both the removal and the nonce write fail (the same tmpfs
-# directory failing twice); that double fault is accepted. Both steps are
-# warn-only, as is everything about the marker.
-PIN_MARKER_CLEARED=1
-clear_pin_marker() {
-    rm -f /run/mojo-stage1/pinned || return 1
-    [ ! -e /run/mojo-stage1/pinned ] || return 1
-}
-clear_pin_marker || {
-    PIN_MARKER_CLEARED=0
-    warn "could not remove the previous boot pin marker; no new marker this run, so remote cloud-init recovery stays off for this boot"
-}
-RUN_NONCE=""
-write_run_nonce() {
-    local dir=/run/mojo-stage1 tmp nonce
-    install -d -m 0755 -o root -g root "$dir" || return 1
-    nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || return 1
-    [[ "$nonce" =~ ^[0-9a-f]{32}$ ]] || return 1
-    tmp="$(mktemp "$dir/.run.XXXXXX")" || return 1
-    printf '%s\n' "$nonce" > "$tmp" || { rm -f "$tmp"; return 1; }
-    chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
-    mv -f "$tmp" "$dir/run" || { rm -f "$tmp"; return 1; }
-    RUN_NONCE="$nonce"
-}
-write_run_nonce || warn "could not write this run's nonce; no boot pin marker this run, so remote cloud-init recovery stays off for this boot"
 
 # ── the config the CLI left for us ───────────────────────────────────────────
 # bootstrap.conf is stage 0's output: region, config bucket, config prefix, and
@@ -212,7 +232,7 @@ done
 # fires, so each step ends in `|| return 1`, and a failure only warns —
 # remote recovery then stays off for this boot. A failed pin above already
 # exited. The marker holds the version and this run's nonce (step 0); it is
-# published only if step 0 both removed the old marker and wrote the nonce.
+# published only if step 0 both wrote the nonce and removed the old marker.
 publish_pin_marker() {
     local dir=/run/mojo-stage1 tmp
     install -d -m 0755 -o root -g root "$dir" || return 1

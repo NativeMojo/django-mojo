@@ -750,19 +750,24 @@ It does four things, in this order:
 under a newer system `python3`: `PackageNotFoundError … cloud-init`), the
 converge step recovers once, inside the same 30-minute deadline:
 
-1. It polls every 15 s until this boot is ready: `/run/mojo-stage1/pinned`
-   and `/run/mojo-stage1/run` are both owned by root, the marker holds one
-   version and a nonce equal to the one in `run`, and root's system Python,
-   run exactly as the repair runs (`sudo /usr/bin/python3 -E -P -s`), imports
-   `mojo.deploy.os_python` from exactly that installed django-mojo. The
-   version running `configure` plays no part (`apply` and `configure` can be
-   different releases). stage 1 writes a fresh nonce to `run` as its very
-   first step and puts that nonce in the marker it publishes, so only a pin
-   published by its latest run counts: a marker that a failed removal left
-   behind, a run whose nonce write failed, or a run that exited early is
-   never ready. The one accepted gap is a double fault, where the same run
-   fails both to remove the old marker and to write its nonce; the previous
-   run's matching pair then still counts.
+1. It polls every 15 s until this boot is ready. Each file is checked and
+   read on its own, `/run/mojo-stage1/pinned` first: both must be owned by
+   root, `pinned` must be exactly two lines (a version, then 32 lowercase hex
+   digits), `run` exactly one such nonce line, the two nonces equal, and
+   root's system Python, run exactly as the repair runs (`sudo
+   /usr/bin/python3 -E -P -s`), must import `mojo.deploy.os_python` from
+   exactly that installed django-mojo. The version running `configure` plays
+   no part (`apply` and `configure` can be different releases). stage 1's
+   step 0 comes before every other statement, even its log setup and version
+   check: it writes a fresh nonce to `run` (temp file and rename), then
+   removes the old marker, and it puts that nonce in the marker it publishes
+   later. So only a pin published by its latest run counts: an early exit, a
+   marker that a failed removal left behind, or a run whose nonce write
+   failed is never ready. Two gaps are accepted. One is a double fault, where
+   the same run fails both to write its nonce and to remove the old marker;
+   the previous run's matching pair then still counts. The other is a poll
+   whose two reads both finish before a second same-boot run's nonce rename
+   lands; it sees exactly what a poll just before that run started would.
 2. It runs `sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair
    --no-reload --json` once.
 3. It waits once more with `/usr/local/bin/cloud-init status --wait`.
@@ -836,7 +841,7 @@ published to the config bucket with the version pin substituted, and logged to
 
 | # | Step | Why it is there and not elsewhere |
 |---|---|---|
-| 0 | remove `/run/mojo-stage1/pinned`, then write a fresh random nonce to `/run/mojo-stage1/run` | both **warn-only**, and **first**, before anything is fetched: a marker counts only if it carries this run's nonce, so no early exit or failed removal can leave an older pin that `configure` would trust |
+| 0 | write a fresh random nonce to `/run/mojo-stage1/run`, then remove `/run/mojo-stage1/pinned` | both **warn-only** (to stderr, repeated into the log once it is open), and **first**, before every other statement, the log redirect and the version check included: a marker counts only if it carries this run's nonce, so no early exit or failed removal can leave an older pin that `configure` would trust |
 | 1 | untar the app tarball into `/opt/api` | `ec2_bootstrap.sh` and `ec2_deploy.sh` are files **inside** it |
 | 2 | `aws/ec2_bootstrap.sh` | the OS: users, packages, nginx, certbot, and an **unpinned** `pip install django-mojo` |
 | 3 | `pip install --upgrade "django-mojo==<version>"`, converged with bounded retries (`--no-cache-dir` after the first attempt) | **after** step 2, precisely so it overwrites that unpinned install; a freshly published version can lag pip's Simple-index caches, and a fresh node has nothing to fall back on, so exhaustion stays fatal here |
