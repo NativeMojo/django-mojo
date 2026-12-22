@@ -1,0 +1,12 @@
+{% load billing_text %}{% autoescape off %}{% if is_test %}TEST. This is not a real bill. No money is owed or paid.
+
+{% endif %}Hello {{ customer }},
+
+{{ business.name }} did not get your payment of {{ amount|money:currency }} for invoice {{ bills.0.number }}.
+{{ reason }}.
+
+You still owe {{ balance_amount|money:currency }} on this invoice. See and pay it here:
+{{ bills.0.url }}
+
+Whoever has this link can open the bill, so take care who you send this to.{% if business.email %} Questions? Reply to this email.{% endif %}
+{% endautoescape %}

@@ -1,0 +1,4 @@
+{% extends "billing/email/base.html" %}{% load billing_text %}{% block content %}<p>We did not get your payment of {{ amount|money:currency }} for invoice {{ bills.0.number }}.</p>
+<p>{{ reason }}.</p>
+<p>You still owe <strong>{{ balance_amount|money:currency }}</strong> on this invoice.</p>
+{% include "billing/email/_button.html" with url=bills.0.url label="See and pay" %}{% endblock %}

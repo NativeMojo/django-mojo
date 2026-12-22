@@ -21,7 +21,7 @@ A provider is the company that takes a card or bank payment. Billing talks to it
 ## Turn it on
 
 1. List the billing path in `MOJO_SENSITIVE_BODY_PATHS`. Adding a provider or its keys is refused with `not_supported` until it is there.
-2. Set the issuer's `return_origins`, the web addresses a customer may come back to. Until it is set, nobody can pay online or save a method.
+2. Set the issuer's `return_origins`, the web addresses a customer may come back to. Until it is set, nobody can save a method, or pay online except from a [pay link](calls.md#pay-links-and-printed-bills).
 3. [Add the provider and its keys](#add-the-row-and-its-keys).
 4. [Send its webhooks to billing](#webhooks).
 5. For live money, set `BILLING_LIVE_ENABLED`.
@@ -148,8 +148,10 @@ Each of these also files an incident. Incidents hold record ids only, and belong
 | `billing:webhook_held`, `billing:webhook_unknown`, `billing:webhook_wrong_account` | A webhook was held |
 | `billing:webhook_refused` | A webhook had a bad signature |
 | `billing:webhook_stuck` | A webhook could not be handled for 3 days. One for each webhook. |
-| `billing:event_unsent` | For 3 days a project's own handler failed, or the job process did not know it. One for each event. |
+| `billing:event_unsent` | For 3 days a handler of a billing event failed, the project's own or the [email](calls.md#customer-emails), or the job process did not know it. One for each event. |
 | `billing:run_failed` | The [billing run](calls.md#the-billing-run) failed for an account, for example when a line source raised. At most once a day for each account. It is tried again every hour. |
+| `billing:email_not_ready` | A [customer email](calls.md#customer-emails) waits, because there is no mailbox that can send, no `BASE_URL`, or request bodies are not kept private. At most once a day for each issuer. |
+| `billing:email_unknown` | Nobody knows whether a customer email went out. It is not sent again. One for each `Notice`. |
 
 ## Saved methods
 
@@ -234,7 +236,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | Required | `get_payment(ref)`, `find_payment(reference)` | A payment state, or `None`. `ref` is the payment's `ref` or `payment_ref`. `reference` is ours. |
 | Required | `cancel_payment(ref)` | Nothing. Refused when it is too late. Billing reads again either way. |
 | Required | `verify_webhook(body, headers)` | `event_ref`, `kind`, `object_kind`, `object_ref`, `account_ref`, `mode` |
-| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at)` | A payment state |
+| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at, guest=False)` | A payment state |
 | `charge_saved_method` | `charge_saved_method(reference, customer_ref, method_ref, amount, currency, description, return_url)` | A payment state |
 | `save_method` | `start_save_method(customer_ref, return_url)` | The address of the page |
 | `save_method` | `list_methods(customer_ref)` | Rows of `ref`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `needs_action` |
@@ -245,6 +247,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 
 - A method outside `capabilities` is refused with `not_supported` before it is called. Billing does not use the last three capabilities yet. See [Later](#later).
 - The same `reference` never makes a second customer, payment, charge or refund. It returns the first one.
+- `guest=True` means that whoever pays came by a [pay link](access.md#pay-by-link) and is not signed in. The page must not show, use or save a payment method of this customer, and must not show their email. The payment still belongs to `customer_ref`.
 - `charge_saved_method` without a `return_url` means the customer is not there. When the bank wants them, return the state `action_required`, not a refusal.
 - Raise `ProviderRefused(failure_code)` for a definite no. Raise `ProviderUnavailable()` whenever the outcome is not known, such as a timeout. Raise `WebhookRefused()` for a signature that is wrong or too old. When a read is refused, billing treats it as no answer, because it says nothing about the payment.
 - `object_kind` is `payment`, or `methods` with the customer as `object_ref`. Any other is stored as `ignored`. Report a bank return as `payment`.
@@ -283,6 +286,7 @@ class Driver:
     def webhook(self, object_ref, age=0, object_kind="payment"): ...
                                                 # a signed webhook, `age` seconds old: body, headers
     def pay_out(self): ...                      # pay out what is waiting, returns its reference
+    def guest_page(self, ref): ...              # True when the page of this payment is one for a guest
 
 
 @th.django_unit_test("my provider: every shared provider check")

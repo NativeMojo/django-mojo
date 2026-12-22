@@ -177,7 +177,7 @@ Billing works with these defaults from the first day. Every business may want so
 | Where tax is collected | Where the business is registered with its tax provider | At that provider (#14832) |
 | What is taxable | What the tax provider decides for the `tax_category` | `tax_category` on the plan, the line and the shipping option. Used from #14832 on. |
 | VAT and other tax numbers | None shown | The issuer's own tax numbers, `tax_ids` (#14832) |
-| What an invoice must say | Names, addresses, dates, number and lines | The issuer's `footer` (#14836) |
+| What an invoice must say | Names, addresses, dates, number and lines | The issuer's `footer` |
 | When annual income counts | `at_issue` | `over_period`, for the business or one plan (#14840) |
 | How `over_period` is shared out | By exact days | Fixed rule |
 | Deferred income when a customer leaves early without a credit | The rest counts in the last month | Fixed rule. Staff can credit the unused days. |

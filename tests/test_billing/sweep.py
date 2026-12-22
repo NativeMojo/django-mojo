@@ -4,6 +4,7 @@ from testit import helpers as th
 EDITABLE = {
     "IssuerProfile": {"slug", "legal_name", "address", "email", "timezone", "currency",
                       "invoice_prefix", "credit_prefix", "terms_days", "payment_instructions",
+                      "logo_url", "brand_color", "footer",
                       "second_approval_amount", "return_origins", "auto_issue_days",
                       "customer_can_cancel", "is_active"},
     "BillingProvider": {"is_active"},
@@ -42,6 +43,7 @@ PERMS = {   # who may read, who may write
     "CreditNoteLine": (OFFICE, {"manage_billing"}),
     "ApprovalRequest": (READ | {"approve_money"}, {"approve_money"}),
     "BillingEvent": (OFFICE, {"manage_billing"}),
+    "Notice": (OFFICE, {"manage_billing"}),
     "AccountingConnection": (SETUP, {"configure_billing"}),
     "AccountingLink": (OFFICE, {"manage_billing"}),
 }
@@ -127,8 +129,8 @@ def test_list_queries(opts):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
     from mojo.apps.billing.models import (
-        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, PaymentAttempt, PaymentMethod, ProviderEvent,
-        ShippingOption)
+        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, Notice, PaymentAttempt,
+        PaymentMethod, ProviderEvent, ShippingOption)
     from mojo.apps.billing.services import credits, discounts, pending
     from mojo.helpers import dates
     from tests.test_billing import _helpers as bt
@@ -147,6 +149,8 @@ def test_list_queries(opts):
         ApprovalRequest.objects.create(issuer=account.issuer, account=account, invoice=bill, kind="goodwill",
                                        expires_at=dates.utcnow(), requested_by=person, decided_by=person)
         BillingEvent.objects.filter(account=account).update(user=person)
+        Notice.objects.create(account=account, invoice=bill, recipient="ap@example.com",
+                              event=BillingEvent.objects.get(invoice=bill, kind="invoice.issued"))
         provider = BillingProvider.objects.create(issuer=account.issuer, kind="fake", mode="test")
         method = PaymentMethod.objects.create(
             account=account, provider=provider, provider_ref=bt.new_key(), kind="card")
@@ -169,7 +173,7 @@ def test_list_queries(opts):
         return len(queries)
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
                  "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
-                 "accounting", "accounting_link"):
+                 "notice", "accounting", "accounting_link"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())

@@ -226,9 +226,9 @@ class FakeProvider(BillingProviderBase):
             return self._state(row)
 
     def start_payment(self, reference, customer_ref, amount, currency, description, return_url,
-                      expires_at):
+                      expires_at, guest=False):
         return self._open(reference, "action_required", customer_ref=customer_ref, amount=amount,
-                          currency=currency, method_kind="card")
+                          currency=currency, method_kind="card", guest=guest)
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,
                             description, return_url):

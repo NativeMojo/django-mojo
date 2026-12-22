@@ -11,6 +11,8 @@ A driver stands between these checks and one provider's test account:
     driver.webhook(object_ref, age=0, object_kind="payment")
                                          a signed webhook: body, headers
     driver.pay_out()                     pay out what is waiting, returns its reference
+    driver.guest_page(ref)               True when the page of this payment is for a guest: it
+                                         shows, uses and saves no payment method, and shows no email
 
 `outcome` is one of OUTCOMES in the fake provider. A check is skipped when the
 provider does not have the capability.
@@ -36,11 +38,11 @@ def _customer(driver):
         "create_customer", reference=uuid.uuid4().hex, name="Customer", email="ap@example.com")
 
 
-def _start(driver, customer, amount=1250, reference=None):
+def _start(driver, customer, amount=1250, reference=None, **values):
     return driver.provider.call(
         "start_payment", reference=reference or uuid.uuid4().hex, customer_ref=customer,
         amount=amount, currency="USD", description="INV-1", return_url=PAGE,
-        expires_at=dates.utcnow() + datetime.timedelta(minutes=30))
+        expires_at=dates.utcnow() + datetime.timedelta(minutes=30), **values)
 
 
 def _charge(driver, customer, method, amount=1250, reference=None, return_url=PAGE):
@@ -89,6 +91,19 @@ def check_payment(driver):
     assert provider.call("get_payment", paid.payment_ref).ref == first.ref, "its payment_ref finds it too"
     from mojo.apps.billing.services.providers.base import ProviderRefused
     assert _raises(ProviderRefused, provider.call, "cancel_payment", first.ref), "too late to cancel"
+
+
+def check_guest_page(driver):
+    """Whoever holds a pay link is not signed in, so the page keeps the customer's cards to itself."""
+    if "hosted_payment" not in driver.provider.capabilities:
+        return
+    customer = _customer(driver)
+    if "save_method" in driver.provider.capabilities:
+        driver.add_method(customer, "card")
+    for guest in (True, False):
+        payment = _start(driver, customer, guest=guest)
+        assert payment.customer_ref == customer, f"the payment is the account's either way: {payment}"
+        assert driver.guest_page(payment.ref) is guest, f"guest={guest} opened the other kind of page"
 
 
 def check_final(driver):
@@ -220,5 +235,5 @@ def check_webhooks(driver):
         assert _raises(WebhookRefused, provider.call, "verify_webhook", *sent), f"{why} must be refused"
 
 
-CHECKS = [check_basics, check_payment, check_final, check_money_back, check_saved_methods,
+CHECKS = [check_basics, check_payment, check_guest_page, check_final, check_money_back, check_saved_methods,
           check_refunds, check_payouts, check_webhooks]

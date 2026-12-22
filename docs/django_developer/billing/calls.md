@@ -100,6 +100,20 @@ Each one prices the draft again and returns it.
 | `plain(amount, currency)` | For a spreadsheet: `plain(-3500, "USD")` is `-35.00` |
 | `decimals(currency)` | How many decimals the currency has: 2 for `USD`, 0 for `JPY` |
 
+| `links` | What it does. See [Pay links and printed bills](#pay-links-and-printed-bills). |
+|---|---|
+| `create(invoice, key=None, expected_revision=None, request=None)` | A link that shows and pays this issued invoice without signing in. Returns the `GuestLink` and the full address. The address cannot be read again, so a repeat with the same key gives a new link. |
+| `make(invoice, recipient="", can_pay=True, minutes=None)` | The same without an event or a lock, for your own code to pass on. `recipient` is the billing address it is sent to: the link stops when that address leaves the account. Without `minutes` it lasts 30 days, from the due date when that is later than today. |
+| `revoke(invoice, key=None, expected_revision=None, request=None)` | Stop every link to this invoice, also the ones to print |
+
+| `notices` | What it does. See [Customer emails](#customer-emails). |
+|---|---|
+| `send_invoice(invoice, key=None, expected_revision=None, request=None)` | Email an issued invoice again, to every address of the account. A job sends it, and the invoice does not change. Refused with `not_supported` while email is off, and with `invalid_field` when the account has no address. |
+
+| `documents` | What it does |
+|---|---|
+| `render(invoice)` | An issued invoice as HTML: `invoice`, and `receipt`, which is empty until money was paid |
+
 | `accounting.export` | What it does |
 |---|---|
 | `export(issuer, mode, starts_on, ends_on)` | Every bill, credit and payment of those days as a [spreadsheet for accounting](accounting.md#the-spreadsheet), as text. Both days are included, at most 366. |
@@ -437,6 +451,64 @@ A held invoice stays held when credit brings it under the limit. When the custom
 - A customer who turns it off stops every charge that has not been started.
 - A lost dispute or an unauthorized bank return will turn autopay off (Later, #14833).
 
+## Pay links and printed bills
+
+A link opens a page of this server, `BASE_URL` plus `/api/billing/pay`. It shows one issued invoice, takes the payment through the [provider](providers.md), and prints the invoice and the receipt. Nobody signs in. Who can see what is in [access.md](access.md#pay-by-link).
+
+```python
+from mojo.apps.billing.services import links
+
+link, url = links.create(invoice, key=str(uuid.uuid4()))        # put `url` in your own message
+```
+
+- It needs `BASE_URL`, and the billing path in `MOJO_SENSITIVE_BODY_PATHS`. Without them the answer is `not_supported`.
+- The page is billing's own, so the issuer needs no `return_origins` for it. The Pay button shows when the account's provider can open a page.
+- To let a signed-in customer print, use [`my/print`](../../web_developer/billing/README.md#print-an-invoice-or-receipt). There is no PDF file: the page prints on A4 and Letter, and every browser can save that as a PDF.
+
+**The look.** Each business sets its own on its issuer: `legal_name`, `address`, `email`, `logo_url`, `brand_color`, `payment_instructions` and `footer`. Put what the law wants on a bill, such as a company number, in the `footer`. An invoice keeps all of it as it was on the day it was issued. The logo is only an address, so keep old logo files online.
+
+**Your own template.** A project can replace `billing/invoice_v1.html` with a file of the same name in its own templates folder. Do so before the first invoice, or the old ones change with it. It gets the values of `documents.values(invoice)`. `{% load billing_text %}` gives the filter `{{ amount|money:currency }}`. Billing prints text with Django's normal escaping, so never mark a value as safe.
+
+**Versions.** An invoice keeps the number of its template in `template_version`. A released template is never edited. A change is a new file, `invoice_v2.html`, and `documents.VERSION = 2`.
+
+**On test money** the page, the paper and the emails say TEST.
+
+## Customer emails
+
+With `BILLING_EMAIL_ENABLED` on, billing emails the customer after some of its own [events](#events-for-projects). An email goes to each of `accounts.recipients(account)`, with a [pay link](#pay-links-and-printed-bills) made for that address. Setup is in [Turn on email](README.md#turn-on-email).
+
+| Event | Email | Not sent when by then |
+|---|---|---|
+| `invoice.issued`, `invoice.send_requested` | The invoice | It is void |
+| `payment.cleared` | A receipt: one for the payment, with a link to each invoice it paid | The payment was returned |
+| `payment.failed`, `payment.action_required` | The payment failed, why, and a link to pay | The invoice is void or owes nothing |
+| `payment.returned`, by the bank | The same | The same |
+| `autopay.failed`, only for `no_method` | The same | The same |
+
+- Nothing else sends an email. Not a return that staff record, which is often a correction, and not goodwill. Not `autopay.held`, because the invoice email says it. And not an `autopay.failed` for another reason: it comes after a failed payment or a return.
+- **The invoice email says what happens next**: there is nothing to pay, a payment is on its way, the default method will be charged on a day, the charge waits for approval, or how to pay. It is worked out when the email is sent. When the customer cannot pay online, it shows the invoice's `payment_instructions`.
+- A charge that waits can only be approved after signing in. The email says so, and offers the link to pay instead.
+- To email an invoice again, call `notices.send_invoice` or use the `send` action. A receipt or a failed payment is not sent again.
+
+**The sender.** Billing sends from the `Mailbox` with the issuer's `email`. Without one it takes the default mailbox of that address's domain, and then the system's. The mailbox must allow outbound mail, on a verified domain. Answers go to the issuer's `email`.
+
+**When it cannot send**, because of the mailbox, `BASE_URL` or `MOJO_SENSITIVE_BODY_PATHS`, it files `billing:email_not_ready` and tries again once an hour for 3 days. Your own handlers of that event run again with it, as after any [handler that fails](#events-for-projects).
+
+**Each email goes out once.** A [`Notice`](records.md#history-and-accounting) is saved for each event and address before the email is sent, and gets its `sent_at` when the mail service has taken it. When the service refuses, or gives no clear answer, nobody knows whether the email went out. So it is not sent again by itself. Billing files `billing:email_unknown`, and the other addresses still get theirs. A person looks at it, and can send the invoice again. So an email can be missing. Very rarely the mail service delivers one twice.
+
+**Your own wording.** Put a file of the same name in your own templates folder: `billing/email/invoice`, `receipt` and `payment_failed`, each as `.html` and `.txt`, with `billing/email/base.html` around the pages. Start a `.txt` with `{% autoescape off %}`, or a name like "A & B" comes out wrong. The subject is fixed.
+
+| Value | What it is |
+|---|---|
+| `business` | `name`, `email`, `logo_url`, `brand_color` and `text_color`, as they are now |
+| `customer`, `currency`, `is_test` | The account's name and currency, and whether it is test money |
+| `bills` | One for each invoice: `number` and `url`. On a receipt also `amount`, what the payment put on it. |
+| On an invoice | `how`, which is `nothing`, `on_its_way`, `autopay`, `approval`, `online` or `instructions`, and `charge_on`, `due_on`, `total_amount`, `balance_amount`, `payment_instructions` |
+| On a receipt | `amount`, `received_on`, and `credit_amount`, what is left of it as credit |
+| On a failed payment | `reason`, `amount`, and `balance_amount`, what the invoice still owes |
+
+To send emails of your own instead, leave the setting off, listen for the events and call `links.make`.
+
 ## Events for projects
 
 Billing writes a `BillingEvent` for every change. A project can run its own code after one:
@@ -477,11 +549,13 @@ def start(event):
 | `invoice.created`, `invoice.updated` | A draft was made, or its text fields were edited |
 | `invoice.line_added`, `invoice.line_removed`, `invoice.discount_added`, `invoice.discount_removed`, `invoice.shipping_set` | A draft changed |
 | `invoice.issued` | |
+| `invoice.send_requested` | Staff asked to email it again |
 | `invoice.credit_used` | Account credit was put on it |
 | `invoice.paid` | It now shows `paid`, whatever made it so. A zero-total invoice sends it at issue. |
 | `invoice.reopened` | It owed nothing and owes again, for example after a returned payment |
 | `invoice.written_off`, `invoice.voided` | |
 | `credit_note.issued` | `data.credit_note` is its id |
+| `link.created`, `link.revoked` | Staff made a pay link, `data.link` is its id, or stopped every link to the invoice |
 | `payment.started` | An online payment was started. No money yet. |
 | `payment.pending` | Its money is on its way |
 | `payment.failed` | It did not go through, or was canceled on its way. `data.failure_code` says why. |
@@ -517,32 +591,26 @@ Later: `payment.hold_ended`, `refund.succeeded`, `refund.failed`, `dispute.opene
 
 ## Settings
 
-`BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Both are off by default. These come later:
+`BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Both are off by default. [Pay links](#pay-links-and-printed-bills) need `BASE_URL`, a setting of the whole project.
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `BILLING_EMAIL_ENABLED` | `False` | Send customer email |
-| `BILLING_GUEST_LINK_DAYS` | `30` | Life of a pay-by-link |
+| `BILLING_EMAIL_ENABLED` | `False` | Send [customer emails](#customer-emails). While it is off, the `send` action is refused too. |
 
-All are read from the settings file only, not from database settings. Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
+The `BILLING_` settings are read from the settings file only, not from database settings. Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
 
 ## Later calls
-
-| Invoices | What it does |
-|---|---|
-| `send(invoice, key)` | Email the invoice or receipt (#14836) |
 
 | Money | What it does |
 |---|---|
 | `refund(payment, amount, reason, key, credit_note=None)` | Return unused money (#14833) |
 
-| Plans, accounts and links | What it does |
+| Plans and accounts | What it does |
 |---|---|
 | `change(subscription, plan=None, quantity=None, custom_unit_amount=None, force=False, preview=False, expected_revision=None, key=None)` | Change a plan. `preview=True` returns the cost and date and saves nothing. (#14835) |
 | `cancel_change(subscription, expected_revision)` | Drop a waiting change (#14835) |
 | `hold(account, reason)`, `release_hold(account)` | Put an account on hold (#14837) |
 | `submit_exemption(account, region, reason, certificate_number, certificate_file, starts_on, expires_on)`, `review_exemption(exemption, approved, reason)` | Tax certificates (#14832) |
-| `create_link(invoice, recipient)`, `revoke_links(invoice)` | Pay-by-link (#14836) |
 
 - Later calls follow the built ones: `key`, `expected_revision` and `request` mean the same, and each locks the account first.
 - Plain records, such as accounting connections, are saved with ordinary REST edits and have no call. Secrets can be set, never read.

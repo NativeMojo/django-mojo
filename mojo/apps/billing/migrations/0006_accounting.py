@@ -8,7 +8,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('billing', '0004_subscriptions'),
+        ('billing', '0005_links_and_notices'),
     ]
 
     operations = [

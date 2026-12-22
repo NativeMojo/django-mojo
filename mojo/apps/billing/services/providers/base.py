@@ -115,8 +115,10 @@ class BillingProviderBase:
         raise NotImplementedError
 
     def start_payment(self, reference, customer_ref, amount, currency, description, return_url,
-                      expires_at):
-        """Open a page to pay on. The same `reference` never opens a second one."""
+                      expires_at, guest=False):
+        """Open a page to pay on. The same `reference` never opens a second one. A
+        `guest` is not signed in: the page must not show, use or save a payment
+        method of this customer, nor show their email."""
         raise NotImplementedError
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,

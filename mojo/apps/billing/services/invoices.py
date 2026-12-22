@@ -8,7 +8,7 @@ from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Invoice, Payment, PaymentAllocation
-from mojo.apps.billing.services import autopay, drafts, inputs, ledger, pricing
+from mojo.apps.billing.services import autopay, documents, drafts, inputs, ledger, pricing
 
 
 def _fields(account, reference="", po_number=None, due_on=None, customer_note="",
@@ -66,7 +66,10 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
     issuer = row.issuer
     row.bill_to = {"name": account.name, "address": account.billing_address, "email": account.email}
     row.issued_by_profile = {"name": issuer.legal_name, "address": issuer.address,
-                             "email": issuer.email, "timezone": issuer.timezone}
+                             "email": issuer.email, "timezone": issuer.timezone,
+                             "logo_url": issuer.logo_url, "brand_color": issuer.brand_color,
+                             "footer": issuer.footer}
+    row.template_version = documents.VERSION
     row.payment_instructions = row.payment_instructions or issuer.payment_instructions
     row.issued_on = dates.get_local_time(issuer.timezone).date()
     if due_on is not None:

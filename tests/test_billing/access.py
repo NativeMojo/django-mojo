@@ -10,18 +10,22 @@ DECIDE = "approve_money"
 
 def _rows(w, account):
     """One of each record on an account, enough to try every request once."""
-    from mojo.apps.billing.models import ApprovalRequest, AutopayConsent, BillingProvider, PaymentAttempt
+    from mojo.apps.billing.models import (
+        ApprovalRequest, AutopayConsent, BillingEvent, BillingProvider, GuestLink, Notice, PaymentAttempt)
     from mojo.apps.billing.services import credits, discounts, invoices, pending, subscriptions
     from mojo.helpers import dates
     w.pay(account, 50)
     third = w.issued(account)
     subscription = w.subscribe(account, w.plan(issuer=account.issuer))
     AutopayConsent.objects.create(account=account, text="x", starts_on="2020-01-01")
+    GuestLink.objects.create(invoice=third, token_hash=bt.new_key(), expires_at=dates.utcnow())
     provider, _ = BillingProvider.objects.get_or_create(issuer_id=account.issuer_id, kind="fake", mode="test")
     return dict(
         attempt=PaymentAttempt.objects.create(account=account, invoice=third, provider=provider, amount=5,
                                               currency="USD", status="failed", expires_at=dates.utcnow()),
         draft=w.draft(account), bill=w.issued(account), second=w.issued(account), third=third,
+        notice=Notice.objects.create(account=account, invoice=third, recipient="ap@example.com",
+                                     event=BillingEvent.objects.get(invoice=third, kind="invoice.issued")),
         payment=w.pay(account, 10), note=credits.credit(third, "x", [{"line": third.lines.get().pk, "amount": 5}]),
         discount=discounts.add_discount(account, name="Off", fixed_amount=1, starts_on="2099-01-01", reason="x"),
         charge=pending.add_pending(account, "Overage", 5, reason="x"),
@@ -45,6 +49,7 @@ def _requests(account, rows, group):
     yield "read subscription", f"subscription/{subscription.pk}", None
     yield "read credit note", f"credit_note/{rows['note'].pk}", None
     yield "read approval", f"approval/{rows['ask'].pk}", None
+    yield "read notice", f"notice/{rows['notice'].pk}", None
     new = {**where, "account": account.pk, "reason": "x"}
     yield "read options", f"options?account={account.pk}", None
     yield "preview", "preview", {**where, "account": account.pk, "lines": bt.lines(5)}
@@ -63,6 +68,7 @@ def _requests(account, rows, group):
     yield "end", f"discount/{rows['discount'].pk}", {**where, "end": bt.action(rows["discount"], reason="x")}
     yield "remove", f"pending_item/{rows['charge'].pk}", {**where, "remove": bt.action(rows["charge"], reason="x")}
     yield "credit", f"invoice/{rows['third'].pk}", {**where, "credit": bt.action(rows["third"], reason="x")}
+    yield "revoke_links", f"invoice/{rows['third'].pk}", {**where, "revoke_links": bt.action(rows["third"])}
     yield "reject", f"approval/{rows['ask'].pk}", {**where, "reject": bt.action(rows["ask"], reason="x")}
     yield "add_line", f"invoice/{draft.pk}", {**where, "add_line": bt.action(
         draft, description="Rush", quantity=1, unit_amount=5, reason="x")}
@@ -92,12 +98,13 @@ def _send(caller, path, body, group):
 
 def _stored(account):
     from mojo.apps.billing.models import (
-        ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, CreditNote, Discount, Invoice, Payment,
-        PendingItem, Subscription)
-    return [list(BillingAccount.objects.filter(pk=account.pk).values())] + [
+        ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, CreditNote, Discount, GuestLink,
+        Invoice, Notice, Payment, PendingItem, Subscription)
+    return [list(BillingAccount.objects.filter(pk=account.pk).values()),
+            list(GuestLink.objects.filter(invoice__account=account).order_by("pk").values())] + [
         list(model.objects.filter(account=account).order_by("pk").values())
         for model in (Invoice, Payment, BillingEvent, Discount, PendingItem, CreditNote, ApprovalRequest,
-                      Subscription, AutopayConsent)]
+                      Subscription, AutopayConsent, Notice)]
 
 
 def _family(w):
@@ -166,7 +173,7 @@ def test_lists(opts):
         return {names.get(row["id" if path == "account" else "account_id"]) for row in rows}
     for who, caller in _callers(w, groups["own"]).items():
         for path in ("account", "invoice", "payment", "event", "discount", "pending_item", "credit_note",
-                     "approval", "attempt", "subscription"):
+                     "approval", "attempt", "subscription", "notice"):
             mine = seen(caller, path)
             assert "own" in mine and mine <= {"own", "child"}, f"{who} listing {path} saw {mine}"
             assert seen(caller, path, group=groups["child"].pk) == {"child"}, \
@@ -220,7 +227,7 @@ def test_each_permission(opts):
     account = w.account(group)
     rows = _rows(w, account)
     reads = {"read account", "read invoice", "read payment", "read approval", "read attempt"}
-    office = reads | {"read discount", "read charge", "read credit note", "read subscription"}
+    office = reads | {"read discount", "read charge", "read credit note", "read subscription", "read notice"}
     money_in = {"record payment", "return_payment"}
     before = _stored(account)
     for perms, allowed in ((["view_billing"], office), (["record_payments"], reads | money_in),
@@ -257,7 +264,7 @@ def test_no_delete(opts):
     for path in (f"account/{account.pk}", f"invoice/{rows['draft'].pk}",
                  f"payment/{rows['payment'].pk}", f"issuer/{w.issuer.pk}", f"discount/{rows['discount'].pk}",
                  f"pending_item/{rows['charge'].pk}", f"credit_note/{rows['note'].pk}",
-                 f"approval/{rows['ask'].pk}", f"shipping_option/{w.option().pk}",
+                 f"approval/{rows['ask'].pk}", f"notice/{rows['notice'].pk}", f"shipping_option/{w.option().pk}",
                  f"plan/{rows['subscription'].plan_id}", f"subscription/{rows['subscription'].pk}"):
         assert boss.delete(path).status_code in (403, 404, 405), f"DELETE {path} must be refused"
     event = boss.get("event", account=account.pk).json["data"][0]["id"]
@@ -268,4 +275,7 @@ def test_no_delete(opts):
                      ).status_code in (403, 404, 405), "a credit note is made by its invoice only"
     assert boss.post(f"credit_note/{rows['note'].pk}", {"reason": "y"}).status_code in (403, 404, 405), \
         "and is never edited"
+    for path in ("notice", f"notice/{rows['notice'].pk}"):
+        got = boss.post(path, {"account": account.pk, "recipient": "x@example.com", "sent_at": "2026-12-01T00:00Z"})
+        assert got.status_code in (403, 404, 405), f"only billing writes a {path}: {got.status_code}"
     assert _stored(account) == before, "a refused request changed something"
