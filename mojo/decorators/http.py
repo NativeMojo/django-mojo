@@ -1,4 +1,3 @@
-import re
 import sys
 import traceback
 from mojo.helpers.settings import settings
@@ -6,16 +5,13 @@ from mojo.helpers import modules as jm
 from mojo.helpers import logit
 from mojo.helpers.request import restricted_identity, is_host_sensitive
 from mojo.helpers import error_pages
-from mojo.helpers.safe_text import (
-    sent_not_finite, sent_nul, sent_surrogate, sent_too_deep, unstorable_reason,
-    NOT_FINITE_REFUSED, NUL_REFUSED, SURROGATE_REFUSED, TOO_DEEP_REFUSED)
+from mojo.helpers.safe_text import is_too_deep
 import mojo.errors
 from django.urls import path, re_path
 # from django.http import JsonResponse
 from mojo.helpers.response import JsonResponse
 from functools import wraps
 from mojo.models import rest
-from django.db import DataError
 from django.http import HttpResponse
 from mojo.apps import metrics
 from mojo.decorators.limits import check_api_throttle
@@ -145,6 +141,9 @@ def dispatcher(request, *args, **kwargs):
     throttled = check_api_throttle(request)
     if throttled is not None:
         return throttled
+    if is_too_deep(request.DATA):
+        # It would save, and then every read or list with that row would fail.
+        return JsonResponse({"error": "JSON is nested too deeply", "code": 400}, status=400)
     if "group" in request.DATA and request.DATA.group:
         # SECURITY: active groups only — same contract as the group_uuid
         # branch below. An inactive id must resolve exactly like a
@@ -176,6 +175,9 @@ def dispatcher(request, *args, **kwargs):
                 # The route refuses it inside its own limiter, with no Event.
                 request.invalid_group = True
                 return dispatch_error_handler(view)(request, *args, **kwargs)
+            if isinstance(err, OverflowError):
+                # Unmarked routes keep their existing behaviour for now.
+                raise
             if _events_on_errors():
                 rest.MojoModel.class_report_incident(
                     details=f"Permission denied: Invalid group ID -> {repr(request.DATA.group)[:200]}",
@@ -198,9 +200,6 @@ def dispatcher(request, *args, **kwargs):
     elif "group_uuid" in request.DATA and request.DATA.group_uuid and not getattr(request, "group", None):
         from mojo.apps.account.models.group import Group
         group_uuid = str(request.DATA.group_uuid).strip()
-        if unstorable_reason(group_uuid):
-            # The lookup below would raise outside dispatch_error_handler.
-            return JsonResponse({"error": "Invalid group UUID", "code": 400}, status=400)
         if group_uuid:
             grp = Group.objects.filter(uuid=group_uuid, is_active=True).first()
             if grp is not None and not grp.is_effectively_active():
@@ -221,68 +220,6 @@ def dispatcher(request, *args, **kwargs):
         request, {"error": "Endpoint not found", "code": 404}, 404)
 
 
-def _is_nul_refusal(err):
-    """How a NUL is refused: by the driver for plain text, with no SQLSTATE, and
-    by PostgreSQL for JSON, as untranslatable_character."""
-    cause = err.__cause__
-    state = getattr(cause, "sqlstate", None)
-    return state == "22P05" or (state is None and "NUL" in str(cause))
-
-
-def _is_surrogate_refusal(err):
-    """How a lone surrogate is refused: by UTF-8 encoding for plain text, and by
-    PostgreSQL for JSON, as invalid_text_representation. Any malformed value has
-    that SQLSTATE, a NaN in JSON included; only the detail tells them apart, and
-    it says "Unicode" in every language."""
-    if isinstance(err, UnicodeEncodeError):
-        return err.reason == "surrogates not allowed"
-    cause = err.__cause__
-    detail = getattr(getattr(cause, "diag", None), "message_detail", None) or ""
-    return getattr(cause, "sqlstate", None) == "22P02" and "unicode" in detail.lower()
-
-
-def _is_not_finite_refusal(err):
-    """How an infinite number or a NaN is refused: by Python when it is made a
-    whole number, and by PostgreSQL for JSON, as invalid_text_representation
-    with the word itself in the detail, whatever language the rest is in."""
-    if isinstance(err, OverflowError):
-        return "infinity" in str(err).lower()
-    cause = err.__cause__
-    detail = getattr(getattr(cause, "diag", None), "message_detail", None) or ""
-    return (getattr(cause, "sqlstate", None) == "22P02"
-            and re.search(r"\b(?:Infinity|NaN)\b", detail) is not None)
-
-
-def _call_view(func, request, args, kwargs):
-    """Run the view; a value the database refused is the caller's 400.
-
-    That is a NUL, a lone surrogate, or an infinite number or NaN; and so is
-    JSON text too deep for Python to unpack. Only that refusal, on a request
-    that itself carries the value, is translated. Any other error may be our own
-    bug and stays a 500. `from None`: the database's message quotes the JSON it
-    refused, and the incident keeps the stack trace.
-
-    A request whose data the parser refused never reaches the view, except a
-    route that refuses bad input itself: that one runs without the data.
-    """
-    refused = getattr(request, "_data_refused", None)
-    if refused and not getattr(func, "_mojo_handles_invalid_group", False):
-        raise mojo.errors.ValueException(refused)
-    try:
-        return func(request, *args, **kwargs)
-    except (DataError, UnicodeEncodeError, OverflowError, RecursionError) as err:
-        sent = [request.DATA, args, kwargs]
-        if isinstance(err, RecursionError) and sent_too_deep(request.DATA):
-            raise mojo.errors.ValueException(TOO_DEEP_REFUSED) from None
-        if _is_nul_refusal(err) and sent_nul(sent):
-            raise mojo.errors.ValueException(NUL_REFUSED) from None
-        if _is_surrogate_refusal(err) and sent_surrogate(sent):
-            raise mojo.errors.ValueException(SURROGATE_REFUSED) from None
-        if _is_not_finite_refusal(err) and sent_not_finite(sent):
-            raise mojo.errors.ValueException(NOT_FINITE_REFUSED) from None
-        raise
-
-
 def dispatch_error_handler(func):
     """
     Decorator to catch and handle errors.
@@ -293,7 +230,7 @@ def dispatch_error_handler(func):
         try:
             if _api_metrics_enabled():
                 metrics.record("api_calls", category="mojo_api", min_granularity=_api_metrics_granularity())
-            resp = _call_view(func, request, args, kwargs)
+            resp = func(request, *args, **kwargs)
             if isinstance(resp, HttpResponse):
                 return resp
             if resp is None:

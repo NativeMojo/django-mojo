@@ -15,9 +15,6 @@ GET /api/myapp/book?start=20&size=20     # second page
 GET /api/myapp/book?offset=40&limit=20   # third page (alias params)
 ```
 
-A negative number, or one above `9223372036854775807`, is a **400** that names
-the parameter. A value that is not a whole number is ignored and the default is used.
-
 ## Response
 
 ```json

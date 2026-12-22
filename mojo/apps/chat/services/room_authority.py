@@ -51,11 +51,11 @@ True refuses. On the seven POST views its verdict is final; on `room/<pk>`
 RestMeta perms run afterwards, so there it can only narrow. `deny_all` and
 `default_room_authority` ship for composition.
 """
+import json
 
 from mojo import errors as merrors
 from mojo.helpers import logit, modules
 from mojo.helpers.request import is_override_user_session, is_signed_in_user
-from mojo.helpers.request_parser import parse_json_text
 from mojo.helpers.settings import settings
 
 logger = logit.get_logger("chat", "chat.log")
@@ -232,7 +232,7 @@ def update_changes(room, data):
         incoming = data.get("rules")
         if isinstance(incoming, str):
             try:
-                incoming = parse_json_text(incoming)
+                incoming = json.loads(incoming)
             except (TypeError, ValueError):
                 incoming = None
         if not isinstance(incoming, dict):
