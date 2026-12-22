@@ -12,12 +12,13 @@ from mojo.apps.billing.services import drafts, inputs, invoices, ledger, pricing
 MONTHS = {"month": 1, "year": 12}
 
 
-def make_line(row, start):
-    """The line, not saved, for the period whose first day is `start`."""
+def make_line(row, start, until=None):
+    """The line, not saved, for the period whose first day is `start`. It ends by
+    `until`, when that is given."""
     plan = row.plan
     base = row.starts_on.replace(day=1) if plan.calendar_month else row.starts_on
     last, following = pricing.anchors(base, MONTHS[plan.interval], start)
-    end = min(following, row.ends_on or following)
+    end = min(following, row.ends_on or following, until or following)
     used, full = pricing.days(start, end), pricing.days(last, following)
     unit_amount = row.price_on(start)
     return InvoiceLine(
@@ -38,20 +39,26 @@ def unbilled(row, day):
     return lines
 
 
-def bill(account, rows, day, request=None, **order):
+def bill(account, rows, day, include_pending=False, request=None):
     """One draft with every unbilled period of `rows` that starts by `day`, the
-    billing date. `order` is what else `drafts.build` takes. The caller has the lock."""
+    billing date. The caller has the lock."""
     made = [line for row in rows for line in unbilled(row, day)]
-    invoice, lines = drafts.build(
-        account, made=made, day=day, recurring_on=day, po_number=account.po_number, **order)
-    drafts.save_new(invoice, lines)
+    invoice = save_draft(account, made, day, include_pending, request=request)
     for line in made:
         row = line.subscription
         row.period_start, row.period_end = line.period_start, line.period_end
     for row in rows:
         ledger.recount_subscription(row)
-    ledger.finish(account, "invoice.created", "", None, request, invoice=invoice,
-                  total_amount=invoice.total_amount, recurring_on=day.isoformat())
+    return invoice
+
+
+def save_draft(account, made, day, include_pending, fingerprint="", key=None, request=None, **data):
+    """A new draft for a billing date with the lines `made`. `data` goes on its event."""
+    invoice, lines = drafts.build(account, made=made, day=day, include_pending=include_pending,
+                                  recurring_on=day, po_number=account.po_number)
+    drafts.save_new(invoice, lines)
+    ledger.finish(account, "invoice.created", fingerprint, key, request, invoice=invoice,
+                  total_amount=invoice.total_amount, recurring_on=day.isoformat(), **data)
     return invoice
 
 
@@ -91,7 +98,7 @@ def subscribe(account, plan, quantity=1, starts_on=None, custom_unit_amount=None
     ledger.recount_subscription(row, today)
     ledger.finish(account, "subscription.created", fingerprint, key, request, subscription=row.pk)
     if pay_first:
-        invoices.issue(bill(account, [row], today, request), due_on=today, request=request)
+        invoices.issue(bill(account, [row], today, request=request), due_on=today, request=request)
         row.refresh_from_db()           # when nothing is owed it has started
     elif row.starts_on <= today:
         ledger.start_subscription(row, request)

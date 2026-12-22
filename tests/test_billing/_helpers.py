@@ -179,6 +179,13 @@ class World:
             fields.setdefault("today", date.fromisoformat(starts_on))
         return subscriptions.subscribe(account, plan, starts_on=starts_on, **fields)
 
+    def run(self, account, *days):
+        """The billing run of one account, as it goes on each of these days."""
+        from datetime import date
+        from mojo.apps.billing.services import recurring
+        for day in days:
+            recurring.run_account(account.pk, date.fromisoformat(day))
+
     def issued(self, account, amount=100, **fields):
         from mojo.apps.billing.services import invoices
         return invoices.issue(self.draft(account, amount, **fields))
@@ -284,7 +291,7 @@ def assert_books(account):
             assert row.is_void == (invoice.state == "void"), \
                 f"line {row.pk} of a {invoice.state} invoice has is_void {row.is_void}"
             if row.subscription_id and not row.is_void:
-                billed.append((row.subscription_id, row.period_start))
+                billed.append((row.subscription_id, row.period_start, row.period_end))
             assert row.discount_amount == sum(share["amount"] for share in row.discounts), \
                 f"line {row.pk} takes off {row.discount_amount}, its shares say {row.discounts}"
         credited = 0
@@ -301,6 +308,8 @@ def assert_books(account):
         expected = invoice.total_amount - credited - net if invoice.state == "issued" else 0
         owed = invoice.balance_amount + invoice.written_off_amount
         assert owed == expected, f"invoice {invoice.pk} owes {owed}, rows say {expected}"
-    assert len(billed) == len(set(billed)), f"a period was billed twice: {sorted(billed)}"
+    billed.sort()
+    for (one, _, end), (other, start, _) in zip(billed, billed[1:]):
+        assert one != other or end <= start, f"a day was billed twice: {billed}"
     assert account.credit_amount == credit, \
         f"account credit is {account.credit_amount}, its payments hold {credit}"

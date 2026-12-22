@@ -8,7 +8,7 @@ ACTIONS = {
     "return_payment": {"reason": "x"}, "credit": {"reason": "x"},
     "add_line": {**CHARGE, "reason": "x"}, "remove_line": lambda row: {"line": row.lines.first().pk},
     "add_discount": {"name": "Off", "percent_bps": 5000, "reason": "x"},
-    "remove_discount": {"discount": 1}, "set_shipping": {"option": "ground"},
+    "remove_discount": {"discount": 1}, "set_shipping": {"option": "ground"}, "rebill": {},
     "end": {"reason": "x"}, "remove": {"reason": "x"},
     "cancel": {"reason": "x", "ends_on": "2099-01-01"}, "undo_cancel": {"reason": "x"}}
 AUDIT = {   # the event each action writes, and what its data must hold
@@ -18,6 +18,7 @@ AUDIT = {   # the event each action writes, and what its data must hold
     "add_discount": ("invoice.discount_added", {"total_amount": 50}),
     "remove_discount": ("invoice.discount_removed", {"total_amount": 100, "values": {"discount": 1}}),
     "set_shipping": ("invoice.shipping_set", {"total_amount": 850}),
+    "rebill": ("invoice.created", {"total_amount": 9900}),
     "end": ("discount.ended", {}), "remove": ("pending_item.removed", {}),
     "cancel": ("subscription.end_set", {"ends_on": "2099-01-01"}),
     "undo_cancel": ("subscription.end_cleared", {"ends_on": None}),
@@ -28,7 +29,7 @@ AUDIT = {   # the event each action writes, and what its data must hold
 
 
 def _target(w, account, name):
-    from mojo.apps.billing.services import discounts, drafts, pending, subscriptions
+    from mojo.apps.billing.services import discounts, drafts, invoices, pending, subscriptions
     if name in ("issue", "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping"):
         row = w.draft(account)
         if name == "remove_discount":
@@ -43,6 +44,9 @@ def _target(w, account, name):
         row = w.subscribe(account, w.plan())
         if name == "undo_cancel":
             subscriptions.cancel(row, ends_on="2099-01-01")
+    elif name == "rebill":
+        row = w.subscribe(account, w.plan())
+        row = invoices.void(subscriptions.bill(account, [row], row.starts_on), "x")
     else:
         row = w.issued(account)
         if name == "use_credit":
@@ -93,8 +97,11 @@ def test_every_action(opts):
             f"a refused {name} changed something"
         done = boss.post(path, {name: good})
         assert done.status_code == 200, f"{name} must work: {done.json}"
-        assert done.json["data"]["revision"] == bt.fresh(row).revision > revision, \
-            f"{name} must return the record as it is now"
+        if name == "rebill":
+            assert done.json["data"]["id"] != row.pk, "a rebill returns the new draft"
+        else:
+            assert done.json["data"]["revision"] == bt.fresh(row).revision > revision, \
+                f"{name} must return the record as it is now"
         event = _events(account).first()
         assert _events(account).count() == before + 1 and event.user_id == person.pk, \
             f"{name} must write one event with the person who did it"
@@ -102,7 +109,7 @@ def test_every_action(opts):
         assert (event.kind, {**event.data, **held}, event.reason) == (
             kind, event.data, values.get("reason", "")) and row.pk in (
             event.invoice_id, event.payment_id, event.data.get("discount"), event.data.get("pending_item"),
-            event.data.get("subscription")), \
+            event.data.get("subscription"), event.data.get("rebill_of")), \
             f"{name} wrote the wrong event: {event.kind} {event.data} {event.reason!r}"
         again = boss.post(path, {name: good})
         assert again.status_code == 200 and again.json["data"] == done.json["data"], \

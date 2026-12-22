@@ -5,7 +5,7 @@ from mojo.apps import jobs
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates
 from mojo.apps.billing.models import BillingEvent, ProviderEvent
-from mojo.apps.billing.services import attempts, events, webhooks
+from mojo.apps.billing.services import attempts, events, recurring, webhooks
 
 WAIT = datetime.timedelta(minutes=5)
 GIVE_UP = datetime.timedelta(days=3)
@@ -24,6 +24,25 @@ def send_event(job):
     if event is not None and events.has_handler(event.kind):
         events.send(event)
         BillingEvent.objects.filter(pk=event.pk).update(sent_at=dates.utcnow())
+
+
+def run_due(job):
+    """Once an hour: one job for each account with something to do."""
+    now = dates.utcnow()
+    for pk in recurring.due_accounts(now):
+        jobs.publish("mojo.apps.billing.asyncjobs.run_account", {"account": pk}, max_retries=0,
+                     idempotency_key=f"billing-run-{pk}-{now:%Y%m%d%H}")
+
+
+def run_account(job):
+    pk = job.payload["account"]
+    try:
+        recurring.run_account(pk)
+    except Exception:
+        report_event_suppressed("Billing an account failed. It is tried again every hour", key=pk,
+                                category="billing:run_failed", level=6, group=None,
+                                window=86400, account=pk)
+        raise
 
 
 def sweep(job):

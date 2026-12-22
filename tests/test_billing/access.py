@@ -11,10 +11,11 @@ DECIDE = "approve_money"
 def _rows(w, account):
     """One of each record on an account, enough to try every request once."""
     from mojo.apps.billing.models import ApprovalRequest, BillingProvider, PaymentAttempt
-    from mojo.apps.billing.services import credits, discounts, pending
+    from mojo.apps.billing.services import credits, discounts, invoices, pending, subscriptions
     from mojo.helpers import dates
     w.pay(account, 50)
     third = w.issued(account)
+    subscription = w.subscribe(account, w.plan(issuer=account.issuer))
     provider, _ = BillingProvider.objects.get_or_create(issuer_id=account.issuer_id, kind="fake", mode="test")
     return dict(
         attempt=PaymentAttempt.objects.create(account=account, invoice=third, provider=provider, amount=5,
@@ -23,7 +24,8 @@ def _rows(w, account):
         payment=w.pay(account, 10), note=credits.credit(third, "x", [{"line": third.lines.get().pk, "amount": 5}]),
         discount=discounts.add_discount(account, name="Off", fixed_amount=1, starts_on="2099-01-01", reason="x"),
         charge=pending.add_pending(account, "Overage", 5, reason="x"),
-        subscription=w.subscribe(account, w.plan(issuer=account.issuer)),
+        subscription=subscription,
+        void=invoices.void(subscriptions.bill(account, [subscription], subscription.starts_on), "x"),
         ask=ApprovalRequest.objects.create(issuer_id=account.issuer_id, account=account, kind="goodwill",
                                            expires_at=dates.utcnow() + datetime.timedelta(days=1)))
 
@@ -72,6 +74,7 @@ def _requests(account, rows, group):
     yield "record payment", "payment", {**where, **bt.payment_body(account, 5)}
     yield "issue", f"invoice/{draft.pk}", {**where, "issue": bt.action(draft)}
     yield "use_credit", f"invoice/{bill.pk}", {**where, "use_credit": bt.action(bill, amount=5)}
+    yield "rebill", f"invoice/{rows['void'].pk}", {**where, "rebill": bt.action(rows["void"])}
     yield "void", f"invoice/{bill.pk}", {**where, "void": bt.action(bill, reason="x")}
     yield "write_off", f"invoice/{second.pk}", {**where, "write_off": bt.action(second, reason="x")}
     yield "return_payment", f"payment/{payment.pk}", {

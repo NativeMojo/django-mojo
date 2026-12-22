@@ -89,7 +89,7 @@ class Invoice(Revisioned, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = [
             "issue", "void", "use_credit", "write_off", "credit", "add_line", "remove_line",
-            "add_discount", "remove_discount", "set_shipping"]
+            "add_discount", "remove_discount", "set_shipping", "rebill"]
         SEARCH_FIELDS = ["number", "reference", "po_number"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "issuer", "mode", "currency", "state", "number",
@@ -260,6 +260,12 @@ class Invoice(Revisioned, MojoModel):
     def on_action_void(self, value):
         from mojo.apps.billing.services import invoices
         self._run(invoices.void, value, "reason")
+
+    def on_action_rebill(self, value):
+        """The answer is the new draft, not this invoice."""
+        from mojo.apps.billing.services import inputs, recurring
+        draft = recurring.rebill(self, request=self.active_request, **inputs.action(value))
+        return {"status": True, "data": draft.to_dict("default")}
 
     def on_action_write_off(self, value):
         from mojo.apps.billing.services import invoices

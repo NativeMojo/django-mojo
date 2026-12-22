@@ -10,7 +10,8 @@ from django.db import transaction
 
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Discount, Invoice, InvoiceLine, PendingItem
-from mojo.apps.billing.services import discounts, inputs, ledger, pending, pricing, shipping
+from mojo.apps.billing.services import (
+    discounts, inputs, ledger, pending, pricing, shipping, sources)
 
 PRICES = ["list_amount", "discount_amount", "waived_amount", "net_amount", "discounts"]
 
@@ -80,14 +81,16 @@ def build(account, lines=None, discounts=None, shipping=None, ship_to=None, incl
           made=(), day=None, **fields):
     """A priced draft and its lines, not saved. It takes the discounts in force on
     `day`, or today, and with `include_pending` what waits for the next invoice.
-    `made` are ready subscription lines. They come first."""
+    `made` are ready subscription lines. They come first, and with `include_pending`
+    the project's own lines for their periods follow."""
     invoice = Invoice(account=account, issuer_id=account.issuer_id, mode=account.mode,
                       currency=account.currency, ship_to={} if ship_to is None else ship_to, **fields)
     include_pending = inputs.flag(include_pending, "include_pending")
     rows = list(made)
     for position, line in enumerate(rows, 1):
         line.position = position
-    for values in inputs.rows(lines, "lines"):
+    added = sources.lines(account, day, made) if made and include_pending else ()
+    for values in [*added, *inputs.rows(lines, "lines")]:
         rows.append(_line(len(rows) + 1, values))
     for item in pending.waiting(account) if include_pending else ():
         rows.append(InvoiceLine(
