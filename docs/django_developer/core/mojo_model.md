@@ -608,9 +608,9 @@ ceilings.
 | `raise ValueError("bad input")` | `{"status": false, "error": "bad input", "code": 400}` |
 | `raise PermissionError("denied")` | `{"status": false, "error": "denied", "code": 403}` |
 
-PostgreSQL cannot store a NUL character (`\u0000`). When it refuses a request
-that holds one, in a value or a JSON key, the client gets a 400. Any other
-`DataError` is still a 500.
+PostgreSQL cannot store a NUL character (`\u0000`). When it refuses one that
+came with the request, the client gets a 400. Any other `DataError` is still a 500.
+Incident events drop the character instead, so the event is always kept.
 
 ```python
 # Return just the data — framework wraps it

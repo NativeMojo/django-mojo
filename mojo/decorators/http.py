@@ -5,7 +5,7 @@ from mojo.helpers import modules as jm
 from mojo.helpers import logit
 from mojo.helpers.request import restricted_identity, is_host_sensitive
 from mojo.helpers import error_pages
-from mojo.helpers.safe_text import has_nul
+from mojo.helpers.safe_text import has_nul, NUL_REFUSED
 import mojo.errors
 from django.urls import path, re_path
 # from django.http import JsonResponse
@@ -221,17 +221,25 @@ def dispatcher(request, *args, **kwargs):
         request, {"error": "Endpoint not found", "code": 404}, 404)
 
 
+# How the database refuses a NUL: the driver itself for plain text, with no
+# SQLSTATE, and PostgreSQL for JSON, as untranslatable_character.
+_NUL_SQLSTATES = (None, "22P05")
+
+
 def _call_view(func, request, args, kwargs):
     """Run the view; a NUL character the database refused is the caller's 400.
 
-    Only a DataError on a request that itself carries a NUL is translated. Any
-    other DataError may be our own bug and stays a 500.
+    Only that refusal, on a request that itself carries a NUL, is translated.
+    Any other DataError may be our own bug and stays a 500. `from None`: the
+    database's message quotes the JSON it refused, and the incident keeps the
+    stack trace.
     """
     try:
         return func(request, *args, **kwargs)
     except DataError as err:
-        if has_nul(request.DATA):
-            raise mojo.errors.ValueException("Text cannot contain a NUL character") from err
+        if (getattr(err.__cause__, "sqlstate", None) in _NUL_SQLSTATES
+                and has_nul([request.DATA, args, kwargs])):
+            raise mojo.errors.ValueException(NUL_REFUSED) from None
         raise
 
 

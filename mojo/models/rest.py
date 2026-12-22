@@ -11,6 +11,7 @@ import json
 import objict
 import datetime
 from mojo.helpers import dates, logit
+from mojo.helpers.safe_text import has_nul, NUL_REFUSED
 from mojo.helpers.request import (
     is_request_user, is_key_backed_session, is_override_user_session,
     restricted_identity)
@@ -3078,6 +3079,9 @@ class MojoModel:
                 field_value = json.loads(field_value)
             except (json.JSONDecodeError, ValueError):
                 pass
+            # JSON sent as text hides a NUL as an escape until it is parsed.
+            if has_nul(field_value):
+                raise me.ValueException(NUL_REFUSED)
         existing_value = getattr(self, field_name, {}) or {}
         if isinstance(field_value, dict) and isinstance(existing_value, dict):
             # Check for replace mode: RestMeta.JSON_REPLACE_FIELDS or __replace signal

@@ -13,6 +13,7 @@ second failure escaped the error handler and no incident was kept.
 Host model: ``account.Group`` (a text ``name``, a JSON ``metadata``, a list
 with filters and search).
 """
+import json
 import uuid as _uuid
 
 from testit import helpers as th
@@ -79,7 +80,8 @@ def test_nul_posted_json(opts):
     _login(opts)
     for label, metadata in (
             ("nested value", {"notes": ["ok", {"text": "a\u0000b"}]}),
-            ("nested key", {"a\u0000b": "ok"})):
+            ("nested key", {"a\u0000b": "ok"}),
+            ("JSON sent as text", json.dumps({"notes": "a\u0000b"}))):
         resp = opts.client.post(f"{URL}/{opts.bi4_group_id}", {"metadata": metadata})
         _assert_400(resp, NUL_MESSAGE, label)
 
@@ -119,27 +121,42 @@ def test_nul_custom_endpoint(opts):
     _assert_400(resp, NUL_MESSAGE, "login")
 
 
-@th.django_unit_test("only a request that holds a NUL has its database error turned into a 400")
+@th.django_unit_test("a NUL character in the URL path is a 400")
+def test_nul_path(opts):
+    _assert_400(opts.client.get("/s/a%00b"), NUL_MESSAGE, "path")
+
+
+@th.django_unit_test("only a refused NUL the request sent becomes a 400; other database errors stay")
 def test_other_data_errors_stay(opts):
     from django.db import DataError
     from objict import objict
+    from psycopg import errors as pg
     from mojo import errors as me
     from mojo.decorators.http import _call_view
 
-    def view(request):
-        raise DataError("value too long for type character varying(32)")
+    nul_text = pg.DataError("PostgreSQL text fields cannot contain NUL (0x00) bytes")
+    nul_json = pg.UntranslatableCharacter("unsupported Unicode escape sequence")
+    too_long = pg.StringDataRightTruncation("value too long for type character varying(32)")
+    clean = {"name": "ok"}
+    dirty = {"rows": [{"name": "a\u0000"}]}
 
-    def raised(data):
+    def raised(cause, data):
+        def view(request):
+            raise DataError(str(cause)) from cause
         try:
             _call_view(view, objict(DATA=objict(data)), (), {})
         except Exception as err:
             return err
 
-    assert_true(isinstance(raised({"name": "ok"}), DataError),
-                "a DataError the request did not cause must stay an unhandled error")
-    err = raised({"rows": [{"name": "a\u0000"}]})
-    assert_true(isinstance(err, me.ValueException), f"a NUL in the request must be a ValueException, got {err!r}")
-    assert_eq(err.status, 400, "the refusal must be a 400")
+    for cause in (nul_text, nul_json):
+        err = raised(cause, dirty)
+        assert_true(isinstance(err, me.ValueException) and err.status == 400,
+                    f"{cause!r} on a request with a NUL must be a 400, got {err!r}")
+        assert_true(err.__suppress_context__, "the database's message must not reach the stack trace")
+        assert_true(isinstance(raised(cause, clean), DataError),
+                    f"{cause!r} the request did not cause must stay unhandled")
+    assert_true(isinstance(raised(too_long, dirty), DataError),
+                "a NUL elsewhere in the request must not hide an unrelated database error")
 
 
 @th.django_unit_test("a paging number past the bigint range is a 400 naming the parameter")
@@ -178,11 +195,14 @@ def test_incident_with_nul_saved(opts):
     category = f"{PREFIX}{_uuid.uuid4().hex[:12]}"
     event = reporter.record_event(
         "bad\u0000details", category=category, group=None,
-        request_data={"name": "a\u0000b", "k\u0000": ["x\u0000", {"y": "\u0000"}]})
+        request_data={"name": "a\u0000b", "k\u0000": ["x\u0000", {"y": "\u0000"}],
+                      "password\u0000": "bi4-secret"})
     try:
         saved = Event.objects.get(pk=event.pk)
         assert_true("\u0000" not in repr(saved.metadata) and "\\x00" not in repr(saved.metadata),
                     f"no NUL may be stored: {saved.metadata}")
         assert_eq(saved.metadata["request_data"]["name"], "ab", "the rest of the value must be kept")
+        assert_true("bi4-secret" not in repr(saved.metadata),
+                    "a NUL in a sensitive key must not get its value past the redaction")
     finally:
         Event.objects.filter(category=category).delete()

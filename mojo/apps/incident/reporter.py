@@ -520,8 +520,9 @@ def _create_event_dict(details, title=None, category="api_error", level=1, reque
     processed_kwargs = {}
     # Sanitize the complete mapping first. Sensitive scalar kwargs (for
     # example token="...") used to bypass the dict-only branch below and were
-    # persisted verbatim in Event metadata.
-    for k, v in sanitize_dict(kwargs).items():
+    # persisted verbatim in Event metadata. NULs go before that, so a key like
+    # "password\0" is redacted too.
+    for k, v in sanitize_dict(strip_nul(kwargs)).items():
         if k not in event_data:
             if isinstance(v, dict):
                 processed_kwargs[k] = sanitize_dict(v)
@@ -535,8 +536,8 @@ def _create_event_dict(details, title=None, category="api_error", level=1, reque
     event_metadata.update(processed_kwargs)
     event_metadata.update(key_metadata)
     event_data['metadata'] = event_metadata
-    # The request's own text is copied in above, and one NUL character in it
-    # would make PostgreSQL refuse the whole event.
+    # The request's own text is copied in above too, and one NUL character in
+    # it would make PostgreSQL refuse the whole event.
     return strip_nul(event_data)
 
 def is_json_serializable(value):
