@@ -90,7 +90,7 @@ class Invoice(Revisioned, MojoModel):
         POST_SAVE_ACTIONS = [
             "issue", "void", "use_credit", "write_off", "credit", "add_line", "remove_line",
             "add_discount", "remove_discount", "set_shipping", "rebill"]
-        SEARCH_FIELDS = ["number", "reference", "po_number"]
+        SEARCH_FIELDS = ["number", "reference", "po_number", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "issuer", "mode", "currency", "state", "number",
             "subtotal_amount", "discount_amount", "shipping_amount", "total_amount",

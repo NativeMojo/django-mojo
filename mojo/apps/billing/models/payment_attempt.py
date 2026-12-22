@@ -63,7 +63,7 @@ class PaymentAttempt(Revisioned, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = []
-        SEARCH_FIELDS = ["uuid", "provider_ref"]
+        SEARCH_FIELDS = ["uuid", "provider_ref", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "invoice", "provider", "payment_method", "amount",
             "currency", "status", "provider_ref", "failure_code", "source", "expires_at",
@@ -72,20 +72,32 @@ class PaymentAttempt(Revisioned, MojoModel):
             "basic": {"fields": [
                 "id", "uuid", "revision", "account_id", "invoice_id", "provider_id", "amount",
                 "currency", "status", "failure_code", "source"]},
-            "list": {"fields": [
-                "id", "uuid", "revision", "created", "account_id", "invoice_id", "provider_id",
-                "amount", "currency", "status", "provider_ref", "failure_code", "source",
-                "expires_at", "checked_at"]},
+            "list": {
+                "fields": [
+                    "id", "uuid", "revision", "created", "account_id", "invoice_id",
+                    "provider_id", "amount", "currency", "status", "provider_ref",
+                    "failure_code", "source", "expires_at", "checked_at"],
+                "extra": [("bill_number", "invoice_number")],
+                "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "account_id", "invoice_id",
                     "provider_id", "amount", "currency", "status", "provider_ref",
                     "failure_code", "source", "expires_at", "checked_at"],
+                "extra": [("bill_number", "invoice_number")],
                 "graphs": {"payment_method": "default"}},
             "customer": {
                 "fields": ["uuid", "amount", "currency"],
                 "extra": [("customer_status", "status")]},
         }
+
+    @classmethod
+    def on_rest_list(cls, request, queryset=None):
+        queryset = cls.objects.all() if queryset is None else queryset
+        return super().on_rest_list(request, queryset.select_related("account", "invoice"))
+
+    def bill_number(self):
+        return self.invoice.number
 
     def is_open(self):
         return self.status in OPEN

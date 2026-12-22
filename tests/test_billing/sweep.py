@@ -124,7 +124,8 @@ def test_list_queries(opts):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
     from mojo.apps.billing.models import (
-        ApprovalRequest, BillingProvider, PaymentAttempt, PaymentMethod, ProviderEvent, ShippingOption)
+        ApprovalRequest, BillingEvent, BillingProvider, PaymentAttempt, PaymentMethod, ProviderEvent,
+        ShippingOption)
     from mojo.apps.billing.services import credits, discounts, pending
     from mojo.helpers import dates
     from tests.test_billing import _helpers as bt
@@ -139,8 +140,10 @@ def test_list_queries(opts):
         ShippingOption.objects.create(issuer=account.issuer, slug="x", name="x", currency="USD")
         for state in ({}, {"pay_first": True}):
             w.subscribe(account, w.plan(issuer=account.issuer), **state)
-        ApprovalRequest.objects.create(issuer=account.issuer, account=account, kind="goodwill",
-                                       expires_at=dates.utcnow())
+        person = w.user()
+        ApprovalRequest.objects.create(issuer=account.issuer, account=account, invoice=bill, kind="goodwill",
+                                       expires_at=dates.utcnow(), requested_by=person, decided_by=person)
+        BillingEvent.objects.filter(account=account).update(user=person)
         provider = BillingProvider.objects.create(issuer=account.issuer, kind="fake", mode="test")
         method = PaymentMethod.objects.create(
             account=account, provider=provider, provider_ref=bt.new_key(), kind="card")

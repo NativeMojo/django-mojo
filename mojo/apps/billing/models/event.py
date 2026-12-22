@@ -5,6 +5,13 @@ from mojo.models import MojoModel
 from .revisioned import new_uuid
 
 
+def name_of(user, actor):
+    """Who did it, for people. None for billing itself, and for a person who was erased."""
+    if user and user.display_name:
+        return user.display_name
+    return f"API key {actor['api_key_id']}" if actor.get("api_key_id") else None
+
+
 class BillingEvent(models.Model, MojoModel):
     """One row per billing write: the audit entry, and the receipt that makes
     a retry with the same request ID return the first result."""
@@ -54,13 +61,24 @@ class BillingEvent(models.Model, MojoModel):
         GRAPHS = {
             "basic": {"fields": ["id", "uuid", "issuer_id", "account_id", "invoice_id", "payment_id",
                                  "kind", "user_id", "reason"]},
-            "list": {"fields": ["id", "uuid", "created", "issuer_id", "account_id", "invoice_id",
-                                "payment_id", "kind", "user_id", "reason"]},
+            "list": {
+                "fields": ["id", "uuid", "created", "issuer_id", "account_id", "invoice_id",
+                           "payment_id", "kind", "user_id", "reason"],
+                "extra": [("done_by", "actor_name")]},
             "default": {
                 "fields": ["id", "uuid", "created", "modified", "account", "invoice", "payment",
                            "kind", "user", "actor", "reason", "data", "sent_at"],
+                "extra": [("done_by", "actor_name")],
                 "graphs": {"issuer": "basic"}},
         }
+
+    @classmethod
+    def on_rest_list(cls, request, queryset=None):
+        queryset = cls.objects.all() if queryset is None else queryset
+        return super().on_rest_list(request, queryset.select_related("user"))
+
+    def done_by(self):
+        return name_of(self.user, self.actor)
 
     def __str__(self):
         return f"BillingEvent({self.pk})"

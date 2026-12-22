@@ -36,7 +36,7 @@ class PendingItem(Revisioned, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = ["remove"]
-        SEARCH_FIELDS = ["description"]
+        SEARCH_FIELDS = ["description", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "description", "quantity", "unit_amount",
             "tax_category", "detail", "reason", "line", "is_active"]
@@ -44,15 +44,22 @@ class PendingItem(Revisioned, MojoModel):
             "basic": {"fields": [
                 "id", "revision", "account_id", "description", "quantity", "unit_amount",
                 "tax_category", "line_id", "is_active"]},
-            "list": {"fields": [
-                "id", "revision", "created", "account_id", "description", "quantity",
-                "unit_amount", "tax_category", "reason", "line_id", "is_active"]},
+            "list": {
+                "fields": [
+                    "id", "revision", "created", "account_id", "description", "quantity",
+                    "unit_amount", "tax_category", "reason", "line_id", "is_active"],
+                "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "revision", "created", "modified", "description", "quantity",
                     "unit_amount", "tax_category", "detail", "reason", "line_id", "is_active"],
                 "graphs": {"account": "basic"}},
         }
+
+    @classmethod
+    def on_rest_list(cls, request, queryset=None):
+        queryset = cls.objects.all() if queryset is None else queryset
+        return super().on_rest_list(request, queryset.select_related("account"))
 
     @classmethod
     def create_from_request(cls, request, **kwargs):

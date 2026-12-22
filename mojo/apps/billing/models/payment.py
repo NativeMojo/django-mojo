@@ -54,7 +54,8 @@ class Payment(Revisioned, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = ["return_payment"]
-        SEARCH_FIELDS = ["reference", "provider_ref"]
+        SEARCH_FIELDS = ["reference", "provider_ref", "account__name"]
+        FILTER_RELATED = ["account__mode"]      # to leave out test money
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "method_kind", "amount", "unused_amount",
             "currency", "state", "reference", "received_on", "hold_until", "attempt",

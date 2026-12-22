@@ -41,15 +41,17 @@ class CreditNote(models.Model, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = []
-        SEARCH_FIELDS = ["number"]
+        SEARCH_FIELDS = ["number", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "account", "issuer", "invoice", "mode", "currency", "number",
             "total_amount", "reason", "customer_note", "issued_on", "lines"]
         GRAPHS = {
             "basic": {"fields": ["id", "uuid", "account_id", "invoice_id", "mode", "currency",
                                  "number", "total_amount", "issued_on"]},
-            "list": {"fields": ["id", "uuid", "created", "account_id", "invoice_id", "mode",
-                                "currency", "number", "total_amount", "reason", "issued_on"]},
+            "list": {
+                "fields": ["id", "uuid", "created", "account_id", "invoice_id", "mode",
+                           "currency", "number", "total_amount", "reason", "issued_on"],
+                "graphs": {"account": "basic"}},
             "default": {
                 "fields": ["id", "uuid", "created", "modified", "account_id", "invoice_id", "mode",
                            "currency", "number", "total_amount", "reason", "customer_note",
@@ -57,6 +59,11 @@ class CreditNote(models.Model, MojoModel):
                 "graphs": {"issuer": "basic", "lines": "default"}},
             "customer": {"fields": ["number", "issued_on", "total_amount", "customer_note"]},
         }
+
+    @classmethod
+    def on_rest_list(cls, request, queryset=None):
+        queryset = cls.objects.all() if queryset is None else queryset
+        return super().on_rest_list(request, queryset.select_related("account"))
 
     def __str__(self):
         return f"CreditNote({self.pk})"

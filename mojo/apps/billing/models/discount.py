@@ -48,7 +48,7 @@ class Discount(Revisioned, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = ["end"]
-        SEARCH_FIELDS = ["name"]
+        SEARCH_FIELDS = ["name", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "subscription", "name", "percent_bps",
             "fixed_amount", "covers", "starts_on", "ends_on", "next_invoice_only", "used_on",
@@ -58,10 +58,12 @@ class Discount(Revisioned, MojoModel):
                 "id", "revision", "account_id", "subscription_id", "name", "percent_bps",
                 "fixed_amount", "starts_on", "ends_on", "next_invoice_only", "used_on_id",
                 "is_active"]},
-            "list": {"fields": [
-                "id", "revision", "created", "account_id", "subscription_id", "name",
-                "percent_bps", "fixed_amount", "covers", "starts_on", "ends_on",
-                "next_invoice_only", "used_on_id", "reason", "is_active"]},
+            "list": {
+                "fields": [
+                    "id", "revision", "created", "account_id", "subscription_id", "name",
+                    "percent_bps", "fixed_amount", "covers", "starts_on", "ends_on",
+                    "next_invoice_only", "used_on_id", "reason", "is_active"],
+                "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "revision", "created", "modified", "subscription_id", "name",
@@ -69,6 +71,11 @@ class Discount(Revisioned, MojoModel):
                     "next_invoice_only", "used_on_id", "reason", "is_active"],
                 "graphs": {"account": "basic"}},
         }
+
+    @classmethod
+    def on_rest_list(cls, request, queryset=None):
+        queryset = cls.objects.all() if queryset is None else queryset
+        return super().on_rest_list(request, queryset.select_related("account"))
 
     @classmethod
     def create_from_request(cls, request, **kwargs):
