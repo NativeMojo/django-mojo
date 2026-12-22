@@ -147,7 +147,8 @@ an OAuth landing alike:
 
 - The code field takes the 6-digit authenticator code. Spaces are ignored;
   anything that is not exactly six digits is refused on the page and nothing is
-  sent, so the same challenge stays usable. "Use a recovery code instead"
+  sent, so the same challenge stays usable. The field has no length limit, so a
+  pasted seven-digit value is refused whole rather than cut to six and sent. "Use a recovery code instead"
   switches the same step to a recovery code. "Start over" abandons it.
 - Nothing is stored until the code is verified. The `mfa_token` stays in page
   memory only, never in storage or the URL. The first-factor password field is
@@ -196,6 +197,10 @@ cancelled, and an answer that arrives anyway is refused before anything is
 stored. `verifyTotp` and `recoverTotp` also take `group_uuid` and resolve like
 `login`: a session (stored), or a temporary-password challenge (not stored). An
 answer with `status: false` is rejected, never treated as a challenge.
+`startOAuthLogin` takes the same `signal` option: once it is aborted, a late
+begin answer never sends the page to the provider. The hosted pages start a
+provider restart ("Start over" or "Try again") as its own attempt, so a newer
+sign-in or leaving the page cancels it.
 
 OAuth sign-in skips this step by default, because the framework treats the
 provider as a second factor
