@@ -23,6 +23,7 @@ CALL_SITES = {
     "mojo/apps/dnsman/services/acme_hub_upgrade.py",
     "mojo/apps/dnsman/services/connection_config.py",
     "mojo/apps/edge/management/commands/migrate_locked.py",
+    "mojo/apps/incident/management/commands/report_os_python.py",
     # Hash-derived keys, deliberately unregistered (see the registry docstring).
     "mojo/apps/account/services/health_snapshot.py",
     "mojo/helpers/advisory_locks.py",

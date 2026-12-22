@@ -496,6 +496,33 @@ class RuleSet(models.Model, MojoModel):
         )
 
     @classmethod
+    def ensure_os_python_rules(cls):
+        """Create the opt-in OS Python repair policy (#14766).
+
+        Events from `manage.py report_os_python` reach this RuleSet through
+        their `scope` (`deploy:os_python`). Only failed, refused and unknown
+        repair outcomes are published (level 5 or higher); healthy and repaired
+        nodes are recorded without the rules engine. Never added to
+        ensure_default_rules(): like ensure_aws_version_rules it stays opt-in
+        per deployment.
+        """
+        from mojo.apps.incident.management.commands.report_os_python import (
+            CATEGORY, RULESET_NAME,
+        )
+        return cls._create_ruleset(
+            category=CATEGORY,
+            name=RULESET_NAME,
+            priority=5,
+            match_by=MatchBy.ALL,
+            bundle_by=BundleBy.NONE,
+            handler="notify://perm@manage_security,ticket://?priority=8&category=os-python&maestro=1",
+            rules=[
+                {"name": "Level >= 5", "field_name": "level",
+                 "comparator": ">=", "value": "5", "value_type": "int"},
+            ],
+        )
+
+    @classmethod
     def ensure_infra_drift_rules(cls):
         """Create the opt-in fleet-drift policy.
 

@@ -1378,6 +1378,7 @@ Every blocking rule a legitimate user could trip carries a `trigger_count`, so o
 | TCP Overload | `system:health:tcp` | level >= 8 | `notify://perm@manage_security` | HOSTNAME, 30min |
 | AWS Version Drift | `aws:versions` (matched by event **scope**) | level >= 5 | `notify://perm@manage_security,ticket://?priority=8&category=aws-version-drift&maestro=1` | NONE |
 | Infrastructure Drift | `infra:drift` (matched by event **scope**) | level >= 5 | `notify://perm@manage_security` | NONE |
+| OS Python Repair | `deploy:os_python` (matched by event **scope**) | level >= 5 | `notify://perm@manage_security,ticket://?priority=8&category=os-python&maestro=1` | NONE |
 
 `ensure_health_rules()` creates the first three. The two AWS ones are opt-in
 (`RuleSet.ensure_aws_version_rules()` / `RuleSet.ensure_infra_drift_rules()`, or
@@ -1385,6 +1386,42 @@ Every blocking rule a legitimate user could trip carries a `trigger_count`, so o
 `infra:drift` rather than inside the `system:health:` namespace, so neither can
 satisfy the health-defaults bootstrap guard in
 `mojo/apps/incident/cronjobs.py` and suppress the three above.
+
+OS Python Repair is opt-in too (`RuleSet.ensure_os_python_rules()`). On every
+API activation `post_deploy.sh` runs `manage.py report_os_python` after
+`manage.py check`; it reads the outcome record `/var/lib/mojo/os_python.json`
+written by `python3 -m mojo.deploy.os_python repair` and files one event per
+distinct outcome (the fingerprint lives in the event metadata, so a repeat on
+the next deploy files nothing). `ok`, `not_applicable`, `undone` (level 1) and
+`repaired` (level 2) are recorded without the rules engine, so they never open
+an incident. `refused`, `unknown` (level 6) and `failed` (level 7) are
+published: with the RuleSet they become a ticket pushed to Maestro, without it
+(or without `MAESTRO_API_KEY`) they stay local. A first boot has no Django
+settings yet, so its outcome is reported at the first activation: the record
+keeps up to 10 records it replaced in `history`, and the report files those
+(oldest first) before the current one, each once, so the activation's own
+repair does not hide a boot failure. Each record, current or in `history`,
+that replaced an unreadable one (`history_dropped`) gives one level-6
+`unknown` event saying earlier outcomes were lost, keyed on that record's
+time, so it is reported once. A session-level advisory lock on the fingerprint
+(`advisory_locks.OS_PYTHON_REPORT`) is held from the check through the
+publish, so overlapping reports file one event. A problem event is saved with
+`os_python_published: false` and set to true once `publish()` returns; if
+publishing failed before an incident was attached, the next report publishes
+that same event again, up to two attempts in all (`os_python_publish_attempts`,
+counted before each try). After the second failure it is marked
+`os_python_publish_failed: true`, never tried again, and stays as the saved
+problem event. An event that has an incident is never published again: its
+ticket and Maestro push are the rules engine's. Each entry is reported on its
+own, so one that fails never stops the later ones (the current record
+included); the command then exits non-zero and post_deploy logs a warning.
+The record caps each path list at 20 (#14764) with a `<list>_more` count and
+a `<list>_sha256` of the full list; both are part of the fingerprint, so an
+outcome is reported once as it moves into `history`, and two outcomes that
+share their first 20 paths stay distinct. An `outcome` that is not a known string is `unknown`. Files an
+`undo` left aside (the record's `kept_aside`) are listed in the event, up to
+20, for the operator to restore or remove. Reporting is warn-only and never
+stops a deploy.
 
 Infrastructure Drift is **notify only** — no `ticket://`. Drift is a one-minute
 reconciliation in System Setup, and on an externally-managed estate it recurs
