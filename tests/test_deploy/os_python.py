@@ -408,3 +408,237 @@ def test_record_fails_after_repair(opts):
         assert len(_destinations(root)) == 7, "the repair itself was written"
     finally:
         shutil.rmtree(root)
+
+
+# ── review 315140 (Brenda), Lead decisions 315144 ──
+
+def _creator(os_python):
+    """The destination writer the tool uses by default (never patched)."""
+    return getattr(os_python, "_create_new", None) or os_python._atomic_write
+
+
+@th.django_unit_test("#14764 review 315140 #1: a file that appears at a destination during repair is never overwritten")
+def test_foreign_appears_during_repair(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    real = _creator(os_python)
+    operator = "#!/bin/sh\n# operator's own dnf\nexec /opt/dnf \"$@\"\n"
+    calls = []
+
+    def racing(full, content, mode):
+        calls.append(full)
+        if len(calls) == 1:
+            # another writer (not this tool, so not under its lock) drops a file
+            _write(root, "/usr/local/bin/dnf", operator, 0o755)
+        return real(full, content, mode)
+
+    try:
+        run = _broken_runner()
+        result = os_python.repair(root=root, run=run, owner_uid=os.geteuid(), write=racing)
+        assert _read(root, "/usr/local/bin/dnf") == operator, "the operator's dnf must be left as is"
+        assert result["items"]["dnf"]["status"] == "refused", result["items"]
+        assert result["outcome"] in ("refused", "failed") and result["exit"] != 0, result
+        assert "/usr/local/bin/dnf" not in result.get("written", []), result
+        assert result.get("written"), f"what was written is listed: {result}"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315140 #2: /etc/os-release as a link to ../usr/lib/os-release is AL2023")
+def test_os_release_symlink_and_fallback(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        text = _read(root, "/etc/os-release")
+        os.unlink(root + "/etc/os-release")
+        _write(root, "/usr/lib/os-release", text)
+        os.symlink("../usr/lib/os-release", root + "/etc/os-release")
+        result = _repair(root, _broken_runner())
+        assert result["outcome"] == "repaired", f"standard AL2023 layout: {result}"
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        text = _read(root, "/etc/os-release")
+        os.unlink(root + "/etc/os-release")
+        _write(root, "/usr/lib/os-release", text)
+        result = os_python.check(root=root, run=_broken_runner())
+        assert result["outcome"] == "mismatch", f"falls back to /usr/lib/os-release: {result}"
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        os.unlink(root + "/etc/os-release")
+        run = _broken_runner()
+        result = _repair(root, run)
+        assert result["outcome"] == "unknown" and result["exit"] == 3, f"no identity is unknown: {result}"
+        assert _destinations(root) == [] and run.commands == [], (result, run.commands)
+        os.symlink("/proc/self/environ", root + "/etc/os-release")
+        result = os_python.check(root=root, run=run)
+        assert result["outcome"] == "unknown", f"a link out of the root is not followed: {result}"
+        result = os_python.undo(root=root, run=run, owner_uid=os.geteuid())
+        assert result["outcome"] == "unknown" and result["exit"] == 3, result
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315140 #3: a failed daemon-reload or reset-failed is failed, exit 1")
+def test_systemd_failures(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        run = _broken_runner([("systemctl daemon-reload", (1, "", "Failed to reload daemon"))])
+        result = _repair(root, run)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert len(result.get("written", [])) == 7, result
+        assert "daemon-reload" in json.dumps(result["problems"]), result
+        assert not [c for c in run.commands if "reset-failed" in c], "no reset after a failed reload"
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        run = _broken_runner([("systemctl reset-failed", (1, "", "Unit not loaded"))])
+        result = _repair(root, run)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert "reset-failed" in json.dumps(result["problems"]), result
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        run = FakeRunner([("systemctl daemon-reload", (1, "", "Failed to reload daemon"))])
+        result = os_python.undo(root=root, run=run, owner_uid=os.geteuid())
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert len(result.get("removed", [])) == 7, result
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315140 #4: --no-reload issues only read-only systemctl verbs and says the unit check is deferred")
+def test_no_reload_command_list(opts):
+    root = _node()
+    try:
+        run = _broken_runner()
+        result = _repair(root, run, reload=False)
+        assert result["outcome"] == "repaired", result
+        verbs = sorted({c.split()[1] for c in run.commands if c.startswith("systemctl ")})
+        assert set(verbs) <= {"cat", "list-units"}, f"only read-only systemctl verbs: {run.commands}"
+        assert result.get("deferred"), f"the unit check is reported as deferred: {result}"
+        assert "daemon-reload" in json.dumps(result["deferred"]), result
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315140 #5: a group/other-writable record or a linked lock is refused, nothing written")
+def test_record_and_lock_checks(opts):
+    root = _node()
+    try:
+        _write(root, "/var/lib/mojo/os_python.json", "{}\n", 0o666)
+        os.chmod(root + "/var/lib/mojo", 0o700)
+        os.chmod(root + "/var/lib/mojo/os_python.json", 0o666)
+        result = _repair(root, _broken_runner())
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+        assert _destinations(root) == [], _destinations(root)
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        os.makedirs(root + "/var/lib/mojo", mode=0o700)
+        _write(root, "/var/lib/mojo/os_python.lock", "", 0o600)
+        os.link(root + "/var/lib/mojo/os_python.lock", root + "/var/lib/mojo/other")
+        try:
+            result = _repair(root, _broken_runner())
+        except RuntimeError as err:
+            result = {"outcome": "refused", "exit": 3, "problems": [str(err)]}
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+        assert _destinations(root) == [], _destinations(root)
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315140 #5: the record keeps no raw probe text")
+def test_record_has_no_probe_text(opts):
+    root = _node()
+    try:
+        marker = "PROBE-MARKER-7f3a"
+        run = _broken_runner([("/usr/bin/dnf --version", (1, "", f"Segmentation fault {marker}"))])
+        _write(root, "/usr/bin/dnf", "#!/usr/libexec/platform-python\n", 0o755)
+        result = _repair(root, run)
+        assert result["outcome"] == "unknown", result
+        record = _read(root, "/var/lib/mojo/os_python.json")
+        assert marker not in record, f"raw probe text persisted: {record}"
+        value = json.loads(record)
+        assert value["items"]["dnf"]["status"] == "unknown" and value["items"]["dnf"].get("reason"), value
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315140 #6: refused or a failed record after other repairs lists written; record failure is failed")
+def test_partial_refusal_history(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _write(root, "/usr/local/bin/aws", "#!/bin/sh\n# operator's own\n", 0o755)
+        result = _repair(root, _broken_runner())
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+        assert len(result.get("written", [])) == 6, f"refused after other repairs keeps written: {result}"
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        _write(root, "/usr/local/bin/aws", "#!/bin/sh\n# operator's own\n", 0o755)
+
+        def no_space(full, content, mode):
+            raise OSError(28, "No space left on device")
+
+        result = os_python.repair(root=root, run=_broken_runner(), owner_uid=os.geteuid(), write_record=no_space)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert len(result.get("written", [])) == 6, result
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315140 #7: undo checks the record before removing anything")
+def test_undo_record_preflight(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        os.unlink(root + "/var/lib/mojo/os_python.json")
+        os.symlink(root + "/etc/os-release", root + "/var/lib/mojo/os_python.json")
+        try:
+            result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+        except RuntimeError as err:
+            result = {"outcome": "refused", "exit": 3, "problems": [str(err)]}
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+        assert len(_destinations(root)) == 7, f"nothing removed: {_destinations(root)}"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315140 #7: undo failing after the first removal is failed, lists removed and still reloads")
+def test_undo_fails_after_first_removal(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        calls = []
+
+        def flaky(full):
+            calls.append(full)
+            if len(calls) == 2:
+                raise OSError(30, "Read-only file system")
+            os.unlink(full)
+
+        run = FakeRunner()
+        try:
+            result = os_python.undo(root=root, run=run, owner_uid=os.geteuid(), remove=flaky)
+        except TypeError as err:
+            result = {"outcome": "no remove seam", "error": str(err)}
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert len(result.get("removed", [])) == 1, result
+        assert [c for c in run.commands if "daemon-reload" in c], "a removed drop-in is still reloaded"
+        record = json.loads(_read(root, "/var/lib/mojo/os_python.json"))
+        assert record["outcome"] == "failed", record
+    finally:
+        shutil.rmtree(root)

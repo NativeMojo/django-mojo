@@ -1463,3 +1463,16 @@ def test_os_tools_other_os_absent_cloud_init_and_direct_callers(opts):
     report, _ = _os_tools([("os_python.json", (0, json.dumps({"action": "repair", "outcome": "refused", "at": "x"}), ""))])
     finding = _find(report, "os_tools", "last os_python outcome")
     th.assert_true(finding and finding["status"] == cn.WARN, f"a refused last outcome warns: {report.findings}")
+
+
+@th.django_unit_test()
+def test_os_tools_record_not_an_object(opts):
+    """#14764 review 315140 #8: a record that is valid JSON but not an object is
+    the "record unreadable" INFO, never a crash."""
+    from mojo.deploy import check_node as cn
+    for body in ("null", "[]", "3", '"x"'):
+        report, run = _os_tools([("os_python.json", (0, body, ""))])
+        finding = _find(report, "os_tools", "last os_python outcome")
+        th.assert_true(finding and finding["status"] == cn.INFO and "unreadable" in finding["detail"],
+                       f"{body}: {report.findings}")
+        _no_fail_no_repair(report, run, f"record {body}")
