@@ -113,3 +113,14 @@ def test_list_queries(opts):
     for path in ("issuer", "account", "invoice", "payment", "event"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
+    account = w.account(w.group())
+    few, many = w.pay(account, 10, (w.issued(account), 1)), w.pay(
+        account, 10, *[(w.issued(account), 1) for _ in range(5)])
+
+    def detail(payment):
+        with CaptureQueriesContext(connection) as queries:
+            got = client.get(f"/api/billing/payment/{payment.pk}").json()
+        return len(queries), len(got["data"]["allocations"])
+    detail(few)
+    assert (detail(few)[1], detail(many)[1]) == (1, 5), "a payment lists what it covers"
+    assert detail(few)[0] == detail(many)[0], "a payment on five invoices takes as many queries as one"

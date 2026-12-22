@@ -33,7 +33,7 @@ class PaymentAllocation(models.Model, MojoModel):
         POST_SAVE_ACTIONS = []
         SEARCH_FIELDS = ["kind"]
         NO_SAVE_FIELDS = ["modified", "payment", "invoice", "amount", "kind"]
-        GRAPHS = {"default": {"fields": ["id", "created", "payment", "invoice", "amount", "kind"]}}
+        GRAPHS = {"default": {"fields": ["id", "created", "payment_id", "invoice_id", "amount", "kind"]}}
 
     def __str__(self):
         return f"PaymentAllocation({self.pk})"

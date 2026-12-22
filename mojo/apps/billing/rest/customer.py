@@ -1,7 +1,7 @@
 import mojo.decorators as md
 from mojo.apps.billing.errors import billing_errors
 from mojo.apps.billing.models import BillingAccount, Invoice
-from mojo.apps.billing.services import customer
+from mojo.apps.billing.services.customer import accounts, find, invoices
 
 
 def _page(request, rows, model):
@@ -15,18 +15,18 @@ def _page(request, rows, model):
 @md.requires_auth()
 @billing_errors
 def on_my_accounts(request):
-    return _page(request, customer.accounts(request), BillingAccount)
+    return _page(request, accounts(request), BillingAccount)
 
 
 @md.GET('my/invoices')
 @md.requires_auth()
 @billing_errors
 def on_my_invoices(request):
-    return _page(request, customer.invoices(request, request.DATA.get("account")), Invoice)
+    return _page(request, invoices(request, request.DATA.get("account")), Invoice)
 
 
 @md.GET('my/invoice/<str:uuid>')
 @md.requires_auth()
 @billing_errors
 def on_my_invoice(request, uuid):
-    return customer.find(customer.invoices(request), uuid).to_dict("customer_detail")
+    return find(invoices(request), uuid).to_dict("customer_detail")

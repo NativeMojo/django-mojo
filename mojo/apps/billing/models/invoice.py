@@ -12,8 +12,8 @@ STATES = [("draft", "Draft"), ("issued", "Issued"), ("void", "Void")]
 class Invoice(Revisioned, MojoModel):
     """A bill. Editable while a draft, fixed once issued.
 
-    `balance_amount` and `written_off_amount` are recomputed from the
-    allocations by services.ledger, never edited.
+    services.ledger recomputes `balance_amount` from the allocations.
+    `written_off_amount` is set by write_off and cannot be rebuilt from them.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -114,8 +114,8 @@ class Invoice(Revisioned, MojoModel):
         return self.total_amount - self.balance_amount - self.written_off_amount
 
     def shown_status(self):
-        """The state people see. Sent as `status`. Neither name may be a class
-        attribute, or `?status=` in a list request would be a 500."""
+        """The state people see. Sent as `status`. Never add an attribute named
+        `status` or `paid_amount`: a list request that filters on it would be a 500."""
         if self.state != "issued":
             return self.state
         if not self.balance_amount:
@@ -153,7 +153,7 @@ class Invoice(Revisioned, MojoModel):
         from mojo.apps.billing.models import BillingAccount
         from mojo.apps.billing.services import inputs, invoices
         data = request.DATA
-        account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account")))
+        account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account"), "account"))
         # The framework only checked the group in the request, not the account's.
         cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(account=account))
         data = inputs.only(data, "account", "idempotency_key", "lines", "reference", "po_number",

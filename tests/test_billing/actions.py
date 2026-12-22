@@ -4,6 +4,11 @@ from tests.test_billing import _helpers as bt
 
 ACTIONS = {"issue": {}, "void": {"reason": "x"}, "write_off": {"reason": "x"},
            "use_credit": {"amount": 5}, "return_payment": {"reason": "x"}}
+AUDIT = {   # the event each action writes
+    "issue": ("invoice.issued", {"total_amount": 100}), "void": ("invoice.voided", {}),
+    "write_off": ("invoice.written_off", {"amount": 100}),
+    "use_credit": ("invoice.credit_used", {"amount": 5}),
+    "return_payment": ("payment.returned", {"amount": 10})}
 
 
 def _target(w, account, name):
@@ -29,6 +34,7 @@ def test_every_action(opts):
     account = w.account(w.group())
     person = w.user(*bt.STAFF)
     boss, key = w.signed_in(person), w.key(account.group, *bt.STAFF)
+    assert _events(account).get().kind == "account.created", "creating an account writes an event"
     for name, values in ACTIONS.items():
         row, path = _target(w, account, name)
         good = bt.action(row, **values)
@@ -56,6 +62,9 @@ def test_every_action(opts):
         event = _events(account).first()
         assert _events(account).count() == before + 1 and event.user_id == person.pk, \
             f"{name} must write one event with the person who did it"
+        assert (event.kind, event.data, event.reason) == (*AUDIT[name], values.get("reason", "")) and \
+            row.pk in (event.invoice_id, event.payment_id), \
+            f"{name} wrote the wrong event: {event.kind} {event.data} {event.reason!r}"
         again = boss.post(path, {name: good})
         assert again.status_code == 200 and again.json["data"] == done.json["data"], \
             f"a repeated {name} must return the same record"
@@ -65,6 +74,8 @@ def test_every_action(opts):
         event = _events(account).first()
         assert event.user_id is None and event.actor.get("api_key_id") and "user_id" not in event.actor, \
             f"{name} by a key must name the key, not a person: {event.actor}"
+        if name == "use_credit":
+            assert done.json["data"]["paid_amount"] == 5, f"only the amount asked for is used: {done.json}"
     bt.assert_books(account)
 
 
@@ -90,7 +101,8 @@ def test_record_payment(opts):
     person = w.user("record_payments")
     clerk = w.signed_in(person)
     bill = w.issued(account)
-    good = bt.payment_body(account, 100, invoices=[{"invoice": bill.pk}])
+    good = bt.payment_body(account, 100, invoices=[{"invoice": bill.pk}], reference="CHK 9",
+                           hold_until="2099-01-01T00:00:00Z")
     before = _events(account).count()
     for why, body, expected in (
             ("no request ID", {k: v for k, v in good.items() if k != "idempotency_key"},
@@ -101,6 +113,8 @@ def test_record_payment(opts):
             ("a currency", {**good, "currency": "EUR"}, (400, "invalid_field")),
             ("too much for the invoice", {**good, "invoices": [{"invoice": bill.pk, "amount": 101}]},
              (422, "over_limit")),
+            ("a misspelled amount on an invoice", {**good, "invoices": [{"invoice": bill.pk, "amuont": 5}]},
+             (400, "invalid_field")),
             ("an unknown method", {**good, "method_kind": "barter"}, (400, "invalid_field")),
             ("a list as the account", {**good, "account": [account.pk]}, (400, "invalid_field")),
             ("a hold that is a number", {**good, "hold_until": 25}, (400, "invalid_field")),
@@ -112,6 +126,11 @@ def test_record_payment(opts):
     done = clerk.post("payment", good)
     assert done.status_code == 200 and done.json["data"]["amount"] == 100, f"the payment must work: {done.json}"
     assert bt.fresh(bill).balance_amount == 0, "the invoice is paid"
+    stored = Payment.objects.get(pk=done.json["data"]["id"])
+    assert stored.hold_until.isoformat() == "2099-01-01T00:00:00+00:00" and stored.reference == "CHK 9", \
+        f"the hold and the reference must be kept: {stored.hold_until} {stored.reference!r}"
+    assert [(a["invoice_id"], a["amount"]) for a in done.json["data"]["allocations"]] == [(bill.pk, 100)], \
+        f"the reply says what the payment covers: {done.json}"
     again = clerk.post("payment", good)
     assert again.status_code == 200 and again.json["data"]["id"] == done.json["data"]["id"], \
         "a retry with the old revision gets the same payment"
@@ -167,11 +186,14 @@ def test_edits(opts):
         ["", None, "", [], {}, ""], f"null must clear optional fields: {got.json}"
     for bad in ({"name": None}, {"name": ""}, {"email": "nope"}, {"terms_days": -1}, {"terms_days": "x"},
                 {"extra_emails": ["a@example.com", "A@example.com"]}, {"billing_address": {"zip": "1"}},
-                {"billing_address": [1]}):
+                {"billing_address": {"line1": "x" * 256}}, {"billing_address": [1]}):
         assert bt.answer(edit(**bad)) == (400, "invalid_field"), f"{bad} must be refused"
     assert edit(billing_address={"line1": "2"}).status_code == 200, "an address can be set"
     assert edit(billing_address={"city": "X"}).json["data"]["billing_address"] == {"city": "X"}, \
         "an address is replaced, not merged"
+    event = _events(account).first()
+    assert (event.kind, event.data) == ("account.updated", {"fields": ["billing_address"]}), \
+        f"an edit's event names the field, never its value: {event.kind} {event.data}"
     assert bt.answer(boss.post(path, {"name": "x"})) == (400, "invalid_field"), "an edit needs a revision"
     assert bt.answer(boss.post(path, {"name": "x", "expected_revision": 1})) == (409, "record_changed"), \
         "an edit with an old revision is refused"
@@ -185,7 +207,7 @@ def test_edits(opts):
 
 @th.django_unit_test("creates: accounts and issuers refuse duplicates and bad payers")
 def test_creates(opts):
-    from mojo.apps.billing.models import BillingEvent
+    from mojo.apps.billing.models import BillingEvent, Invoice
     w = bt.World(opts, "act-new")
     boss, group, person = w.staff(*bt.STAFF, "configure_billing"), w.group(), w.user()
     body = {"group": group.pk, "name": "Acme", "issuer": w.issuer.slug}
@@ -212,11 +234,20 @@ def test_creates(opts):
     for bad in ({"legal_name": "x"}, {"slug": f"{w.name}x"}, {"slug": f"{w.name}x", "legal_name": "x", "timezone": "Mars/X"},
                 {"slug": f"{w.name}x", "legal_name": "x", "currency": "usd"}):
         assert bt.answer(boss.post("issuer", bad)) == (400, "invalid_field"), f"issuer {bad} must be refused"
-    invoice = {"account": made.json["data"]["id"], "idempotency_key": bt.new_key(),
-               "lines": [{"description": "Work", "quantity": 1.15, "unit_amount": 10}], "due_on": "2099-01-01"}
+    kept = {"due_on": "2099-01-01", "customer_note": "Thanks", "internal_notes": "Call first",
+            "po_number": "PO-3", "reference": "JOB-3", "payment_instructions": "Wire"}
+    invoice = {"account": str(made.json["data"]["id"]), "idempotency_key": bt.new_key(), **kept,
+               "lines": [{"description": "Work", "quantity": 1.15, "unit_amount": 10},
+                         {"description": "Extra", "quantity": 1, "unit_amount": 0}]}
     draft = boss.post("invoice", invoice)
     assert draft.status_code == 200 and draft.json["data"]["total_amount"] == 12, f"a draft is created: {draft.json}"
     assert draft.json["data"]["currency"] == "EUR", "in the account's currency"
+    assert {name: draft.json["data"][name] for name in kept} == kept, f"every posted field is kept: {draft.json}"
+    assert [line["description"] for line in draft.json["data"]["lines"]] == ["Work", "Extra"], \
+        "the lines keep their order and text"
+    path, row = f"invoice/{draft.json['data']['id']}", Invoice.objects.get(pk=draft.json["data"]["id"])
+    issued = boss.post(path, {"issue": bt.action(row, due_on="2099-02-02")})
+    assert issued.json["data"]["due_on"] == "2099-02-02", f"a due date sent with issue is used: {issued.json}"
     assert boss.post("invoice", invoice).json["data"]["id"] == draft.json["data"]["id"], "a retry returns it"
     assert bt.answer(boss.post("invoice", {**invoice, "currency": "USD"})) == (400, "invalid_field"), \
         "an invoice cannot name a currency"

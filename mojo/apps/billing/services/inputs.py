@@ -35,7 +35,7 @@ def revision(value):
     return _whole(value, "expected_revision")
 
 
-def pk(value, name="id"):
+def pk(value, name):
     if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) < 20:
         value = int(value)
     return _whole(value, name)

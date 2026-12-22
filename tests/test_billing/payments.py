@@ -147,6 +147,7 @@ def test_currencies(opts):
 @th.django_unit_test("retry: one request ID makes one payment")
 def test_retry(opts):
     from mojo.apps.billing.models import BillingEvent, Payment
+    from mojo.apps.billing.services import invoices
     w = bt.World(opts, "retry")
     account = w.account()
     bill, key = w.issued(account), bt.new_key()
@@ -158,6 +159,18 @@ def test_retry(opts):
         "a retry with the old revision gets the first result"
     assert bt.refusal(w.pay, account, 99, bill, key=key) == "idempotency_conflict", \
         "the same request ID with another amount is refused"
+    hold = "2099-01-01T00:00:00Z"
+    one, two, key = w.issued(account), w.issued(account), bt.new_key()
+    w.pay(account, 50, (one, 5), key=key, hold_until=hold)
+    for why, targets, fields in (("other invoices", [(two, 5)], {"hold_until": hold}), ("no hold", [(one, 5)], {})):
+        assert bt.refusal(w.pay, account, 50, *targets, key=key, **fields) == "idempotency_conflict", \
+            f"the same request ID with {why} is refused"
+    key = bt.new_key()
+    invoices.write_off(one, "x", key=key)
+    for why, call, row in (("another invoice", invoices.write_off, two), ("another action", invoices.void, one)):
+        assert bt.refusal(call, row, "x", key=key) == "idempotency_conflict", \
+            f"the same request ID for {why} is refused"
+    assert bt.fresh(two).balance_amount == 100, "and nothing happens to the other invoice"
     late, key = w.issued(account), bt.new_key()
     assert bt.refusal(w.pay, account, 100, (late, 500), key=key) == "over_limit", "too much is refused"
     assert w.pay(account, 100, late, key=key).amount == 100, "a refused request ID can be used again"

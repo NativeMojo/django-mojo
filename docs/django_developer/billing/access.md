@@ -80,7 +80,7 @@ Later, `summary` and `preview` are not records, so they check for themselves. `p
 **A create** of an account, invoice or payment goes through the billing calls, not a plain save, so the model overrides `create_from_request`. The framework's first check only knows the group in the request. The override checks the real one with an unsaved row:
 
 ```python
-account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account")))
+account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account"), "account"))
 cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(account=account))
 ```
 

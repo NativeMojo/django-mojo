@@ -79,7 +79,7 @@ class Payment(Revisioned, MojoModel):
         from mojo.apps.billing.models import BillingAccount
         from mojo.apps.billing.services import inputs, payments
         data = request.DATA
-        account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account")))
+        account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account"), "account"))
         # The framework only checked the group in the request, not the account's.
         cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(account=account))
         fresh_auth.require_fresh(request, 900)

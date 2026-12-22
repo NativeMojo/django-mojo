@@ -39,7 +39,7 @@ def record_payment(account, amount, method_kind, received_on, key, invoices=(), 
     if not isinstance(invoices, (list, tuple)):
         raise BillingError("invalid_field", "invoices must be a list")
     payment = Payment(
-        account=account, amount=inputs.amount(amount), unused_amount=amount,
+        account=account, amount=inputs.amount(amount),
         currency=account.currency, method_kind=method_kind, reference=reference,
         received_on=inputs.day(received_on, "received_on"),
         hold_until=inputs.moment(hold_until, "hold_until"))

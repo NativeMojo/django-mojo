@@ -90,11 +90,11 @@ class BillingAccount(Revisioned, MojoModel):
         if (group is None) == (user is None):
             raise BillingError("invalid_field", "Send a group or a user, not both")
         if group is not None:
-            payer = {"group": Group.get_instance_or_404(inputs.pk(group))}
+            payer = {"group": Group.get_instance_or_404(inputs.pk(group, "group"))}
             cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(**payer))
         else:
             # Permission first, so a caller cannot probe which users exist.
-            pk = inputs.pk(user)
+            pk = inputs.pk(user, "user")
             cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(user_id=pk))
             payer = {"user": User.get_instance_or_404(pk)}
         account, created = accounts.find_or_create(**payer, **data)

@@ -189,6 +189,8 @@ An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`
 | `write_off` | `reason` | The rest of the balance is no longer expected |
 | `use_credit` | Optional `amount` | Paid from the account's credit, as much as possible without `amount` |
 
+One invoice also has its `lines`, and one invoice or payment has its `allocations`: `invoice_id`, `payment_id`, `amount` and `kind` (`payment`, or `credit` for money left over earlier). A negative `amount` is money taken back.
+
 Rows carry `state` (`draft`, `issued`, `void`) and `status` (`draft`, `open`, `part_paid`, `overdue`, `paid`, `written_off`, `void`), plus `total_amount`, `paid_amount`, `balance_amount` and `written_off_amount`. `status` and `paid_amount` are worked out for each reply, so lists cannot filter on them. Use `state=issued&balance_amount__gt=0` for what is owed, and add `due_on__lt=<today>` for what is overdue.
 
 ### Payments

@@ -35,6 +35,20 @@ def test_each_status(opts):
     assert status.status == status.state == "void" and not status.is_paid, "a void invoice is not paid"
 
 
+@th.django_unit_test("status: dates follow the issuer's time zone")
+def test_time_zone(opts):
+    from mojo.apps.billing.models import Invoice
+    from mojo.apps.billing.services import invoices
+    w = bt.World(opts, "status-zone")
+    east, west = (w.issued(w.account(issuer=w.new_issuer(timezone=zone)))
+                  for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"))
+    assert east.issued_on > west.issued_on, "25 hours apart, so never the same date"
+    due = east.issued_on - datetime.timedelta(days=1)
+    Invoice.objects.filter(pk__in=(east.pk, west.pk)).update(due_on=due)
+    assert [invoices.status(row).status for row in (east, west)] == ["overdue", "open"], \
+        "overdue is judged by the issuer's date"
+
+
 @th.django_unit_test("status: held money is paid but not cleared")
 def test_hold(opts):
     from mojo.apps.billing.services import invoices, payments
@@ -50,6 +64,10 @@ def test_hold(opts):
     payments.use_credit(other)
     status = invoices.status(other)
     assert status.is_paid and not status.funds_cleared, "credit from a held payment is held too"
+    twice = w.issued(account, 20)
+    w.pay(account, 10, twice, hold_until="2098-01-01T00:00:00Z")
+    w.pay(account, 10, twice, hold_until="2099-01-01T00:00:00Z")
+    assert invoices.status(twice).hold_until == until, "of two holds the later one is reported"
     payments.return_payment(held, "Bounced")
     w.pay(account, 100, bill, hold_until="2020-01-01T00:00:00Z")
     status = invoices.status(bill)

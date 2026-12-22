@@ -53,7 +53,8 @@ def _family(w):
     closed = w.group(is_active=False)
     groups = dict(own=own, child=w.group(own), parent=top, sibling=w.group(top),
                   other=w.group(), inactive=closed, under_inactive=w.group(closed))
-    return groups, {name: w.account(group) for name, group in groups.items()}
+    billers = {"other": w.new_issuer()}
+    return groups, {name: w.account(group, issuer=billers.get(name)) for name, group in groups.items()}
 
 
 def _callers(w, own):
@@ -120,7 +121,9 @@ def test_lists(opts):
         issuers = caller.get("issuer")
         assert issuers.status_code == 403 or not issuers.json["data"], f"{who} must not list issuers"
         assert caller.get(f"issuer/{w.issuer.pk}").status_code == 403, f"{who} must not read an issuer"
-    everything = seen(w.staff("view_billing"), "account", issuer=w.issuer.pk)
+    staff = w.staff("view_billing")
+    everything = set().union(*(seen(staff, "account", issuer=issuer) for issuer in (
+        w.issuer.pk, accounts["other"].issuer_id)))
     assert everything == set(accounts), f"global staff see every account, got {everything}"
 
 

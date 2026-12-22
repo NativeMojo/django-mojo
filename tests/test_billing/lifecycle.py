@@ -19,6 +19,8 @@ def test_whole_life(opts):
     assert invoice.due_on - invoice.issued_on == datetime.timedelta(days=10), \
         "the due date uses the issuer's terms when the account has none"
     assert invoice.payment_instructions == "Wire here", "blank instructions take the issuer's"
+    assert w.issued(account, payment_instructions="Cash").payment_instructions == "Cash", \
+        "the draft's own instructions win"
     assert invoice.bill_to["address"]["line1"] == "1 Main St", "the customer's address is frozen"
     assert invoice.issued_by_profile["name"] == "Issuer", "the issuer's name is frozen"
     payment = w.pay(account, 100, invoice)
@@ -112,6 +114,12 @@ def test_write_off(opts):
     row = bt.fresh(invoice)
     assert (row.written_off_amount, row.balance_amount) == (0, 70), \
         "a recovered payment that bounces leaves its part owed"
+    again = w.issued(account, 100)
+    invoices.write_off(again, "x")
+    payments.return_payment(w.pay(account, 30, again), "Bounced")
+    row = invoices.write_off(again, "Still gone")
+    assert (row.written_off_amount, row.balance_amount) == (100, 0), \
+        "a second write-off adds to the first"
     bt.assert_books(account)
 
 
@@ -155,6 +163,10 @@ def test_get_account(opts):
             == "invalid_field", "exactly one payer is required"
     assert bt.refusal(accounts.get_account, group=group, issuer="no-such-issuer") == "invalid_field", \
         "an unknown issuer is refused"
+    closed = w.new_issuer(is_active=False)
+    w.new_issuer()
+    for why, named in (("several issuers are active", {}), ("the issuer is closed", {"issuer": closed.slug})):
+        assert bt.refusal(accounts.get_account, group=group, **named) == "invalid_field", f"refused when {why}"
     for field, bad in (("currency", "usd"), ("currency", ""), ("currency", "US"), ("mode", ""),
                        ("mode", "demo"), ("name", ""), ("billing_address", {"zip": "1"}),
                        ("billing_address", {"line1": 5}), ("terms_days", -1)):
@@ -166,7 +178,7 @@ def test_get_account(opts):
 
 @th.django_unit_test("invoice over REST: a draft can be edited, an issued one cannot")
 def test_edit_over_rest(opts):
-    from mojo.apps.billing.models import Invoice
+    from mojo.apps.billing.models import BillingEvent, Invoice
     w = bt.World(opts, "life-rest")
     account, boss = w.account(), w.staff()
     draft = w.draft(account)
@@ -176,6 +188,9 @@ def test_edit_over_rest(opts):
         got = boss.post(path, {field: f"new {field}", "expected_revision": bt.fresh(draft).revision})
         assert got.status_code == 200 and got.json["data"][field] == f"new {field}", \
             f"{field} must be editable on a draft: {got.json}"
+        event = BillingEvent.objects.filter(account=account).order_by("-pk").first()
+        assert (event.kind, event.data) == ("invoice.updated", {"fields": [field]}), \
+            f"an edit's event names the field, never its value: {event.kind} {event.data}"
     issued = boss.post(path, {"issue": bt.action(draft)})
     assert issued.status_code == 200 and issued.json["data"]["number"] == "INV-00001", f"issue: {issued.json}"
     before = Invoice.objects.filter(pk=draft.pk).values().get()

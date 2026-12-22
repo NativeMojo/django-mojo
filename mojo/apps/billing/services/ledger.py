@@ -5,7 +5,7 @@ repeat, `check` tests revision and state, the work moves money, the recounts
 rebuild every balance from the rows, and `finish` writes the audit event.
 
 The account row is the only lock, apart from the number sequence, which is
-always taken last. Balances are never added to or subtracted from.
+always taken last. Apart from a write-off, no balance is added to or subtracted from.
 """
 import json
 

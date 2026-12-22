@@ -91,6 +91,19 @@ def test_who_sees_what(opts):
     assert accounts["child"].uuid not in seen, "a parent's key must not reach the child by naming it"
 
 
+@th.django_unit_test("customer: billed by two companies, both show, and only their own bills")
+def test_two_billers(opts):
+    w = bt.World(opts, "cust-billers")
+    group = w.group()
+    mine = [w.account(group), w.account(group, issuer=w.new_issuer())]
+    w.issued(w.account(issuer=mine[1].issuer))
+    bills = {w.issued(account).uuid for account in mine}
+    caller = w.signed_in(w.member(group, SEE))
+    assert {row["uuid"] for row in caller.get("my/accounts").json["data"]} == {a.uuid for a in mine}, \
+        "an account with each company"
+    assert {row["uuid"] for row in caller.get("my/invoices").json["data"]} == bills, "and the bills of both"
+
+
 @th.django_unit_test("customer: the newest membership decides, as in the framework")
 def test_two_memberships(opts):
     w = bt.World(opts, "cust-two")
@@ -153,7 +166,8 @@ def test_nothing_private(opts):
 
 @th.django_unit_test("customer: the shape of an account and an invoice")
 def test_shapes(opts):
-    w = bt.World(opts, "cust-shape", legal_name="Issuer Ltd")
+    from mojo.apps.billing.models import BillingAccount, IssuerProfile
+    w = bt.World(opts, "cust-shape", legal_name="Issuer Ltd", address={"city": "Old"}, email="old@example.com")
     group = w.group()
     account = w.account(group, po_number="PO-5")
     paid, void, forgiven = _bills(w, account)["shown"]
@@ -166,11 +180,17 @@ def test_shapes(opts):
     assert all(set(row) == listed for row in rows.values()), "invoice list fields"
     assert [rows[bill.uuid]["status"] for bill in (paid, void, forgiven)] == ["part_paid", "void", "closed"], \
         "a customer never reads that a debt was written off"
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(legal_name="New", address={}, email="")
+    BillingAccount.objects.filter(pk=account.pk).update(name="New", email="")
     full = caller.get(f"my/invoice/{paid.uuid}").json["data"]
     assert set(full) == listed | {"subtotal_amount", "paid_amount", "po_number", "reference", "bill_to", "issuer",
                                   "customer_note", "payment_instructions", "lines", "payments"}, \
         f"invoice fields: {sorted(full)}"
-    assert full["po_number"] == "PO-5" and full["issuer"]["name"] == "Issuer Ltd", "the frozen details are shown"
+    assert full["po_number"] == "PO-5" and full["issuer"] == {
+        "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC"}, \
+        f"the issuer is shown as it was at issue: {full['issuer']}"
+    assert full["bill_to"] == {"name": "Customer", "address": {}, "email": "ap@example.com"}, \
+        f"and so is the customer: {full['bill_to']}"
     assert set(full["lines"][0]) == {"description", "quantity", "unit_amount", "net_amount", "detail"}, "line fields"
     assert set(full["payments"][0]) == {"uuid", "status", "amount", "currency", "method_kind", "received_on"}, \
         "payment fields"
