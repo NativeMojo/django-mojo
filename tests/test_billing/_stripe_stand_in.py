@@ -48,14 +48,14 @@ def answer(status, body):
     return response
 
 
-def page(rows, params, path):
+def page(rows, params):
     """One page of a list, newest first. `rows` are oldest first. The route
     must allow PAGING."""
     rows = rows[::-1]
     if "starting_after" in params:
         rows = rows[[row["id"] for row in rows].index(params["starting_after"]) + 1:]
     limit = int(params.get("limit", 10))
-    return {"object": "list", "data": rows[:limit], "has_more": len(rows) > limit, "url": f"/v1/{path}"}
+    return {"object": "list", "data": rows[:limit], "has_more": len(rows) > limit}
 
 
 def decode(fields):

@@ -26,7 +26,7 @@ def _world():
                 return row
         raise StripeError(404, f"No such refund: '{ref}'", code="resource_missing", param="id")
     stripe.route("POST refunds", create, ("amount", "metadata[*]", "items[][price]"))
-    stripe.route("GET refunds", lambda params: page(made, params, "refunds"), (*PAGING, "created[gte]"))
+    stripe.route("GET refunds", lambda params: page(made, params), (*PAGING, "created[gte]"))
     stripe.route("GET refunds/{id}", read)
     stripe.route("DELETE refunds/{id}", lambda params, ref: {"id": ref, "object": "refund", "deleted": True})
     return StripeApi(KEY, transport=stripe), stripe, made
@@ -169,6 +169,7 @@ def test_unknown_parameter(opts):
 def test_pages(opts):
     api, stripe, made = _world()
     assert list(api.pages("refunds")) == [], "an empty list has no rows"
+    assert stripe.calls[-1].params == {"limit": "100"}, f"the largest page: {stripe.calls[-1].params}"
     for amount in range(1, 6):
         api.post("refunds", amount=amount)
     stripe.calls.clear()

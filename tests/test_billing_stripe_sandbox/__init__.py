@@ -3,8 +3,9 @@ its key in the environment as TESTIT_STRIPE_KEY:
 
     bin/run_tests --agent -t test_billing_stripe_sandbox --extra stripe_sandbox
 
-Put `@th.requires_extra("stripe_sandbox")` on every test here as well. `--all`
-runs each package whatever its own tag says, and must not reach Stripe.
+Put `@th.requires_extra("stripe_sandbox")` on every test and every setup here
+as well. `--all` runs each package whatever its own tag says, and must not reach
+Stripe.
 """
 import os
 
