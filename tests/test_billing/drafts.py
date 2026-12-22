@@ -17,9 +17,9 @@ def test_edit_draft(opts):
     w.option(amount=500)
     account = w.account(billing_address={"country": "US", "region": "CA"})
     bill = w.draft(account, 10000)
-    line = drafts.add_line(bill, "Rush job", description="Rush", quantity="1.5", unit_amount=1001)
+    line = drafts.add_line(bill, "Rush job", kind=None, description="Rush", quantity="1.5", unit_amount=1001)
     assert _amounts(bill) == (11502, 0, 0, 11502), f"1.5 x 1001 rounds up to 1502: {_amounts(bill)}"
-    assert line.lines.get(position=2).kind == "charge", "an added line is a charge"
+    assert line.lines.get(position=2).kind == "charge", "an added line is a charge, also when the kind is null"
     drafts.set_shipping(bill, "ground")
     drafts.add_discount(bill, "Sorry", name="Ten", percent_bps=1000)
     assert _amounts(bill) == (11502, 1000, 500, 11002), \
@@ -73,8 +73,8 @@ def test_refused(opts):
         got = bt.refusal(call, bill, *args, **values)
         assert got == code, f"{why}: expected {code}, got {got}"
     assert bt.fresh(bill).revision == 1, "a refused change must not touch the draft"
-    empty = drafts.remove_line(bill, bill.lines.get().pk)
-    assert bt.refusal(invoices.issue, empty) == "wrong_state", "an empty draft cannot be issued"
+    empty = drafts.remove_line(drafts.set_shipping(bill, "ground"), bill.lines.get(kind="item").pk)
+    assert bt.refusal(invoices.issue, empty) == "wrong_state", "a draft with only shipping cannot be issued"
     issued = w.issued(account)
     for call, args in ((drafts.add_line, ("x",)), (drafts.remove_line, (1,)), (drafts.set_shipping, ("ground",)),
                        (drafts.add_discount, ("x",)), (drafts.remove_discount, (1,))):
@@ -86,7 +86,7 @@ def test_refused(opts):
 @th.django_unit_test("draft: issuing never prices it again")
 def test_issue_keeps_price(opts):
     from mojo.apps.billing.models import ShippingOption
-    from mojo.apps.billing.services import discounts, invoices
+    from mojo.apps.billing.services import discounts, drafts, invoices
     w = bt.World(opts, "draft-keep")
     w.option()
     account = w.account()
@@ -96,9 +96,12 @@ def test_issue_keeps_price(opts):
     assert seen == (10000, 1000, 750, 9750), f"priced with the standing discount: {seen}"
     discounts.end_discount(kept, "Over")
     ShippingOption.objects.filter(issuer=w.issuer).update(amount=99999, is_active=False)
+    drafts.add_line(bill, "x", kind="item", description="More", quantity=1, unit_amount=1000)
+    seen = _amounts(bill)
+    assert seen == (11000, 1100, 750, 10650), f"another edit keeps the draft's own discount and shipping: {seen}"
     invoices.issue(bill)
     assert _amounts(bill) == seen, "what was seen is what is issued"
-    assert bt.fresh(bill).balance_amount == 9750, "and what is owed"
+    assert bt.fresh(bill).balance_amount == 10650, "and what is owed"
     assert _amounts(invoices.create_invoice(account, bt.lines(10000)))[1] == 0, "a new draft has no discount"
     bt.assert_books(account)
 
@@ -106,7 +109,7 @@ def test_issue_keeps_price(opts):
 @th.django_unit_test("preview: the price of an invoice that is not saved")
 def test_preview(opts):
     from mojo.apps.billing.models import BillingEvent, Invoice
-    from mojo.apps.billing.services import discounts, invoices, pending
+    from mojo.apps.billing.services import discounts, pending
     w = bt.World(opts, "draft-preview")
     w.option()
     account = w.account(w.group())
@@ -124,8 +127,9 @@ def test_preview(opts):
     assert [line["kind"] for line in data["lines"]] == ["item", "charge", "shipping"], f"the lines: {data}"
     assert not Invoice.objects.filter(account=account).exists() and before == BillingEvent.objects.filter(
         account=account).count(), "a preview saves nothing"
-    made = invoices.create_invoice(account, **{k: v for k, v in body.items() if k != "account"})
-    assert list(_amounts(made)) == [data[name] for name in AMOUNTS], "creating it charges the same"
+    made = boss.post("invoice", {**body, "group": account.group_id, "idempotency_key": bt.new_key()})
+    assert made.status_code == 200, f"the same body creates it: {made.json}"
+    assert [made.json["data"][name] for name in AMOUNTS] == [data[name] for name in AMOUNTS], "for the same price"
     outsider = w.signed_in(w.member(w.group(), "manage_billing"))
     reader = w.signed_in(w.member(account.group, "view_billing"))
     for who, caller in (("another group", outsider), ("a reader", reader)):

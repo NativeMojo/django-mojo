@@ -64,7 +64,9 @@ def add_discount(account, starts_on=None, ends_on=None, next_invoice_only=False,
 @transaction.atomic
 def end_discount(discount, reason=None, ends_on=None, key=None, expected_revision=None,
                  request=None):
-    """Stop a discount now, or after `ends_on`. Drafts and invoices keep their copy."""
+    """Stop a discount now, or after `ends_on`. Drafts and invoices keep their copy.
+
+    `ends_on` can only come sooner. A longer discount is a new one, with its own check."""
     account, event, fingerprint = ledger.begin(
         discount.account_id, "discount.ended", key,
         {"discount": discount.pk, "reason": reason, "ends_on": ends_on})
@@ -78,7 +80,10 @@ def end_discount(discount, reason=None, ends_on=None, key=None, expected_revisio
     if ends_on is None:
         row.is_active = False
     else:
-        row.ends_on = inputs.day(ends_on, "ends_on")
+        day = inputs.day(ends_on, "ends_on")
+        if row.ends_on and day > row.ends_on:
+            raise BillingError("invalid_field", "ends_on can only come sooner")
+        row.ends_on = day
         if row.starts_on and row.ends_on < row.starts_on:
             raise BillingError("invalid_field", "ends_on is before starts_on")
     ledger.save(row)

@@ -4,8 +4,9 @@ Each call runs in one transaction: `begin` locks the account and answers a
 repeat, `check` tests revision and state, the work moves money, the recounts
 rebuild every balance from the rows, and `finish` writes the audit event.
 
-The account row is the only lock, apart from the number sequence, which is
-always taken last. Apart from a write-off, no balance is added to or subtracted from.
+The account row is the lock for all money. The number sequence is locked after
+it. An edit of an issuer or a shipping option, which has no account, locks that
+row alone. Apart from a write-off, no balance is added to or subtracted from.
 """
 import json
 

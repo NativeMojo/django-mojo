@@ -8,6 +8,7 @@ from decimal import Decimal
 import pytz
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
+from django.db.models import JSONField
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -146,8 +147,11 @@ def clean(row):
     """Check a row before it is saved, with Django's own field rules."""
     fields = {f.name: f for f in row._meta.concrete_fields}
     for field in fields.values():
-        if getattr(row, field.attname) is None and field.has_default() and not field.null:
+        value = getattr(row, field.attname)
+        if value is None and field.has_default() and not field.null:
             setattr(row, field.attname, field.get_default())
+        if isinstance(value, (list, dict)) and not isinstance(field, JSONField):
+            _bad(f"{field.name} cannot be a list or an object")     # Django skips an empty one
     try:
         row.clean_fields(exclude={name for name, f in fields.items() if f.is_relation})
         if "extra_emails" in fields:

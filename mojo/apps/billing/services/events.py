@@ -16,7 +16,7 @@ KINDS = frozenset((
     "invoice.issued", "invoice.credit_used", "invoice.paid", "invoice.reopened",
     "invoice.voided", "invoice.written_off", "credit_note.issued",
     "payment.started", "payment.pending", "payment.failed", "payment.cleared",
-    "payment.returned", "credit.granted",
+    "payment.returned", "credit.granted", "credit.taken_back",
     "method.saved", "method.removed", "method.default_changed",
     "discount.created", "discount.ended", "pending_item.created", "pending_item.removed",
     "approval.requested", "approval.approved", "approval.rejected", "approval.failed",

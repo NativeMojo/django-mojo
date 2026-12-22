@@ -8,7 +8,7 @@ from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Invoice, Payment, PaymentAllocation
-from mojo.apps.billing.services import drafts, inputs, ledger
+from mojo.apps.billing.services import drafts, inputs, ledger, pricing
 
 
 def _fields(account, reference="", po_number=None, due_on=None, customer_note="",
@@ -60,8 +60,9 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
         return event.invoice
     row = Invoice.objects.select_related("issuer").get(pk=invoice.pk)
     ledger.check(row, expected_revision, "draft")
-    if not row.lines.exists():
+    if not row.lines.exclude(kind=pricing.SHIPPING).exists():
         raise BillingError("wrong_state", "This invoice has no lines")
+    drafts.keep_unused(row)
     issuer = row.issuer
     row.bill_to = {"name": account.name, "address": account.billing_address, "email": account.email}
     row.issued_by_profile = {"name": issuer.legal_name, "address": issuer.address,

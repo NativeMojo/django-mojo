@@ -53,7 +53,8 @@ def test_paid(opts):
     bill = _bill(w, account, 1000)
     old = w.pay(account, 300, bill, received_on="2026-11-01")
     new = w.pay(account, 400, bill, received_on="2026-11-02")
-    gift = w.pay(account, 100, method_kind="goodwill", reason="Outage")
+    gift = w.pay(account, 100, method_kind="goodwill", reason="Outage",
+                 received_on="2026-10-01")
     payments.use_credit(bill)
     assert _state(bill) == ("part_paid", 200, 0, 800), f"800 of 1000 is covered: {_state(bill)}"
     credits.credit(bill, "Damaged", [{"line": bill.lines.get().pk, "amount": 250}])
@@ -125,7 +126,7 @@ def test_twice(opts):
     first = credits.credit(bill, "x", asked, key=key)
     assert credits.credit(bill, "x", asked, key=key).pk == first.pk, "the same request ID, the same note"
     got = bt.at_once(2, lambda i: credits.credit(bill, "x", asked))
-    assert sorted(map(str, got))[-1] == "over_limit" or "over_limit" in got, f"only one fits: {got}"
+    assert "over_limit" in got, f"only one fits: {got}"
     assert CreditNote.objects.filter(invoice=bill).count() == 2, "the refused one left nothing, not even a number"
     assert [n.number for n in CreditNote.objects.filter(invoice=bill).order_by("pk")] == \
         [first.number, first.number[:-1] + "2"], "no gap in the numbers"
@@ -147,4 +148,6 @@ def test_goodwill(opts):
         f"its event is not a payment: {event.kind}"
     payments.return_payment(gift, "Mistake")
     assert bt.fresh(account).credit_amount == 0, "it can be taken back"
+    kinds = list(BillingEvent.objects.filter(payment=gift).order_by("pk").values_list("kind", flat=True))
+    assert kinds == ["credit.granted", "credit.taken_back"], f"which is no returned payment either: {kinds}"
     bt.assert_books(account)

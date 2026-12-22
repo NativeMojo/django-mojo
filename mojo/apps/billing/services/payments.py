@@ -45,8 +45,6 @@ def record_payment(account, amount, method_kind, received_on, key, invoices=(), 
         inputs.text(reason, "reason")
     if method_kind == "card":
         raise BillingError("invalid_field", "A card payment comes from the payment provider")
-    if not isinstance(invoices, (list, tuple)):
-        raise BillingError("invalid_field", "invoices must be a list")
     payment = Payment(
         account=account, amount=inputs.amount(amount),
         currency=account.currency, method_kind=method_kind, reference=reference,
@@ -55,7 +53,7 @@ def record_payment(account, amount, method_kind, received_on, key, invoices=(), 
     inputs.clean(payment)
     payment.save()
     left = amount
-    for values in invoices:
+    for values in inputs.rows(invoices, "invoices"):
         left = _pay(account, payment, values, left)
     ledger.recount_payment(payment)
     ledger.recount_account(account)
@@ -110,9 +108,11 @@ def take_back(account, payment):
 @transaction.atomic
 def return_payment(payment, reason=None, key=None, expected_revision=None, request=None):
     """Take back a payment that bounced, including credit from it spent on
-    other invoices. Every invoice it paid opens again."""
+    other invoices. Every invoice it paid opens again. Goodwill taken back has
+    its own event, because no money was returned."""
+    kind = "credit.taken_back" if payment.method_kind == "goodwill" else "payment.returned"
     account, event, fingerprint = ledger.begin(
-        payment.account_id, "payment.returned", key, {"payment": payment.pk, "reason": reason})
+        payment.account_id, kind, key, {"payment": payment.pk, "reason": reason})
     if event:
         return event.payment
     reason = inputs.text(reason, "reason")
@@ -121,6 +121,6 @@ def return_payment(payment, reason=None, key=None, expected_revision=None, reque
     if row.attempt_id:
         raise BillingError("wrong_state", "The payment provider reports when this one is returned")
     take_back(account, row)
-    ledger.finish(account, "payment.returned", fingerprint, key, request, reason=reason,
-                  payment=row, amount=row.amount)
+    ledger.finish(account, kind, fingerprint, key, request, reason=reason, payment=row,
+                  amount=row.amount)
     return row

@@ -1,6 +1,6 @@
 # Billing pricing rules
 
-> Design contract. Built now: the line amount (step 1), a total that is the sum of the lines, and paying from account credit (step 7). The rest is not built yet. See [README.md](README.md).
+> Parts marked **Later** are a design contract. The number is the maestro task that adds them. Everything else is built. `services/pricing.py` can already work out part periods, plan changes and monthly income, but nothing uses it for them yet. See [README.md](README.md).
 
 Every amount is a whole number of the currency's smallest unit (cents for USD). No floats anywhere. One invoice has one currency.
 
@@ -10,10 +10,10 @@ Every amount is a whole number of the currency's smallest unit (cents for USD). 
 
 1. **Line amount** = quantity x unit amount. Quantity allows four decimal places. Halves round up. Sell very small units in packs, for example "per 1,000 checks".
 2. **Percent discounts** covering a line are added together, capped at 100%, and applied once to the original line amount.
-3. **Fixed discounts** follow in the order they were added. Each is shared across what remains on the lines it covers.
-4. **Shipping** is priced last. A free-shipping threshold is tested against item lines after discounts. Reaching it is enough. If shipping is still charged, shipping discounts apply to it now.
-5. **Tax** is worked out by the tax provider on each line's net amount. We store its figures and never recompute them.
-6. **Total** = all net amounts + all tax.
+3. **Fixed discounts** follow in the order they are listed on the invoice: the account's own first, oldest first, then those given to this invoice. Each is shared across what remains on the lines it covers.
+4. **Shipping** is priced last. A free-shipping threshold is tested against `item` lines after discounts. Reaching it is enough. If shipping is still charged, shipping discounts apply to it now.
+5. **Tax** (Later, #14832) is worked out by the tax provider on each line's net amount. We store its figures and never recompute them.
+6. **Total** = all net amounts + all tax. There is no tax yet.
 7. **Account credit** pays part of the total. It does not change the total or the tax.
 
 Listed prices do not include tax. Tax-inclusive prices are out of scope for the first version.
@@ -24,11 +24,27 @@ Listed prices do not include tax. Tax-inclusive prices are out of scope for the 
 - A shipping discount covers shipping and nothing else. Mixing shipping with other kinds in one discount is refused, so no part of a discount is lost on shipping that turns out to be free.
 - A share is `amount * line / total of covered lines`. Odd cents go to the largest remainder, then to the earliest line.
 - A line never goes below zero. Any unused part of a fixed discount lapses.
-- A staff member who adds a manual reduction creates a one-invoice fixed discount. It is never stored as a negative line, because a negative line has no correct tax.
+- A staff member who takes something off a draft by hand adds a one-invoice discount, a percent or a fixed amount. It is never stored as a negative line, because a negative line has no correct tax.
 - When several percent discounts cover a line, each one's reported share is split from the combined amount by its percentage, using the same odd-cent rule.
-- The combined discount on every line is saved on the invoice and never recalculated after issue.
+- Every line keeps its combined discount and each discount's share. A draft is priced again on each change. Issuing does not price it again, so what staff saw is what is sent.
+
+## Shipping
+
+A shipping option has a `rule`, a base `amount` and a `unit_amount`:
+
+| `rule` | Price |
+|---|---|
+| `flat` | `amount` |
+| `quantity` | `amount` + the quantity of all `item` lines x `unit_amount` |
+| `weight` | `amount` + the weight sent with the invoice x `unit_amount` |
+| `quoted` | The amount sent with the invoice |
+
+- `free_over_amount` works with every rule. The price stays on the line as `list_amount`, and `waived_amount` shows what became free.
+- The weight allows four decimal places and has no unit here. The issuer decides whether it means kilograms or pounds.
 
 ## Part periods
+
+Later, #14834.
 
 - A period includes its first day and excludes its last. April is `2027-04-01` to `2027-05-01`.
 - Dates use the biller's time zone, not the customer's or the server's.
@@ -36,6 +52,8 @@ Listed prices do not include tax. Tax-inclusive prices are out of scope for the 
 - Annual periods run from the start date. A start on the 29th to 31st uses the last day of shorter months, then returns to the original day.
 
 ## Plan changes
+
+Later, #14834.
 
 | Change | When it applies | What is charged |
 |---|---|---|
@@ -64,6 +82,8 @@ Listed prices do not include tax. Tax-inclusive prices are out of scope for the 
 - Money that still arrives after the offer ends becomes account credit.
 
 ## Credits
+
+Later, #14834. These rules are for a downgrade that staff force early. Any other credit note is described in [records.md](records.md#credit-notes).
 
 - A forced change looks at **every** line that covers the days left: the period's own line, any difference lines, and charges still waiting for the next invoice. Earlier forced credits for the same days count against them.
 - `credit = unused net on those lines - earlier credits for those days - new net for those days`, never below zero. All figures are after percent discounts.
