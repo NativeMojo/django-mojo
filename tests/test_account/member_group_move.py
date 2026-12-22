@@ -658,11 +658,18 @@ def test_refused_request_writes_nothing(opts):
             assert _moved_logs(row) == 0, f"{note}: a refused request left a member:moved record"
             assert GroupMember.objects.filter(group__in=[source, target]).count() == members, \
                 f"{note}: a refused request created a membership"
-            if note == "permissions then group":
-                # The group check refuses it. With group first, the permission
-                # setter refuses first: the actor cannot grant in B.
-                assert _denied_events(actor) == events + 1, \
-                    f"{note}: expected one group_move_denied incident"
+            if expected == 403:
+                # The move check decides first in either order (Brenda 317998):
+                # one group_move_denied incident naming the stored group and
+                # the destination.
+                from mojo.apps.incident.models.event import Event
+                denied = list(Event.objects.filter(
+                    uid=actor.pk, category="group_move_denied").order_by("-pk"))
+                assert len(denied) == events + 1, \
+                    f"{note}: expected one group_move_denied incident, got {len(denied) - events}"
+                assert (f"GroupMember {row.pk} from group {source.pk} "
+                        f"to group {target.pk}") in (denied[0].details or ""), \
+                    f"{note}: the incident names the wrong groups: {denied[0].details!r}"
             GroupMember.objects.filter(pk=row.pk).delete()
     finally:
         opts.client.logout()
