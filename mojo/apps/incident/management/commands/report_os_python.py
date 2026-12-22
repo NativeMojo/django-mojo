@@ -15,19 +15,29 @@ files one incident Event for it:
 Each distinct outcome is reported once: its fingerprint (outcome, action,
 items, problems and this server's hostname, never the timestamp) is kept in the
 event's metadata, and an existing event with the same fingerprint means the
-outcome was already reported. The check and the insert run inside one
-transaction holding a Postgres transaction-level advisory lock keyed on the
-fingerprint (namespace ``advisory_locks.OS_PYTHON_REPORT``), so two overlapping
-reports of one outcome file one event. The record itself is never written here.
+outcome was already reported. A Postgres session-level advisory lock keyed on
+the fingerprint (namespace ``advisory_locks.OS_PYTHON_REPORT``) is held from the
+check until the event is published, so two overlapping reports of one outcome
+file one event. The check and the insert commit first; the rules engine runs
+after that commit, still under the lock.
+
+A problem event is saved with ``os_python_published: false`` in its metadata
+and set to true after ``publish()`` returns. If publishing failed (the next
+report finds the event with the flag false and no incident), that same event
+is published again: no new row. An event that already has an incident is never
+published again; its ticket and Maestro push belong to the rules engine and
+maestro_sync. The record itself is never written here.
 
 The record keeps the records it replaced in ``history`` (#14764, newest
 first). They are reported oldest first, then the current record, each once, so
-a first-boot failure survives the activation repair that replaced it. A record
-with ``history_dropped`` adds one level-6 ``unknown`` event saying earlier
-outcomes were lost.
+a first-boot failure survives the activation repair that replaced it. Any
+entry, current or historical, with ``history_dropped`` adds one level-6
+``unknown`` event saying earlier outcomes were lost, keyed on that entry's
+``at`` so it is reported once.
 
 Run by post_deploy.sh after ``manage.py check``; a failure there only warns.
 """
+import contextlib
 import hashlib
 import json
 import socket
@@ -129,18 +139,26 @@ def _kept_aside(record):
     return [str(v) for v in value] if isinstance(value, list) else []
 
 
+def _lost(entry):
+    """The level-6 event for an entry that dropped the records before it.
+    Keyed (through its problem text) on that entry's ``at``, so each loss is
+    reported once however many later records carry the entry in history."""
+    return {"schema": 1, "action": entry.get("action"), "outcome": "unknown",
+            "problems": ["earlier OS Python outcome records were lost: the record written "
+                         f"at {entry.get('at')} replaced one that could not be read"]}
+
+
 def _entries(record):
     """The records to report, oldest first: the history (#14764 keeps it newest
-    first, capped), a lost-history marker when ``history_dropped``, then the
-    current record. A history entry that is not an object is skipped."""
+    first, capped), then the current record. Each entry marked
+    ``history_dropped`` is preceded by its lost-history event. A history entry
+    that is not an object is skipped."""
     history = record.get("history") if isinstance(record.get("history"), list) else []
-    entries = [entry for entry in reversed(history) if isinstance(entry, dict)]
-    if record.get("history_dropped") is True:
-        # Keyed on the record that dropped them, so each loss is reported once.
-        entries.append({"schema": 1, "action": record.get("action"), "outcome": "unknown",
-                        "problems": ["earlier OS Python outcome records were lost: the record "
-                                     f"replaced at {record.get('at')} was not a JSON object"]})
-    entries.append(record)
+    entries = []
+    for entry in [e for e in reversed(history) if isinstance(e, dict)] + [record]:
+        if entry.get("history_dropped") is True:
+            entries.append(_lost(entry))
+        entries.append(entry)
     return entries
 
 
@@ -170,9 +188,28 @@ def report(path=DEFAULT_RECORD):
     return {"reported": True, "outcome": outcome, "level": level, "reported_history": earlier}
 
 
+@contextlib.contextmanager
+def _session_lock(alias, digest):
+    """Hold the fingerprint's advisory lock on this connection until the block
+    ends, across the insert's commit and the publish (Postgres only)."""
+    connection = connections[alias]
+    if connection.vendor != "postgresql":
+        yield
+        return
+    key = [advisory_locks.OS_PYTHON_REPORT, _lock_id(digest)]
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_lock(%s, %s)", key)
+    try:
+        yield
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(%s, %s)", key)
+
+
 def _report_one(record, server):
     """File one event for ``record`` unless its fingerprint is already
-    recorded. True when an event was filed."""
+    recorded, or publish again an earlier event whose publish failed. True
+    when an event was filed or published now."""
     from mojo.apps.incident import reporter
     from mojo.apps.incident.models import Event
 
@@ -180,19 +217,34 @@ def _report_one(record, server):
     level = level_for(outcome)
     digest = fingerprint(record, server)
     alias = router.db_for_write(Event)
-    with transaction.atomic(using=alias):
-        if connections[alias].vendor == "postgresql":
-            with connections[alias].cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)",
-                               [advisory_locks.OS_PYTHON_REPORT, _lock_id(digest)])
-        if Event.objects.filter(category=CATEGORY, metadata__os_python_hash=digest).exists():
-            return False
-        event = _insert(reporter, outcome, level, digest, record)
-    if level >= QUIET_BELOW:
-        # Published after the commit: the rules engine (ticket, Maestro push)
-        # never runs for an event another report could still roll back.
-        event.publish()
+    with _session_lock(alias, digest):
+        with transaction.atomic(using=alias):
+            existing = (Event.objects.using(alias)
+                        .filter(category=CATEGORY, metadata__os_python_hash=digest)
+                        .order_by("id").first())
+            if existing is None:
+                event = _insert(reporter, outcome, level, digest, record)
+            elif ((existing.metadata or {}).get("os_python_published") is False
+                    and existing.incident_id is None):
+                event = existing  # its publish failed before any incident: retry it
+            else:
+                return False
+        if level >= QUIET_BELOW:
+            # Published after the commit: the rules engine (ticket, Maestro
+            # push) never runs for an event that could still roll back.
+            event.publish()
+            _mark_published(alias, event.pk)
     return True
+
+
+def _mark_published(alias, pk):
+    """Set ``os_python_published`` once publish() has returned."""
+    from mojo.apps.incident.models import Event
+    with transaction.atomic(using=alias):
+        event = Event.objects.using(alias).select_for_update().get(pk=pk)
+        metadata = dict(event.metadata or {})
+        metadata["os_python_published"] = True
+        Event.objects.using(alias).filter(pk=pk).update(metadata=metadata)
 
 
 def _insert(reporter, outcome, level, digest, record):
@@ -208,6 +260,8 @@ def _insert(reporter, outcome, level, digest, record):
     }
     if _kept_aside(record):
         metadata["kept_aside"] = _kept_aside(record)[:LIST_LIMIT]
+    if level >= QUIET_BELOW:
+        metadata["os_python_published"] = False
     common = dict(title=_title(outcome, record), category=CATEGORY, level=level, group=None, **metadata)
     if level < QUIET_BELOW:
         return reporter.record_event(_details(outcome, record), **common)

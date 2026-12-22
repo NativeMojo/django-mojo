@@ -1400,11 +1400,16 @@ published: with the RuleSet they become a ticket pushed to Maestro, without it
 settings yet, so its outcome is reported at the first activation: the record
 keeps up to 10 records it replaced in `history`, and the report files those
 (oldest first) before the current one, each once, so the activation's own
-repair does not hide a boot failure. If the old record was unreadable
-(`history_dropped`), one level-6 `unknown` event says earlier outcomes were
-lost. The check and insert hold a transaction-level advisory lock on the
-fingerprint (`advisory_locks.OS_PYTHON_REPORT`), so overlapping reports file
-one event. An `outcome` that is not a known string is `unknown`. Files an
+repair does not hide a boot failure. Each record, current or in `history`,
+that replaced an unreadable one (`history_dropped`) gives one level-6
+`unknown` event saying earlier outcomes were lost, keyed on that record's
+time, so it is reported once. A session-level advisory lock on the fingerprint
+(`advisory_locks.OS_PYTHON_REPORT`) is held from the check through the
+publish, so overlapping reports file one event. A problem event is saved with
+`os_python_published: false` and set to true once `publish()` returns; if
+publishing failed before an incident was attached, the next report publishes
+that same event again. An event that has an incident is never published
+again: its ticket and Maestro push are the rules engine's. An `outcome` that is not a known string is `unknown`. Files an
 `undo` left aside (the record's `kept_aside`) are listed in the event, up to
 20, for the operator to restore or remove. Reporting is warn-only and never
 stops a deploy.

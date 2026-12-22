@@ -16,7 +16,7 @@ CERT_ISSUE = 1421                       # dnsman certificate issuance; id = doma
 ACME_HUB_ALLOCATION = 1422              # dnsman ACME delegation; id = allocation pk
 ACME_HUB_ADMISSION = 1423               # dnsman shared-ACME admission; id = 1
 MIGRATE = 1424                          # edge migrate_locked; id = 1
-OS_PYTHON_REPORT = 1425                 # incident report_os_python; id = fingerprint, transaction lock
+OS_PYTHON_REPORT = 1425                 # incident report_os_python; id = fingerprint, session lock
 DNSMAN_CONNECTION_CONFIG = 0x444e534d   # "DNSM"; id = 8986, transaction lock
 
 NAMESPACES = {
