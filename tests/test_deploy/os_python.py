@@ -7,6 +7,7 @@ The five cloud-init files must stay byte-identical to Maestro's
 aws/pin_cloud_init.sh at 379f942e2 (#4076), so the two never fight; that text
 is kept here as a fixture.
 """
+import contextlib
 import json
 import os
 import shutil
@@ -1282,5 +1283,146 @@ def test_undo_rename_failure_carries_on(opts):
         assert _destinations(root) == ["/usr/local/bin/cloud-id"], _destinations(root)
         assert "Permission denied" in json.dumps(result["problems"]), result["problems"]
         assert result["outcome"] == "failed" and result["exit"] == 1, result
+    finally:
+        shutil.rmtree(root)
+
+
+# ── Lead decisions 315563 (Brenda's review 315558 and the #14764 side of her #14766 review) ──
+
+@contextlib.contextmanager
+def _unlistable(directory):
+    """Make ``directory`` unreadable (mode 0300: entries can still be renamed,
+    but listing raises PermissionError), and restore it afterwards."""
+    mode = stat.S_IMODE(os.stat(directory).st_mode)
+    os.chmod(directory, 0o300)
+    try:
+        yield
+    finally:
+        os.chmod(directory, mode)
+
+
+@th.django_unit_test("#14764 315563 #5: a failed listing fails every tool in that directory, touches nothing, exit 1")
+def test_undo_scan_error_fails_tools(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        _Faults(os_python, "/usr/local/bin/dnf", link_fails=True).undo(root, FakeRunner())
+        aside = _aside(root)
+        assert len(aside) == 1, aside
+        before = _destinations(root)
+        with _unlistable(root + "/usr/local/bin"):
+            result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        # cloud-init's two wrappers live in /usr/local/bin too, so it fails with dnf and aws.
+        for tool in ("cloud-init", "dnf", "aws"):
+            item = result["items"][tool]
+            assert item["status"] == "failed" and item["reason"] == "stranded_scan_failed", (tool, item)
+            assert _record_of(root)["items"][tool] == {"status": "failed", "reason": "stranded_scan_failed"}
+        text = json.dumps(result["problems"])
+        assert "/usr/local/bin" in text and "Permission denied" in text, result["problems"]
+        assert _record_of(root)["outcome"] == "failed" and _record_of(root)["exit"] == 1
+        assert _aside(root) == aside, "never deleted or renamed"
+        assert _destinations(root) == before, "nothing removed for a tool whose directory was not listed"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315563 #5: a failed listing elsewhere fails only that tool; undo carries on with the rest")
+def test_undo_scan_error_carries_on(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        directory = root + "/etc/systemd/system/cloud-final.service.d"
+        with _unlistable(directory):
+            result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+        assert result["items"]["cloud-init"]["reason"] == "stranded_scan_failed", result["items"]
+        assert result["items"]["dnf"]["status"] == "undone", result["items"]
+        assert result["items"]["aws"]["status"] == "undone", result["items"]
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert "/usr/local/bin/cloud-init" in _destinations(root), "cloud-init files left in place"
+        assert "/usr/local/bin/dnf" not in _destinations(root)
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315563 #5: a destination directory that does not exist is still quiet")
+def test_undo_scan_missing_directory_quiet(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        # Never repaired: no destination directory exists, so every listing is ENOENT.
+        assert not os.path.lexists(root + "/usr/local/bin")
+        result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+        assert result["outcome"] == "undone" and result["exit"] == 0, result
+        assert result["problems"] == [], result["problems"]
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315563 #6: repair and undo record an unknown identity without writing any target")
+def test_unknown_identity_is_recorded(opts):
+    from mojo.deploy import os_python
+    for action in ("repair", "undo"):
+        root = _node()
+        try:
+            os.unlink(root + "/etc/os-release")
+            run = _broken_runner()
+            result = getattr(os_python, action)(root=root, run=run, owner_uid=os.geteuid())
+            assert result["outcome"] == "unknown" and result["exit"] == 3, (action, result)
+            record = _record_of(root)
+            assert record["action"] == action and record["outcome"] == "unknown", record
+            assert record["exit"] == 3, record
+            assert _destinations(root) == [], (action, _destinations(root))
+            assert [c for c in run.commands if c.startswith("systemctl")] == [], run.commands
+        finally:
+            shutil.rmtree(root)
+    root = _node(os_id="ubuntu", version="24.04")
+    try:
+        result = _repair(root, _broken_runner())
+        assert result["outcome"] == "not_applicable", result
+        assert not os.path.lexists(root + "/var/lib/mojo/os_python.json"), "not_applicable writes nothing"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315563 #7: a replaced record keeps earlier records in history, newest first, at most 10")
+def test_record_history(opts):
+    root = _node()
+    try:
+        failing = _broken_runner([("/usr/local/bin/dnf --version", (1, "", "error"))])
+        first = _repair(root, failing)
+        assert first["outcome"] == "failed", first
+        second = _repair(root, _broken_runner())
+        assert second["outcome"] == "ok", second
+        record = _record_of(root)
+        assert record["outcome"] == "ok", record
+        assert record["history"][0]["outcome"] == "failed", record
+        assert record["history"][0]["items"]["dnf"]["status"] == "failed", record["history"][0]
+        assert "history" not in record["history"][0], "history is not nested"
+        assert "history_dropped" not in record, record
+        for _ in range(9):
+            _repair(root, _broken_runner())
+        record = _record_of(root)
+        assert len(record["history"]) == 10, len(record["history"])
+        assert all(h["outcome"] == "ok" for h in record["history"]), "the oldest (the failure) fell off"
+        stamps = [h["at"] for h in record["history"]]
+        assert stamps == sorted(stamps, reverse=True), "newest first"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315563 #7: an old record that is not a JSON object is dropped and says so")
+def test_record_history_dropped(opts):
+    root = _node()
+    try:
+        for bad in ("not json at all\n", "[1, 2]\n"):
+            _write(root, "/var/lib/mojo/os_python.json", bad, 0o644)
+            os.chmod(root + "/var/lib/mojo", 0o700)
+            result = _repair(root, _broken_runner())
+            assert result["outcome"] == "repaired" or result["outcome"] == "ok", result
+            record = _record_of(root)
+            assert record["history_dropped"] is True and record["history"] == [], (bad, record)
     finally:
         shutil.rmtree(root)
