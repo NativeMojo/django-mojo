@@ -751,3 +751,31 @@ def test_unchanged_person_saves(opts):
     finally:
         opts.client.logout()
         world.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 23: the assistant's save tool is the same REST save, so the same rule holds
+# (Rick, 317353). Called directly; no LLM.
+# ---------------------------------------------------------------------------
+
+@th.django_unit_test("#12924 23: the assistant save tool cannot move a member row")
+@th.requires_app("mojo.apps.assistant")
+def test_assistant_tool_move_refused(opts):
+    from mojo.apps.assistant.services.tools.models import _tool_save_model_instance
+    world, actor, source, target, _admin_row = _reported_fixture()
+    try:
+        subject = world.user("subject")
+        row = world.member(subject, source)
+        events = _denied_events(actor)
+        result = _tool_save_model_instance({
+            "app_name": "account", "model_name": "GroupMember",
+            "pk": row.pk, "data": {"group": target.pk},
+        }, actor)
+        assert not result.get("ok"), f"assistant: the move must be refused, got {result}"
+        assert "error" in result, f"assistant: expected an error result, got {result}"
+        _assert_stayed(row, source, "assistant")
+        assert _moved_logs(row) == 0, "assistant: a refused move left a member:moved record"
+        assert _denied_events(actor) == events + 1, \
+            "assistant: expected one group_move_denied incident"
+    finally:
+        world.cleanup()
