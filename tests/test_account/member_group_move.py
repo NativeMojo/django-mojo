@@ -199,12 +199,12 @@ def test_member_user_cannot_change(opts):
     world, actor, source, _target, _admin_row = _reported_fixture()
     try:
         subject = world.user("subject")
-        other = world.user("other")
         row = world.member(subject, source)
-        world.member(other, source)
         _login(opts, actor)
+        # The actor themself: a user they can always see (VIEW_PERMS "owner"),
+        # so the FK attach is not silently skipped before the rule runs.
         for key in ("user", "user_id"):
-            status, body = _post(opts, f"/api/group/member/{row.pk}", {key: other.pk})
+            status, body = _post(opts, f"/api/group/member/{row.pk}", {key: actor.pk})
             from mojo.apps.account.models import GroupMember
             stored = GroupMember.objects.get(pk=row.pk)
             assert stored.user_id == subject.pk, \

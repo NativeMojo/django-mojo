@@ -202,6 +202,55 @@ class GroupMember(models.Model, MojoModel):
             body["actor"] = "system"
         self.log(json.dumps(body, indent=4), kind="member:permissions_changed")
 
+    def on_rest_pre_save(self, changed_fields, created):
+        """REST-only membership rules (#12924). Server code is not guarded.
+
+        By the time this runs a group move has already passed the framework's
+        SAVE check on the destination (MojoModel._rest_check_group_move).
+        """
+        if created:
+            self._reject_create_outside_request_group()
+            return
+        if "user" in changed_fields:
+            raise merrors.ValueException("a membership's person cannot be changed")
+
+    def on_rest_saved(self, changed_fields, created):
+        # Logged after the write, so a failed save leaves no move record.
+        if not created and "group" in changed_fields:
+            self._log_group_move(changed_fields["group"])
+
+    def _reject_create_outside_request_group(self):
+        """A REST create authorized through a group lands in that group.
+
+        The create permission check runs against request.group, but the body
+        can name another group that is attached after only a VIEW check. When
+        request.group is None the check already required the platform-wide
+        permission, so the row may land anywhere. Same rule as Setting.
+        """
+        request = self.active_request
+        if request is None:
+            return
+        group = getattr(request, "group", None)
+        if group is not None and self.group_id != group.pk:
+            raise merrors.PermissionDeniedException(
+                reason="a membership is created in the group the request names",
+                model_name=type(self).__name__,
+                branch="member_create_outside_request_group",
+            )
+
+    def _log_group_move(self, from_group):
+        """One member:moved record for an allowed REST move."""
+        request = self.active_request
+        actor = getattr(request, "user", None) if request is not None else None
+        body = {
+            "member_id": self.pk,
+            "user_id": self.user_id,
+            "from_group_id": getattr(from_group, "pk", from_group),
+            "to_group_id": self.group_id,
+            "actor_id": getattr(actor, "pk", None),
+        }
+        self.log(json.dumps(body, indent=4), kind="member:moved")
+
     @property
     def username(self):
         return self.user.username

@@ -239,14 +239,33 @@ class Group(MojoSecrets, MojoModel):
         return str(self.name)
 
     def user_has_permission(self, user, perms, check_user=True):
+        """True when the user holds `perms` here: globally (check_user), or
+        through ANY active membership in this group or any ancestor.
+
+        Permissions held in a parent group apply in every descendant, at every
+        depth the hierarchy allows, even when the user also has a closer,
+        weaker membership (Ian, #12924 directives 313776 / 313778). A closer
+        membership does not demote; a demotion is made at the ancestor. The
+        chain is the hierarchy's own (cycle-guarded, MAX_ANCESTOR_DEPTH), not
+        get_member_for_user's 8-level nearest-match walk, which keeps its own
+        behaviour for its other callers. A deactivated group or ancestor
+        darkens the whole chain (DM-048).
+        """
         if check_user and user.has_permission(perms):
             return True
         if not is_signed_in_user(user):
             return False
-        ms = self.get_member_for_user(user, check_parents=True)
-        if ms is not None:
-            return ms.has_permission(perms)
-        return False
+        from mojo.apps.account.services import group_hierarchy
+        try:
+            chain = group_hierarchy.ancestors(self, include_self=True)
+        except merrors.ValueException:
+            return False
+        if not all(group.is_active for group in chain):
+            return False
+        from mojo.apps.account.models.member import GroupMember
+        members = GroupMember.objects.filter(
+            group_id__in=[group.pk for group in chain], user=user, is_active=True)
+        return any(member.has_permission(perms) for member in members)
 
     @classmethod
     def from_db(cls, db, field_names, values):
@@ -838,7 +857,9 @@ class Group(MojoSecrets, MojoModel):
             return True
         ms = self.get_member_for_user(request.user, check_parents=True)
         if ms is None:
-            return False
+            # The nearest-membership walk stops at 8 levels; an ancestor
+            # beyond that still grants what it holds (#12924).
+            return self.user_has_permission(request.user, perms, check_user=False)
         if self.member_has_full_view(request.user, member=ms):
             return True
         # we still allow the user to view the group if they are a member

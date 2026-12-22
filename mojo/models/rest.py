@@ -2687,6 +2687,10 @@ class MojoModel:
         # the new row with no group instead of the caller's. Same restore
         # on_rest_handle_batch already does between rows.
         _caller_group = getattr(request, "group", None)
+        self.__dict__.pop("_rest_denied_group_move", None)
+        # The owning group as stored, for the move check below (#12924).
+        _group_scoped = self.pk is not None and type(self)._is_group_scoped()
+        _from_group_id = self._rest_owning_group_id() if _group_scoped else None
         # The same FK-attach VIEW check can also downgrade the caller's
         # RESPONSE graph: Group.check_view_permission's any-member fallthrough
         # sets request.DATA["graph"] = "basic" to limit what a plain member
@@ -2785,6 +2789,9 @@ class MojoModel:
                     actor = _resolve_stamp_actor(request)
                     if actor is not None:
                         setattr(self, owner_field, actor)
+            if _group_scoped and not created:
+                self._rest_check_group_move(
+                    request, _from_group_id, _caller_group, _caller_graph)
             self.on_rest_pre_save(self.__changed_fields__, created)
             if "files" in data_dict:
                 self.on_rest_save_files(data_dict["files"])
@@ -2799,6 +2806,84 @@ class MojoModel:
         if self.get_rest_meta_prop("LOG_CHANGES", False) and self.has_changed():
             self.log(kind="model:changed", log=self.get_changes(data_dict))
         return action_resp
+
+    def _rest_owning_group_id(self):
+        """The id of the group that owns this row, or None (#12924).
+
+        Reads the local FK id where it can, so the snapshot costs no query; a
+        GROUP_FIELD related path resolves through _instance_group.
+        """
+        group_field = self.get_rest_meta_prop("GROUP_FIELD", None)
+        name = group_field or "group"
+        if "__" not in name:
+            field = self.get_model_field(name)
+            if field is not None and field.is_relation and field.many_to_one:
+                return getattr(self, field.attname, None)
+        group = type(self)._instance_group(self)
+        return getattr(group, "pk", None)
+
+    def _rest_owning_group_field_name(self):
+        """The local FK that names the owning group, or None for a related
+        GROUP_FIELD path."""
+        name = self.get_rest_meta_prop("GROUP_FIELD", None) or "group"
+        return None if "__" in name else name
+
+    def _rest_destination_allows_save(self, request, caller_group, caller_graph):
+        """The model's own SAVE+VIEW check with the row in its destination."""
+        try:
+            request.group = type(self)._instance_group(self)
+            return type(self).rest_check_permission(
+                request, ["SAVE_PERMS", "VIEW_PERMS"], self)
+        finally:
+            request.group = caller_group
+            _restore_request_graph(request, caller_graph)
+
+    def _rest_check_group_move(self, request, from_group_id, caller_group, caller_graph):
+        """A REST update that changes the row's owning group needs SAVE on the
+        destination (#12924).
+
+        The update was authorized against the row as stored; the field loop
+        then re-points the group after only a VIEW check on the new one, which
+        any member passes. Re-run the model's own SAVE+VIEW check with the row
+        now in its destination: the same effective (inherited) group
+        permission resolution every other check uses, nothing move-specific.
+        A move to no group falls through to the platform-wide permission, as
+        that check already does. Refused: a `group_move_denied` incident, then
+        403, before anything is written. Server code (no REST save) is not
+        checked.
+        """
+        to_group_id = self._rest_owning_group_id()
+        denied_to = self.__dict__.pop("_rest_denied_group_move", None)
+        if to_group_id == from_group_id and denied_to is None:
+            return
+        if denied_to is not None:
+            allowed, to_group_id = False, denied_to
+        else:
+            allowed = self._rest_destination_allows_save(request, caller_group, caller_graph)
+        if allowed:
+            return
+        try:
+            type(self).class_report_incident_for_user(
+                details=f"Group move denied: {self.__class__.__name__} {self.pk} "
+                        f"from group {from_group_id} to group {to_group_id}",
+                event_type="group_move_denied",
+                level=4,
+                request=request,
+                model_name=self.__class__.__name__,
+                model_id=self.pk,
+                from_group_id=from_group_id,
+                to_group_id=to_group_id,
+                request_path=getattr(request, "path", None),
+            )
+        except Exception:
+            # Audit reporting must never turn a refusal into an allowed save.
+            pass
+        raise me.PermissionDeniedException(
+            reason=f"moving {self.__class__.__name__} to another group needs "
+                   "save permission on that group",
+            model_name=self.__class__.__name__,
+            branch="group_move",
+        )
 
     def on_rest_save_field(self, key, value, request):
         # First check for custom setter method
@@ -2922,6 +3007,10 @@ class MojoModel:
         Replaces the previous side-effect reporting that lived inside
         rest_check_permission.
         """
+        if self.pk is not None and field.name == self._rest_owning_group_field_name():
+            # An update that names a group the caller cannot even view is a
+            # refused move, not a silent no-op (#12924).
+            self._rest_denied_group_move = getattr(related_instance, "pk", None)
         try:
             self.__class__.class_report_incident_for_user(
                 details=f"FK attach denied: {field.name} on {self.__class__.__name__}",
