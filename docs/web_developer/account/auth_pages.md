@@ -203,7 +203,9 @@ every provider sign-in (the provider buttons, "Start over" and "Try again")
 as its own attempt. Choosing another provider, "Use a different sign-in
 method", another view or the passkey button, a newer password sign-in or
 leaving the page cancels it, so only the provider chosen last can take the
-page away.
+page away. A password sign-in is cancelled the same way, and its Sign In
+button is usable again straight away; the cancelled login's late answer
+neither signs in, shows an error, nor resets a newer submit.
 
 OAuth sign-in skips this step by default, because the framework treats the
 provider as a second factor

@@ -328,7 +328,9 @@
             },
             // Start a sign-in attempt; a later one makes this one's answers
             // late (see beginAttempt below). Page scripts use it around login().
-            beginAttempt: function () { return beginAttempt(); },
+            // onSuperseded runs once if a newer attempt or another method
+            // ends this one before attempt.finish() (review 315000).
+            beginAttempt: function (onSuperseded) { return beginAttempt(onSuperseded); },
             // Choosing another sign-in method ends the live attempt: a held
             // provider begin then never navigates (#13060 review 314884).
             abandonAttempt: function () { abandonAttempt(); },
@@ -635,21 +637,35 @@
         // (MojoAuth re-checks the signal just before storage).
         var attemptGen = 0;
         var attemptController = null;
+        // What the live attempt gives back when something else ends it (the
+        // password Sign In button), unless it finished first.
+        var attemptRelease = null;
         var oauthRestartProvider = null;
         var mfa = null;
 
-        function beginAttempt() {
+        function beginAttempt(onSuperseded) {
             if (attemptController) {
                 try { attemptController.abort(); } catch (e) { /* already done */ }
             }
+            var release = attemptRelease;
+            attemptRelease = null;
             attemptGen += 1;
             var gen = attemptGen;
             var controller = typeof AbortController === "function" ? new AbortController() : null;
             attemptController = controller;
+            if (typeof onSuperseded === "function") attemptRelease = onSuperseded;
+            // The superseded attempt's controls come back now, before the
+            // caller marks its own as busy; its late answer is ignored, so it
+            // can never reset this newer attempt's controls.
+            if (release) {
+                try { release(); } catch (e) { /* page control gone */ }
+            }
             return {
                 gen: gen,
                 signal: controller ? controller.signal : undefined,
                 live: function () { return gen === attemptGen; },
+                // The attempt answered: nothing to give back any more.
+                finish: function () { if (gen === attemptGen) attemptRelease = null; },
             };
         }
 

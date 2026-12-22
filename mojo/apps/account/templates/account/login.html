@@ -347,19 +347,23 @@
             if (btn.disabled) return;
             var u = $("signin-username").value.trim(), p = $("signin-password").value;
             if (!u || !p) { m.showMessage("Please enter your username and password.", "error"); return; }
-            m.setLoading(btn, true); m.hideMessage();
             // A new attempt: an older one (or the startup session check) can
-            // no longer store tokens or move the page (#13060).
-            var attempt = m.beginAttempt();
+            // no longer store tokens or move the page (#13060). If anything
+            // else ends it first (another view, a provider, the passkey,
+            // leaving the page), Sign In is usable again (review 315000).
+            var attempt = m.beginAttempt(function () { m.setLoading(btn, false); });
+            m.setLoading(btn, true); m.hideMessage();
             MojoAuth.login(u, p, { group_uuid: cfg.groupUuid, signal: attempt.signal })
                 .then(function (data) {
                     if (!attempt.live()) return;
+                    attempt.finish();
                     m.setLoading(btn, false);
                     // An MFA challenge goes to the shared authenticator step.
                     m.onAuthSuccess(data, { type: "password" });
                 })
                 .catch(function (err) {
                     if (!attempt.live()) return;
+                    attempt.finish();
                     m.setLoading(btn, false);
                     m.showMessage(MojoAuth.getError(err) || "Invalid credentials.", "error");
                 });
