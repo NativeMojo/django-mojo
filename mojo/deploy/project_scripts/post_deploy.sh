@@ -379,6 +379,10 @@ activate_api() {
     set_phase django_check
     log "Checking candidate Django"
     python3 bin/manage.py check
+    # #14766: report the OS Python repair outcome (once per distinct outcome);
+    # failures, refusals and unknown problems reach Maestro where the
+    # deployment opted in. Warn-only: reporting never stops an activation.
+    python3 bin/manage.py report_os_python || log "WARNING: could not report the OS Python repair outcome"
     if [ -f /etc/mojo-firewall.json ] && /usr/bin/python3 -E -P -c 'import sys; from mojo.deploy.firewall_deploy import Lifecycle; sys.exit(not Lifecycle().enrolled())'; then
         python3 bin/manage.py shell -c 'from mojo.apps.jobs.capabilities import validate_firewall_runner; from mojo.apps.incident.services.firewall_truth import expected_hosts; validate_firewall_runner(); expected_hosts()'
     fi

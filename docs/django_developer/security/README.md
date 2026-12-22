@@ -1378,6 +1378,7 @@ Every blocking rule a legitimate user could trip carries a `trigger_count`, so o
 | TCP Overload | `system:health:tcp` | level >= 8 | `notify://perm@manage_security` | HOSTNAME, 30min |
 | AWS Version Drift | `aws:versions` (matched by event **scope**) | level >= 5 | `notify://perm@manage_security,ticket://?priority=8&category=aws-version-drift&maestro=1` | NONE |
 | Infrastructure Drift | `infra:drift` (matched by event **scope**) | level >= 5 | `notify://perm@manage_security` | NONE |
+| OS Python Repair | `deploy:os_python` (matched by event **scope**) | level >= 5 | `notify://perm@manage_security,ticket://?priority=8&category=os-python&maestro=1` | NONE |
 
 `ensure_health_rules()` creates the first three. The two AWS ones are opt-in
 (`RuleSet.ensure_aws_version_rules()` / `RuleSet.ensure_infra_drift_rules()`, or
@@ -1385,6 +1386,19 @@ Every blocking rule a legitimate user could trip carries a `trigger_count`, so o
 `infra:drift` rather than inside the `system:health:` namespace, so neither can
 satisfy the health-defaults bootstrap guard in
 `mojo/apps/incident/cronjobs.py` and suppress the three above.
+
+OS Python Repair is opt-in too (`RuleSet.ensure_os_python_rules()`). On every
+API activation `post_deploy.sh` runs `manage.py report_os_python` after
+`manage.py check`; it reads the outcome record `/var/lib/mojo/os_python.json`
+written by `python3 -m mojo.deploy.os_python repair` and files one event per
+distinct outcome (the fingerprint lives in the event metadata, so a repeat on
+the next deploy files nothing). `ok`, `not_applicable`, `undone` (level 1) and
+`repaired` (level 2) are recorded without the rules engine, so they never open
+an incident. `refused`, `unknown` (level 6) and `failed` (level 7) are
+published: with the RuleSet they become a ticket pushed to Maestro, without it
+(or without `MAESTRO_API_KEY`) they stay local. A first boot has no Django
+settings yet, so its outcome is reported at the first activation. Reporting is
+warn-only and never stops a deploy.
 
 Infrastructure Drift is **notify only** — no `ticket://`. Drift is a one-minute
 reconciliation in System Setup, and on an externally-managed estate it recurs
