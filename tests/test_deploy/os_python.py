@@ -957,3 +957,230 @@ def test_undo_after_no_reload_repair(opts):
         assert result.get("deferred") and _record_of(root)["deferred"] is True, result
     finally:
         shutil.rmtree(root)
+
+
+# ── review 315338 (Lead decisions 315353): the check after the move fails ──
+
+EIO = OSError(5, "Input/output error")
+
+
+class _Faults:
+    """Seams for undo: the read after the move of ``target`` raises EIO;
+    ``on_rename`` runs before that move; ``link_fails`` makes putting it back
+    fail. Every other call is the real one."""
+
+    def __init__(self, os_python, target, on_rename=None, link_fails=False, after_rename=None):
+        self.os_python, self.target = os_python, target
+        self.on_rename, self.after_rename, self.link_fails = on_rename, after_rename, link_fails
+        self.armed = False
+
+    def rename(self, src, dst):
+        if src.endswith(self.target):
+            if self.on_rename:
+                self.on_rename(src)
+            os.rename(src, dst)
+            if self.after_rename:
+                self.after_rename(src)
+            self.armed = True
+            return
+        os.rename(src, dst)
+
+    def read(self, fd, limit):
+        if self.armed:
+            self.armed = False
+            raise EIO
+        return self.os_python._read_upto(fd, limit)
+
+    def link(self, src, dst):
+        if self.link_fails and dst.endswith(self.target):
+            raise OSError(5, "Input/output error")
+        os.link(src, dst, follow_symlinks=False)
+
+    def undo(self, root, run, reload=True):
+        return self.os_python.undo(root=root, run=run, reload=reload, owner_uid=os.geteuid(),
+                                   rename=self.rename, read=self.read, link=self.link)
+
+
+def _aside(root, directory="/usr/local/bin"):
+    return sorted(n for n in os.listdir(root + directory) if n.startswith(".os-python"))
+
+
+def _assert_check_failed(result, root, path, tool="dnf"):
+    item = result["items"][tool]
+    assert item["status"] == "failed" and item["reason"] == "undo_check_failed", item
+    assert path in item["kept"] and path not in result["removed"], result
+    assert result["outcome"] == "failed" and result["exit"] == 1, result
+    record = _record_of(root)
+    assert record["items"][tool] == {"status": "failed", "reason": "undo_check_failed"}, record
+    assert record["outcome"] == "failed" and path not in record["removed"], record
+
+
+@th.django_unit_test("#14764 review 315338: a read error after the move puts the file back and fails its tool")
+def test_undo_read_error_after_move(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        before = os.stat(root + "/usr/local/bin/dnf")
+        result = _Faults(os_python, "/usr/local/bin/dnf").undo(root, FakeRunner())
+        after = os.stat(root + "/usr/local/bin/dnf")
+        assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino), "the same file is back"
+        assert _read(root, "/usr/local/bin/dnf") == MAESTRO_WRAPPER.format(name="dnf")
+        assert _aside(root) == [], _aside(root)
+        _assert_check_failed(result, root, "/usr/local/bin/dnf")
+        assert "Input/output error" in json.dumps(result["problems"]), result
+        assert not result.get("kept_aside"), result
+        assert "/usr/local/bin/aws" in result["removed"], "undo carries on with the other tools"
+
+        # Nothing was stranded, so a clean retry removes the restored file.
+        retry = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+        assert retry["outcome"] == "undone" and "/usr/local/bin/dnf" in retry["removed"], retry
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315338: a read error after a same-length edit keeps the operator's bytes")
+def test_undo_read_error_after_same_length_edit(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        ours = MAESTRO_WRAPPER.format(name="dnf")
+        edited = ours.replace("exec", "EXEC")
+        assert len(edited) == len(ours)
+        before = os.stat(root + "/usr/local/bin/dnf")
+
+        def edit(src):
+            with open(src, "r+") as handle:  # same inode, same length, new bytes
+                handle.write(edited)
+
+        result = _Faults(os_python, "/usr/local/bin/dnf", on_rename=edit).undo(root, FakeRunner())
+        after = os.stat(root + "/usr/local/bin/dnf")
+        assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+        assert _read(root, "/usr/local/bin/dnf") == edited, "the operator's bytes are at the public name"
+        assert _aside(root) == [], _aside(root)
+        _assert_check_failed(result, root, "/usr/local/bin/dnf")
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315338: a read error never puts the file back over a newer one, and names where it is")
+def test_undo_read_error_name_taken(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    newer = "#!/bin/sh\n# newer operator dnf\n"
+    try:
+        _repair(root, _broken_runner())
+
+        def take_name(src):
+            _write(root, "/usr/local/bin/dnf", newer, 0o755)
+
+        result = _Faults(os_python, "/usr/local/bin/dnf", after_rename=take_name).undo(root, FakeRunner())
+        assert _read(root, "/usr/local/bin/dnf") == newer, "the newer file survives"
+        aside = _aside(root)
+        assert len(aside) == 1 and _read(root, "/usr/local/bin/" + aside[0]) == MAESTRO_WRAPPER.format(name="dnf")
+        private = "/usr/local/bin/" + aside[0]
+        _assert_check_failed(result, root, "/usr/local/bin/dnf")
+        assert private in json.dumps(result["problems"]), result["problems"]
+        assert result["kept_aside"] == [private], result
+        assert _record_of(root)["kept_aside"] == [private], _record_of(root)
+
+        retry = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+        assert retry["outcome"] == "failed" and retry["exit"] == 1, retry
+        assert retry["items"]["dnf"] == dict(retry["items"]["dnf"], status="failed",
+                                             reason="stranded_from_earlier_undo"), retry["items"]
+        assert private in json.dumps(retry["problems"]) and private in retry["kept_aside"], retry
+        assert _aside(root) == aside, "the stranded file is never touched"
+        assert _read(root, "/usr/local/bin/dnf") == newer
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315338: when putting the file back fails, the recovery location is reported and a retry fails")
+def test_undo_read_error_link_back_fails(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        result = _Faults(os_python, "/usr/local/bin/dnf", link_fails=True).undo(root, FakeRunner())
+        assert not os.path.lexists(root + "/usr/local/bin/dnf")
+        aside = _aside(root)
+        assert len(aside) == 1 and _read(root, "/usr/local/bin/" + aside[0]) == MAESTRO_WRAPPER.format(name="dnf")
+        private = "/usr/local/bin/" + aside[0]
+        _assert_check_failed(result, root, "/usr/local/bin/dnf")
+        assert private in json.dumps(result["problems"]), result["problems"]
+        assert result["kept_aside"] == [private] and _record_of(root)["kept_aside"] == [private], result
+
+        for attempt in range(2):
+            retry = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+            assert retry["outcome"] == "failed" and retry["exit"] == 1, (attempt, retry)
+            assert retry["items"]["dnf"]["reason"] == "stranded_from_earlier_undo", retry["items"]
+            assert private in json.dumps(retry["problems"]), retry["problems"]
+            assert _record_of(root)["items"]["dnf"]["status"] == "failed", _record_of(root)
+            assert _aside(root) == aside, "never deleted or renamed"
+    finally:
+        shutil.rmtree(root)
+
+
+def _one_dropin(os_python, root):
+    """Brenda's case: only the first drop-in installed (a partial repair),
+    reloaded. Returns its path."""
+    real = _creator(os_python)
+    calls = []
+
+    def flaky(full, content, mode):
+        calls.append(full)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        return real(full, content, mode)
+
+    os_python.repair(root=root, run=_broken_runner(), owner_uid=os.geteuid(), write=flaky)
+    path = os_python.owned_files("cloud-init")[0][0]
+    assert _destinations(root) == [path], _destinations(root)
+    assert _record_of(root)["deferred"] is False
+    return path
+
+
+@th.django_unit_test("#14764 review 315338: a drop-in left absent by a failed check reloads, or defers under --no-reload")
+def test_undo_dropin_left_absent(opts):
+    from mojo.deploy import os_python
+    reset_fails = ("systemctl reset-failed", (1, "", "Unit not loaded"))
+    for reload, rules in ((True, []), (False, []), (True, [reset_fails])):
+        root = _node()
+        try:
+            path = _one_dropin(os_python, root)
+            run = FakeRunner(rules)
+            result = _Faults(os_python, path, link_fails=True).undo(root, run, reload=reload)
+            assert not os.path.lexists(root + path), "the drop-in is gone from its public name"
+            directory = os.path.dirname(path)
+            assert len(_aside(root, directory)) == 1, _aside(root, directory)
+            _assert_check_failed(result, root, path, tool="cloud-init")
+            reloads = [c for c in run.commands if c == "systemctl daemon-reload"]
+            resets = [c for c in run.commands if c.startswith("systemctl reset-failed")]
+            if reload:
+                assert reloads and resets, run.commands
+            else:
+                assert not reloads and not resets, run.commands
+            if reload and not rules:
+                assert not result.get("deferred") and _record_of(root)["deferred"] is False, result
+            else:
+                assert result.get("deferred") and _record_of(root)["deferred"] is True, result
+        finally:
+            shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315338: a drop-in put back by a failed check is unchanged, so nothing reloads")
+def test_undo_dropin_put_back(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        path = _one_dropin(os_python, root)
+        run = FakeRunner()
+        result = _Faults(os_python, path).undo(root, run)
+        assert _read(root, path) == MAESTRO_DROPIN.format(args=MAESTRO_ARGS["cloud-init"])
+        assert _aside(root, os.path.dirname(path)) == []
+        _assert_check_failed(result, root, path, tool="cloud-init")
+        assert not [c for c in run.commands if "daemon-reload" in c], run.commands
+        assert not result.get("deferred"), result
+    finally:
+        shutil.rmtree(root)
