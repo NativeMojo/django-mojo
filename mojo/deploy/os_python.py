@@ -505,19 +505,29 @@ def _put_back(tmp, full, link):
 
 
 def _stranded(root):
-    """{tool: [private paths]} for names an earlier undo left aside in a
-    destination directory. A name that carries a destination's file name
-    belongs to that tool; any other belongs to every tool with a destination
-    in that directory. Read only: nothing is deleted or renamed."""
+    """({tool: [private paths]}, {tool: [problems]}).
+
+    The first maps names an earlier undo left aside in a destination
+    directory: a name that carries a destination's file name belongs to that
+    tool; any other belongs to every tool with a destination in that
+    directory. The second names every tool with a destination in a directory
+    that could not be listed: only a missing directory means "nothing here",
+    so any other error must not read as clean. Read only: nothing is deleted
+    or renamed."""
     dirs = {}
     for tool in TOOLS:
         for path, _mode, _content in owned_files(tool):
             dirs.setdefault(os.path.dirname(path), []).append((tool, os.path.basename(path)))
-    found = {}
+    found, unscanned = {}, {}
     for directory, owners in sorted(dirs.items()):
         try:
             names = sorted(os.listdir(root + directory))
-        except OSError:
+        except FileNotFoundError:
+            continue
+        except OSError as err:
+            problem = f"{directory} could not be listed for names an earlier undo left aside ({err})"
+            for tool in sorted({tool for tool, _base in owners}):
+                unscanned.setdefault(tool, []).append(problem)
             continue
         for name in names:
             if not name.startswith(UNDO_PREFIX):
@@ -527,7 +537,7 @@ def _stranded(root):
                 or {tool for tool, _base in owners}
             for tool in sorted(tools):
                 found.setdefault(tool, []).append(f"{directory}/{name}")
-    return found
+    return found, unscanned
 
 
 def _read_upto(fd, limit):
@@ -604,10 +614,55 @@ def _deferral_pending(root):
     return isinstance(value, dict) and value.get("deferred") is True
 
 
+HISTORY_LIMIT = 10
+RECORD_FIELDS = ("schema", "action", "outcome", "exit", "items", "written", "removed",
+                 "kept_aside", "deferred", "at")
+
+
+def _history(root):
+    """(history, dropped) for the record about to be replaced: the old record's
+    own fields (not its history) then its history, newest first, at most
+    HISTORY_LIMIT. An old record that is not a JSON object is dropped. Read
+    only after _record_safe, without following a link."""
+    text = _read_text(root + RECORD)
+    if text is None:
+        return [], os.path.lexists(root + RECORD)
+    try:
+        old = json.loads(text)
+    except ValueError:
+        return [], True
+    if not isinstance(old, dict):
+        return [], True
+    earlier = old.get("history") if isinstance(old.get("history"), list) else []
+    entries = [old] + [entry for entry in earlier if isinstance(entry, dict)]
+    return [{key: entry[key] for key in RECORD_FIELDS if key in entry}
+            for entry in entries][:HISTORY_LIMIT], False
+
+
 def _record(root, owner_uid, result, write=None):
-    """The one outcome record: no secrets, root-owned, never followed."""
+    """The one outcome record: no secrets, root-owned, never followed. It
+    keeps the records it replaces in ``history`` (newest first, at most
+    HISTORY_LIMIT), so an outcome not yet reported survives a later run;
+    ``history_dropped`` says an old record that was not a JSON object was
+    dropped."""
     _record_safe(root, owner_uid)
-    (write or _atomic_write)(root + RECORD, json.dumps(_record_value(result), sort_keys=True) + "\n", 0o644)
+    value = _record_value(result)
+    value["history"], dropped = _history(root)
+    if dropped:
+        value["history_dropped"] = True
+    (write or _atomic_write)(root + RECORD, json.dumps(value, sort_keys=True) + "\n", 0o644)
+
+
+def _record_early(root, owner_uid, result, write=None):
+    """Record an outcome found before any target is touched (an unreadable
+    identity): under the lock, with the same _record_safe check and writer.
+    Nothing is written when the record is unsafe; the problem is added."""
+    try:
+        with _locked(root, owner_uid):
+            _record(root, owner_uid, result, write)
+    except (OSError, RuntimeError) as err:
+        result = dict(result, problems=result["problems"] + [f"outcome record not written: {err}"])
+    return result
 
 
 def _result(action, outcome, context, items, problems=(), **extra):
@@ -658,12 +713,15 @@ def check(root="", run=default_run):
 def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write_record=None):
     """Repair the known mismatch. ``write`` and ``write_record`` are seams for
     fixture tests (default: _create_new and the atomic record writer).
-    ``unknown`` and a preflight ``refused`` write nothing. A foreign
+    ``unknown`` and a preflight ``refused`` write no target file; the outcome
+    record is still written, unless the record itself is unsafe. A foreign
     destination refuses only its own tool, so a ``refused`` result can come
     with other tools ``repaired``: read ``items`` and ``written``, which every
     result past preflight carries. A failure after the first change is
     ``failed`` (exit 1) and lists what was written."""
     outcome, context, items = _assess(root, run)
+    if outcome == "unknown":
+        return _record_early(root, owner_uid, _result("repair", outcome, context, items), write_record)
     if outcome:
         return _result("repair", outcome, context, items)
     with _locked(root, owner_uid):
@@ -804,10 +862,16 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
     aside that could not be
     put back is named in ``problems`` and ``kept_aside``. A name an earlier
     undo left aside makes its tool ``failed`` (``stranded_from_earlier_undo``)
-    and is never touched. The record is checked before the first removal; a
+    and is never touched. A destination directory that cannot be listed
+    (anything but a missing one) makes every tool with a destination there
+    ``failed`` (``stranded_scan_failed``); none of their files is touched,
+    and undo carries on with the other tools. An unreadable identity is
+    ``unknown`` and recorded, with nothing removed. The record is checked before the first removal; a
     failure after it is ``failed`` (exit 1) and lists ``removed``.
     ``remove``, ``rename``, ``read`` and ``link`` are seams for fixture tests."""
     outcome, context = _identity_outcome(root)
+    if outcome == "unknown":
+        return _record_early(root, owner_uid, _result("undo", outcome, context, {}))
     if outcome:
         return _result("undo", outcome, context, {})
     items = {}
@@ -821,7 +885,11 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
         except (OSError, RuntimeError) as err:
             return _result("undo", "refused", context, items, [str(err)], removed=removed)
         pending = _deferral_pending(root)
-        stranded = _stranded(root)
+        stranded, unscanned = _stranded(root)
+        for tool, tool_problems in unscanned.items():
+            for problem in tool_problems:
+                if problem not in problems:
+                    problems.append(problem)
         for tool, paths in stranded.items():
             for path in paths:
                 if path not in kept_aside:
@@ -831,6 +899,12 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
         try:
             for tool in TOOLS:
                 gone, kept = [], []
+                if tool in unscanned:
+                    # A directory of this tool could not be checked for names
+                    # an earlier undo left aside: none of its files is touched.
+                    items[tool] = {"status": "failed", "reason": "stranded_scan_failed",
+                                   "removed": gone, "kept": kept}
+                    continue
                 failed = tool in stranded
                 items[tool] = ({"status": "failed", "reason": "stranded_from_earlier_undo"} if failed
                                else {"status": "untouched", "reason": "nothing_ours"})

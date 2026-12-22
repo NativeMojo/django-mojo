@@ -827,6 +827,10 @@ name starting `.os-python-undo-`, which `problems` and the record's
 `kept_aside` name. Any such name makes later `undo` runs `failed`
 (`stranded_from_earlier_undo`, exit 1) and is never deleted or renamed: the
 operator restores it (move it back to the name in its middle) or removes it.
+If a destination directory cannot be listed for such names (any error but
+"does not exist"), every tool with a destination there is `failed`
+(`stranded_scan_failed`, exit 1) and none of its files is touched; `undo`
+carries on with the tools in other directories.
 A drop-in left absent this way still gets `daemon-reload` and `reset-failed`,
 or `deferred` under `--no-reload`. A directory, symlink
 or other non-regular file at a destination is kept, and `undo` carries on
@@ -836,7 +840,12 @@ host where Maestro's `pin_cloud_init.sh` wrote the cloud-init files, `undo`
 removes those too, because the bytes are identical. Each `repair` and `undo`
 records its outcome in `/var/lib/mojo/os_python.json`: only the action,
 outcome, exit, each tool's status and a fixed reason code, the paths changed
-and the time, never probe output. The record must be a regular, root-owned,
+and the time, never probe output. An unreadable OS identity (`unknown`) is
+recorded too, with no target file written; `not_applicable` writes nothing.
+The record keeps the records it replaces in `history` (same fields, newest
+first, at most 10), so an outcome not yet reported survives the next run; if
+the old record was not a JSON object, it is dropped and the new one says
+`history_dropped: true`. The record must be a regular, root-owned,
 single-link file with no group or other write, and the lock a single-link,
 root-only file; anything else refuses `repair` or `undo` before the first
 change.
