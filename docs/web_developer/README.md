@@ -36,6 +36,7 @@ Companion track for framework developers: [docs/django_developer/README.md](../d
 | [realtime/](realtime/README.md) | WebSocket pub/sub protocol |
 | [security/](security/README.md) | Security operations — incidents, events, firewall, bouncer, logs |
 | [phonehub/](phonehub/README.md) | Phone and device management |
+| [billing/](billing/README.md) | **Design contract, not built yet.** Planned billing endpoints and the fields customers see |
 | [shortlink/](shortlink/README.md) | Short URL creation, redirect behavior, OG previews |
 | [aws/cloudwatch](aws/cloudwatch.md) | Live AWS infrastructure metrics (EC2, RDS, ElastiCache) |
 | [aws/guardduty](aws/guardduty.md) | Public AWS SNS endpoint that receives signed GuardDuty findings |
