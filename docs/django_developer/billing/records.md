@@ -4,11 +4,11 @@
 
 ## Shared rules
 
-- Every record has `id`, `created`, `modified` and a random `uuid`. Clients use the `uuid`, never the `id`. The `uuid` is not repeated in the lists below.
+- Every record has `id`, `created`, `modified` and a random `uuid`. The standard record endpoints use `id`. Customers, guests, events and providers only ever see the `uuid`.
 - Money is a big integer in the smallest unit, in a field ending `_amount`. Database checks keep it within 0 and 1,000,000,000,000.
 - `currency` is a three-letter code, fixed once money is recorded.
 - `mode` is `test` or `live`. Test and live rows never mix in one invoice, payment, payout or number sequence.
-- Accounts, subscriptions, plans and invoices have a `revision`. It goes up on every change. A write that sends an old revision is refused.
+- Every record that can be edited or acted on has a `revision`. It goes up on every change. A write that sends an old revision is refused.
 - Foreign keys to financial rows use `PROTECT`. Financial rows are never deleted.
 - A unique rule over a field that can be empty uses `nulls_distinct=False` or a partial constraint, because PostgreSQL otherwise allows duplicates.
 - Provider keys use `MojoSecrets`. No card or bank number is ever stored.
@@ -48,7 +48,7 @@ A past-due subscription keeps billing. The project decides whether to end or sus
 
 **SubscriptionChange**: `subscription`, `from_plan`, `to_plan`, `from_quantity`, `to_quantity`, `kind` (`upgrade`, `downgrade`, `interval`, `forced`), `effective_on`, `status` (`awaiting_payment`, `scheduled`, `applied`, `canceled`), `invoice`, `credit_note`, `expires_at`, `requested_by`. At most one waiting change per subscription.
 
-**Discount**: `uuid`, `issuer`, `scope` (`account`, `subscription`, `invoice`), the matching target, `name`, `percent_bps` or `fixed_amount` (exactly one), `currency`, `covers`, `line_refs`, `starts_on`, `ends_on`, `reason`, `created_by`, `is_active`.
+**Discount**: `uuid`, `issuer`, `account` (always set), `scope` (`account`, `subscription`, `invoice`), `subscription` or `invoice` when the scope is one of those, `name`, `percent_bps` or `fixed_amount` (exactly one), `currency`, `covers`, `line_refs`, `starts_on`, `ends_on`, `reason`, `created_by`, `is_active`.
 
 **PendingItem**: `account`, `subscription`, `kind`, `description`, `quantity`, `unit_amount`, `currency`, `tax_category`, `accounting_code`, `period_start`, `period_end`, `reference`, `detail`, `invoice` (set once billed), `created_by`. **PendingItemReduction**: `item`, `net_amount`, `period_start`, `period_end`, `change`, `actor`. Holds charges for the next invoice.
 
@@ -56,10 +56,10 @@ A past-due subscription keeps billing. The project decides whether to end or sus
 
 ## Invoices
 
-**Invoice**: `uuid`, `account`, `issuer`, `mode`, `number` (set at issue), `state`, `kind` (`purchase`, `recurring`, `change`), `currency`, `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `issued_at`, `due_on`, `period_start`, `period_end`, `billing_key`, `reference`, `po_number`, `bill_to`, `ship_to`, `issued_by_profile`, `shipping_option`, `customer_note`, `internal_notes`, `payment_instructions`, `tax_provider`, `tax_calculation_ref`, `tax_transaction_ref`, `tax_status`, `tax_facts`, `template_version`, `voided_at`, `void_reason`, `rebill`, `autopay_state` (`allowed`, `held`, `approved`, `blocked`), `autopay_reason`, `autopay_decided_by`, `autopay_decided_at`, `created_by`, `revision`.
+**Invoice**: `uuid`, `account`, `issuer`, `mode`, `number` (set at issue), `state`, `kind` (`purchase`, `recurring`, `change`), `currency`, `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `issued_at`, `due_on`, `period_start`, `period_end`, `billing_key`, `reference`, `po_number`, `bill_to`, `ship_to`, `issued_by_profile`, `shipping_option`, `customer_note`, `internal_notes`, `payment_instructions`, `tax_provider`, `tax_calculation_ref`, `tax_transaction_ref`, `tax_status`, `tax_facts`, `template_version`, `voided_at`, `void_reason`, `rebill_allowed`, `autopay_state` (`allowed`, `held`, `approved`, `blocked`), `autopay_reason`, `autopay_decided_by`, `autopay_decided_at`, `created_by`, `revision`.
 
 - `bill_to`, `ship_to` and `issued_by_profile` are copies frozen at issue.
-- `billing_key` is unique per account among invoices that are not void. For a period it is `subscription uuid + period start`, so a repeated daily run cannot bill twice. The daily run also skips a period whose invoice was voided, until staff set `rebill`, when voiding or later.
+- `billing_key` is unique per account among invoices that are not void. For a period it is `subscription uuid + period start`, so a repeated daily run cannot bill twice. The daily run also skips a period whose invoice was voided, until staff set `rebill_allowed`, when voiding or later.
 - `tax_facts` holds the business and customer tax numbers, place and date of supply, reverse-charge wording and exchange rate where a country needs them.
 
 **InvoiceLine**: `invoice`, `position`, `kind` (`subscription`, `item`, `charge`, `shipping`), `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` (free shipping), `net_amount`, `tax_amount`, `tax_category`, `tax_breakdown` (place, name, rate, amount), `zero_tax_reason`, `accounting_code`, `period_start`, `period_end`, `billed_days`, `period_days`, `income_timing` (`at_issue`, `over_period`), `income_account`, `deferred_account`, `subscription`, `change`, `reference`, `detail`.
@@ -122,9 +122,9 @@ A reversed loss lowers `returned_amount` and adds the money back as a new `rever
 
 **CreditEntry**: an append-only account credit ledger. `source` (the entry this one draws from), `account`, `currency`, `amount` (the one signed money field), `kind` (`overpayment`, `credit_note`, `goodwill`, `used`, `released`, `refunded`, `returned`, `reversal`, `correction`), `is_cash`, `payment`, `invoice`, `credit_note`, `refund`, `reason`, `created_by`, `approval`. Every entry that takes credit away names its `source`. Goodwill is used first, then the oldest cash. `is_cash` follows the source and never changes. The balance is the sum. It goes below zero only when a bank takes back money already spent as credit. Then credit cannot be used until staff resolve it.
 
-**Refund**: `uuid`, `payment`, `credit_note`, `amount`, `currency`, `reason`, `source` (`staff`, `provider`), `status` (`submitted`, `succeeded`, `failed`, `unknown`), `provider_ref`, `idempotency_key`, `requested_by`, `approval`.
+**Refund**: `uuid`, `payment` (related name `refunds`), `credit_note`, `amount`, `currency`, `reason`, `source` (`staff`, `provider`), `status` (`submitted`, `succeeded`, `failed`, `unknown`), `provider_ref`, `idempotency_key`, `requested_by`, `approval`.
 
-**ApprovalRequest**: `issuer`, `account`, `kind` (`refund`, `manual_payment`, `payment_return`, `goodwill`, `credit_note`, `forced_change`, `limit_change`), `amount`, `currency`, `payload` (frozen input), `reason`, `requested_by`, `status` (`waiting`, `approved`, `rejected`, `expired`, `failed`), `decided_by`, `decided_at`, `expires_at` (7 days), `result_ref`. No money record exists until it is approved. Approval checks everything again under the normal locks before doing the work. A forced change and its credit happen together, priced on the approval day. If that price is higher than the amount approved, a new request is needed.
+**ApprovalRequest**: `issuer`, `account`, `kind` (`refund`, `manual_payment`, `payment_return`, `goodwill`, `credit_note`, `forced_change`, `limit_change`), `amount`, `currency`, `payload` (frozen input), `reason`, `requested_by`, `requested_by_key`, `status` (`waiting`, `approved`, `rejected`, `expired`, `failed`), `decided_by`, `decided_by_key`, `decided_at`, `expires_at` (7 days), `result_ref`. No money record exists until it is approved. Approval checks everything again under the normal locks before doing the work. A forced change and its credit happen together, priced on the approval day. If that price is higher than the amount approved, a new request is needed.
 
 **Dispute**: `uuid`, `payment`, `provider_ref`, `amount`, `fee_amount`, `reason`, `status` (`open`, `won`, `lost`), `evidence_due_at`, `opened_at`, `closed_at`.
 
@@ -147,7 +147,7 @@ A reversed loss lowers `returned_amount` and adds the money back as a new `rever
 
 **ProviderEvent**: `provider`, `mode`, `event_ref`, `kind`, `object_ref`, `received_at`, `status` (`received`, `done`, `ignored`, `failed`), `attempts`, `error`. Unique on provider, mode and event reference. A repeat is queued again unless it is `done` or `ignored`. Raw bodies are not kept.
 
-**BillingEvent**: `uuid`, `account`, `kind`, `invoice`, `subscription`, `payment`, `actor`, `actor_kind` (`staff`, `customer`, `guest`, `system`, `provider`), `data`, `created`. Append-only audit trail, and the outbox for project events. `data` lists identifiers and amounts only.
+**BillingEvent**: `uuid`, `account`, `kind`, `invoice`, `subscription`, `payment`, `actor`, `actor_api_key`, `actor_kind` (`staff`, `customer`, `guest`, `system`, `provider`), `data`, `created`. Append-only audit trail, and the outbox for project events. `data` lists identifiers and amounts only.
 
 **IdempotencyRecord**: `actor_key`, `operation`, `key`, `fingerprint`, `result_ref`. Unique on the first three.
 

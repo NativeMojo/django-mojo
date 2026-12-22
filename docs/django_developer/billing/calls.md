@@ -6,7 +6,7 @@ Import from `mojo.apps.billing.services`. The public functions live in one modul
 
 ## Calls
 
-Every call that saves something takes a required `actor`: a small object built by the server with the kind (`staff`, `customer`, `guest`, `system`), user id and credential kind. It fills `created_by`, the audit trail and the idempotency scope. The tables leave it out. `key` means `idempotency_key`, `rev` means `expected_revision`.
+Every call that saves something takes a required `actor`: a small object built by the server with the kind (`staff`, `customer`, `guest`, `system`), user id, API key id when a key made the request, and credential kind. It fills `created_by`, the audit trail and the idempotency scope. The tables leave it out. `key` means `idempotency_key`, `rev` means `expected_revision`.
 
 | Pricing and invoices | What it does |
 |---|---|
@@ -46,8 +46,9 @@ Every call that saves something takes a required `actor`: a small object built b
 | `set_parent_access(account, parent, enabled)` | Allow one named parent group to see this account |
 | `save_plan(rev=None, **fields)`, `add_price(plan, currency, unit_amount, starts_on)` | Plans. A price is added, never edited. |
 | `save_shipping_option(rev=None, **fields)` | Shipping choices |
-| `save_issuer(rev=None, **fields)` | Business profile. A higher approval limit returns an `ApprovalRequest`. |
-| `save_provider(**fields)`, `save_accounting(**fields)` | Connections. Secrets can be set, never read. |
+| `save_issuer(rev=None, **fields)` | Business profile, except the approval limit |
+| `change_approval_limit(issuer, amount, rev, key)` | A higher limit, or none, returns an `ApprovalRequest` |
+| `save_provider(rev=None, **fields)`, `save_accounting(rev=None, **fields)`, `disconnect_accounting(connection, rev)` | Connections. Secrets can be set, never read. |
 | `submit_exemption(account, region, reason, certificate_number, certificate_file, starts_on, expires_on)` | Staff add a tax certificate for review |
 | `hold(account, reason)`, `release_hold(account)`, `close(account)` | Account state. Closing needs a zero balance and no active plans. |
 | `create_link(invoice, recipient)`, `revoke_links(invoice)` | Pay-by-link |
@@ -57,7 +58,7 @@ A call that needs a second person returns the `ApprovalRequest` instead of the m
 
 One line shape everywhere: `kind`, `description`, `quantity`, `unit_amount`, `tax_category`, `accounting_code`, `period_start`, `period_end`, `reference`, `detail`. A negative `unit_amount` is refused. Use `add_discount`.
 
-These are trusted Python calls. They check state and money rules but not who is asking. REST handlers check access first. A project that calls them for a user must do the same.
+These are trusted Python calls. They check state and money rules but not who is asking. The REST layer checks access first, through `RestMeta` and inside each action. See [access.md](access.md#rest). A project that calls them for a user must do the same.
 
 ### Issue
 
