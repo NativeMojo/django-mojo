@@ -405,3 +405,128 @@ def test_non_string_outcome(opts):
                                           "problems": [f"case {bad!r}"]}))
         assert result["reported"] and result["outcome"] == "unknown", (bad, result)
     assert [e.level for e in _events()] == [6, 6, 6, 6], [e.level for e in _events()]
+
+
+# ── Lead decisions 315634 A and B (Brenda's 315631): a failed publish is retried; a loss in history is reported ──
+
+class _FailOnce:
+    """Raise once from the patched call, then behave normally."""
+
+    def __init__(self, real, message="injected fault"):
+        self.real, self.message, self.calls = real, message, 0
+
+    def __call__(self, *args, **kwargs):
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError(self.message)
+        return self.real(*args, **kwargs)
+
+
+@th.django_unit_test("#14766 315634 A: a fault before the rules run, then a retry: one event, one incident, one push")
+def test_publish_fault_before_rules_retried(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import Event, RuleSet
+    _clean()
+    RuleSet.ensure_os_python_rules()
+    path = _write(opts, _record("failed", problems=["verification failed"]))
+    with _maestro() as push:
+        fault = _FailOnce(Event.record_event_metrics)
+        with mock.patch.object(Event, "record_event_metrics", lambda self: fault(self)):
+            try:
+                rep.report(path)
+                raise AssertionError("the injected fault reaches the caller")
+            except RuntimeError:
+                pass
+        th.run_pending_jobs(channel=HANDLERS)
+        assert len(_events()) == 1 and _incidents() == [], (_outcomes(), _incidents())
+        assert _events()[0].metadata.get("os_python_published") is False, _events()[0].metadata
+        retry = rep.report(path)
+        th.run_pending_jobs(channel=HANDLERS)
+        th.run_pending_jobs(channel=HANDLERS)
+        again = rep.report(path)
+        th.run_pending_jobs(channel=HANDLERS)
+    assert retry["reported"], f"the unpublished event is published on retry: {retry}"
+    assert not again["reported"] and again["reason"] == "already reported", again
+    events = _events()
+    assert len(events) == 1, f"the same event, no new row: {_outcomes()}"
+    assert events[0].metadata.get("os_python_published") is True, events[0].metadata
+    assert len(_incidents()) == 1, _incidents()
+    assert push.call_count == 1, f"one Maestro push, got {push.call_count}"
+
+
+@th.django_unit_test("#14766 315634 A: a fault after the incident is attached, then a retry: no second incident or push")
+def test_publish_fault_after_incident_not_republished(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import RuleSet
+    _clean()
+    RuleSet.ensure_os_python_rules()
+    path = _write(opts, _record("failed", problems=["verification failed"]))
+    with _maestro() as push:
+        fault = _FailOnce(rep._mark_published) if hasattr(rep, "_mark_published") else None
+        assert fault is not None, "the published flag is set after publish() returns"
+        with mock.patch.object(rep, "_mark_published", fault):
+            try:
+                rep.report(path)
+                raise AssertionError("the injected fault reaches the caller")
+            except RuntimeError:
+                pass
+        th.run_pending_jobs(channel=HANDLERS)
+        th.run_pending_jobs(channel=HANDLERS)
+        assert _events()[0].incident_id is not None, "the incident was attached before the fault"
+        retry = rep.report(path)
+        th.run_pending_jobs(channel=HANDLERS)
+        th.run_pending_jobs(channel=HANDLERS)
+    assert not retry["reported"], f"an event with an incident is never re-published: {retry}"
+    assert len(_events()) == 1 and len(_incidents()) == 1, (_outcomes(), _incidents())
+    assert push.call_count == 1, f"no second push, got {push.call_count}"
+
+
+@th.django_unit_test("#14766 315634 A: without the opt-in rule, one publish, then quiet")
+def test_publish_once_without_rule(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import Event
+    _clean()
+    path = _write(opts, _record("unknown", problems=["something new"]))
+    real = Event.publish
+    calls = []
+
+    def counting(self, *args, **kwargs):
+        calls.append(self.pk)
+        return real(self, *args, **kwargs)
+
+    with _maestro() as push, mock.patch.object(Event, "publish", counting):
+        first = rep.report(path)
+        again = rep.report(path)
+        th.run_pending_jobs(channel=HANDLERS)
+    assert first["reported"] and not again["reported"], (first, again)
+    assert len(calls) == 1, f"published once, got {calls}"
+    assert _events()[0].metadata.get("os_python_published") is True, _events()[0].metadata
+    assert push.call_count == 0, "no Maestro push without the opt-in rule"
+
+
+@th.django_unit_test("#14766 315634 B: a history loss at boot is reported once, from history (Brenda's sequence)")
+def test_history_loss_from_history_reported_once(opts):
+    import shutil
+    from test_deploy import os_python as t
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.deploy import os_python as op
+    _clean()
+    root = t._node()
+    try:
+        os.makedirs(root + op.RECORD_DIR, mode=0o700, exist_ok=True)
+        os.chmod(root + op.RECORD_DIR, 0o700)
+        with open(root + op.RECORD, "w") as fh:
+            fh.write("bad json")
+        os.chmod(root + op.RECORD, 0o644)
+        boot = t._repair(root, t._broken_runner(), reload=False)
+        assert boot["outcome"] == "repaired", boot
+        activation = t._repair(root, t._broken_runner())
+        assert activation["outcome"] == "ok", activation
+        rep.report(_node_record(root))
+        rep.report(_node_record(root))
+        lost = [e for e in _events() if "lost" in e.details]
+        assert len(lost) == 1, f"exactly one lost-history alert, got {_outcomes()}"
+        assert lost[0].level == 6 and lost[0].metadata.get("outcome") == "unknown", lost[0].metadata
+        assert _outcomes().count("repaired") == 1 and _outcomes().count("ok") == 1, _outcomes()
+    finally:
+        shutil.rmtree(root)
