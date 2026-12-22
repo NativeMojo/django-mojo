@@ -21,9 +21,10 @@ def reset(name):
     """Delete a test's rows. Every link is PROTECT, so the order matters."""
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
-        ApprovalRequest, BillingAccount, BillingEvent, BillingProvider, CreditNote, CreditNoteLine,
-        Discount, Invoice, InvoiceLine, IssuerProfile, NumberSequence, Payment, PaymentAllocation,
-        PaymentAttempt, PaymentMethod, PendingItem, ProviderCustomer, ProviderEvent, ShippingOption)
+        ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, BillingProvider, CreditNote,
+        CreditNoteLine, Discount, Invoice, InvoiceLine, IssuerProfile, NumberSequence, Payment,
+        PaymentAllocation, PaymentAttempt, PaymentMethod, PendingItem, Plan, PlanPrice,
+        ProviderCustomer, ProviderEvent, ShippingOption, Subscription)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
     BillingEvent.objects.filter(issuer__in=issuers).delete()
@@ -35,6 +36,10 @@ def reset(name):
     ShippingOption.objects.filter(issuer__in=issuers).delete()
     PaymentAllocation.objects.filter(payment__account__in=accounts).delete()
     InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
+    Subscription.objects.filter(account__in=accounts).delete()
+    PlanPrice.objects.filter(plan__issuer__in=issuers).delete()
+    Plan.objects.filter(issuer__in=issuers).delete()
+    AutopayConsent.objects.filter(account__in=accounts).delete()
     Payment.objects.filter(account__in=accounts).delete()
     PaymentAttempt.objects.filter(account__in=accounts).delete()
     Invoice.objects.filter(account__in=accounts).delete()
@@ -154,6 +159,26 @@ class World:
             issuer=self.issuer, slug=slug, **{"name": "Ground", "currency": self.issuer.currency,
                                               "amount": 750, **fields})
 
+    def plan(self, *prices, issuer=None, **fields):
+        """A monthly plan. `prices` are an amount since 2020, or (amount, first day) pairs."""
+        from mojo.apps.billing.models import Plan
+        from mojo.apps.billing.services import plans
+        issuer = issuer or self.issuer
+        plan = Plan.objects.create(issuer=issuer, **{
+            "slug": self._next(), "name": "Kiosk plan", "interval": "month", **fields})
+        for price in prices or (9900,):
+            amount, day = price if isinstance(price, tuple) else (price, "2020-01-01")
+            plan = plans.add_price(plan, issuer.currency, amount, day)
+        return plan
+
+    def subscribe(self, account, plan, starts_on=None, **fields):
+        """`today` is the first day, unless it is given."""
+        from datetime import date
+        from mojo.apps.billing.services import subscriptions
+        if starts_on:
+            fields.setdefault("today", date.fromisoformat(starts_on))
+        return subscriptions.subscribe(account, plan, starts_on=starts_on, **fields)
+
     def issued(self, account, amount=100, **fields):
         from mojo.apps.billing.services import invoices
         return invoices.issue(self.draft(account, amount, **fields))
@@ -243,6 +268,7 @@ def assert_books(account):
         assert payment.state == "cleared" or net == 0, \
             f"returned payment {payment.pk} still covers {net}"
         credit += payment.unused_amount
+    billed = []
     for invoice in Invoice.objects.filter(account=account):
         net = invoice.allocations.aggregate(net=Sum("amount"))["net"] or 0
         assert invoice.state == "issued" or net == 0, \
@@ -255,6 +281,10 @@ def assert_books(account):
             sum(row.list_amount for row in goods), sum(row.discount_amount for row in goods)), \
             f"invoice {invoice.pk} subtotal and discount do not match its lines"
         for row in rows:
+            assert row.is_void == (invoice.state == "void"), \
+                f"line {row.pk} of a {invoice.state} invoice has is_void {row.is_void}"
+            if row.subscription_id and not row.is_void:
+                billed.append((row.subscription_id, row.period_start))
             assert row.discount_amount == sum(share["amount"] for share in row.discounts), \
                 f"line {row.pk} takes off {row.discount_amount}, its shares say {row.discounts}"
         credited = 0
@@ -271,5 +301,6 @@ def assert_books(account):
         expected = invoice.total_amount - credited - net if invoice.state == "issued" else 0
         owed = invoice.balance_amount + invoice.written_off_amount
         assert owed == expected, f"invoice {invoice.pk} owes {owed}, rows say {expected}"
+    assert len(billed) == len(set(billed)), f"a period was billed twice: {sorted(billed)}"
     assert account.credit_amount == credit, \
         f"account credit is {account.credit_amount}, its payments hold {credit}"

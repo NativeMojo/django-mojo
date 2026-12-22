@@ -2,7 +2,8 @@ import mojo.decorators as md
 from mojo.apps.billing.errors import billing_errors
 from mojo.apps.billing.models import (
     ApprovalRequest, BillingAccount, BillingEvent, BillingProvider, CreditNote, Discount, Invoice,
-    IssuerProfile, Payment, PaymentAttempt, PendingItem, ProviderEvent, ShippingOption)
+    IssuerProfile, Payment, PaymentAttempt, PendingItem, Plan, ProviderEvent, ShippingOption,
+    Subscription)
 from mojo.apps.billing.models.invoice import PRICED
 from mojo.apps.billing.services import inputs, invoices
 
@@ -61,6 +62,22 @@ def on_discount(request, pk=None):
 @billing_errors
 def on_pending_item(request, pk=None):
     return PendingItem.on_rest_request(request, pk)
+
+
+@md.URL('plan')
+@md.URL('plan/<int:pk>')
+@md.uses_model_security(Plan)
+@billing_errors
+def on_plan(request, pk=None):
+    return Plan.on_rest_request(request, pk)
+
+
+@md.URL('subscription')
+@md.URL('subscription/<int:pk>')
+@md.uses_model_security(Subscription)
+@billing_errors
+def on_subscription(request, pk=None):
+    return Subscription.on_rest_request(request, pk)
 
 
 @md.URL('shipping_option')

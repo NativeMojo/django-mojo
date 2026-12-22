@@ -213,7 +213,7 @@ def test_shapes(opts):
         f"and so is the customer: {full['bill_to']}"
     assert set(full["lines"][0]) == {
         "kind", "description", "quantity", "unit_amount", "list_amount", "discount_amount",
-        "waived_amount", "net_amount", "detail"}, f"line fields: {sorted(full['lines'][0])}"
+        "waived_amount", "net_amount", "detail", "period_start", "period_end"}, f"line fields: {sorted(full['lines'][0])}"
     assert set(full["payments"][0]) == {"uuid", "status", "amount", "currency", "method_kind", "received_on"}, \
         "payment fields"
     assert [p["amount"] for p in full["payments"]] == [10, 60] and full["paid_amount"] == 70, \

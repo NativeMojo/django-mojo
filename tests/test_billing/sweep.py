@@ -4,13 +4,16 @@ from testit import helpers as th
 EDITABLE = {
     "IssuerProfile": {"slug", "legal_name", "address", "email", "timezone", "currency",
                       "invoice_prefix", "credit_prefix", "terms_days", "payment_instructions",
-                      "second_approval_amount", "return_origins", "is_active"},
+                      "second_approval_amount", "return_origins", "auto_issue_days",
+                      "customer_can_cancel", "is_active"},
     "BillingProvider": {"is_active"},
     "BillingAccount": {"name", "email", "extra_emails", "billing_address", "shipping_address",
                        "terms_days", "po_number", "internal_notes"},
     "ShippingOption": {"slug", "name", "speed", "description", "currency", "rule", "amount",
                        "unit_amount", "free_over_amount", "min_days", "max_days", "regions",
                        "tax_category", "is_active"},
+    "Plan": {"slug", "name", "description", "tax_category", "is_active"},
+    "Subscription": {"custom_unit_amount", "reference", "detail"},
     "Invoice": {"reference", "po_number", "customer_note", "internal_notes",
                 "payment_instructions"},
 }
@@ -31,6 +34,9 @@ PERMS = {   # who may read, who may write
     "Discount": (OFFICE, {"manage_billing"}),
     "PendingItem": (OFFICE, {"manage_billing"}),
     "ShippingOption": (OFFICE, {"manage_billing"}),
+    "Plan": (OFFICE, {"manage_billing"}),
+    "PlanPrice": (OFFICE, {"manage_billing"}),
+    "Subscription": (OFFICE, {"manage_billing"}),
     "CreditNote": (OFFICE, {"manage_billing"}),
     "CreditNoteLine": (OFFICE, {"manage_billing"}),
     "ApprovalRequest": (READ | {"approve_money"}, {"approve_money"}),
@@ -86,10 +92,11 @@ def test_no_field_is_editable_by_accident(opts):
 def test_graphs(opts):
     from mojo.apps.billing.models import (
         ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Invoice, InvoiceLine,
-        PaymentAttempt, PaymentMethod)
+        PaymentAttempt, PaymentMethod, Plan, Subscription)
     private = {"id", "internal_notes", "reason", "discounts", "shipping", "account", "account_id", "issuer_id", "email", "group", "user",
                "provider", "provider_id", "provider_ref"}
-    for model in (BillingAccount, Invoice, InvoiceLine, CreditNote, PaymentAttempt, PaymentMethod):
+    for model in (BillingAccount, Invoice, InvoiceLine, CreditNote, PaymentAttempt, PaymentMethod,
+                  Plan, Subscription):
         assert "customer" in model.RestMeta.GRAPHS, f"{model.__name__} needs a customer graph"
     assert "customer_detail" in Invoice.RestMeta.GRAPHS, "Invoice needs a customer_detail graph"
     for model in _models():
@@ -130,6 +137,8 @@ def test_list_queries(opts):
         discounts.add_discount(account, name="x", percent_bps=1, reason="x")
         pending.add_pending(account, "x", 5, reason="x")
         ShippingOption.objects.create(issuer=account.issuer, slug="x", name="x", currency="USD")
+        for state in ({}, {"pay_first": True}):
+            w.subscribe(account, w.plan(issuer=account.issuer), **state)
         ApprovalRequest.objects.create(issuer=account.issuer, account=account, kind="goodwill",
                                        expires_at=dates.utcnow())
         provider = BillingProvider.objects.create(issuer=account.issuer, kind="fake", mode="test")
@@ -151,7 +160,7 @@ def test_list_queries(opts):
         assert len(got["data"]) == size, f"{url} returned {len(got['data'])} rows"
         return len(queries)
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
-                 "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event"):
+                 "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())

@@ -9,7 +9,8 @@ ACTIONS = {
     "add_line": {**CHARGE, "reason": "x"}, "remove_line": lambda row: {"line": row.lines.first().pk},
     "add_discount": {"name": "Off", "percent_bps": 5000, "reason": "x"},
     "remove_discount": {"discount": 1}, "set_shipping": {"option": "ground"},
-    "end": {"reason": "x"}, "remove": {"reason": "x"}}
+    "end": {"reason": "x"}, "remove": {"reason": "x"},
+    "cancel": {"reason": "x", "ends_on": "2099-01-01"}, "undo_cancel": {"reason": "x"}}
 AUDIT = {   # the event each action writes, and what its data must hold
     "credit": ("credit_note.issued", {"amount": 100}),
     "add_line": ("invoice.line_added", {"total_amount": 150, "values": CHARGE}),
@@ -18,6 +19,8 @@ AUDIT = {   # the event each action writes, and what its data must hold
     "remove_discount": ("invoice.discount_removed", {"total_amount": 100, "values": {"discount": 1}}),
     "set_shipping": ("invoice.shipping_set", {"total_amount": 850}),
     "end": ("discount.ended", {}), "remove": ("pending_item.removed", {}),
+    "cancel": ("subscription.end_set", {"ends_on": "2099-01-01"}),
+    "undo_cancel": ("subscription.end_cleared", {"ends_on": None}),
     "issue": ("invoice.issued", {"total_amount": 100}), "void": ("invoice.voided", {}),
     "write_off": ("invoice.written_off", {"amount": 100}),
     "use_credit": ("invoice.credit_used", {"amount": 5}),
@@ -25,7 +28,7 @@ AUDIT = {   # the event each action writes, and what its data must hold
 
 
 def _target(w, account, name):
-    from mojo.apps.billing.services import discounts, drafts, pending
+    from mojo.apps.billing.services import discounts, drafts, pending, subscriptions
     if name in ("issue", "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping"):
         row = w.draft(account)
         if name == "remove_discount":
@@ -36,11 +39,16 @@ def _target(w, account, name):
         row = discounts.add_discount(account, name="Old", fixed_amount=1, starts_on="2099-01-01", reason="x")
     elif name == "remove":
         row = pending.add_pending(account, "Overage", 5, reason="x")
+    elif name in ("cancel", "undo_cancel"):
+        row = w.subscribe(account, w.plan())
+        if name == "undo_cancel":
+            subscriptions.cancel(row, ends_on="2099-01-01")
     else:
         row = w.issued(account)
         if name == "use_credit":
             w.pay(account, 50)
-    path = {"return_payment": "payment", "end": "discount", "remove": "pending_item"}.get(name, "invoice")
+    path = {"return_payment": "payment", "end": "discount", "remove": "pending_item",
+            "cancel": "subscription", "undo_cancel": "subscription"}.get(name, "invoice")
     return row, f"{path}/{row.pk}"
 
 
@@ -93,7 +101,8 @@ def test_every_action(opts):
         kind, held = AUDIT[name]
         assert (event.kind, {**event.data, **held}, event.reason) == (
             kind, event.data, values.get("reason", "")) and row.pk in (
-            event.invoice_id, event.payment_id, event.data.get("discount"), event.data.get("pending_item")), \
+            event.invoice_id, event.payment_id, event.data.get("discount"), event.data.get("pending_item"),
+            event.data.get("subscription")), \
             f"{name} wrote the wrong event: {event.kind} {event.data} {event.reason!r}"
         again = boss.post(path, {name: good})
         assert again.status_code == 200 and again.json["data"] == done.json["data"], \

@@ -5,8 +5,8 @@ repeat, `check` tests revision and state, the work moves money, the recounts
 rebuild every balance from the rows, and `finish` writes the audit event.
 
 The account row is the lock for all money. The number sequence is locked after
-it. An edit of an issuer or a shipping option, which has no account, locks that
-row alone. Apart from a write-off, no balance is added to or subtracted from.
+it. An edit of an issuer, a plan or a shipping option, which has no account, locks
+that row alone. Apart from a write-off, no balance is added to or subtracted from.
 """
 import json
 
@@ -21,9 +21,9 @@ from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import BillingError, PaymentInProgress
 from mojo.apps.billing.models import (
     BillingAccount, BillingEvent, BillingProvider, Invoice, IssuerProfile, NumberSequence,
-    Payment, PaymentAllocation, PaymentAttempt, ShippingOption)
+    Payment, PaymentAllocation, PaymentAttempt, Plan, ShippingOption, Subscription)
 from mojo.apps.billing.models.payment_attempt import OPEN
-from mojo.apps.billing.services import events, inputs
+from mojo.apps.billing.services import events, inputs, pricing
 
 
 def lock_account(account_id):
@@ -93,12 +93,15 @@ def finish(account, kind, fingerprint, key, request, reason="", invoice=None, pa
 def log_edit(row, verb, changed=()):
     """Record a plain create or edit, with field names only."""
     name = {IssuerProfile: "issuer", BillingAccount: "account", Invoice: "invoice",
-            ShippingOption: "shipping_option", BillingProvider: "provider"}[type(row)]
+            ShippingOption: "shipping_option", BillingProvider: "provider", Plan: "plan",
+            Subscription: "subscription"}[type(row)]
     data = {"fields": list(changed)}
     if name == "issuer":
         links = {"issuer": row}
-    elif name in ("shipping_option", "provider"):
+    elif name in ("shipping_option", "provider", "plan"):
         links, data[name] = {"issuer_id": row.issuer_id}, row.pk
+    elif name == "subscription":
+        links, data[name] = {"issuer_id": row.account.issuer_id, "account_id": row.account_id}, row.pk
     else:
         links = {"issuer_id": row.issuer_id, name: row}
     if name == "invoice":
@@ -181,7 +184,8 @@ def recount_invoice(invoice):
 
 
 def _note_paid(was, invoice):
-    """An event of its own when an invoice becomes paid, or stops being paid."""
+    """An event of its own when an invoice becomes paid, or stops being paid.
+    A sign-up that waited for it starts."""
     if invoice.shown_status() == "paid":
         kind = None if was.shown_status() == "paid" else "invoice.paid"
     else:
@@ -191,9 +195,36 @@ def _note_paid(was, invoice):
         record(None, issuer_id=invoice.issuer_id, account_id=invoice.account_id, invoice=invoice,
                kind=kind, data={"total_amount": invoice.total_amount,
                                 "balance_amount": invoice.balance_amount})
+    if kind == "invoice.paid":
+        for row in Subscription.objects.filter(
+                pk__in=invoice.lines.values("subscription"), state="pending"):
+            start_subscription(row)
 
 
 def recount_account(account):
     account.credit_amount = Payment.objects.filter(account=account).aggregate(
         credit=Sum("unused_amount"))["credit"] or 0
     save(account)
+
+
+def recount_subscription(row, today=None):
+    """Work out the next day it is billed. Nothing else writes `bills_on`.
+
+    A calendar plan is billed on a 1st. One typed in late waits for the first one from
+    `today` on, and a later call never moves that day sooner."""
+    day = row.unbilled_from()
+    if row.is_unpaid_signup() or (row.ends_on and day >= row.ends_on):
+        day = None
+    elif row.plan.calendar_month:
+        day = max(day, today or day, row.bills_on or day)
+        if day.day > 1:
+            day = pricing.anchors(day.replace(day=1), 1, day)[1]
+    row.bills_on = day
+    save(row)
+
+
+def start_subscription(row, request=None):
+    row.state = "active"
+    recount_subscription(row)
+    record(request, issuer_id=row.account.issuer_id, account_id=row.account_id,
+           kind="subscription.started", data=row.end_data())

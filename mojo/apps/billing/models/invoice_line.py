@@ -15,7 +15,9 @@ class InvoiceLine(models.Model, MojoModel):
     """One line of an invoice. Read through the invoice, it has no route.
 
     `net = list - discount - waived`. `waived_amount` is shipping that became
-    free. `discounts` says which discount took what.
+    free. `discounts` says which discount took what. A subscription's line covers
+    `period_start` up to `period_end`, and `list_amount` is its share of the full
+    price. `is_void` is set with the invoice's, because a constraint cannot see that.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -34,11 +36,20 @@ class InvoiceLine(models.Model, MojoModel):
     discounts = models.JSONField(blank=True, default=list)
     tax_category = models.CharField(max_length=64, blank=True, default="")
     detail = models.JSONField(blank=True, default=dict)
+    subscription = models.ForeignKey("billing.Subscription", null=True, blank=True,
+                                     on_delete=models.PROTECT, related_name="lines")
+    period_start = models.DateField(null=True, blank=True)
+    period_end = models.DateField(null=True, blank=True)
+    is_void = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["position"]
         constraints = [
             models.UniqueConstraint(fields=["invoice", "position"], name="billing_line_position"),
+            models.UniqueConstraint(
+                fields=["subscription", "period_start"],
+                condition=Q(subscription__isnull=False, is_void=False),
+                name="billing_line_period_once"),
             models.CheckConstraint(
                 condition=Q(list_amount__gte=0, discount_amount__gte=0, waived_amount__gte=0,
                             net_amount__gte=0,
@@ -60,18 +71,19 @@ class InvoiceLine(models.Model, MojoModel):
         SEARCH_FIELDS = ["description"]
         NO_SAVE_FIELDS = ["modified", "invoice", "position", "kind", "description", "quantity",
                           "unit_amount", "list_amount", "discount_amount", "waived_amount",
-                          "net_amount", "discounts", "tax_category", "detail", "credits"]
+                          "net_amount", "discounts", "tax_category", "detail", "subscription",
+                          "period_start", "period_end", "is_void", "credits"]
         GRAPHS = {
             "default": {"fields": ["id", "position", "kind", "description", "quantity",
                                    "unit_amount", "list_amount", "discount_amount",
                                    "waived_amount", "net_amount", "discounts", "tax_category",
-                                   "detail"]},
+                                   "detail", "subscription_id", "period_start", "period_end"]},
             "preview": {"fields": ["position", "kind", "description", "quantity", "unit_amount",
                                    "list_amount", "discount_amount", "waived_amount",
                                    "net_amount", "discounts", "tax_category", "detail"]},
             "customer": {"fields": ["kind", "description", "quantity", "unit_amount",
                                     "list_amount", "discount_amount", "waived_amount",
-                                    "net_amount", "detail"]},
+                                    "net_amount", "detail", "period_start", "period_end"]},
         }
 
     def __str__(self):

@@ -155,3 +155,42 @@ def test_shares(opts):
     assert goods["shares"] == [1000, 1000, 500, 0] and goods["net"] == 7500, f"goods: {goods}"
     assert shipping["shares"] == [0, 0, 0, 750] and shipping["net"] == 750, f"shipping: {shipping}"
     assert pricing.price([], cuts) == [], "an invoice may have no lines yet"
+
+
+@th.django_unit_test("pricing: billing dates count from the first one")
+def test_anchors(opts):
+    from datetime import date
+    from mojo.apps.billing.services import pricing
+    day = date.fromisoformat
+    for base, months, on, last, following in (
+            ("2027-01-10", 1, "2027-01-10", "2027-01-10", "2027-02-10"),
+            ("2027-01-10", 1, "2027-02-09", "2027-01-10", "2027-02-10"),
+            ("2027-01-01", 1, "2027-12-31", "2027-12-01", "2028-01-01"),
+            ("2027-01-31", 1, "2027-02-27", "2027-01-31", "2027-02-28"),
+            ("2027-01-31", 1, "2027-02-28", "2027-02-28", "2027-03-31"),
+            ("2027-01-31", 1, "2028-02-29", "2028-02-29", "2028-03-31"),
+            ("2027-01-31", 12, "2028-01-30", "2027-01-31", "2028-01-31"),
+            ("2027-01-31", 12, "2028-03-15", "2028-01-31", "2029-01-31"),
+            ("2028-02-29", 12, "2029-02-28", "2029-02-28", "2030-02-28"),
+            ("2028-02-29", 12, "2031-12-31", "2031-02-28", "2032-02-29")):
+        got = pricing.anchors(day(base), months, day(on))
+        assert got == (day(last), day(following)), f"every {months} from {base}, on {on}: {got}"
+
+
+@th.django_unit_test("pricing: a discount for one subscription covers its periods and nothing else")
+def test_linked(opts):
+    from mojo.apps.billing.services import pricing
+    lines = [{"kind": "subscription", "amount": 9900, "subscription": 1, "start": "2027-02-01"},
+             {"kind": "subscription", "amount": 7026, "subscription": 2, "start": "2027-01-10"},
+             {"kind": "subscription", "amount": 9900, "subscription": 2, "start": "2027-02-01"},
+             {"kind": "item", "amount": 500}, {"kind": "shipping", "amount": 100}]
+
+    def taken(starts_on, ends_on):
+        cut = {"percent_bps": 5000, "covers": [], "subscription": 2, "starts_on": starts_on, "ends_on": ends_on}
+        return [row["discount"] for row in pricing.price(lines, [cut])]
+    for starts_on, ends_on, expected in (
+            (None, "2027-01-31", [0, 3513, 0, 0, 0]), (None, None, [0, 3513, 4950, 0, 0]),
+            ("2027-01-11", None, [0, 0, 4950, 0, 0]), ("2027-01-10", "2027-02-01", [0, 3513, 4950, 0, 0]),
+            ("2027-02-02", None, [0, 0, 0, 0, 0])):
+        got = taken(starts_on, ends_on)
+        assert got == expected, f"from {starts_on} to {ends_on}: expected {expected}, got {got}"

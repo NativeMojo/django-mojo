@@ -1,6 +1,7 @@
 from django.db import models
 
 from mojo.apps.account.services import fresh_auth, group_hierarchy
+from mojo.helpers import dates
 from mojo.models import MojoModel
 from mojo.apps.billing.errors import BillingError
 from .revisioned import CURRENCY, MONEY, Revisioned
@@ -10,6 +11,7 @@ class IssuerProfile(Revisioned, MojoModel):
     """A company that sends invoices.
 
     At or above `second_approval_amount`, someone else must approve. Empty means never.
+    The invoices subscriptions make are issued after `auto_issue_days`. Empty means by staff.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -27,6 +29,8 @@ class IssuerProfile(Revisioned, MojoModel):
     second_approval_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
     # Where a customer may be sent back to after paying. Empty means nobody can pay online.
     return_origins = models.JSONField(blank=True, default=list)
+    auto_issue_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    customer_can_cancel = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
 
     class RestMeta:
@@ -45,8 +49,13 @@ class IssuerProfile(Revisioned, MojoModel):
             "default": {"fields": [
                 "id", "created", "modified", "revision", "slug", "legal_name", "address", "email",
                 "timezone", "currency", "invoice_prefix", "credit_prefix", "terms_days",
-                "payment_instructions", "second_approval_amount", "return_origins", "is_active"]},
+                "payment_instructions", "second_approval_amount", "return_origins",
+                "auto_issue_days", "customer_can_cancel", "is_active"]},
         }
+
+    def local_day(self, now=None):
+        """The day it is in the issuer's time zone."""
+        return dates.get_local_time(self.timezone, now).date()
 
     def lock_stored(self):
         return group_hierarchy.lock_rows(IssuerProfile.objects.filter(pk=self.pk)).get()

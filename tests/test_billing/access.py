@@ -23,6 +23,7 @@ def _rows(w, account):
         payment=w.pay(account, 10), note=credits.credit(third, "x", [{"line": third.lines.get().pk, "amount": 5}]),
         discount=discounts.add_discount(account, name="Off", fixed_amount=1, starts_on="2099-01-01", reason="x"),
         charge=pending.add_pending(account, "Overage", 5, reason="x"),
+        subscription=w.subscribe(account, w.plan(issuer=account.issuer)),
         ask=ApprovalRequest.objects.create(issuer_id=account.issuer_id, account=account, kind="goodwill",
                                            expires_at=dates.utcnow() + datetime.timedelta(days=1)))
 
@@ -37,6 +38,8 @@ def _requests(account, rows, group):
     yield "read attempt", f"attempt/{rows['attempt'].pk}", None
     yield "read discount", f"discount/{rows['discount'].pk}", None
     yield "read charge", f"pending_item/{rows['charge'].pk}", None
+    subscription = rows["subscription"]
+    yield "read subscription", f"subscription/{subscription.pk}", None
     yield "read credit note", f"credit_note/{rows['note'].pk}", None
     yield "read approval", f"approval/{rows['ask'].pk}", None
     new = {**where, "account": account.pk, "reason": "x"}
@@ -45,6 +48,14 @@ def _requests(account, rows, group):
         **new, "idempotency_key": bt.new_key(), "name": "Off", "fixed_amount": 1, "starts_on": "2099-01-01"}
     yield "create charge", "pending_item", {
         **new, "idempotency_key": bt.new_key(), "description": "Overage", "unit_amount": 5}
+    yield "create subscription", "subscription", {
+        **where, "account": account.pk, "idempotency_key": bt.new_key(), "plan": subscription.plan.slug}
+    yield "edit subscription", f"subscription/{subscription.pk}", {
+        **where, "reference": "Changed", "expected_revision": bt.fresh(subscription).revision}
+    yield "cancel", f"subscription/{subscription.pk}", {
+        **where, "cancel": bt.action(subscription, ends_on="2099-01-01")}
+    yield "undo_cancel", f"subscription/{subscription.pk}", {
+        **where, "undo_cancel": bt.action(subscription)}
     yield "end", f"discount/{rows['discount'].pk}", {**where, "end": bt.action(rows["discount"], reason="x")}
     yield "remove", f"pending_item/{rows['charge'].pk}", {**where, "remove": bt.action(rows["charge"], reason="x")}
     yield "credit", f"invoice/{rows['third'].pk}", {**where, "credit": bt.action(rows["third"], reason="x")}
@@ -75,10 +86,12 @@ def _send(caller, path, body, group):
 
 def _stored(account):
     from mojo.apps.billing.models import (
-        ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Discount, Invoice, Payment, PendingItem)
+        ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Discount, Invoice, Payment, PendingItem,
+        Subscription)
     return [list(BillingAccount.objects.filter(pk=account.pk).values())] + [
         list(model.objects.filter(account=account).order_by("pk").values())
-        for model in (Invoice, Payment, BillingEvent, Discount, PendingItem, CreditNote, ApprovalRequest)]
+        for model in (Invoice, Payment, BillingEvent, Discount, PendingItem, CreditNote, ApprovalRequest,
+                      Subscription)]
 
 
 def _family(w):
@@ -133,6 +146,7 @@ def test_foreign_groups(opts):
 
 @th.django_unit_test("access: lists show only reachable rows")
 def test_lists(opts):
+    from mojo.apps.billing.models import Plan
     w = bt.World(opts, "acc-list")
     groups, accounts = _family(w)
     accounts["person"] = w.account(user=w.user())
@@ -146,7 +160,7 @@ def test_lists(opts):
         return {names.get(row["id" if path == "account" else "account_id"]) for row in rows}
     for who, caller in _callers(w, groups["own"]).items():
         for path in ("account", "invoice", "payment", "event", "discount", "pending_item", "credit_note",
-                     "approval", "attempt"):
+                     "approval", "attempt", "subscription"):
             mine = seen(caller, path)
             assert "own" in mine and mine <= {"own", "child"}, f"{who} listing {path} saw {mine}"
             assert seen(caller, path, group=groups["child"].pk) == {"child"}, \
@@ -154,10 +168,15 @@ def test_lists(opts):
             for name, group in groups.items():
                 found = seen(caller, path, group=group.pk)
                 assert found <= {"own", "child"}, f"{who} listing {path} for {name} saw {found}"
-        for path in ("issuer", "shipping_option", "provider", "provider_event"):
+        for path in ("issuer", "plan", "shipping_option", "provider", "provider_event"):
             hidden = caller.get(path)
             assert hidden.status_code == 403 or not hidden.json["data"], f"{who} must not list {path}"
         assert caller.get(f"issuer/{w.issuer.pk}").status_code == 403, f"{who} must not read an issuer"
+        plan = Plan.objects.filter(issuer=w.issuer).first()
+        for got in (caller.get(f"plan/{plan.pk}"), caller.post("plan", {"slug": "x", "name": "x", "interval": "month"}),
+                    caller.post(f"plan/{plan.pk}", {"add_price": bt.action(
+                        plan, currency="USD", unit_amount=1, starts_on="2027-01-01")})):
+            assert got.status_code == 403, f"{who} must not read or change a plan: {got.status_code}"
     staff = w.staff("view_billing")
     everything = set().union(*(seen(staff, "account", issuer=issuer) for issuer in (
         w.issuer.pk, accounts["other"].issuer_id)))
@@ -195,7 +214,7 @@ def test_each_permission(opts):
     account = w.account(group)
     rows = _rows(w, account)
     reads = {"read account", "read invoice", "read payment", "read approval", "read attempt"}
-    office = reads | {"read discount", "read charge", "read credit note"}
+    office = reads | {"read discount", "read charge", "read credit note", "read subscription"}
     money_in = {"record payment", "return_payment"}
     before = _stored(account)
     for perms, allowed in ((["view_billing"], office), (["record_payments"], reads | money_in),
@@ -229,7 +248,8 @@ def test_no_delete(opts):
     for path in (f"account/{account.pk}", f"invoice/{rows['draft'].pk}",
                  f"payment/{rows['payment'].pk}", f"issuer/{w.issuer.pk}", f"discount/{rows['discount'].pk}",
                  f"pending_item/{rows['charge'].pk}", f"credit_note/{rows['note'].pk}",
-                 f"approval/{rows['ask'].pk}", f"shipping_option/{w.option().pk}"):
+                 f"approval/{rows['ask'].pk}", f"shipping_option/{w.option().pk}",
+                 f"plan/{rows['subscription'].plan_id}", f"subscription/{rows['subscription'].pk}"):
         assert boss.delete(path).status_code in (403, 404, 405), f"DELETE {path} must be refused"
     event = boss.get("event", account=account.pk).json["data"][0]["id"]
     assert boss.post(f"event/{event}", {"reason": "x"}).status_code in (403, 404, 405), \

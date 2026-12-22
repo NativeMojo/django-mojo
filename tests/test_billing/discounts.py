@@ -134,3 +134,49 @@ def test_retry(opts):
         assert first.pk == again.pk, f"{call.__name__} must not make a second record"
         assert bt.refusal(call, account, key=key, **{**values, **change}) == "idempotency_conflict", \
             f"{call.__name__} with other input must be refused"
+
+
+@th.django_unit_test("discount for one subscription: by the first day of each period, whenever it is billed")
+def test_linked(opts):
+    from mojo.apps.billing.services import discounts, drafts, invoices, subscriptions
+    day = datetime.date.fromisoformat
+    w = bt.World(opts, "disc-sub")
+    account, plan = w.account(), w.plan(calendar_month=True)
+    first = w.subscribe(account, plan, "2037-02-01", reference="K-1")
+    second = w.subscribe(account, plan, "2037-01-10", reference="K-2")
+    foreign = w.subscribe(w.account(), plan)
+    terms = {"name": "Half", "percent_bps": 5000, "reason": "x"}
+    for why, bad in (("a fixed amount", {"percent_bps": None, "fixed_amount": 5}), ("covers", {"covers": ["subscription"]}),
+                     ("another account's", {"subscription": foreign.pk}), ("an unknown one", {"subscription": 10 ** 9})):
+        got = bt.refusal(discounts.add_discount, account, **{**terms, "subscription": second.pk, **bad})
+        assert got == "invalid_field", f"{why} must be refused, got {got}"
+    half = discounts.add_discount(account, subscription=second.pk, ends_on="2037-01-31", **terms)
+    whole = discounts.add_discount(account, name="January", percent_bps=1000, ends_on="2037-01-31", reason="x")
+    plain = invoices.create_invoice(account, bt.lines(1000))
+    assert [row["discount"] for row in plain.discounts] == [whole.pk], "an invoice without its lines does not take it"
+    bill = subscriptions.bill(account, [first, second], day("2037-02-01"))
+    assert [line.discount_amount for line in bill.lines.all()] == [0, 3513, 0], "only January's part is halved"
+    assert (bill.discount_amount, bill.total_amount) == (3513, 23313), f"3513 off: {bill.total_amount}"
+    assert [row["discount"] for row in bill.discounts] == [half.pk], "the other one was over on the billing date"
+    discounts.end_discount(half, "Over")
+    bill = drafts.add_line(bill, "Rush", description="Setup", quantity=1, unit_amount=1000)
+    assert bill.total_amount == 24313, f"the draft keeps its copy: {bill.total_amount}"
+    march = subscriptions.bill(account, [bt.fresh(first), bt.fresh(second)], day("2037-03-01"))
+    assert (march.discounts, march.total_amount) == ([], 19800), f"March is at full price: {march.total_amount}"
+    once = discounts.add_discount(account, subscription=second.pk, next_invoice_only=True, **terms)
+    april = subscriptions.bill(account, [bt.fresh(second)], day("2037-04-01"), include_pending=True)
+    assert (april.total_amount, bt.fresh(once).used_on_id) == (4950, april.pk), "a one-time one is used once"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("discount for one subscription over REST")
+def test_linked_rest(opts):
+    w = bt.World(opts, "disc-subrest")
+    account = w.account()
+    row = w.subscribe(account, w.plan())
+    boss = w.staff("manage_billing")
+    made = boss.post("discount", {"account": account.pk, "idempotency_key": bt.new_key(), "name": "Half",
+                                  "percent_bps": 5000, "subscription": row.pk, "reason": "x"})
+    assert made.status_code == 200 and made.json["data"]["subscription_id"] == row.pk, f"it names it: {made.json}"
+    listed = boss.get("discount", account=account.pk).json["data"]
+    assert [found["subscription_id"] for found in listed] == [row.pk], f"also in the list: {listed}"

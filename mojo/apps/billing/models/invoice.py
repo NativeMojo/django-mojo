@@ -7,6 +7,7 @@ from mojo.apps.billing.errors import BillingError
 from .revisioned import CURRENCY, MODES, MONEY, Revisioned, new_uuid
 
 STATES = [("draft", "Draft"), ("issued", "Issued"), ("void", "Void")]
+AUTOPAY = [("held", "Waits for approval"), ("approved", "Approved"), ("failed", "Failed")]
 # What sets the price of a new invoice, and of a preview.
 PRICED = ("lines", "discounts", "shipping", "ship_to", "include_pending")
 
@@ -19,6 +20,7 @@ class Invoice(Revisioned, MojoModel):
     `written_off_amount` is set by write_off and cannot be rebuilt from them.
     `discounts` and `shipping` are the draft's own copies, so pricing it again
     never depends on a record that changed since.
+    `recurring_on` is the billing date of an invoice that subscriptions made.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -43,6 +45,8 @@ class Invoice(Revisioned, MojoModel):
     ship_to = models.JSONField(blank=True, default=dict)
     issued_on = models.DateField(null=True, blank=True, db_index=True)
     due_on = models.DateField(null=True, blank=True, db_index=True)
+    recurring_on = models.DateField(null=True, blank=True, db_index=True)
+    autopay_state = models.CharField(max_length=8, choices=AUTOPAY, blank=True, default="")
     reference = models.CharField(max_length=128, blank=True, default="", db_index=True)
     po_number = models.CharField(max_length=64, blank=True, default="")
     bill_to = models.JSONField(blank=True, default=dict)
@@ -92,8 +96,8 @@ class Invoice(Revisioned, MojoModel):
             "subtotal_amount", "discount_amount", "shipping_amount", "total_amount",
             "balance_amount", "written_off_amount", "credited_amount", "pending_amount",
             "discounts", "shipping",
-            "ship_to", "issued_on", "due_on", "bill_to", "issued_by_profile", "lines",
-            "allocations", "credit_notes"]
+            "ship_to", "issued_on", "due_on", "recurring_on", "autopay_state", "bill_to",
+            "issued_by_profile", "lines", "allocations", "credit_notes"]
         GRAPHS = {
             "basic": {
                 "fields": [
@@ -109,7 +113,8 @@ class Invoice(Revisioned, MojoModel):
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
                     "pending_amount",
-                    "issued_on", "due_on", "reference", "po_number"],
+                    "issued_on", "due_on", "recurring_on", "autopay_state", "reference",
+                    "po_number"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],
                 "graphs": {"account": "basic"}},
             "default": {
@@ -118,7 +123,8 @@ class Invoice(Revisioned, MojoModel):
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
                     "pending_amount",
-                    "issued_on", "due_on", "reference", "po_number",
+                    "issued_on", "due_on", "recurring_on", "autopay_state", "reference",
+                    "po_number",
                     "bill_to", "ship_to", "discounts", "shipping", "issued_by_profile",
                     "customer_note", "internal_notes", "payment_instructions"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],

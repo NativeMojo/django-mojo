@@ -20,6 +20,11 @@ KINDS = frozenset((
     "method.saved", "method.removed", "method.default_changed",
     "discount.created", "discount.ended", "pending_item.created", "pending_item.removed",
     "approval.requested", "approval.approved", "approval.rejected", "approval.failed",
+    "plan.created", "plan.updated", "plan.price_added",
+    "subscription.created", "subscription.updated", "subscription.started",
+    "subscription.ended", "subscription.end_set", "subscription.end_cleared",
+    "autopay.turned_on", "autopay.turned_off", "autopay.held", "autopay.approved",
+    "autopay.failed", "payment.action_required",
 ))
 _handlers = {}
 

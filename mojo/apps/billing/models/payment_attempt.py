@@ -20,7 +20,8 @@ class PaymentAttempt(Revisioned, MojoModel):
 
     `uuid` is our reference at the provider, and makes a repeated call safe.
     `revision` rises on every read, so an older answer cannot replace a newer
-    one. Only services.attempts writes it.
+    one. Only services.attempts writes it. `source` is empty when the customer
+    started it, or `autopay`.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -37,6 +38,7 @@ class PaymentAttempt(Revisioned, MojoModel):
     status = models.CharField(max_length=16, choices=STATUSES, default="created", db_index=True)
     provider_ref = models.CharField(max_length=255, blank=True, default="", db_index=True)
     failure_code = models.CharField(max_length=20, blank=True, default="")
+    source = models.CharField(max_length=8, blank=True, default="")
     expires_at = models.DateTimeField()
     checked_at = models.DateTimeField(null=True, blank=True)
 
@@ -62,21 +64,21 @@ class PaymentAttempt(Revisioned, MojoModel):
         SEARCH_FIELDS = ["uuid", "provider_ref"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "invoice", "provider", "payment_method", "amount",
-            "currency", "status", "provider_ref", "failure_code", "expires_at", "checked_at",
-            "payment"]
+            "currency", "status", "provider_ref", "failure_code", "source", "expires_at",
+            "checked_at", "payment"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "uuid", "revision", "account_id", "invoice_id", "provider_id", "amount",
-                "currency", "status", "failure_code"]},
+                "currency", "status", "failure_code", "source"]},
             "list": {"fields": [
                 "id", "uuid", "revision", "created", "account_id", "invoice_id", "provider_id",
-                "amount", "currency", "status", "provider_ref", "failure_code", "expires_at",
-                "checked_at"]},
+                "amount", "currency", "status", "provider_ref", "failure_code", "source",
+                "expires_at", "checked_at"]},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "account_id", "invoice_id",
                     "provider_id", "amount", "currency", "status", "provider_ref",
-                    "failure_code", "expires_at", "checked_at"],
+                    "failure_code", "source", "expires_at", "checked_at"],
                 "graphs": {"payment_method": "default"}},
             "customer": {
                 "fields": ["uuid", "amount", "currency"],

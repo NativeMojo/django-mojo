@@ -3,7 +3,7 @@ from django.db import transaction
 from django.db.models import Q
 
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import Discount
+from mojo.apps.billing.models import Discount, Subscription
 from mojo.apps.billing.models.invoice_line import LINE_KINDS
 from mojo.apps.billing.services import inputs, ledger, pricing
 
@@ -29,24 +29,33 @@ def read(account, name=None, percent_bps=None, fixed_amount=None, covers=None, r
     return row
 
 
-def in_force(account, day, next_invoice=False):
+def _on(day, subscription=None):
+    return Q(Q(starts_on=None) | Q(starts_on__lte=day), Q(ends_on=None) | Q(ends_on__gte=day),
+             subscription=subscription)
+
+
+def in_force(account, day, next_invoice=False, lines=()):
     """The discounts a draft made on `day` takes, oldest first. Those for the
-    next invoice only come along when `next_invoice` is set."""
-    rows = Discount.objects.filter(
-        Q(starts_on=None) | Q(starts_on__lte=day), Q(ends_on=None) | Q(ends_on__gte=day),
-        account=account, is_active=True, used_on=None)
+    next invoice only come along when `next_invoice` is set. One for a subscription
+    comes along when a period of it, in `lines`, starts inside its dates."""
+    found = _on(day)
+    for line in lines:
+        found |= _on(line.period_start, line.subscription)
+    rows = Discount.objects.filter(found, account=account, is_active=True, used_on=None)
     if not next_invoice:
         rows = rows.filter(next_invoice_only=False)
     return list(rows.order_by("pk"))
 
 
 @transaction.atomic
-def add_discount(account, starts_on=None, ends_on=None, next_invoice_only=False, key=None,
-                 request=None, **terms):
-    """Give an account a discount until `ends_on`, until it is ended, or once."""
+def add_discount(account, starts_on=None, ends_on=None, next_invoice_only=False,
+                 subscription=None, key=None, request=None, **terms):
+    """Give an account a discount until `ends_on`, until it is ended, or once.
+
+    With a `subscription`, its id, it is a percentage of that subscription only."""
     account, event, fingerprint = ledger.begin(account.pk, "discount.created", key, {
         "account": account.pk, "starts_on": starts_on, "ends_on": ends_on,
-        "next_invoice_only": next_invoice_only, **terms})
+        "next_invoice_only": next_invoice_only, "subscription": subscription, **terms})
     if event:
         return Discount.objects.get(pk=event.data["discount"])
     row = read(account, **terms)
@@ -55,6 +64,12 @@ def add_discount(account, starts_on=None, ends_on=None, next_invoice_only=False,
     if row.starts_on and row.ends_on and row.ends_on < row.starts_on:
         raise BillingError("invalid_field", "ends_on is before starts_on")
     row.next_invoice_only = inputs.flag(next_invoice_only, "next_invoice_only")
+    if subscription is not None:
+        row.subscription = Subscription.objects.filter(
+            account=account, pk=inputs.pk(subscription, "subscription")).first()
+        if row.subscription is None or row.percent_bps is None or row.covers:
+            raise BillingError("invalid_field", "A discount for one of the account's subscriptions "
+                                                "takes percent_bps, and no covers")
     row.save()
     ledger.finish(account, "discount.created", fingerprint, key, request, reason=row.reason,
                   discount=row.pk)

@@ -107,6 +107,7 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
         ledger.move(payment, row, -part["net"], "credit")
         ledger.recount_payment(payment)
     drafts.release(row)
+    row.lines.update(is_void=True)
     row.state = "void"
     ledger.recount_invoice(row)
     if used:
