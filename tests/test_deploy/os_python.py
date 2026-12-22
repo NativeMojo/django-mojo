@@ -1507,7 +1507,8 @@ def test_record_size_bound(opts):
             record = _record_of(root)
             assert record["deferred"] is True, f"run {n}: deferral lost: {record.get('history_dropped')}"
             assert "history_dropped" not in record, f"run {n}: a valid record was treated as lost"
-            assert len(record["kept_aside"]) == 100, "the current record keeps every name"
+            assert len(record["kept_aside"]) == 20 and record.get("kept_aside_more") == 80, \
+                "the current record caps its list too (315697 #12)"
             if previous:
                 assert record["history"][0]["at"] == previous["at"], f"run {n}: newest history entry lost"
                 assert record["history"][0].get("kept_aside_more") == 80, record["history"][0]
@@ -1567,31 +1568,111 @@ def test_history_loss_marker_survives(opts):
 @th.django_unit_test("#14764 315634 #9: a record too big for its history drops the oldest entries and counts them")
 def test_record_history_truncated(opts):
     from mojo.deploy import os_python
-    for names, capped in ((850, False), (2000, True)):
-        root = _node()
-        try:
-            _repair(root, _broken_runner())
-            directory = root + "/usr/local/bin"
-            for i in range(names):
-                open(os.path.join(directory, ".os-python-undo-dnf-1234567-%012x" % i), "w").close()
-            stamps = []
-            for n in range(12):
-                os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid(), reload=False)
-                size = os.path.getsize(root + os_python.RECORD)
-                assert size < 60 * 1024, (names, n, size)
+    root = _node()
+    try:
+        os.makedirs(root + os_python.RECORD_DIR, mode=0o700, exist_ok=True)
+        os.chmod(root + os_python.RECORD_DIR, 0o700)
+        # Paths at the writer's list cap but each long, so eleven entries cannot fit.
+        long_paths = ["/usr/local/bin/" + ("x" * 900) + "-%02d" % i for i in range(20)]
+        stamps = []
+        for n in range(12):
+            result = {"schema": 1, "action": "undo", "outcome": "failed", "exit": 1,
+                      "items": {}, "removed": [], "kept_aside": long_paths, "deferred": ["x"]}
+            os_python._record(root, os.geteuid(), result)
+            size = os.path.getsize(root + os_python.RECORD)
+            assert size < 60 * 1024, (n, size)
+            record = _record_of(root)
+            assert record["deferred"] is True, n
+            if stamps:
+                assert record["history"][0]["at"] == stamps[-1], (n, "newest history entry kept")
+            stamps.append(record["at"])
+        assert record.get("history_truncated", 0) > 0, "dropped entries are counted"
+        assert len(record["history"]) < 10, len(record["history"])
+        assert "history_dropped" not in record, record.get("history_dropped")
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315697 #12: 2000 names left aside: every list capped at 20 with a count and a digest, ten history entries kept")
+def test_record_many_names_capped(opts):
+    import hashlib
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        directory = root + "/usr/local/bin"
+        for i in range(2000):
+            open(os.path.join(directory, ".os-python-undo-dnf-1234567-%012x" % i), "w").close()
+        for n in range(12):
+            result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid(), reload=False)
+            assert len(result["kept_aside"]) == 2000, "the CLI result keeps the full list"
+            assert os.path.getsize(root + os_python.RECORD) < 60 * 1024, n
+        record = _record_of(root)
+        assert len(record["history"]) == 10 and "history_truncated" not in record, record.get("history_truncated")
+        assert len(record["kept_aside"]) == 20 and record["kept_aside_more"] == 1980, record.get("kept_aside_more")
+        full = "\n".join(result["kept_aside"]).encode("utf-8")
+        assert record.get("kept_aside_sha256") == hashlib.sha256(full).hexdigest(), record.get("kept_aside_sha256")
+    finally:
+        shutil.rmtree(root)
+
+
+def _record_read_fails(path, limit):
+    """The old record's reader raising after the open, as EIO from the read
+    itself does (Brenda's 315692 injection, through the read_record seam)."""
+    import errno
+    raise OSError(errno.EIO, "record read EIO")
+
+
+@th.django_unit_test("#14764 315697 #11: a read error on the old record counts as pending, under repair and undo")
+def test_record_read_error_is_pending(opts):
+    from mojo.deploy import os_python
+    for action in ("repair", "undo"):
+        for reload in (True, False):
+            root = _node()
+            try:
+                _repair(root, _broken_runner(), reload=False)
+                assert _record_of(root)["deferred"] is True
+                run = _broken_runner()
+                try:
+                    result = getattr(os_python, action)(root=root, run=run, owner_uid=os.geteuid(),
+                                                       reload=reload, read_record=_record_read_fails)
+                except TypeError as err:
+                    raise AssertionError(f"{action}: no read_record seam: {err}")
+                except OSError as err:
+                    raise AssertionError(f"{action} reload={reload}: the read error escaped: {err!r}")
+                assert result["outcome"] in ("ok", "undone"), (action, reload, result)
                 record = _record_of(root)
-                assert record["deferred"] is True, (names, n)
-                if stamps:
-                    assert record["history"][0]["at"] == stamps[-1], (names, n, "newest history entry kept")
-                stamps.append(record["at"])
-            if not capped:
-                assert record.get("history_truncated", 0) > 0, (names, "dropped entries are counted")
-            assert "history_dropped" not in record, record.get("history_dropped")
-            if capped:
-                assert len(record["history"]) == 10, "a capped current record keeps all ten earlier entries"
-                assert len(record["kept_aside"]) == 20, len(record["kept_aside"])
-                assert record["kept_aside_more"] == names - 20, record.get("kept_aside_more")
-            else:
-                assert len(record["kept_aside"]) == names, "the current record's list fits, so it is whole"
-        finally:
-            shutil.rmtree(root)
+                if reload:
+                    assert "daemon-reload" in _verbs(run) and "reset-failed" in _verbs(run), (action, run.commands)
+                    assert record["deferred"] is False, (action, record)
+                else:
+                    assert "daemon-reload" not in _verbs(run), (action, run.commands)
+                    assert record["deferred"] is True, (action, "--no-reload keeps it")
+                assert record["history_dropped"] is True, (action, "the unread record is counted as lost")
+            finally:
+                shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315697 #12: a record moves into history unchanged, with the digest of its full list")
+def test_history_copy_identical(opts):
+    import hashlib
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        directory = root + "/usr/local/bin"
+        for i in range(30):
+            open(os.path.join(directory, ".os-python-undo-dnf-1234567-%012x" % i), "w").close()
+        result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid(), reload=False)
+        first = _record_of(root)
+        assert len(first["kept_aside"]) == 20 and first.get("kept_aside_more") == 10, first
+        full = "\n".join(result["kept_aside"]).encode("utf-8")
+        assert first.get("kept_aside_sha256") == hashlib.sha256(full).hexdigest(), first
+        assert "kept_aside_more" in os_python.RECORD_FIELDS and "kept_aside_sha256" in os_python.RECORD_FIELDS
+        os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid(), reload=False)
+        moved = _record_of(root)["history"][0]
+        expected = {key: value for key, value in first.items() if key != "history"}
+        assert moved == expected, {k: (moved.get(k), expected.get(k)) for k in set(moved) | set(expected)
+                                   if moved.get(k) != expected.get(k)}
+    finally:
+        shutil.rmtree(root)
