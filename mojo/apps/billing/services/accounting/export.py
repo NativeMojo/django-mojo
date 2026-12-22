@@ -37,6 +37,8 @@ class CsvExport(AccountingConnector):
     """One row for each line. What belongs to the document is on each of them, but its
     total only on the first, so that the column adds up."""
 
+    calls_out = False
+
     def __init__(self, mode, ref=""):
         super().__init__(mode, ref)
         self.rows = {}

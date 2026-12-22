@@ -73,6 +73,7 @@ rows = export.totals(issuer, "live", "2026-12-01", "2026-12-31")
 `export` gives the file, one row for each line of each document. `totals` gives what it must add up to: `kind`, `currency`, `count` and `total_amount`. It adds up the invoices, credit notes and payments themselves, not the documents, so it checks the file. The columns and the REST endpoints are in the [REST API](../../web_developer/billing/README.md#accounting).
 
 - Both days are included, and it can cover at most 366 days. A document belongs to the day it was entered (`recorded_on`), in the issuer's time zone. So a payment typed in late is in the next file, once, and no file that was already sent changes.
+- After an issuer's `timezone` changes, its days begin at another moment, and a document from around midnight could be in no file, or in two. So start the next file one day earlier, and leave out every `reference` that the last file already had.
 - One file has one issuer and one mode.
 - A document whose lines do not add up to billing's own total gives an error and no file.
 
@@ -124,7 +125,7 @@ class MyBooks(AccountingConnector):
     def find(self, reference): ...              # the reference of the record with ours, or None
 ```
 
-- The base class has `send`. It refuses a document of the other mode, one whose lines do not add up, and a call inside a database transaction. Then it calls `_send`.
+- The base class has `send`. It refuses a document of the other mode, one whose lines do not add up, and a call inside a database transaction. Then it calls `_send`. The spreadsheet calls no one, so it sets `calls_out = False` and also works inside a transaction.
 - The same `reference` must never make a second record.
 - Raise `AccountingRefused(message)` for a definite no, and `AccountingUnavailable` when nobody can tell. Turn every other error into one of the two. An error of another kind stops the run at that document each time.
 

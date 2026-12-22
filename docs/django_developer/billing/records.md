@@ -22,7 +22,7 @@
 
 **IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `is_active`, `revision`.
 
-- `timezone` decides the issue date, when an invoice becomes overdue, and which day it is for the [billing run](calls.md#the-billing-run).
+- `timezone` decides the issue date, when an invoice becomes overdue, which day it is for the [billing run](calls.md#the-billing-run), and which days are in an [accounting spreadsheet](accounting.md#the-spreadsheet), where it says what to do after a change.
 - `currency` is only the default for new accounts.
 - `address` takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`. So does every other address here.
 - `second_approval_amount` is the amount from which a second person must approve. Empty means never. See [Second approval](access.md#second-approval).

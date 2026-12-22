@@ -681,6 +681,7 @@ What a customer owes changes with every bill, credit and payment. Each such chan
 
 - `mode` is `live` or `test`. A file never holds both. `issuer` is its `slug`, needed when more than one is active. The slug of one that is switched off works too.
 - Both days are included, in the issuer's time zone, and it can be at most 366 days. A document is in the file of the day it was entered in billing. So a payment entered in February for a day in January is in February's file, with both dates.
+- After an issuer's `timezone` changes, its days begin at another moment, and a document from around midnight could be in no file, or in two. So start the next file one day earlier, and leave out every `reference` that the last file already had.
 - The `amount` column adds up to the summary, for each kind and currency. In the summary amounts are whole numbers, as everywhere. In the file they have the currency's own decimals: `-35.00`, or `3500` for yen.
 
 | `kind` | What it is | `total_amount` |

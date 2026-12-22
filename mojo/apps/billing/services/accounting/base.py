@@ -11,13 +11,15 @@ class AccountingRefused(Exception):
 
 
 class AccountingConnector:
+    calls_out = True            # False when `send` reaches nobody outside
+
     def __init__(self, mode, ref=""):
         self.mode = mode
         self.ref = ref
 
     def send(self, document):
         """Its reference there. The same document never makes a second record."""
-        if connection.in_atomic_block:
+        if self.calls_out and connection.in_atomic_block:
             raise RuntimeError("An accounting system was called inside a database transaction")
         if document.mode != self.mode:
             raise AccountingRefused(f"A {document.mode} document cannot go to {self.mode} books")

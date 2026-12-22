@@ -255,8 +255,9 @@ def check_total(driver, w):
     document.total_amount += 1
     assert _raises(AccountingRefused, driver.connector.send, document), "lines that do not add up are refused"
     document.total_amount -= 1
-    with transaction.atomic():
-        assert _raises(RuntimeError, driver.connector.send, document), "never inside a transaction"
+    if driver.connector.calls_out:
+        with transaction.atomic():
+            assert _raises(RuntimeError, driver.connector.send, document), "never inside a transaction"
     assert document.reference not in [row.reference for row in driver.read()], "neither is kept"
 
 

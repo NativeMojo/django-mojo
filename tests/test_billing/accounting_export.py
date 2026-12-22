@@ -56,6 +56,7 @@ def test_access(opts):
 
 @th.django_unit_test("accounting export: the file, the summary and billing's own rows agree")
 def test_totals_match_billing(opts):
+    from django.db import transaction
     from django.db.models import Sum
     from mojo.apps.billing.models import CreditNote, Invoice, Payment
     from mojo.apps.billing.services import credits, invoices, payments
@@ -75,6 +76,8 @@ def test_totals_match_billing(opts):
     w.pay(euro, 20, w.issued(euro, 70))
     day = w.issuer.local_day().isoformat()
     rows = _file(w, day, day)
+    with transaction.atomic():
+        assert _file(w, day, day) == rows, "the same file inside a transaction, because nobody is called"
     found, documents = collections.defaultdict(int), collections.defaultdict(int)
     for row in rows:
         found[row["kind"], row["currency"]] += int(Decimal(row["amount"]) * 100)

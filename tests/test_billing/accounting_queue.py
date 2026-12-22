@@ -116,7 +116,8 @@ def test_refused_then_retry(opts):
     from mojo.apps.jobs.models import Job
     w = bt.World(opts, "que-no")
     books = w.books()
-    bill = w.issued(w.account(mode="test"), 100)
+    group = w.group()
+    bill = w.issued(w.account(group, mode="test"), 100)
     books.fail_next("refused")
     _run(books)
     _later(books)
@@ -126,6 +127,11 @@ def test_refused_then_retry(opts):
     assert books.calls() == ["send"], "it is not tried again by itself"
     path, body = f"accounting_link/{link.pk}", {"retry": True}
     assert w.staff("view_billing").post(path, body).status_code == 403, "a viewer cannot"
+    perms = [*bt.STAFF, "configure_billing"]
+    for who, caller in (("a member", w.signed_in(w.member(group, *perms))), ("a group's key", w.key(group, *perms))):
+        for got in (caller.get(path), caller.post(path, {**body, "group": group.pk}),
+                    caller.get(f"accounting/{books.row.pk}")):
+            assert got.status_code == 403, f"{who} of the customer's own group is refused: {got.status_code} {got.json}"
     boss = w.staff("manage_billing")
     data = boss.get("accounting_link", connection=books.row.pk, status="failed").json["data"]
     assert [(row["event"]["kind"], row["event"]["account"]["name"], row["event"]["invoice"]["number"])
