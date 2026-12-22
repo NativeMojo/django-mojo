@@ -321,7 +321,7 @@ A reversed loss lowers `returned_amount` and puts the money back with new alloca
 - When the issuer has an approval limit, `data.limit_amount` is what this call adds to the day's total. After an approval, `data.approval` is the id of the request, and `user` is whoever approved it.
 - It is also the receipt for a retry. `request_key` is the caller's request ID, unique per account, and `fingerprint` is a hash of what was asked. Neither is ever returned or searchable.
 - What a provider reports is written by `system`, without a `user`.
-- `sent_at` is when the project's own handlers finished. It is set at once when nobody listens for that kind.
+- `sent_at` is when every handler finished: the project's own, and billing's [email](calls.md#customer-emails) when it is on. It is set at once when nobody listens for that kind.
 - [Events for projects](calls.md#events-for-projects) lists every kind.
 
 **GuestLink**, a [pay link](calls.md#pay-links-and-printed-bills) to one invoice: `invoice`, `recipient`, `token_hash`, `can_pay`, `expires_at`, `revoked_at`. No REST access.
@@ -329,7 +329,11 @@ A reversed loss lowers `returned_amount` and puts the money back with new alloca
 - `recipient` is the address the link was sent to, and empty when someone passed it on by hand.
 - `can_pay` is off on a link that is only for printing.
 
-**Notice**, one email about one event to one address: `event`, `account`, `invoice`, `recipient`, `sent_at`. Unique on event and recipient. The table is there, and the emails that fill it are later (#14836). Without `sent_at` nobody knows whether it arrived, so it is never sent again automatically.
+**Notice**, one email about one event to one address: `event`, `account`, `invoice`, `recipient`, `sent_at`. Unique on event and recipient. Written before the [email](calls.md#customer-emails) goes out, and only by billing.
+
+- `sent_at` is when the mail service took it. Without it nobody knows whether the email arrived, so it is never sent again by itself. Staff see `status` `sent` or `unknown`.
+- `invoice` is empty on a receipt for several invoices, or for none.
+- `kind` is worked out from the event: `invoice`, `receipt` or `payment_failed`.
 
 **AccountingConnection** (Later, #14838): `issuer`, `kind` (`quickbooks`, `export`), `company_ref`, `company_name`, `mode`, `status`, `tax_mode`, `clearing_account`, `fee_account`, `default_income_account`, `deferred_account`, `code_map`, `closed_through`, `connected_by`. Secrets: `access_token`, `refresh_token`.
 

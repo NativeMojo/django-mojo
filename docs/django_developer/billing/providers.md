@@ -148,8 +148,10 @@ Each of these also files an incident. Incidents hold record ids only, and belong
 | `billing:webhook_held`, `billing:webhook_unknown`, `billing:webhook_wrong_account` | A webhook was held |
 | `billing:webhook_refused` | A webhook had a bad signature |
 | `billing:webhook_stuck` | A webhook could not be handled for 3 days. One for each webhook. |
-| `billing:event_unsent` | For 3 days a project's own handler failed, or the job process did not know it. One for each event. |
+| `billing:event_unsent` | For 3 days a handler of a billing event failed, the project's own or the [email](calls.md#customer-emails), or the job process did not know it. One for each event. |
 | `billing:run_failed` | The [billing run](calls.md#the-billing-run) failed for an account, for example when a line source raised. At most once a day for each account. It is tried again every hour. |
+| `billing:email_not_ready` | A [customer email](calls.md#customer-emails) waits, because there is no mailbox that can send, no `BASE_URL`, or request bodies are not kept private. At most once a day for each issuer. |
+| `billing:email_unknown` | Nobody knows whether a customer email went out. It is not sent again. One for each `Notice`. |
 
 ## Saved methods
 

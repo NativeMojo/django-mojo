@@ -6,7 +6,7 @@ Billing accounts, plans and subscriptions, invoices, discounts, shipping, credit
 
 | For | Endpoints |
 |---|---|
-| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `attempt`, `provider`, `provider_event`](#record-endpoints), [`preview`](#preview) and [`options`](#options) |
+| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `provider`, `provider_event`](#record-endpoints), [`preview`](#preview) and [`options`](#options) |
 | Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
 | Whoever has a pay link | [`pay`, `guest/invoice`, `guest/pay`, `guest/payment`](#pay-by-link) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
@@ -29,7 +29,7 @@ Everything marked **Later** is a design contract and does not exist yet.
 |---|---|---|
 | 400 | `invalid_field` | A value is missing, wrong or unknown. `error` says which. |
 | 400 | `idempotency_key_required` | Send a request ID |
-| 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider, the server's settings do not allow it. `error` says which. |
+| 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider or a pay link, the server's settings do not allow it. On `send`, email is switched off. `error` says which. |
 | 403 | `own_request` | Someone else must approve this request |
 | 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On `guest/`, a link that does not work, for whatever reason. On a new subscription, a plan that is not there or takes no new ones. |
 | 409 | `record_changed` | Someone else changed it. Reload. On `my/autopay`, the words changed: show them again. |
@@ -52,7 +52,7 @@ Give the group's API key the billing permissions the integration needs, and call
 | The integration needs to | Permission |
 |---|---|
 | Read accounts, subscriptions, invoices, payments, online payment attempts, discounts and credit notes | `view_billing` |
-| Create accounts, start and end subscriptions, price, create and issue invoices, give discounts and credit notes | `manage_billing` |
+| Create accounts, start and end subscriptions, price, create, issue and email invoices, give discounts and credit notes | `manage_billing` |
 | Record payments, returns and goodwill | `record_payments` |
 | Approve or reject what waits for a second person | `approve_money` |
 | Let customers pay online, use autopay and approve charges from its own pages, through the [`my/` endpoints](#customer-endpoints) | `view_account_billing` and `pay_account_billing` |
@@ -279,7 +279,7 @@ Later fields:
 
 ## Pay-by-link
 
-A link such as `https://<this server>/api/billing/pay#<token>` shows one invoice to whoever holds it, and lets them pay it without signing in. Staff make one with the invoice's [`create_link`](#invoices). The page behind it is ready to use: it shows the invoice, takes the customer to the provider, and has the receipt to print when they come back.
+A link such as `https://<this server>/api/billing/pay#<token>` shows one invoice to whoever holds it, and lets them pay it without signing in. Billing's own [emails](#emails) have one, and staff make one with the invoice's [`create_link`](#invoices). The page behind it is ready to use: it shows the invoice, takes the customer to the provider, and has the receipt to print when they come back.
 
 The page itself is `GET /api/billing/pay` and the same for everyone. It reads the token from the URL fragment and sends it in the body of these calls. They need no sign-in, and you need them only for a page of your own.
 
@@ -293,7 +293,7 @@ The page itself is `GET /api/billing/pay` and the same for everyone. It reads th
 - `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, and one that waits for a person.
 - `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again and show it.
 - The rules for `idempotency_key`, `payment.status`, `payment_in_progress`, `payment_refused` and `provider_unavailable` are those of [`my/pay`](#pay-an-invoice-online).
-- A link that is unknown, expired or revoked, or whose invoice is void, always answers 404 `not_found`.
+- A link that is unknown, expired or revoked, or whose invoice is void, always answers 404 `not_found`. So does one that was emailed to an address the account no longer has.
 - More than 120 requests a minute from one address, or 10 payments an hour from one link, get 429.
 
 ## Record endpoints
@@ -307,13 +307,14 @@ A permission held globally covers every account. One held on a group, by a membe
 | `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | `stop_autopay`: `manage_billing` |
 | `plan` | `view_billing`, `manage_billing`, global | `manage_billing`, global | `add_price`: `manage_billing`, global |
 | `subscription` | `view_billing`, `manage_billing` | `manage_billing` | `cancel`, `undo_cancel`: `manage_billing` |
-| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `create_link`, `revoke_links`: `manage_billing` |
+| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `create_link`, `revoke_links`, `send`: `manage_billing` |
 | `payment` | `view_billing`, `manage_billing`, `record_payments` | Create only, `record_payments` | `return_payment`: `record_payments` |
 | `discount` | `view_billing`, `manage_billing` | Create only, `manage_billing` | `end`: `manage_billing` |
 | `pending_item` | `view_billing`, `manage_billing` | Create only, `manage_billing` | `remove`: `manage_billing` |
 | `credit_note` | `view_billing`, `manage_billing` | None. The invoice's `credit` makes one. | None |
 | `approval` | `view_billing`, `manage_billing`, `record_payments`, `approve_money` | None | `approve`, `reject`: `approve_money` |
 | `event` | `view_billing`, `manage_billing` | None | None |
+| `notice` | `view_billing`, `manage_billing` | None. Billing makes one for each email. | None |
 | `issuer` | `view_billing`, `manage_billing` or `configure_billing`, global | `configure_billing`, global | None |
 | `shipping_option` | `view_billing`, `manage_billing`, global | `manage_billing`, global | None |
 | `attempt` | `view_billing`, `manage_billing`, `record_payments` | None. A customer starts one with [`my/pay`](#pay-an-invoice-online). | None |
@@ -324,9 +325,9 @@ A permission held globally covers every account. One held on a group, by a membe
 
 ### Finding and adding up
 
-- **Search.** `search=` finds what belongs to a customer by the account's name, on `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `credit_note`, `approval` and `attempt`. It also looks at the record's own number, reference, name or description.
+- **Search.** `search=` finds what belongs to a customer by the account's name, on `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `credit_note`, `approval`, `attempt` and `notice`. It also looks at the record's own number, reference, name, description or recipient.
 - **The customer.** Rows of all of these carry `account`, with its `id`, `uuid` and `name`.
-- **The invoice.** Rows of `approval` and `attempt` also carry `invoice_number`, or `null` when there is no invoice or it has no number yet.
+- **The invoice.** Rows of `approval`, `attempt` and `notice` also carry `invoice_number`, or `null` when there is no invoice or it has no number yet.
 - **Test money.** An invoice and a credit note have a `mode`. For payments use `payment?account__mode=live`.
 
 #### Totals
@@ -516,6 +517,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `rebill` | Nothing more | For a voided invoice with a `recurring_on`: a **new draft** for the same periods, at the prices that hold for them. **The reply is the new draft**, not this invoice. Staff issue it. Refused with `wrong_state` when a period was billed again already. |
 | `create_link` | Nothing more | A [pay link](#pay-by-link) to an issued invoice. **The reply is `url` and `expires_at`**, not the invoice. Show the `url` at once: it cannot be read again, and a repeat makes a new link. It lasts 30 days, from the due date when that is later than today. `not_supported` until the server has its `BASE_URL`. |
 | `revoke_links` | Nothing more | Stops every link to this invoice |
+| `send` | Nothing more | [Emails](#emails) an issued invoice again, to every address of the account. The invoice does not change. It goes out a moment later, as a new `notice`. `not_supported` while email is off, `invalid_field` when the account has no address. |
 
 The first five work on a draft only and price it again.
 
@@ -689,22 +691,38 @@ A `held` attempt needs a person: the provider's record does not match. It blocks
 
 These replies hold internal notes and staff names, so never show them to customers.
 
+### Emails
+
+When the server has email on, billing sends the customer each invoice, a receipt for each payment, and a message when a payment fails. The [exact rules](../../django_developer/billing/calls.md#customer-emails) are in the developer pages.
+
+**`notice`** is one email to one address. Filter it with `account` or `invoice`.
+
+| Field | Notes |
+|---|---|
+| `kind` | `invoice`, `receipt` or `payment_failed`. Not a filter. |
+| `recipient` | |
+| `status` | `sent`: the mail service took it. `unknown`: it may not have arrived, and it is not sent again by itself. Not a filter. |
+| `sent_at` | `null` while `status` is `unknown` |
+| `account_id`, `invoice_id`, `invoice_number` | The invoice is `null` on a receipt for several invoices, or for none |
+| `account` | Its `id`, `uuid` and `name` |
+
+List what a person should look at with `sent_at__isnull=true`. An email that is being sent right now is in it too, for a moment. Ask the customer, or use the invoice's `send`.
+
 ### Later records and actions
 
 | Record | Read | Create and edit | Actions |
 |---|---|---|---|
 | `account` | | | `hold`, `release_hold`: `manage_billing` (#14837) |
-| `invoice` | | | `send`: `manage_billing` (#14836) |
 | `subscription` | | | `change` (with `preview`), `force_change`, `cancel_change`: `manage_billing` (#14835) |
 | `payment` | | | `refund`: `refund_payments`. `return_payment` stays for manual payments only. |
 | `tax_exemption` | `view_billing` | Create only, `manage_billing` | `approve`, `reject`: `manage_billing` |
-| `refund`, `dispute`, `notice` | `view_billing` | None | None |
+| `refund`, `dispute` | `view_billing` | None | None |
 | `payout`, `accounting_link` | `view_billing`, global | None | None |
 | `accounting` | `configure_billing`, global | `configure_billing`, global | `connect`, `disconnect`: `configure_billing`, global |
 
 `manage_billing` can also read wherever `view_billing` can. Refunds and the later `configure_billing` changes also ask for a recent login. Someone who can refund but not read should also be given `view_billing` to find the payment.
 
-Later replies add fees, payout, `tax_status` on an invoice, notice history and accounting state. They never include provider secrets, link tokens or their hashes, or full tax certificates. A certificate file opens through a separate, logged download.
+Later replies add fees, payout, `tax_status` on an invoice and accounting state. They never include provider secrets, link tokens or their hashes, or full tax certificates. A certificate file opens through a separate, logged download.
 
 ## Webhooks
 

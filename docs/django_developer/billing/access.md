@@ -15,7 +15,7 @@ The billing app protects its own records. The framework knows nothing about bill
 | Permission | Allows |
 |---|---|
 | `view_billing` | Read every staff record |
-| `manage_billing` | Create and edit accounts and drafts, and preview a price. Issue, void, credit, write off and use credit. Discounts, waiting charges and shipping options. Plans, prices and subscriptions. Bill a voided period again, stop a customer's autopay, and make or stop [pay links](#pay-by-link). |
+| `manage_billing` | Create and edit accounts and drafts, and preview a price. Issue, void, credit, write off and use credit. Discounts, waiting charges and shipping options. Plans, prices and subscriptions. Bill a voided period again, stop a customer's autopay, make or stop [pay links](#pay-by-link), and email an invoice again. |
 | `record_payments` | Record a payment received outside a provider or goodwill credit, and return one |
 | `configure_billing` | Create and edit issuers and payment providers, and set provider keys. Later also tax and accounting connections. |
 | `approve_money` | Approve or reject what [waits for a second person](#second-approval) |
@@ -249,7 +249,7 @@ How it works is in [providers.md](providers.md).
 - Customers never see internal notes, staff names, the reason for a discount, charge or credit note, the names of discounts, manual payment references, provider references, fees, payouts, delivery history, other accounts or accounting codes.
 - Descriptions, names, notes and `detail` are plain text, returned exactly as stored. Whoever shows them must escape them. Billing's own pages and printed invoices do. A logo is an `https` address the business chooses.
 - Later, #14838: spreadsheet exports put an apostrophe before any text cell that starts with `=`, `+`, `-`, `@`, tab or return.
-- Later, #14836: email subjects contain the invoice number and business name only.
+- Email subjects contain the invoice number and business name only. The mail app keeps a copy of each email, in which billing takes the token out of every link.
 - Logs and incidents contain record ids, never names, addresses, tokens or provider bodies. The framework copies request bodies into error incidents, so a project that turns billing on lists the billing path in the existing `MOJO_SENSITIVE_BODY_PATHS` setting. Billing warns at startup when it is missing, refuses to add a provider or its keys, and never puts a token or address in an error message or log line itself. A test posts a guest token to a failing endpoint and checks that no incident stores it.
 - Later, with no task yet: erasing a person removes contact details from the account. Issued invoices are kept for the legal retention period.
 
