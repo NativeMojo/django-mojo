@@ -22,6 +22,10 @@ repair writes only:
     /usr/local/bin/aws                                     (only with awscli-2,
         the skeleton README's exact text)
 
+The node's identity comes from /etc/os-release (a link is followed only inside
+the root, as AL2023 links it to ../usr/lib/os-release) or /usr/lib/os-release.
+Another OS is `not_applicable`; an unreadable identity is `unknown`.
+
 A problem is "known" only when every condition holds: AL2023, `/usr/bin/python3`
 is 3.11 or newer, `/usr/bin/python3.9` is executable, the tool's package
 imports under 3.9, and the vendor script has a `/usr/bin/python3` shebang or
@@ -30,14 +34,19 @@ is written. A known problem that cannot be repaired safely (3.9's package
 missing, a vendor ExecStart= that changed) is `refused`, also with nothing
 written. A destination holding anything but this tool's exact bytes (an
 operator's file, a symlink, a directory) is never overwritten: that tool is
-`refused` and the others proceed.
+`refused` and the others proceed. Each destination is checked again right
+before it is written, and a new file is only ever created where nothing is.
 
 Never: alternatives, editing an RPM-owned file, dnf install or reinstall,
 starting a cloud-init stage, reboot. systemd is reloaded (and the three units'
-failed markers reset) only when a drop-in changed, and never with --no-reload.
+failed markers reset) only when a drop-in changed, and never with --no-reload;
+a failed reload or reset is `failed`. With --no-reload only the read-only
+`systemctl cat` and `list-units` run, and the result says the unit check is
+deferred. The outcome record holds only bounded fields (no probe output).
 
 Exit codes: 0 ok, repaired, undone or not_applicable; 2 mismatch found
-(check); 3 refused or unknown; 1 repaired but verification failed.
+(check); 3 refused or unknown; 1 failed after a change (a write, removal,
+reload or the record failed, or verification failed).
 
 Standard library only; it never imports Django or the rest of mojo, because it
 must run under the bare system interpreter. Every probe goes through a `run`
@@ -158,14 +167,55 @@ def _destination_state(full, content, mode):
 # detection
 # ---------------------------------------------------------------------------
 
+def _identity_text(root):
+    """The os-release text, or None when no identity can be read.
+
+    ``<root>/etc/os-release`` is read first. On AL2023 (and per os-release(5))
+    it is a relative link to ``../usr/lib/os-release``: a link is followed only
+    when it resolves inside the root. Otherwise ``<root>/usr/lib/os-release``
+    is the fallback. Destinations are never read this way; they stay
+    O_NOFOLLOW."""
+    base = os.path.realpath(root or "/")
+    etc = root + "/etc/os-release"
+    if os.path.islink(etc):
+        target = os.path.realpath(etc)
+        if os.path.commonpath([base, target]) == base:
+            text = _read_text(target)
+            if text is not None:
+                return text
+    else:
+        text = _read_text(etc)
+        if text is not None:
+            return text
+    return _read_text(root + "/usr/lib/os-release")
+
+
 def _os_release(root):
-    text = _read_text(root + "/etc/os-release") or ""
+    """(id, version_id), or None when the identity is unreadable or names no ID."""
+    text = _identity_text(root)
+    if text is None:
+        return None
     values = {}
     for line in text.splitlines():
         if "=" in line:
             key, value = line.split("=", 1)
             values[key.strip()] = value.strip().strip('"').strip("'")
-    return values.get("ID", ""), values.get("VERSION_ID", "")
+    if not values.get("ID"):
+        return None
+    return values["ID"], values.get("VERSION_ID", "")
+
+
+def _identity_outcome(root):
+    """(outcome, context) when this is not an AL2023 node we can act on, else
+    (None, context). Unreadable identity is unknown (exit 3), never
+    not_applicable."""
+    identity = _os_release(root)
+    if identity is None:
+        return "unknown", {"os": "unreadable", "reason": "identity_unreadable"}
+    os_id, version = identity
+    if os_id != "amzn" or version != "2023":
+        return "not_applicable", {"os": f"{os_id} {version}".strip()}
+    return None, {"os": "amzn 2023"}
 
 
 def _python3_version(run):
@@ -204,43 +254,43 @@ def _assess(root, run):
     """(outcome or None, context, items). outcome is not_applicable when this
     is not AL2023; otherwise items carry each tool's status:
     healthy | applied | mismatch | refused | unknown | absent."""
-    os_id, version = _os_release(root)
-    if os_id != "amzn" or version != "2023":
-        return "not_applicable", {"os": f"{os_id or 'unknown'} {version}".strip()}, {}
+    outcome, context = _identity_outcome(root)
+    if outcome:
+        return outcome, context, {}
     py3 = _python3_version(run)
     py39 = os.path.isfile(root + PY39) and os.access(root + PY39, os.X_OK)
-    context = {"os": "amzn 2023", "python3": "%d.%d" % py3 if py3 else None,
-               "python3.9": py39}
+    context.update({"python3": "%d.%d" % py3 if py3 else None, "python3.9": py39})
     tools = ["cloud-init", "dnf"] + (["aws"] if _aws_installed(root, run) else [])
     items = {}
     for tool in tools:
         if not os.path.isfile(root + f"/usr/bin/{tool}"):
-            items[tool] = {"status": "absent"}
+            items[tool] = {"status": "absent", "reason": "not_installed"}
             continue
         states = [_destination_state(root + path, content, mode)
                   for path, mode, content in owned_files(tool)]
         if all(s == "ours" for s in states):
-            items[tool] = {"status": "applied"}
+            items[tool] = {"status": "applied", "reason": "ours"}
             continue
         rc, out, err = run([f"/usr/bin/{tool}", "--version"])
         if rc == 0:
-            items[tool] = {"status": "healthy"}
+            items[tool] = {"status": "healthy", "reason": "runs"}
             continue
         signature = any(s in (err + out) for s in TOOLS[tool]["signatures"])
         recognised = (py3 is not None and py3 >= (3, 11)
                       and (_shebang_is_python3(root, tool) or signature))
         if not recognised:
-            items[tool] = {"status": "unknown",
+            items[tool] = {"status": "unknown", "reason": "unrecognised_failure",
                            "detail": f"/usr/bin/{tool} --version exited {rc}: {(err or out)[:200]}"}
             continue
         if not py39:
-            items[tool] = {"status": "refused", "detail": f"{PY39} is missing or not executable"}
+            items[tool] = {"status": "refused", "reason": "python39_missing",
+                           "detail": f"{PY39} is missing or not executable"}
             continue
         if run([PY39, "-c", TOOLS[tool]["probe"]])[0] != 0:
-            items[tool] = {"status": "refused",
+            items[tool] = {"status": "refused", "reason": "package_not_importable",
                            "detail": f"{tool}'s package does not import under {PY39}"}
             continue
-        items[tool] = {"status": "mismatch",
+        items[tool] = {"status": "mismatch", "reason": "python3_shebang",
                        "detail": f"/usr/bin/{tool} runs under python3 {context['python3']}"}
     return None, context, items
 
@@ -278,9 +328,52 @@ def _verify(run, items):
 # writes
 # ---------------------------------------------------------------------------
 
-def _atomic_write(full, content, mode):
+class Appeared(RuntimeError):
+    """Something not ours turned up at a destination between check and write."""
+
+
+def _create_new(full, content, mode):
+    """Create ``full`` only if nothing is there: the text goes to a temp file
+    in the same directory, which is then hard-linked to the name. link() fails
+    if the name exists, so a file another writer dropped there meanwhile is
+    never replaced (Appeared)."""
     parent = os.path.dirname(full)
     os.makedirs(parent, mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".os-python-", dir=parent)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            os.fchmod(handle.fileno(), mode)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp, full)
+        except FileExistsError:
+            raise Appeared(f"{full} appeared during repair; left as is") from None
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
+def _fix_mode(full, content, mode):
+    """Our exact bytes with the wrong mode: chmod through a no-follow handle
+    after re-reading the bytes on that same handle. Never replaces the file."""
+    try:
+        fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as err:
+        raise Appeared(f"{full} changed during repair; left as is") from err
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        data = handle.read(len(content.encode()) + 2)
+        if not stat.S_ISREG(info.st_mode) or data != content.encode():
+            raise Appeared(f"{full} changed during repair; left as is")
+        os.fchmod(handle.fileno(), mode)
+
+
+def _atomic_write(full, content, mode):
+    """Replace ``full`` atomically. Used only for the outcome record, after
+    _record_safe has checked what is there."""
+    parent = os.path.dirname(full)
     fd, tmp = tempfile.mkstemp(prefix=".os-python-", dir=parent)
     try:
         with os.fdopen(fd, "w") as handle:
@@ -304,12 +397,15 @@ def _safe_dir(path, owner_uid):
 
 @contextlib.contextmanager
 def _locked(root, owner_uid):
+    """The tool's lock: a regular, single-link file owned by owner_uid with no
+    group or other access (post_deploy.sh :20-31,40)."""
     _safe_dir(root + RECORD_DIR, owner_uid)
     fd = os.open(root + LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_mode & 0o077:
-            raise RuntimeError("unsafe lock file")
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise RuntimeError("unsafe lock file " + LOCK)
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
@@ -317,32 +413,60 @@ def _locked(root, owner_uid):
 
 
 def _record_safe(root, owner_uid):
-    """Raise unless the outcome record is absent or a plain, single-link file
-    owned by owner_uid. Checked before any repair write and again at write."""
+    """Raise unless the outcome record is absent or a regular, single-link
+    file owned by owner_uid with no group or other write. Checked under the
+    lock before the first change, and again when the record is written."""
     full = root + RECORD
     if os.path.lexists(full):
         info = os.lstat(full)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_nlink != 1:
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid
+                or info.st_nlink != 1 or info.st_mode & 0o022):
             raise RuntimeError("unsafe outcome record " + RECORD)
+
+
+def _record_value(result):
+    """Only bounded, server-made fields: no probe output, no free text."""
+    value = {key: result[key] for key in ("schema", "action", "outcome", "exit") if key in result}
+    value["items"] = {tool: {"status": item.get("status"), "reason": item.get("reason")}
+                      for tool, item in result.get("items", {}).items()}
+    for key in ("written", "removed"):
+        if key in result:
+            value[key] = list(result[key])
+    value["deferred"] = bool(result.get("deferred"))
+    value["problems"] = len(result.get("problems", []))
+    value["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return value
 
 
 def _record(root, owner_uid, result, write=None):
     """The one outcome record: no secrets, root-owned, never followed."""
     _record_safe(root, owner_uid)
-    value = dict(result)
-    value["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    (write or _atomic_write)(root + RECORD, json.dumps(value, sort_keys=True) + "\n", 0o644)
+    (write or _atomic_write)(root + RECORD, json.dumps(_record_value(result), sort_keys=True) + "\n", 0o644)
 
 
-def _result(action, outcome, context, items, problems=()):
-    return {"schema": 1, "action": action, "outcome": outcome, "exit": OUTCOME_EXIT[outcome],
-            "context": context, "items": items, "problems": list(problems)}
+def _result(action, outcome, context, items, problems=(), **extra):
+    result = {"schema": 1, "action": action, "outcome": outcome, "exit": OUTCOME_EXIT[outcome],
+              "context": context, "items": items, "problems": list(problems)}
+    result.update(extra)
+    return result
 
 
 def _reload(run, units):
-    run(["systemctl", "daemon-reload"])
+    """daemon-reload, then reset-failed on ``units``. Problems, if any: a
+    failed reload skips the reset, so failed markers are not cleared for
+    units the manager did not reload."""
+    rc, out, err = run(["systemctl", "daemon-reload"])
+    if rc != 0:
+        return [f"systemctl daemon-reload exited {rc}"]
     if units:
-        run(["systemctl", "reset-failed"] + [f"{u}.service" for u in units])
+        rc, out, err = run(["systemctl", "reset-failed"] + [f"{u}.service" for u in units])
+        if rc != 0:
+            return [f"systemctl reset-failed exited {rc}"]
+    return []
+
+
+DEFERRED = ("systemd has not loaded the drop-ins (--no-reload): the unit check "
+            "runs after the next systemctl daemon-reload")
 
 
 # ---------------------------------------------------------------------------
@@ -367,11 +491,12 @@ def check(root="", run=default_run):
 
 def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write_record=None):
     """Repair the known mismatch. ``write`` and ``write_record`` are seams for
-    fixture tests (default: the atomic writer). ``unknown`` and a preflight
-    ``refused`` write nothing. A foreign destination refuses only its own tool,
-    so a ``refused`` result can come with other tools ``repaired``: read
-    ``items`` and ``written``. A failure after the first write is ``failed``
-    (exit 1) and lists what was written."""
+    fixture tests (default: _create_new and the atomic record writer).
+    ``unknown`` and a preflight ``refused`` write nothing. A foreign
+    destination refuses only its own tool, so a ``refused`` result can come
+    with other tools ``repaired``: read ``items`` and ``written``, which every
+    result past preflight carries. A failure after the first change is
+    ``failed`` (exit 1) and lists what was written."""
     outcome, context, items = _assess(root, run)
     if outcome:
         return _result("repair", outcome, context, items)
@@ -382,25 +507,25 @@ def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write
             _record_safe(root, owner_uid)
         except (OSError, RuntimeError) as err:
             return _result("repair", "refused", context, items, [str(err)])
-        result = _repair_locked(root, run, reload, context, items, write or _atomic_write)
+        result = _repair_locked(root, run, reload, context, items, write or _create_new)
         try:
             _record(root, owner_uid, result, write_record)
         except (OSError, RuntimeError) as err:
-            if result["outcome"] in ("repaired", "failed"):
-                problems = result["problems"] + [f"outcome record not written: {err}"]
-                result = dict(_result("repair", "failed", context, items, problems),
-                              written=result.get("written", []))
+            problems = result["problems"] + [f"outcome record not written: {err}"]
+            if result.get("written"):
+                result = dict(result, outcome="failed", exit=OUTCOME_EXIT["failed"], problems=problems)
             else:
-                result = dict(result, problems=result["problems"] + [f"outcome record not written: {err}"])
+                result = dict(result, problems=problems)
     return result
 
 
-def _repair_locked(root, run, reload, context, items, write=_atomic_write):
+def _repair_locked(root, run, reload, context, items, write=_create_new):
+    written = []
     statuses = {i["status"] for i in items.values()}
     if "unknown" in statuses:
-        return _result("repair", "unknown", context, items)
+        return _result("repair", "unknown", context, items, written=written)
     if "refused" in statuses:
-        return _result("repair", "refused", context, items)
+        return _result("repair", "refused", context, items, written=written)
     todo = [t for t, i in items.items() if i["status"] == "mismatch"]
     # Preflight, before any write: an updated cloud-init unit must be
     # reviewed before its vendor command is replaced.
@@ -409,71 +534,125 @@ def _repair_locked(root, run, reload, context, items, write=_atomic_write):
         if not os.access(root + "/usr/bin/cloud-id", os.X_OK):
             problems.append("/usr/bin/cloud-id is missing or not executable")
         if problems:
-            items["cloud-init"] = {"status": "refused", "detail": "; ".join(problems)}
-            return _result("repair", "refused", context, items, problems)
+            items["cloud-init"] = {"status": "refused", "reason": "vendor_unit_changed",
+                                   "detail": "; ".join(problems)}
+            return _result("repair", "refused", context, items, problems, written=written)
     # A destination that is not ours is never overwritten: that tool is
-    # refused as a whole, so cloud-init is never half-applied.
+    # refused as a whole, so cloud-init is not started half-applied.
     for tool in todo:
         foreign = [path for path, mode, content in owned_files(tool)
                    if _destination_state(root + path, content, mode) == "foreign"]
         if foreign:
-            items[tool] = {"status": "refused",
+            items[tool] = {"status": "refused", "reason": "foreign_destination",
                            "detail": "not ours, left as is: " + ", ".join(foreign)}
     dropins_changed = False
-    written = []
+    problems = []
     try:
         for tool in todo:
             if items[tool]["status"] != "mismatch":
                 continue
+            refused = None
+            before = len(written)
             for path, mode, content in owned_files(tool):
-                if _destination_state(root + path, content, mode) == "ours":
-                    continue
-                write(root + path, content, mode)
+                # Re-checked right before each write: the lock keeps out other
+                # runs of this tool, not other writers.
+                state = _destination_state(root + path, content, mode)
+                try:
+                    if state == "ours":
+                        continue
+                    if state == "ours_mode":
+                        _fix_mode(root + path, content, mode)
+                    elif state == "absent":
+                        write(root + path, content, mode)
+                    else:
+                        raise Appeared(f"{path} is not ours; left as is")
+                except Appeared as err:
+                    refused = str(err)
+                    break
                 written.append(path)
                 if path.endswith(".conf"):
                     dropins_changed = True
-            items[tool] = {"status": "repaired"}
+            if refused and len(written) > before:
+                # Some of this tool's files went in before the clash: it is
+                # half-applied, which only a failed result may say.
+                items[tool] = {"status": "failed", "reason": "partly_applied", "detail": refused}
+                problems.append(f"{tool} partly applied: {refused}")
+            elif refused:
+                items[tool] = {"status": "refused", "reason": "foreign_destination", "detail": refused}
+                problems.append(refused)
+            else:
+                items[tool] = {"status": "repaired", "reason": "wrapped"}
     except (OSError, RuntimeError) as err:
         # Something was (or may have been) written: never "refused".
         problems = [f"write failed after {len(written)} file(s): {err}"]
         if dropins_changed and reload:
-            _reload(run, [unit for unit, _ in CLOUD_UNITS])
-        return dict(_result("repair", "failed", context, items, problems), written=written)
+            problems += _reload(run, [unit for unit, _ in CLOUD_UNITS])
+        return _result("repair", "failed", context, items, problems, written=written)
+    extra = {"written": written}
     if dropins_changed and reload:
-        _reload(run, [unit for unit, _ in CLOUD_UNITS])
-    problems = _verify(run, items)
-    if problems:
-        return dict(_result("repair", "failed", context, items, problems), written=written)
+        reload_problems = _reload(run, [unit for unit, _ in CLOUD_UNITS])
+        if reload_problems:
+            return _result("repair", "failed", context, items, problems + reload_problems, **extra)
+    elif dropins_changed:
+        extra["deferred"] = [DEFERRED]
+    verify_problems = _verify(run, items)
+    if any(i["status"] == "failed" for i in items.values()):
+        return _result("repair", "failed", context, items, problems + verify_problems, **extra)
+    if verify_problems:
+        return _result("repair", "failed", context, items, problems + verify_problems, **extra)
     if any(i["status"] == "refused" for i in items.values()):
-        return _result("repair", "refused", context, items)
+        return _result("repair", "refused", context, items, problems, **extra)
     repaired = any(i["status"] == "repaired" for i in items.values())
-    return dict(_result("repair", "repaired" if repaired else "ok", context, items), written=written)
+    return _result("repair", "repaired" if repaired else "ok", context, items, problems, **extra)
 
 
-def undo(root="", run=default_run, reload=True, owner_uid=0):
-    """Remove only destinations holding exactly what repair writes."""
-    os_id, version = _os_release(root)
-    if os_id != "amzn" or version != "2023":
-        return _result("undo", "not_applicable", {"os": f"{os_id} {version}".strip()}, {})
+def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None):
+    """Remove only destinations holding exactly what repair writes. The record
+    is checked before the first removal; a failure after it is ``failed``
+    (exit 1) and lists ``removed``. ``remove`` is a seam for fixture tests."""
+    outcome, context = _identity_outcome(root)
+    if outcome:
+        return _result("undo", outcome, context, {})
+    remove = remove or os.unlink
     items = {}
+    removed = []
+    problems = []
     dropins_removed = False
     with _locked(root, owner_uid):
-        for tool in TOOLS:
-            removed, kept = [], []
-            for path, mode, content in owned_files(tool):
-                state = _destination_state(root + path, content, mode)
-                if state in ("ours", "ours_mode"):
-                    os.unlink(root + path)
-                    removed.append(path)
-                    dropins_removed = dropins_removed or path.endswith(".conf")
-                elif state == "foreign":
-                    kept.append(path)
-            items[tool] = {"status": "undone" if removed else "untouched",
-                           "removed": removed, "kept": kept}
+        try:
+            _record_safe(root, owner_uid)
+        except (OSError, RuntimeError) as err:
+            return _result("undo", "refused", context, items, [str(err)], removed=removed)
+        try:
+            for tool in TOOLS:
+                gone, kept = [], []
+                for path, mode, content in owned_files(tool):
+                    state = _destination_state(root + path, content, mode)
+                    if state in ("ours", "ours_mode"):
+                        remove(root + path)
+                        gone.append(path)
+                        removed.append(path)
+                        dropins_removed = dropins_removed or path.endswith(".conf")
+                    elif state == "foreign":
+                        kept.append(path)
+                items[tool] = {"status": "undone" if gone else "untouched",
+                               "reason": "removed" if gone else "nothing_ours",
+                               "removed": gone, "kept": kept}
+        except OSError as err:
+            problems.append(f"remove failed after {len(removed)} file(s): {err}")
         if dropins_removed and reload:
-            _reload(run, [])
-        result = _result("undo", "undone", {"os": "amzn 2023"}, items)
-        _record(root, owner_uid, result)
+            problems += _reload(run, [])
+        extra = {"removed": removed}
+        if dropins_removed and not reload:
+            extra["deferred"] = [DEFERRED]
+        result = _result("undo", "failed" if problems else "undone", context, items, problems, **extra)
+        try:
+            _record(root, owner_uid, result)
+        except (OSError, RuntimeError) as err:
+            problems = result["problems"] + [f"outcome record not written: {err}"]
+            result = dict(result, problems=problems)
+            if removed:
+                result.update(outcome="failed", exit=OUTCOME_EXIT["failed"])
     return result
 
 

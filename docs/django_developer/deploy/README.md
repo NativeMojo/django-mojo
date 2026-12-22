@@ -790,34 +790,49 @@ sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python undo
 vendor script under `/usr/bin/python3.9`. The cloud-init files are
 byte-identical to Maestro's `aws/pin_cloud_init.sh` (#4076). It never edits a
 package-owned file, runs `alternatives`, installs packages, starts a cloud-init
-stage or reboots. It acts only on the exact known mismatch (AL2023, python3 3.11
+stage or reboots. It reads the node's identity from `/etc/os-release`
+(following the standard link to `/usr/lib/os-release`, never out of the
+root) or else `/usr/lib/os-release`; another OS is `not_applicable`, and an
+unreadable identity is `unknown` (exit 3). It acts only on the exact known
+mismatch (AL2023, python3 3.11
 or newer, python3.9 present, the package importing under 3.9, and a
 `/usr/bin/python3` shebang or the known import error). Anything else is
 `unknown` and nothing is written. A known problem it cannot fix safely (a
 changed vendor `ExecStart=`, the package missing under 3.9) is `refused`, also
 with nothing written. A destination holding anything but its exact bytes is
-never overwritten: that tool is `refused` and the others proceed. A second run
-changes nothing. systemd is reloaded only when a drop-in changed. `undo`
-removes only files that still hold exactly what `repair` wrote. On a host
-where Maestro's `pin_cloud_init.sh` wrote the cloud-init files, `undo` removes
-those too, because the bytes are identical. Each `repair` and `undo` records
-its outcome (no secrets) in `/var/lib/mojo/os_python.json`; an unsafe record
-(a symlink, another owner, extra links) refuses the repair before anything is
-written.
+never overwritten: that tool is `refused` and the others proceed. Each
+destination is checked again right before it is written, and a new file is
+created only if nothing is there, so a file another writer drops in meanwhile
+is left alone. A second run changes nothing. systemd is reloaded only when a
+drop-in changed; a failed `daemon-reload` or `reset-failed` is `failed`. With
+`--no-reload` only the read-only `systemctl cat` and `list-units` run, and the
+result's `deferred` says the unit check waits for the next `daemon-reload`.
+`undo` removes only files that still hold exactly what `repair` wrote. On a
+host where Maestro's `pin_cloud_init.sh` wrote the cloud-init files, `undo`
+removes those too, because the bytes are identical. Each `repair` and `undo`
+records its outcome in `/var/lib/mojo/os_python.json`: only the action,
+outcome, exit, each tool's status and a fixed reason code, the paths changed
+and the time, never probe output. The record must be a regular, root-owned,
+single-link file with no group or other write, and the lock a single-link,
+root-only file; anything else refuses `repair` or `undo` before the first
+change.
 
 Exit 3 from `repair` can come with other tools `repaired`: a foreign
 destination refuses only its own tool. Callers must read `items` (and
-`written`), not just the exit code. If a write or the record fails after the
-first file was written, the outcome is `failed` (exit 1) and `written` lists
-what changed; systemd is still reloaded if a drop-in changed (not with
-`--no-reload`).
+`written`), not just the exit code; every `repair` result past preflight
+carries `written`, and every `undo` result carries `removed`. If a write, a
+removal, the systemd reload or the record fails after the first change, the
+outcome is `failed` (exit 1) and `written` or `removed` lists what changed;
+systemd is still reloaded if a drop-in changed (not with `--no-reload`). A
+tool whose files were only partly written when a foreign file appeared is
+`failed` too.
 
 | Exit | Outcome |
 |---|---|
 | 0 | `ok`, `repaired`, `undone`, `not_applicable` |
 | 2 | `mismatch` (check only) |
 | 3 | `refused`, `unknown` |
-| 1 | `failed`: something was written, but a write or the record failed, or cloud-init, the unit or dnf still does not verify |
+| 1 | `failed`: something changed, but a write, removal, reload or the record failed, or cloud-init, the unit or dnf still does not verify |
 
 Every WARN and FAIL names its remedy. A duplicate entry usually means
 `/etc/logrotate.d/nginx` globs `/var/log/nginx/*.log` and so also claims

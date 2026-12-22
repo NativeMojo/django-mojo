@@ -330,7 +330,7 @@ def test_undo(opts):
 def test_write_fails_after_first_file(opts):
     from mojo.deploy import os_python
     root = _node()
-    real = os_python._atomic_write  # read, never patched
+    real = _creator(os_python)  # read, never patched
     calls = []
 
     def flaky(full, content, mode):
@@ -359,7 +359,7 @@ def test_write_fails_after_first_file(opts):
 def test_write_fails_no_reload(opts):
     from mojo.deploy import os_python
     root = _node()
-    real = os_python._atomic_write  # read, never patched
+    real = _creator(os_python)  # read, never patched
     calls = []
 
     def flaky(full, content, mode):

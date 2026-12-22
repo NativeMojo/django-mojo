@@ -2466,6 +2466,8 @@ def check_os_tools(report, run, proj):
         try:
             record = json.loads(out)
         except ValueError:
+            record = None
+        if not isinstance(record, dict):
             report.info(section, "last os_python outcome", "record unreadable")
         else:
             outcome = str(record.get("outcome", "unknown"))
