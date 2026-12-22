@@ -249,8 +249,8 @@ def test_register_microsoft_button(opts):
             "a group with microsoft in both registration.methods and login.methods "
             "must render the Microsoft button on the register page")
         assert_true(
-            'startMicrosoftLogin' in html,
-            "the register page must wire the Microsoft button to MojoAuth.startMicrosoftLogin")
+            'm.startProvider("microsoft"' in html,
+            "the register page must wire the Microsoft button to the shared provider start (#13060)")
     finally:
         opts.group.metadata = {}
         opts.group.save(update_fields=["metadata"])

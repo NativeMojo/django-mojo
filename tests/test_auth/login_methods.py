@@ -208,8 +208,8 @@ def test_login_html_microsoft_only_group(opts):
     assert_true('id="btn-microsoft"' in html,
                 "a group with login.methods=['microsoft'] must render the Microsoft "
                 "button (OAuth row must not be dropped for a microsoft-only config)")
-    assert_true('startMicrosoftLogin' in html,
-                "the login page must wire the Microsoft button to MojoAuth.startMicrosoftLogin")
+    assert_true('m.startProvider("microsoft"' in html,
+                "the login page must wire the Microsoft button to the shared provider start (#13060)")
     assert_true('id="btn-github"' not in html,
                 "github must NOT render for a microsoft-only group")
 
