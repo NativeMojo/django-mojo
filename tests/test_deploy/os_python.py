@@ -1399,11 +1399,15 @@ def test_record_history(opts):
         record = _record_of(root)
         assert record["outcome"] == "ok", record
         assert record["history"][0]["outcome"] == "failed", record
-        assert record["history"][0]["items"]["dnf"]["status"] == "failed", record["history"][0]
+        assert record["history"][0]["exit"] == 1 and record["history"][0]["action"] == "repair", record
         assert "history" not in record["history"][0], "history is not nested"
         assert "history_dropped" not in record, record
         for _ in range(9):
             _repair(root, _broken_runner())
+        record = _record_of(root)  # eleven runs: the ten earlier ones are kept
+        assert len(record["history"]) == 10, len(record["history"])
+        assert record["history"][-1]["outcome"] == "failed", record["history"][-1]
+        _repair(root, _broken_runner())
         record = _record_of(root)
         assert len(record["history"]) == 10, len(record["history"])
         assert all(h["outcome"] == "ok" for h in record["history"]), "the oldest (the failure) fell off"
