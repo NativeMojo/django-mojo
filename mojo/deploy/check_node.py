@@ -87,7 +87,7 @@ INFO = "INFO"
 SECTIONS = (
     "repo", "framework", "deployment", "roles", "cron", "systemd", "firewall", "mojosec",
     "system_logs", "nginx", "certs", "config_plane", "shims", "legacy", "var_ownership",
-    "profile", "jobs",
+    "profile", "jobs", "os_tools",
 )
 
 # The two deployment scripts are project-owned, so a broken installed
@@ -2376,6 +2376,109 @@ def check_job_channels(report, run, proj, node_type="api"):
 
 
 # ---------------------------------------------------------------------------
+# os_tools — the AL2023 OS Python mismatch (#14764), read-only
+# ---------------------------------------------------------------------------
+
+OS_PYTHON_FIX = "sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair"
+OS_PYTHON_RECORD = "/var/lib/mojo/os_python.json"
+CLOUD_INIT_SIGNATURES = ("PackageNotFoundError", "No package metadata was found for cloud-init")
+
+
+def _os_python_cause(run):
+    """The cause line, only when 3.9 is there to repair onto."""
+    if run("test -x /usr/bin/python3.9")[0] != 0:
+        return ""
+    rc, out, err = run("/usr/bin/python3 --version 2>&1")
+    version = (out or err).strip() if rc == 0 else "unreadable"
+    return (f" — /usr/bin/python3 is {version}, but AL2023's own tools need "
+            "the system's /usr/bin/python3.9")
+
+
+def check_os_tools(report, run, proj):
+    """cloud-init, dnf and failed cloud-* units, against the OS Python
+    mismatch that mojo.deploy.os_python repairs. Reports only: it never
+    FAILs and never repairs."""
+    section = "os_tools"
+    rc, out, _ = run("cat /etc/os-release 2>/dev/null")
+    fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    os_id = fields.get("ID", "").strip().strip('"')
+    version = fields.get("VERSION_ID", "").strip().strip('"')
+    if os_id != "amzn" or version != "2023":
+        report.info(section, "not Amazon Linux 2023",
+                    f"os-release says {os_id or 'unknown'} {version}".rstrip()
+                    + "; the OS Python checks apply only to AL2023")
+        return
+
+    cause = None
+    if run("command -v cloud-init >/dev/null 2>&1")[0] != 0:
+        report.info(section, "cloud-init absent", "no cloud-init on PATH")
+    else:
+        rc, out, err = run("cloud-init --version 2>&1", timeout=30)
+        text = (out or err).strip()
+        if rc == 0:
+            report.passed(section, "cloud-init", text[:120] or "cloud-init --version works")
+        else:
+            if any(sig in text for sig in CLOUD_INIT_SIGNATURES):
+                cause = _os_python_cause(run)
+            report.warn(section, "cloud-init broken",
+                        f"cloud-init --version exited {rc}: {text[:160]}{cause or ''}",
+                        OS_PYTHON_FIX)
+
+    rc, out, err = run("dnf --version 2>&1", timeout=30)
+    text = (out or err).strip()
+    if rc == 0:
+        report.passed(section, "dnf", "dnf --version works")
+    elif "permission" in text.lower() or "superuser" in text.lower():
+        report.info(section, "dnf needs root", f"dnf --version as this user: {text[:160]}")
+    else:
+        if cause is None and "No module named 'dnf'" in text:
+            cause = _os_python_cause(run)
+        report.warn(section, "dnf broken",
+                    f"dnf --version exited {rc}: {text[:160]}{cause or ''}", OS_PYTHON_FIX)
+
+    rc, out, _ = run("systemctl list-units --failed --plain --no-legend 'cloud-*' 2>/dev/null",
+                     timeout=15)
+    if rc == 124:
+        report.info(section, "cloud-* units unread", "systemctl timed out")
+    elif rc != 0:
+        report.info(section, "cloud-* units unread", f"systemctl exited {rc}")
+    else:
+        failed = [line.split()[0] for line in out.splitlines() if line.strip()]
+        if failed:
+            report.warn(section, "failed cloud-init units", ", ".join(failed),
+                        OS_PYTHON_FIX + "; it resets their failed markers after repair")
+        else:
+            report.passed(section, "cloud-* units", "none failed")
+
+    # Callers that name /usr/bin/dnf skip the /usr/local/bin wrapper.
+    rc, out, _ = run(f"grep -rlI /usr/bin/dnf /etc/cron.d /etc/systemd/system "
+                     f"{q(proj + '/aws')} 2>/dev/null")
+    callers = [line for line in out.splitlines() if line.strip()]
+    if callers:
+        report.warn(section, "dnf called by absolute path",
+                    "these name /usr/bin/dnf and bypass the repaired /usr/local/bin/dnf: "
+                    + ", ".join(callers[:5]),
+                    "call dnf by name (PATH puts /usr/local/bin first) or as "
+                    "/usr/local/bin/dnf")
+
+    rc, out, _ = run(f"cat {q(OS_PYTHON_RECORD)} 2>/dev/null")
+    if rc == 0 and out.strip():
+        try:
+            record = json.loads(out)
+        except ValueError:
+            record = None
+        if not isinstance(record, dict):
+            report.info(section, "last os_python outcome", "record unreadable")
+        else:
+            outcome = str(record.get("outcome", "unknown"))
+            detail = f"{record.get('action', '?')} at {record.get('at', '?')}: {outcome}"
+            if outcome in ("failed", "refused", "unknown"):
+                report.warn(section, "last os_python outcome", detail, OS_PYTHON_FIX)
+            else:
+                report.info(section, "last os_python outcome", detail)
+
+
+# ---------------------------------------------------------------------------
 # entry
 # ---------------------------------------------------------------------------
 
@@ -2516,6 +2619,8 @@ def main(argv):
                       expect=args.expect_profile)
     if "jobs" in wanted:
         check_jobs(report, run, proj, node_type=node_type)
+    if "os_tools" in wanted:
+        check_os_tools(report, run, proj)
 
     if args.json:
         print(json.dumps({
