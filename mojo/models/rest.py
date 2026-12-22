@@ -5,13 +5,13 @@ from mojo.serializers import get_serializer_manager
 from mojo.helpers.settings import settings
 from mojo import errors as me
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import transaction, models as dm
+from django.db import DataError, transaction, models as dm
 from django.db.models import ForeignObjectRel
 import json
 import objict
 import datetime
 from mojo.helpers import dates, logit
-from mojo.helpers.safe_text import has_nul, NUL_REFUSED
+from mojo.helpers.safe_text import unstorable_reason
 from mojo.helpers.request import (
     is_request_user, is_key_backed_session, is_override_user_session,
     restricted_identity)
@@ -368,6 +368,32 @@ def _paging_number(request, names, default):
         raise me.ValueException(
             f"Invalid {name}: must be between 0 and {dm.BigIntegerField.MAX_BIGINT}")
     return value
+
+
+# The field types whose max_length PostgreSQL enforces, as a varchar column. A
+# TextField's max_length is a form hint only.
+_VARCHAR_TYPES = ("CharField", "SlugField", "FileField", "FilePathField")
+
+
+def _is_too_long(field, value):
+    """True when the text `field` would store for `value` does not fit its column.
+
+    PostgreSQL drops spaces past the end of a varchar, so they do not count.
+    """
+    if field is None or field.get_internal_type() not in _VARCHAR_TYPES or not field.max_length:
+        return False
+    return value is not None and len(str(value).rstrip(" ")) > field.max_length
+
+
+def _is_within(data, value):
+    """True when `value` is `data` itself or anywhere inside it."""
+    if data is value or data == value:
+        return True
+    if isinstance(data, dict):
+        return any(_is_within(item, value) for item in data.values())
+    if isinstance(data, (list, tuple)):
+        return any(_is_within(item, value) for item in data)
+    return False
 
 
 def _split_in_value(value):
@@ -2692,6 +2718,7 @@ class MojoModel:
         no_save_fields = self.get_no_save_fields()
         post_save_actions = self.get_rest_meta_prop("POST_SAVE_ACTIONS", ['action'])
         post_save_data = {}
+        field_data = {}
         action_resp = None  # an action may have a specific response
         actions_only = True  # track if request contains only post_save_actions (no real field data)
         # The field loop runs an FK-attach VIEW check per related field, and
@@ -2729,6 +2756,7 @@ class MojoModel:
                 post_save_data[key] = value
                 continue
             actions_only = False
+            field_data[key] = value
             # Related-model permission evaluation may bind request.group to the
             # candidate's tenant (including None). Restore after EVERY field,
             # including exception paths, so one relation cannot influence a
@@ -2803,7 +2831,11 @@ class MojoModel:
             self.on_rest_pre_save(self.__changed_fields__, created)
             if "files" in data_dict:
                 self.on_rest_save_files(data_dict["files"])
-            self.atomic_save()
+            try:
+                self.atomic_save()
+            except DataError as err:
+                self._refuse_too_long_text(err, request, field_data)
+                raise
             self.on_rest_saved(self.__changed_fields__, created)
         for key, value in post_save_data.items():
             # post save fields can only be called via on_action_
@@ -2814,6 +2846,26 @@ class MojoModel:
         if self.get_rest_meta_prop("LOG_CHANGES", False) and self.has_changed():
             self.log(kind="model:changed", log=self.get_changes(data_dict))
         return action_resp
+
+    def _refuse_too_long_text(self, err, request, field_data):
+        """Answer 400, naming the field, for text the caller sent that its
+        column has no room for. Returns when that is not why the save failed.
+
+        Asked only once the database has refused the save: a setter,
+        on_rest_pre_save or save() may shorten the text, and that still saves.
+        The text must have come with the request and still be too long on the
+        row. Any other too-long value was written by our own code, so the
+        caller re-raises and it stays a 500.
+        """
+        if getattr(err.__cause__, "sqlstate", None) != "22001":
+            return
+        for key, value in field_data.items():
+            field = self.get_model_field(key)
+            if (_is_too_long(field, value)
+                    and _is_too_long(field, getattr(self, key, None))
+                    and _is_within(getattr(request, "DATA", None), value)):
+                raise me.ValueException(
+                    f"{key} cannot be longer than {field.max_length} characters") from None
 
     def on_rest_save_field(self, key, value, request):
         # First check for custom setter method
@@ -3079,9 +3131,11 @@ class MojoModel:
                 field_value = json.loads(field_value)
             except (json.JSONDecodeError, ValueError):
                 pass
-            # JSON sent as text hides a NUL as an escape until it is parsed.
-            if has_nul(field_value):
-                raise me.ValueException(NUL_REFUSED)
+            # JSON sent as text hides a NUL or a lone surrogate as an escape
+            # until it is parsed.
+            reason = unstorable_reason(field_value)
+            if reason:
+                raise me.ValueException(reason)
         existing_value = getattr(self, field_name, {}) or {}
         if isinstance(field_value, dict) and isinstance(existing_value, dict):
             # Check for replace mode: RestMeta.JSON_REPLACE_FIELDS or __replace signal

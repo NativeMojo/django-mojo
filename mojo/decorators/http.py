@@ -5,7 +5,8 @@ from mojo.helpers import modules as jm
 from mojo.helpers import logit
 from mojo.helpers.request import restricted_identity, is_host_sensitive
 from mojo.helpers import error_pages
-from mojo.helpers.safe_text import has_nul, NUL_REFUSED
+from mojo.helpers.safe_text import (
+    has_nul, has_surrogate, unstorable_reason, NUL_REFUSED, SURROGATE_REFUSED)
 import mojo.errors
 from django.urls import path, re_path
 # from django.http import JsonResponse
@@ -198,7 +199,7 @@ def dispatcher(request, *args, **kwargs):
     elif "group_uuid" in request.DATA and request.DATA.group_uuid and not getattr(request, "group", None):
         from mojo.apps.account.models.group import Group
         group_uuid = str(request.DATA.group_uuid).strip()
-        if has_nul(group_uuid):
+        if unstorable_reason(group_uuid):
             # The lookup below would raise outside dispatch_error_handler.
             return JsonResponse({"error": "Invalid group UUID", "code": 400}, status=400)
         if group_uuid:
@@ -226,20 +227,38 @@ def dispatcher(request, *args, **kwargs):
 _NUL_SQLSTATES = (None, "22P05")
 
 
-def _call_view(func, request, args, kwargs):
-    """Run the view; a NUL character the database refused is the caller's 400.
+def _is_surrogate_refusal(err):
+    """How a lone surrogate is refused: by UTF-8 encoding for plain text, and by
+    PostgreSQL for JSON, as invalid_text_representation. Other types share that
+    SQLSTATE; "json" is the type's name, so it is there in every language."""
+    if isinstance(err, UnicodeEncodeError):
+        return err.reason == "surrogates not allowed"
+    cause = err.__cause__
+    message = getattr(getattr(cause, "diag", None), "message_primary", None) or ""
+    return getattr(cause, "sqlstate", None) == "22P02" and "json" in message
 
-    Only that refusal, on a request that itself carries a NUL, is translated.
-    Any other DataError may be our own bug and stays a 500. `from None`: the
-    database's message quotes the JSON it refused, and the incident keeps the
-    stack trace.
+
+def _is_nul_refusal(err):
+    return (isinstance(err, DataError)
+            and getattr(err.__cause__, "sqlstate", None) in _NUL_SQLSTATES)
+
+
+def _call_view(func, request, args, kwargs):
+    """Run the view; a character the database refused is the caller's 400.
+
+    That is a NUL or a lone surrogate. Only that refusal, on a request that
+    itself carries the character, is translated. Any other DataError may be our
+    own bug and stays a 500. `from None`: the database's message quotes the
+    JSON it refused, and the incident keeps the stack trace.
     """
     try:
         return func(request, *args, **kwargs)
-    except DataError as err:
-        if (getattr(err.__cause__, "sqlstate", None) in _NUL_SQLSTATES
-                and has_nul([request.DATA, args, kwargs])):
+    except (DataError, UnicodeEncodeError) as err:
+        sent = [request.DATA, args, kwargs]
+        if _is_nul_refusal(err) and has_nul(sent):
             raise mojo.errors.ValueException(NUL_REFUSED) from None
+        if _is_surrogate_refusal(err) and has_surrogate(sent):
+            raise mojo.errors.ValueException(SURROGATE_REFUSED) from None
         raise
 
 

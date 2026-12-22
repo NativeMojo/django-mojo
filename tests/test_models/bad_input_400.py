@@ -1,14 +1,16 @@
 """Input PostgreSQL cannot store or count with is a 400, never a 500.
 
-Two kinds of bad input used to reach the database and come back as an
-unhandled DataError, a 500 with a severe incident:
+Four kinds of bad input used to reach the database and come back as an
+unhandled error, a 500 with a severe incident:
 
   * a NUL character (``\\u0000``) in a posted value or a filter;
+  * a lone surrogate (``\\ud800``), which UTF-8 cannot encode, in a posted value;
+  * text longer than its column;
   * a paging number past the bigint range (``?start=99999999999999999999``).
 
-Both answer 400 with a plain message. The incident a 400 files copies the
-request body, so its own save must survive the NUL too: before the fix that
-second failure escaped the error handler and no incident was kept.
+All answer 400 with a plain message. The incident a 400 files copies the
+request body, so its own save must survive the NUL or surrogate too: before the
+fix that second failure escaped the error handler and no incident was kept.
 
 Host model: ``account.Group`` (a text ``name``, a JSON ``metadata``, a list
 with filters and search).
@@ -26,6 +28,8 @@ URL = "/api/group"
 HUGE = "99999999999999999999"
 BIGINT_MAX = 9223372036854775807
 NUL_MESSAGE = "NUL character"
+SURROGATE = "\ud800"
+SURROGATE_MESSAGE = "lone surrogate"
 
 
 def _clear():
@@ -61,8 +65,9 @@ def _assert_400(resp, needle, label):
     assert_eq(resp.status_code, 400, f"{label}: expected 400, got {resp.status_code}: {resp.response}")
     text = str(resp.response.get("error", ""))
     assert_true(needle in text, f"{label}: the error must say {needle!r}: {resp.response}")
-    assert_true("PostgreSQL" not in text and "bigint" not in text,
-                f"{label}: the error must not carry the database's own words: {resp.response}")
+    for word in ("PostgreSQL", "bigint", "character varying", "json", "codec"):
+        assert_true(word not in text,
+                    f"{label}: the error must not carry the database's own words: {resp.response}")
 
 
 @th.django_unit_test("a NUL character in a posted text field is a 400 and saves nothing")
@@ -126,9 +131,143 @@ def test_nul_path(opts):
     _assert_400(opts.client.get("/s/a%00b"), NUL_MESSAGE, "path")
 
 
-@th.django_unit_test("only a refused NUL the request sent becomes a 400; other database errors stay")
-def test_other_data_errors_stay(opts):
+@th.django_unit_test("a lone surrogate in a posted text field is a 400 and saves nothing")
+def test_surrogate_posted_text(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    for text in (SURROGATE, "\udc00", "\ude00\ud83d"):
+        resp = opts.client.post(f"{URL}/{opts.bi4_group_id}", {"name": f"{PREFIX}a{text}b"})
+        _assert_400(resp, SURROGATE_MESSAGE, f"posted text {text!a}")
+    group = Group.objects.get(pk=opts.bi4_group_id)
+    assert_eq(group.name, opts.bi4_group_name, "the refused name must not be saved")
+    before = Group.objects.filter(name__startswith=PREFIX).count()
+    resp = opts.client.post(URL, {"name": f"{PREFIX}new{SURROGATE}", "kind": "organization"})
+    _assert_400(resp, SURROGATE_MESSAGE, "create")
+    assert_eq(Group.objects.filter(name__startswith=PREFIX).count(), before,
+              "a refused create must leave no row")
+
+
+@th.django_unit_test("a lone surrogate inside posted JSON, as a value or a key, is a 400")
+def test_surrogate_posted_json(opts):
+    _login(opts)
+    for label, metadata in (
+            ("nested value", {"notes": ["ok", {"text": f"a{SURROGATE}b"}]}),
+            ("nested key", {f"a{SURROGATE}b": "ok"}),
+            ("JSON sent as text", json.dumps({"notes": f"a{SURROGATE}b"}))):
+        resp = opts.client.post(f"{URL}/{opts.bi4_group_id}", {"metadata": metadata})
+        _assert_400(resp, SURROGATE_MESSAGE, label)
+
+
+@th.django_unit_test("a lone surrogate outside the model REST path, or before the view runs, is a 400")
+def test_surrogate_other_endpoints(opts):
+    from mojo.decorators.limits import clear_rate_limits
+    _login(opts)
+    resp = opts.client.post(f"{URL}/{opts.bi4_group_id}", {"group_uuid": f"a{SURROGATE}b"})
+    _assert_400(resp, "Invalid group UUID", "group_uuid")
+    clear_rate_limits(ip=IP, key="login")
+    opts.client.logout()
+    resp = opts.client.post("/api/login", {"username": f"{PREFIX}a{SURROGATE}b", "password": PWORD})
+    _assert_400(resp, SURROGATE_MESSAGE, "login")
+
+
+@th.django_unit_test("a whole surrogate pair is an ordinary character and is saved")
+def test_surrogate_pair_saved(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    group = Group.objects.create(name=f"{PREFIX}pair", kind="organization")
+    # The client sends JSON with ASCII escapes, so this travels as "\\ud83d\\ude00".
+    resp = opts.client.post(f"{URL}/{group.pk}", {"name": f"{PREFIX}\U0001f600", "metadata": {"a": "\U0001f600"}})
+    assert_eq(resp.status_code, 200, f"an emoji must save: {resp.response}")
+    group.refresh_from_db()
+    assert_eq(group.name, f"{PREFIX}\U0001f600", "the emoji must be stored whole")
+    assert_eq(group.metadata.get("a"), "\U0001f600", "the emoji must be stored whole in JSON")
+
+
+@th.django_unit_test("text longer than its column is a 400 naming the field and saves nothing")
+def test_long_text(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    long_name = PREFIX + "q" * 5000
+    for label, data, field, limit in (
+            ("one over", {"name": PREFIX + "q" * (201 - len(PREFIX))}, "name", 200),
+            ("far over", {"name": long_name}, "name", 200),
+            ("second field", {"name": f"{PREFIX}ok", "kind": "q" * 81}, "kind", 80),
+            ("a list", {"name": ["q" * 300]}, "name", 200)):
+        resp = opts.client.post(f"{URL}/{opts.bi4_group_id}", data)
+        _assert_400(resp, f"{field} cannot be longer than {limit} characters", label)
+        assert_true("qqq" not in str(resp.response), f"{label}: the error must not quote the text sent")
+    group = Group.objects.get(pk=opts.bi4_group_id)
+    assert_eq((group.name, group.kind), (opts.bi4_group_name, "organization"), "nothing refused may be saved")
+    before = Group.objects.filter(name__startswith=PREFIX).count()
+    _assert_400(opts.client.post(URL, {"name": long_name, "kind": "organization"}),
+                "name cannot be longer than 200 characters", "create")
+    assert_eq(Group.objects.filter(name__startswith=PREFIX).count(), before,
+              "a refused create must leave no row")
+
+
+@th.django_unit_test("text that fits its column still saves: the full length, and spaces past it")
+def test_long_text_fits(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    group = Group.objects.create(name=f"{PREFIX}fits", kind="organization")
+    full = PREFIX + "\u00e9" * (200 - len(PREFIX))
+    # PostgreSQL itself drops spaces past the end of a varchar.
+    for label, name in (("200 characters", full), ("200 and spaces", full + "   ")):
+        resp = opts.client.post(f"{URL}/{group.pk}", {"name": name})
+        assert_eq(resp.status_code, 200, f"{label} must save: {resp.response}")
+        group.refresh_from_db()
+        assert_eq(group.name, full, f"{label}: the stored name must be the full 200 characters")
+
+
+@th.django_unit_test("too-long text our own code wrote, not the request, stays a database error")
+def test_long_text_not_the_callers(opts):
     from django.db import DataError
+    from objict import objict
+    from mojo import errors as me
+    from mojo.apps.account.models import GeoLocatedIP, Group
+
+    long = "q" * 201
+
+    def raised(group, body, data_dict):
+        request = objict(DATA=objict(body), user=None, group=None)
+        try:
+            group.on_rest_save(request, data_dict)
+        except Exception as err:
+            return err
+
+    def new(**kwargs):
+        return Group(**{"name": f"{PREFIX}own", "kind": "organization", **kwargs})
+
+    def with_setter(change):
+        group = new()
+        group.set_name = lambda text: setattr(group, "name", change(text))
+        return group
+
+    err = raised(new(), {"name": long}, {"name": long})
+    assert_true(isinstance(err, me.ValueException) and err.status == 400,
+                f"the text the request sent must be a 400, got {err!r}")
+    assert_true(err.__suppress_context__, "the database's message must not reach the stack trace")
+    for label, group, body, data_dict in (
+            ("a value the request never held", new(), {"name": "ok"}, {"name": long}),
+            ("a field the request did not send", new(kind="q" * 81), {"name": "ok"}, {"name": "ok"}),
+            ("long text sent for a field REST never saves",
+             GeoLocatedIP(ip_address="203.0.113.77", firewall_sync_error="q" * 513),
+             {"firewall_sync_error": "q" * 513, "city": "ok"}, {"firewall_sync_error": "q" * 513, "city": "ok"}),
+            ("short text a setter made too long", with_setter(lambda text: text * 300), {"name": "ok"}, {"name": "ok"}),
+            ("long text sent for a field without a limit", new(kind="q" * 81),
+             {"metadata": {"a": long}}, {"metadata": {"a": long}})):
+        err = raised(group, body, data_dict)
+        assert_true(isinstance(err, DataError), f"{label}: must stay a database error, got {err!r}")
+
+    shortened = with_setter(lambda text: PREFIX + text[:100])
+    assert_eq(raised(shortened, {"name": long}, {"name": long}), None,
+              "long text the model shortens itself must still save")
+    assert_true(Group.objects.filter(pk=shortened.pk).exists(), "the shortened name must be saved")
+
+
+@th.django_unit_test("only a refused character the request sent becomes a 400; other database errors stay")
+def test_other_data_errors_stay(opts):
+    from django.db import DataError, connection
     from objict import objict
     from psycopg import errors as pg
     from mojo import errors as me
@@ -139,9 +278,25 @@ def test_other_data_errors_stay(opts):
     too_long = pg.StringDataRightTruncation("value too long for type character varying(32)")
     clean = {"name": "ok"}
     dirty = {"rows": [{"name": "a\u0000"}]}
+    broken = {"rows": [{"name": f"a{SURROGATE}"}]}
+
+    def database_error(sql, value):
+        with connection.cursor() as cursor:
+            try:
+                cursor.execute(sql, [value])
+            except DataError as err:
+                return err.__cause__
+
+    def encode_error(text, codec):
+        try:
+            text.encode(codec)
+        except UnicodeEncodeError as err:
+            return err
 
     def raised(cause, data):
         def view(request):
+            if isinstance(cause, UnicodeEncodeError):
+                raise cause
             raise DataError(str(cause)) from cause
         try:
             _call_view(view, objict(DATA=objict(data)), (), {})
@@ -157,6 +312,21 @@ def test_other_data_errors_stay(opts):
                     f"{cause!r} the request did not cause must stay unhandled")
     assert_true(isinstance(raised(too_long, dirty), DataError),
                 "a NUL elsewhere in the request must not hide an unrelated database error")
+
+    text = encode_error(SURROGATE, "utf-8")
+    in_json = database_error("SELECT %s::jsonb", json.dumps({"a": SURROGATE}))
+    for cause in (text, in_json):
+        err = raised(cause, broken)
+        assert_true(isinstance(err, me.ValueException) and err.status == 400,
+                    f"{cause!r} on a request with a lone surrogate must be a 400, got {err!r}")
+        assert_true(err.__suppress_context__, "the refused text must not reach the stack trace")
+        assert_true(not isinstance(raised(cause, clean), me.ValueException),
+                    f"{cause!r} the request did not cause must not be blamed on it")
+    for cause in (too_long, nul_text, database_error("SELECT %s::uuid", "zz")):
+        assert_true(isinstance(raised(cause, broken), DataError),
+                    f"a surrogate elsewhere in the request must not hide {cause!r}")
+    other = encode_error("\u00e9", "ascii")
+    assert_true(raised(other, broken) is other, "another encoding error must be left alone")
 
 
 @th.django_unit_test("a paging number past the bigint range is a 400 naming the parameter")
@@ -186,6 +356,28 @@ def test_paging_in_range(opts):
         assert_eq(resp.status_code, 200, f"paging {params}: expected 200, got {resp.status_code}: {resp.response}")
         assert_eq(len(resp.response["data"]), rows, f"paging {params}: wrong number of rows")
         assert_eq(resp.response["count"], 1, f"paging {params}: count must ignore paging")
+
+
+@th.django_unit_test("an incident whose request body holds a lone surrogate can still be saved")
+def test_incident_with_surrogate_saved(opts):
+    from mojo.apps.incident import reporter
+    from mojo.apps.incident.models import Event
+    category = f"{PREFIX}{_uuid.uuid4().hex[:12]}"
+    event = reporter.record_event(
+        f"bad{SURROGATE}details", category=category, group=None,
+        request_data={"name": f"a{SURROGATE}b", f"k{SURROGATE}": [{"y": "\udfff"}],
+                      f"password{SURROGATE}": "bi4-secret", "pair": "\U0001f600"})
+    try:
+        saved = Event.objects.get(pk=event.pk)
+        data = saved.metadata["request_data"]
+        assert_eq(saved.details, "baddetails", "the surrogate must be dropped from the details")
+        assert_eq(data["name"], "ab", "the rest of the value must be kept")
+        assert_eq(data["k"], [{"y": ""}], "a key and a nested value must be cleaned too")
+        assert_eq(data["pair"], "\U0001f600", "a whole pair must be kept")
+        assert_true("bi4-secret" not in repr(saved.metadata),
+                    "a surrogate in a sensitive key must not get its value past the redaction")
+    finally:
+        Event.objects.filter(category=category).delete()
 
 
 @th.django_unit_test("an incident whose request body holds a NUL can still be saved")

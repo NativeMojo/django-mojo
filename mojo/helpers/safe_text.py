@@ -8,6 +8,14 @@ from urllib.parse import urlsplit, urlunsplit
 REDACTED = "[redacted]"
 TRUNCATED = "[truncated]"
 NUL_REFUSED = "Text cannot contain a NUL character"
+SURROGATE_REFUSED = "Text cannot contain a lone surrogate"
+
+# The characters PostgreSQL stores in neither a text nor a JSON column. A lone
+# surrogate is half of a pair: JSON can escape one ("\ud800") and Python keeps
+# it, but UTF-8 has no bytes for it. A whole pair is parsed to one character.
+_NUL = re.compile("\x00")
+_SURROGATE = re.compile("[\ud800-\udfff]")
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
 _AWS_KEY = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
@@ -21,30 +29,45 @@ _OPAQUE_TOKEN = re.compile(
 _URL = re.compile(r"https?://[^\s<>'\"]+", re.I)
 
 
-def has_nul(value):
-    """True when text anywhere in a JSON-like value, keys included, holds a NUL.
-
-    PostgreSQL stores a NUL character in neither a text nor a JSON column.
-    """
+def _holds(pattern, value):
     if isinstance(value, str):
-        return "\x00" in value
+        return pattern.search(value) is not None
     if isinstance(value, dict):
-        return any(has_nul(k) or has_nul(v) for k, v in value.items())
+        return any(_holds(pattern, k) or _holds(pattern, v) for k, v in value.items())
     if isinstance(value, (list, tuple)):
-        return any(has_nul(item) for item in value)
+        return any(_holds(pattern, item) for item in value)
     return False
 
 
-def strip_nul(value):
-    """A copy of a JSON-like value with every NUL character removed."""
+def has_nul(value):
+    """True when text anywhere in a JSON-like value, keys included, holds a NUL."""
+    return _holds(_NUL, value)
+
+
+def has_surrogate(value):
+    """True when text anywhere in a JSON-like value, keys included, holds a lone surrogate."""
+    return _holds(_SURROGATE, value)
+
+
+def unstorable_reason(value):
+    """The message for text in a JSON-like value the database cannot store, or None."""
+    if has_nul(value):
+        return NUL_REFUSED
+    if has_surrogate(value):
+        return SURROGATE_REFUSED
+    return None
+
+
+def strip_unstorable(value):
+    """A copy of a JSON-like value without the characters the database cannot store."""
     if isinstance(value, str):
-        return value.replace("\x00", "")
+        return _UNSTORABLE.sub("", value)
     if isinstance(value, dict):
-        return {strip_nul(k): strip_nul(v) for k, v in value.items()}
+        return {strip_unstorable(k): strip_unstorable(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [strip_nul(item) for item in value]
+        return [strip_unstorable(item) for item in value]
     if isinstance(value, tuple):
-        return tuple(strip_nul(item) for item in value)
+        return tuple(strip_unstorable(item) for item in value)
     return value
 
 
