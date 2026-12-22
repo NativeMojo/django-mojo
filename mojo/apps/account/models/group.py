@@ -1168,11 +1168,10 @@ class Group(MojoSecrets, MojoModel):
             if not isinstance(data_dict["allow_member_subgroups"], bool):
                 raise merrors.ValueException("allow_member_subgroups must be true or false")
         if isinstance(data_dict, dict) and "metadata" in data_dict:
-            self._refuse_non_object_metadata(data_dict["metadata"])
+            self._refuse_non_object_metadata(data_dict["metadata"], request)
         return super().on_rest_save(request, data_dict)
 
-    @staticmethod
-    def _refuse_non_object_metadata(value):
+    def _refuse_non_object_metadata(self, value, request):
         # #6365: metadata is the group's settings object. The shared JSON
         # field handler stores a non-object as it is, after which every
         # reader that expects a dictionary fails, and null breaks the column.
@@ -1184,6 +1183,14 @@ class Group(MojoSecrets, MojoModel):
             except (json.JSONDecodeError, ValueError):
                 pass
         if not isinstance(value, dict):
+            # The protected-metadata guard answers first, unchanged: a caller
+            # who may not touch an existing "protected" subtree still gets the
+            # 403 the shared handler gives for a non-object overwrite.
+            stored = self.metadata
+            if isinstance(stored, dict) and "protected" in stored \
+                    and not self._can_edit_protected_json(request):
+                raise merrors.PermissionDeniedException(
+                    "Permission denied: cannot modify protected metadata")
             raise merrors.ValueException("metadata must be an object")
 
     def on_rest_pre_save(self, changed_fields, created):
