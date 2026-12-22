@@ -157,3 +157,13 @@ def test_refresh_challenge_unsaved(opts):
         assert out["error"] is None and out["result"][flag] is True, out
         assert "access_token" not in out["result"], f"{scenario}: a challenge is not a session"
         _untouched(out, scenario)
+
+
+@th.django_unit_test("#13060: an OAuth begin abandoned while in flight never navigates")
+def test_begin_abort_never_navigates(opts):
+    live = _run("begin-live")
+    assert live["error"] is None and live["result"]["navigated"] == "https://provider.example.test/authorize", live
+    out = _run("begin-aborted")
+    assert out["error"], f"an aborted begin must reject: {out}"
+    assert out["calls"][-1] == {"navigated": ""}, f"an aborted begin must not navigate: {out['calls']}"
+    _untouched(out, "begin-aborted")

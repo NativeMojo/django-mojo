@@ -49,6 +49,7 @@ function answer(url) {
         return { body: { status: true, data: SESSION } };
     }
     if (url.endsWith('/auth/password/forced')) return { body: { status: true, data: SESSION } };
+    if (url.includes('/oauth/google/begin')) return { body: { status: true, data: { auth_url: 'https://provider.example.test/authorize' } } };
     if (url.endsWith('/refresh_token')) {
         // Review 314296 #4: a refresh answered with a challenge stores nothing.
         if (s === 'refresh-mfa') return { body: { status: true, data: CHALLENGE } };
@@ -76,7 +77,7 @@ const context = {
         calls.push({ url, body: options && options.body ? JSON.parse(options.body) : null, signal: !!(options && options.signal) });
         const a = answer(url);
         const response = { ok: a.ok !== false, json: async () => a.body };
-        if (scenario.endsWith('-held')) {
+        if (scenario.endsWith('-held') || scenario.startsWith('begin-')) {
             // Hold the response so the scenario can abort before it is adopted.
             return new Promise(resolve => pending.push(() => resolve(response)));
         }
@@ -98,6 +99,17 @@ async function run(auth) {
     case 'verify': case 'verify-forced': case 'verify-malformed': case 'verify-failed-envelope': case 'verify-wrong':
     case 'verify-object-token': case 'verify-blank-token': case 'verify-object-refresh': case 'verify-blank-refresh':
         return auth.verifyTotp('synthetic-mfa', '123456', brand);
+    case 'begin-aborted': case 'begin-live': {
+        // Review 314694 #1: a begin abandoned while its reply is held never
+        // navigates; a live one does.
+        const c = new AbortController();
+        const p = auth.startOAuthLogin('google', undefined, { signal: c.signal });
+        await new Promise(r => setTimeout(r, 5));
+        if (scenario === 'begin-aborted') c.abort();
+        pending.splice(0).forEach(release => release());
+        try { await p; } finally { calls.push({ navigated: context.window.location.href }); }
+        return { navigated: context.window.location.href };
+    }
     case 'refresh-mfa': case 'refresh-forced':
         return auth.refreshToken();
     case 'verify-plain':

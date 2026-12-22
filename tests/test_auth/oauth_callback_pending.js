@@ -169,7 +169,8 @@ function boot(options) {
   // #13060: password login, TOTP verify/recover, forced password and the
   // startup refresh, each held until the scenario settles it.
   const logins = [], totps = [], forced = [], refreshes = [], logouts = [];
-  let held = null, heldVerify = null, heldLogin = null, heldTotp = null, heldForced = null, heldRefresh = null;
+  let held = null, heldVerify = null, heldLogin = null, heldTotp = null, heldForced = null, heldRefresh = null, heldBegin = null;
+  const beginOpts = [];
   const holdInto = setter => new Promise((resolve, reject) => setter({ resolve, reject }));
   const MojoAuth = {
     init() {}, getTokenType: () => 'bearer', getRefreshToken: () => options.refresh || null,
@@ -207,9 +208,10 @@ function boot(options) {
       if (options.completionThrows) throw new Error('completion exploded');
       return new Promise((resolve, reject) => { held = { resolve, reject }; });
     },
-    startOAuthLogin(provider) {
+    startOAuthLogin(provider, callbackUrl, opts) {
       begins.push(provider);
-      return new Promise(() => {});
+      beginOpts.push(opts || {});
+      return holdInto(h => { heldBegin = h; });
     },
     verifyOAuthEmail(provider, token, code) {
       verifies.push({ provider, token, code });
@@ -240,9 +242,9 @@ function boot(options) {
   const $ = id => doc.getElementById(id);
   return {
     $, doc, advance, navigations, reloads, replaced, completions, begins, store, verifies, resends,
-    logins, totps, forced, refreshes, logouts,
+    logins, totps, forced, refreshes, logouts, beginOpts,
     settle(which, ok, value) {
-      const h = { login: heldLogin, totp: heldTotp, forced: heldForced, refresh: heldRefresh }[which];
+      const h = { login: heldLogin, totp: heldTotp, forced: heldForced, refresh: heldRefresh, begin: heldBegin }[which];
       (ok ? h.resolve : h.reject)(value);
       return flush();
     },
@@ -533,14 +535,16 @@ async function mfaScenarios() {
   assert.ok(p.$('mat-message').classList.contains('is-error'), `${page} (2): asks for the code`);
   // Review 314296 #6: a value that cannot be an authenticator code is never
   // sent, because the server spends the challenge before comparing.
-  for (const bad of ['12345', '1234567', '12345a', 'abcdef']) {
+  assert.equal(p.$('mfa-code').getAttribute('maxlength'), null,
+               `${page} (2): no raw length limit that could cut a pasted code (review 314694 #2)`);
+  for (const bad of ['12345', '1234567', '12345678', '12 345', '12345a', 'abcdef']) {
     submitMfa(p, bad);
     assert.equal(p.totps.length, 0, `${page} (2): ${JSON.stringify(bad)} is not sent`);
     assert.equal(message(p), 'Authenticator codes are six digits. Check the code and enter it again.',
                  `${page} (2): explains ${JSON.stringify(bad)}: ${message(p)}`);
     assert.equal(p.$('mfa-code').disabled, false, `${page} (2): the same challenge stays usable`);
   }
-  submitMfa(p, ' 123456 ');
+  submitMfa(p, ' 123 456 ');
   view(p).querySelector('form').dispatch('submit');
   assert.equal(p.totps.length, 1, `${page} (2): double submit sends one verification`);
   assert.equal(p.totps[0].kind, 'verify', `${page} (2): authenticator mode verifies`);
@@ -597,6 +601,40 @@ async function mfaScenarios() {
     assert.notEqual(p.$('view-signin').style.display, 'none', `${page} (4): the sign-in form is back`);
     passwordReset(p, `${page} (4)`);
     assert.equal(p.logins.length, 1, `${page} (4): login is not re-sent`);
+  }
+
+  // (4b) a held provider restart belongs to its attempt: a newer sign-in or
+  // leaving the page aborts it, and its late answer changes nothing
+  // (review 314694 #1). The real begin navigates only while its signal is
+  // live; hosted_mfa.js proves that half.
+  if (input.kind === 'callback') {
+    for (const replace of ['pagehide', 'password']) {
+      p = await challenge();
+      submitMfa(p, '000000');
+      await p.settle('totp', false, { error: 'Invalid code', code: 401 });
+      p.$('btn-mfa-restart').click();
+      assert.deepEqual(p.begins, ['google'], `${page} (4b ${replace}): one begin`);
+      const restartSignal = p.beginOpts[0].signal;
+      assert.ok(restartSignal && !restartSignal.aborted, `${page} (4b ${replace}): the begin carries a live signal`);
+      if (replace === 'pagehide') {
+        p.pagehide();
+        p.pageshow(true);
+      } else if (p.$('form-signin')) {
+        p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+        p.$('form-signin').dispatch('submit');
+        assert.equal(p.logins.length, 1, `${page} (4b): the newer password sign-in starts`);
+      } else {
+        continue;
+      }
+      assert.ok(restartSignal.aborted, `${page} (4b ${replace}): the older begin is aborted`);
+      const before = message(p);
+      await p.settle('begin', false, { error: 'Provider unavailable' });
+      assert.equal(message(p), before, `${page} (4b ${replace}): a late begin failure shows nothing`);
+      if (replace === 'password') {
+        await p.settle('login', true, CHALLENGE);
+        assert.ok(view(p), `${page} (4b): the newer attempt reaches its own challenge`);
+      }
+    }
   }
 
   // (5) forced password after MFA, on this page, including weak-password retry

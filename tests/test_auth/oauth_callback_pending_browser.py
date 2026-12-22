@@ -402,11 +402,22 @@ def test_hosted_mfa_in_chrome(opts):
             # 2. A short code is refused locally; a wrong code closes the step in
             # place; only Start over brings the form back, empty and masked.
             answer('/api/auth/totp/verify', (401, {'status': False, 'code': 401, 'error': 'Invalid code'}))
-            page.evaluate("document.getElementById('mfa-code').value='12345';"
-                          "document.getElementById('form-mfa').requestSubmit();true")
-            assert not posts('/api/auth/totp/verify'), "a five-digit code must not be sent"
-            page.evaluate("document.getElementById('mfa-code').value='000000';"
-                          "document.getElementById('form-mfa').requestSubmit();true")
+            # Typed or pasted through the browser itself (review 314694 #2):
+            # nothing may cut the value before it is checked.
+            def insert_code(text):
+                page.evaluate("var i=document.getElementById('mfa-code');i.value='';i.focus();true")
+                page.call('Input.insertText', {'text': text})
+                return page.evaluate("document.getElementById('mfa-code').value")
+
+            for bad in ('12345', '1234567', '12 345'):
+                typed = insert_code(bad)
+                assert typed == bad, f"the field must keep the whole value {bad!r}, got {typed!r}"
+                page.evaluate("document.getElementById('form-mfa').requestSubmit();true")
+                assert not posts('/api/auth/totp/verify'), f"{bad!r} must not be sent"
+                assert page.evaluate("!document.getElementById('btn-mfa-verify').disabled"), \
+                    f"after {bad!r} the same challenge must stay usable"
+            insert_code('000 000')
+            page.evaluate("document.getElementById('form-mfa').requestSubmit();true")
             page.wait("document.getElementById('btn-mfa-verify').disabled && "
                       "document.activeElement && document.activeElement.id==='btn-mfa-restart'",
                       'the challenge to close')
@@ -422,6 +433,7 @@ def test_hosted_mfa_in_chrome(opts):
                                  ".getAttribute('aria-label')==='Show password'"), \
                 "the revealed password must come back empty and masked"
             assert len(posts('/api/auth/totp/verify')) == 1, "a wrong code is sent once and never retried"
+            assert posts('/api/auth/totp/verify')[0]['code'] == '000000', "a spaced code is sent without spaces"
             assert posts('/api/auth/totp/verify')[0]['mfa_token'] == MFA_TOKEN, "verify carries the challenge"
 
             # 3. Phone width: sign in again, the step fits, the right code signs in.
