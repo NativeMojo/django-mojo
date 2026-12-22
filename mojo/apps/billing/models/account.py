@@ -1,0 +1,103 @@
+from django.db import models
+from django.db.models import Q
+
+from mojo.apps.billing.errors import BillingError
+from mojo.models import MojoModel
+from .revisioned import CURRENCY, MODES, MONEY, Revisioned, new_uuid
+
+
+class BillingAccount(Revisioned, MojoModel):
+    """Who pays one issuer, in one currency. Owned by one group or one user.
+
+    `credit_amount` is the unused money on the account's payments. Only
+    services.ledger writes it.
+    """
+
+    created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
+    modified = models.DateTimeField(auto_now=True, db_index=True)
+    uuid = models.CharField(max_length=32, unique=True, editable=False, default=new_uuid)
+    issuer = models.ForeignKey("billing.IssuerProfile", on_delete=models.PROTECT, related_name="+")
+    group = models.ForeignKey("account.Group", null=True, blank=True,
+                              on_delete=models.PROTECT, related_name="+")
+    user = models.ForeignKey("account.User", null=True, blank=True,
+                             on_delete=models.PROTECT, related_name="+")
+    name = models.CharField(max_length=255)
+    email = models.EmailField(blank=True, default="")
+    extra_emails = models.JSONField(blank=True, default=list)
+    billing_address = models.JSONField(blank=True, default=dict)
+    currency = models.CharField(max_length=3, validators=CURRENCY)
+    mode = models.CharField(max_length=8, choices=MODES, default="live")
+    terms_days = models.PositiveSmallIntegerField(null=True, blank=True)
+    po_number = models.CharField(max_length=64, blank=True, default="")
+    internal_notes = models.TextField(blank=True, default="")
+    credit_amount = models.BigIntegerField(default=0, validators=MONEY)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(group__isnull=False, user__isnull=True)
+                | Q(group__isnull=True, user__isnull=False),
+                name="billing_account_one_payer"),
+            models.UniqueConstraint(
+                fields=["issuer", "group", "mode", "currency"],
+                condition=Q(group__isnull=False), name="billing_account_group"),
+            models.UniqueConstraint(
+                fields=["issuer", "user", "mode", "currency"],
+                condition=Q(user__isnull=False), name="billing_account_user"),
+            models.CheckConstraint(condition=Q(credit_amount__gte=0), name="billing_account_credit"),
+        ]
+
+    class RestMeta:
+        GROUP_FIELD = "group"
+        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments"]
+        CREATE_PERMS = ["manage_billing"]
+        SAVE_PERMS = ["manage_billing"]
+        CAN_DELETE = False
+        DENY_AI = True
+        POST_SAVE_ACTIONS = []
+        SEARCH_FIELDS = ["name", "email", "po_number"]
+        JSON_REPLACE_FIELDS = ["billing_address"]
+        NO_SAVE_FIELDS = ["modified", "revision", "issuer", "group", "user", "currency", "mode",
+                          "credit_amount"]
+        GRAPHS = {
+            "basic": {"fields": [
+                "id", "uuid", "revision", "issuer_id", "group_id", "user_id", "name", "email", "currency",
+                "mode", "terms_days", "po_number", "credit_amount"]},
+            "list": {"fields": [
+                "id", "uuid", "revision", "issuer_id", "group_id", "user_id", "name", "email", "currency",
+                "mode", "terms_days", "po_number", "credit_amount", "created"]},
+            "default": {
+                "fields": [
+                    "id", "uuid", "revision", "created", "modified", "group", "user", "name",
+                    "email", "extra_emails", "billing_address", "currency", "mode", "terms_days",
+                    "po_number", "internal_notes", "credit_amount"],
+                "graphs": {"issuer": "basic"}},
+            "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount"]},
+        }
+
+    def lock_stored(self):
+        from mojo.apps.billing.services import ledger
+        return ledger.lock_account(self.pk)
+
+    @classmethod
+    def create_from_request(cls, request, **kwargs):
+        from mojo.apps.account.models import Group, User
+        from mojo.apps.billing.services import accounts, inputs
+        data = inputs.only(request.DATA, "group", "user", "name", "issuer", "currency", "mode",
+                           "email", "extra_emails", "billing_address", "terms_days", "po_number",
+                           "internal_notes")
+        group, user = data.pop("group", None), data.pop("user", None)
+        if (group is None) == (user is None):
+            raise BillingError("invalid_field", "Send a group or a user, not both")
+        if group is not None:
+            payer = {"group": Group.get_instance_or_404(inputs.pk(group, "group"))}
+            cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(**payer))
+        else:
+            # Permission first, so a caller cannot probe which users exist.
+            pk = inputs.pk(user, "user")
+            cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(user_id=pk))
+            payer = {"user": User.get_instance_or_404(pk)}
+        account, created = accounts.find_or_create(**payer, **data)
+        if not created:
+            raise BillingError("already_exists", "This payer already has an account")
+        return account

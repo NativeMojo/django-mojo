@@ -1,0 +1,185 @@
+from django.db import models
+from django.db.models import F, Q
+
+from mojo.helpers import dates
+from mojo.models import MojoModel
+from mojo.apps.billing.errors import BillingError
+from .revisioned import CURRENCY, MODES, MONEY, Revisioned, new_uuid
+
+STATES = [("draft", "Draft"), ("issued", "Issued"), ("void", "Void")]
+
+
+class Invoice(Revisioned, MojoModel):
+    """A bill. Editable while a draft, fixed once issued.
+
+    services.ledger recomputes `balance_amount` from the allocations.
+    `written_off_amount` is set by write_off and cannot be rebuilt from them.
+    """
+
+    created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
+    modified = models.DateTimeField(auto_now=True, db_index=True)
+    uuid = models.CharField(max_length=32, unique=True, editable=False, default=new_uuid)
+    account = models.ForeignKey("billing.BillingAccount", on_delete=models.PROTECT, related_name="+")
+    issuer = models.ForeignKey("billing.IssuerProfile", on_delete=models.PROTECT, related_name="+")
+    mode = models.CharField(max_length=8, choices=MODES)
+    currency = models.CharField(max_length=3, validators=CURRENCY)
+    state = models.CharField(max_length=8, choices=STATES, default="draft", db_index=True)
+    number = models.CharField(max_length=48, null=True, blank=True)
+    subtotal_amount = models.BigIntegerField(default=0, validators=MONEY)
+    total_amount = models.BigIntegerField(default=0, validators=MONEY)
+    balance_amount = models.BigIntegerField(default=0, validators=MONEY)
+    written_off_amount = models.BigIntegerField(default=0, validators=MONEY)
+    issued_on = models.DateField(null=True, blank=True, db_index=True)
+    due_on = models.DateField(null=True, blank=True, db_index=True)
+    reference = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    po_number = models.CharField(max_length=64, blank=True, default="")
+    bill_to = models.JSONField(blank=True, default=dict)
+    issued_by_profile = models.JSONField(blank=True, default=dict)
+    customer_note = models.TextField(blank=True, default="")
+    internal_notes = models.TextField(blank=True, default="")
+    payment_instructions = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["issuer", "mode", "number"],
+                condition=Q(number__isnull=False), name="billing_invoice_number"),
+            models.CheckConstraint(
+                condition=Q(balance_amount__gte=0, written_off_amount__gte=0,
+                            total_amount__gte=F("balance_amount") + F("written_off_amount")),
+                name="billing_invoice_balance"),
+            models.CheckConstraint(
+                condition=Q(state="issued") | Q(balance_amount=0, written_off_amount=0),
+                name="billing_invoice_only_issued_owes"),
+            models.CheckConstraint(
+                condition=~Q(state="issued") | Q(number__isnull=False),
+                name="billing_invoice_issued_number"),
+        ]
+
+    class RestMeta:
+        GROUP_FIELD = "account__group"
+        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments"]
+        CREATE_PERMS = ["manage_billing"]
+        SAVE_PERMS = ["manage_billing"]
+        CAN_DELETE = False
+        DENY_AI = True
+        POST_SAVE_ACTIONS = ["issue", "void", "use_credit", "write_off"]
+        SEARCH_FIELDS = ["number", "reference", "po_number"]
+        NO_SAVE_FIELDS = [
+            "modified", "revision", "account", "issuer", "mode", "currency", "state", "number",
+            "subtotal_amount", "total_amount", "balance_amount", "written_off_amount",
+            "issued_on", "due_on", "bill_to", "issued_by_profile", "lines", "allocations"]
+        GRAPHS = {
+            "basic": {
+                "fields": [
+                    "id", "uuid", "revision", "account_id", "issuer_id", "mode", "currency", "state",
+                    "number", "subtotal_amount", "total_amount", "balance_amount",
+                    "written_off_amount", "issued_on", "due_on", "reference", "po_number"],
+                "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")]},
+            "list": {
+                "fields": [
+                    "id", "uuid", "revision", "created", "account_id", "issuer_id", "mode", "currency", "state",
+                    "number", "subtotal_amount", "total_amount", "balance_amount",
+                    "written_off_amount", "issued_on", "due_on", "reference", "po_number"],
+                "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],
+                "graphs": {"account": "basic"}},
+            "default": {
+                "fields": [
+                    "id", "uuid", "revision", "created", "modified", "mode", "currency", "state",
+                    "number", "subtotal_amount", "total_amount", "balance_amount",
+                    "written_off_amount", "issued_on", "due_on", "reference", "po_number",
+                    "bill_to", "issued_by_profile", "customer_note", "internal_notes",
+                    "payment_instructions"],
+                "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],
+                "graphs": {"account": "basic", "issuer": "basic", "lines": "default",
+                           "allocations": "default"}},
+            "customer": {
+                "fields": ["uuid", "number", "mode", "currency", "total_amount",
+                           "balance_amount", "issued_on", "due_on", "revision"],
+                "extra": [("customer_status", "status")]},
+            "customer_detail": {
+                "fields": ["uuid", "number", "mode", "currency", "total_amount",
+                           "balance_amount", "issued_on", "due_on", "revision",
+                           "subtotal_amount", "po_number", "reference", "bill_to",
+                           "customer_note", "payment_instructions"],
+                "extra": [("customer_status", "status"), ("applied_amount", "paid_amount"),
+                          ("issued_by_profile", "issuer"), ("customer_payments", "payments")],
+                "graphs": {"lines": "customer"}},
+        }
+
+    def applied_amount(self):
+        """Money received, from payments and credit. Sent as `paid_amount`."""
+        if self.state != "issued":
+            return 0
+        return self.total_amount - self.balance_amount - self.written_off_amount
+
+    def shown_status(self):
+        """The state people see. Sent as `status`. Never add an attribute named
+        `status` or `paid_amount`: a list request that filters on it would be a 500."""
+        if self.state != "issued":
+            return self.state
+        if not self.balance_amount:
+            return "written_off" if self.written_off_amount else "paid"
+        if self.due_on < dates.get_local_time(self.issued_by_profile["timezone"]).date():
+            return "overdue"
+        return "part_paid" if self.applied_amount() else "open"
+
+    def customer_status(self):
+        status = self.shown_status()
+        return "closed" if status == "written_off" else status
+
+    def customer_payments(self):
+        """What each payment still covers here. A returned one drops off."""
+        from mojo.apps.billing.services import ledger
+        rows = {}
+        for row in self.allocations.select_related("payment"):
+            rows.setdefault(row.payment, []).append(row.amount)
+        paid = [(payment, sum(amounts)) for payment, amounts in rows.items()]
+        return [{"uuid": p.uuid, "status": p.state, "amount": net, "currency": p.currency,
+                 "method_kind": p.method_kind, "received_on": p.received_on.isoformat()}
+                for p, net in sorted(paid, key=lambda x: (x[0].received_on, x[0].pk)) if net > 0]
+
+    @classmethod
+    def on_rest_list(cls, request, queryset=None):
+        queryset = cls.objects.all() if queryset is None else queryset
+        return super().on_rest_list(request, queryset.select_related("account"))
+
+    def on_rest_pre_save(self, changed_fields, created):
+        if changed_fields and self.state != "draft":
+            raise BillingError("wrong_state", "An issued invoice cannot be edited")
+
+    @classmethod
+    def create_from_request(cls, request, **kwargs):
+        from mojo.apps.billing.models import BillingAccount
+        from mojo.apps.billing.services import inputs, invoices
+        data = request.DATA
+        account = BillingAccount.get_instance_or_404(inputs.pk(data.get("account"), "account"))
+        # The framework only checked the group in the request, not the account's.
+        cls.rest_check_permission_or_raise(request, "CREATE_PERMS", cls(account=account))
+        data = inputs.only(data, "account", "idempotency_key", "lines", "reference", "po_number",
+                           "due_on", "customer_note", "internal_notes", "payment_instructions")
+        key = inputs.request_key(data.pop("idempotency_key", None))
+        data.pop("account")
+        return invoices.create_invoice(account, data.pop("lines", None), key=key,
+                                       request=request, **data)
+
+    def _run(self, call, value, *names):
+        from mojo.apps.billing.services import inputs
+        call(self, request=self.active_request, **inputs.action(value, *names))
+        self.refresh_from_db()
+
+    def on_action_issue(self, value):
+        from mojo.apps.billing.services import invoices
+        self._run(invoices.issue, value, "due_on")
+
+    def on_action_void(self, value):
+        from mojo.apps.billing.services import invoices
+        self._run(invoices.void, value, "reason")
+
+    def on_action_write_off(self, value):
+        from mojo.apps.billing.services import invoices
+        self._run(invoices.write_off, value, "reason")
+
+    def on_action_use_credit(self, value):
+        from mojo.apps.billing.services import payments
+        self._run(payments.use_credit, value, "amount")

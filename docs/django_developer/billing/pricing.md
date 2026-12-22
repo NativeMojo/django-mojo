@@ -1,6 +1,6 @@
 # Billing pricing rules
 
-> Design contract. Not built yet. See [README.md](README.md).
+> Design contract. Built now: the line amount (step 1), a total that is the sum of the lines, and paying from account credit (step 7). The rest is not built yet. See [README.md](README.md).
 
 Every amount is a whole number of the currency's smallest unit (cents for USD). No floats anywhere. One invoice has one currency.
 

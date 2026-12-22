@@ -1,0 +1,202 @@
+"""One small world per test: its own issuer, groups, people and keys."""
+import time
+import uuid
+
+from objict import objict
+
+STAFF = ["view_billing", "manage_billing", "record_payments"]
+
+
+def new_key():
+    return str(uuid.uuid4())
+
+
+def fresh(row):
+    return type(row).objects.get(pk=row.pk)
+
+
+def reset(name):
+    """Delete a test's rows. Every link is PROTECT, so the order matters."""
+    from mojo.apps.account.models import Group, User
+    from mojo.apps.billing.models import (
+        BillingAccount, BillingEvent, Invoice, InvoiceLine, IssuerProfile, NumberSequence,
+        Payment, PaymentAllocation)
+    issuers = IssuerProfile.objects.filter(slug__startswith=name)
+    accounts = BillingAccount.objects.filter(issuer__in=issuers)
+    BillingEvent.objects.filter(issuer__in=issuers).delete()
+    PaymentAllocation.objects.filter(payment__account__in=accounts).delete()
+    InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
+    Payment.objects.filter(account__in=accounts).delete()
+    Invoice.objects.filter(account__in=accounts).delete()
+    accounts.delete()
+    NumberSequence.objects.filter(issuer__in=issuers).delete()
+    issuers.delete()
+    for group in Group.objects.filter(name__startswith=name).order_by("-id"):
+        group.delete()
+    User.objects.filter(username__startswith=name).delete()
+
+
+class Caller:
+    """An HTTP caller with its own credential, on the shared test client."""
+
+    def __init__(self, client, token, scheme="bearer"):
+        self.client = client
+        self.headers = {"Authorization": f"{scheme} {token}"}
+
+    def get(self, path, **params):
+        return self.client.get(f"/api/billing/{path}", params=params, headers=self.headers)
+
+    def post(self, path, body):
+        return self.client.post(f"/api/billing/{path}", body, headers=self.headers)
+
+    def delete(self, path):
+        return self.client.delete(f"/api/billing/{path}", headers=self.headers)
+
+
+class World:
+    def __init__(self, opts, name, **issuer):
+        self.name = f"bill-{name}-"
+        self.client = opts.client
+        self.count = 0
+        reset(self.name)
+        self.issuer = self.new_issuer(**issuer)
+
+    def _next(self):
+        self.count += 1
+        return f"{self.name}{self.count}"
+
+    def new_issuer(self, **fields):
+        from mojo.apps.billing.models import IssuerProfile
+        return IssuerProfile.objects.create(slug=self._next(), **{"legal_name": "Issuer", **fields})
+
+    def group(self, parent=None, **fields):
+        from mojo.apps.account.models import Group
+        return Group.objects.create(name=self._next(), parent=parent, **fields)
+
+    def user(self, *perms):
+        from mojo.apps.account.models import User
+        name = self._next()
+        user = User(username=name, email=f"{name}@example.com", display_name=name)
+        user.save()
+        for perm in perms:
+            user.add_permission(perm)
+        return user
+
+    def member(self, group, *perms, user=None):
+        from mojo.apps.account.models import GroupMember
+        user = user or self.user()
+        GroupMember.objects.create(user=user, group=group, permissions={p: True for p in perms})
+        return user
+
+    def signed_in(self, user, age=0):
+        """A session whose login happened `age` seconds ago."""
+        from mojo.apps.account.utils.jwtoken import JWToken
+        token = JWToken(user.get_auth_key()).create(uid=user.id, auth_time=int(time.time()) - age)
+        return Caller(self.client, token.access_token)
+
+    def staff(self, *perms, age=0):
+        return self.signed_in(self.user(*(perms or STAFF)), age)
+
+    def key(self, group, *perms, **fields):
+        from mojo.apps.account.models import ApiKey
+        _, token = ApiKey.create_for_group(group, self._next(), {p: True for p in perms}, **fields)
+        return Caller(self.client, token, "apikey")
+
+    def account(self, group=None, issuer=None, user=None, **fields):
+        from mojo.apps.billing.services import accounts
+        payer = {"user": user} if user else {"group": group or self.group()}
+        fields = {"name": "Customer", "email": "ap@example.com", **fields}
+        return accounts.get_account(issuer=issuer or self.issuer, create=True, **payer, **fields)
+
+    def draft(self, account, amount=100, **fields):
+        from mojo.apps.billing.services import invoices
+        return invoices.create_invoice(
+            account, [{"description": "Work", "quantity": 1, "unit_amount": amount}], **fields)
+
+    def issued(self, account, amount=100, **fields):
+        from mojo.apps.billing.services import invoices
+        return invoices.issue(self.draft(account, amount, **fields))
+
+    def pay(self, account, amount, *targets, **fields):
+        """Targets are invoices, or (invoice, amount) pairs."""
+        from mojo.apps.billing.services import payments
+        rows = [{"invoice": t[0].pk, "amount": t[1]} if isinstance(t, tuple) else {"invoice": t.pk}
+                for t in targets]
+        fields = {"method_kind": "check", "received_on": "2026-12-01", "key": new_key(), **fields}
+        return payments.record_payment(account, amount, invoices=rows, **fields)
+
+
+def action(row, **values):
+    """An action's value for the row as it is stored now."""
+    return {"idempotency_key": new_key(), "expected_revision": fresh(row).revision, **values}
+
+
+def payment_body(account, amount, **values):
+    return {"account": account.pk, "expected_revision": fresh(account).revision,
+            "idempotency_key": new_key(), "amount": amount, "method_kind": "bank",
+            "received_on": "2026-12-01", **values}
+
+
+def refusal(call, *args, **kwargs):
+    """The error_code a service call is refused with, or None when it works."""
+    from mojo.apps.billing.errors import BillingError
+    try:
+        call(*args, **kwargs)
+    except BillingError as err:
+        return err.error_code
+    return None
+
+
+def answer(response):
+    """(HTTP status, error_code) of a refusal over REST."""
+    body = response.json if isinstance(response.json, dict) else objict()
+    return response.status_code, body.get("error_code")
+
+
+def at_once(count, call):
+    """Run `call(0..count-1)` in threads that start together. Returns each
+    result, or the error_code of a refusal."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from django.db import connections
+    from mojo.apps.billing.errors import BillingError
+    barrier = Barrier(count)
+
+    def run(index):
+        connections.close_all()
+        try:
+            barrier.wait(timeout=10)
+            return call(index)
+        except BillingError as err:
+            return err.error_code
+        finally:
+            connections.close_all()
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        return list(pool.map(run, range(count)))
+
+
+def assert_books(account):
+    """Recompute every balance on the account from its allocation rows."""
+    from django.db.models import Sum
+    from mojo.apps.billing.models import Invoice, Payment
+    account, credit = fresh(account), 0
+    for payment in Payment.objects.filter(account=account):
+        rows = payment.allocations.values("invoice", "kind").annotate(net=Sum("amount"))
+        assert all(row["net"] >= 0 for row in rows), \
+            f"payment {payment.pk} took back more of one kind than it put on an invoice: {list(rows)}"
+        net = sum(row["net"] for row in rows)
+        expected = payment.amount - net if payment.state == "cleared" else 0
+        assert payment.unused_amount == expected, \
+            f"payment {payment.pk} unused is {payment.unused_amount}, rows say {expected}"
+        assert payment.state == "cleared" or net == 0, \
+            f"returned payment {payment.pk} still covers {net}"
+        credit += payment.unused_amount
+    for invoice in Invoice.objects.filter(account=account):
+        net = invoice.allocations.aggregate(net=Sum("amount"))["net"] or 0
+        assert invoice.state == "issued" or net == 0, \
+            f"{invoice.state} invoice {invoice.pk} still holds {net}"
+        expected = invoice.total_amount - net if invoice.state == "issued" else 0
+        owed = invoice.balance_amount + invoice.written_off_amount
+        assert owed == expected, f"invoice {invoice.pk} owes {owed}, rows say {expected}"
+    assert account.credit_amount == credit, \
+        f"account credit is {account.credit_amount}, its payments hold {credit}"

@@ -372,6 +372,7 @@ INSTALLED_APPS = [
     "mojo.apps.realtime",
     "mojo.apps.phonehub",
     "mojo.apps.filevault",
+    "mojo.apps.billing",
     "mojo.apps.shortlink",
     "mojo.apps.chat",
     "mojo.apps.assistant",
