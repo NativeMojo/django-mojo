@@ -462,7 +462,7 @@ link, url = links.create(invoice, key=str(uuid.uuid4()))        # put `url` in y
 
 **The look.** Each business sets its own on its issuer: `legal_name`, `address`, `email`, `logo_url`, `brand_color`, `payment_instructions` and `footer`. Put what the law wants on a bill, such as a company number, in the `footer`. An invoice keeps all of it as it was on the day it was issued. The logo is only an address, so keep old logo files online.
 
-**Your own template.** A project can replace `billing/invoice_v1.html` with a file of the same name in its own templates folder. Do so before the first invoice, or the old ones change with it. It gets the values of `documents.values(invoice)`. `{% load billing_text %}` gives the filter `{{ amount|money:currency }}`. Billing prints text with Django's normal escaping, so never mark a value as safe.
+**Your own template.** A project can replace `billing/invoice_v1.html` with a file of the same name in its own templates folder. Do so before the first invoice, or the old ones change with it. It gets the values of `documents.values(invoice)`, and `is_receipt`, which says which of the two pages it is. The pay page needs an outer element with the class `bill` and an `aria-label`, which becomes the page title and the name of a saved PDF. The colours `--brand` and `--on-brand` in its `style` are also those of the Pay button. `{% load billing_text %}` gives the filter `{{ amount|money:currency }}`. Billing prints text with Django's normal escaping, so never mark a value as safe.
 
 **Versions.** An invoice keeps the number of its template in `template_version`. A released template is never edited. A change is a new file, `invoice_v2.html`, and `documents.VERSION = 2`.
 
@@ -476,12 +476,12 @@ With `BILLING_EMAIL_ENABLED` on, billing emails the customer after some of its o
 |---|---|---|
 | `invoice.issued`, `invoice.send_requested` | The invoice | It is void |
 | `payment.cleared` | A receipt: one for the payment, with a link to each invoice it paid | The payment was returned |
-| `payment.failed`, `payment.action_required` | The payment failed, why, and a link to pay | The invoice is void or owes nothing |
-| `payment.returned`, by the bank | The same | The same |
+| `payment.failed`, `payment.action_required` | The payment failed, why, and a link to pay | The invoice is void or owes nothing, or another payment for it is on its way |
+| `payment.returned`, by the bank | The same, about the invoice it was for, or one that its money paid later as credit | The same |
 | `autopay.failed`, only for `no_method` | The same | The same |
 
 - Nothing else sends an email. Not a return that staff record, which is often a correction, and not goodwill. Not `autopay.held`, because the invoice email says it. And not an `autopay.failed` for another reason: it comes after a failed payment or a return.
-- **The invoice email says what happens next**: there is nothing to pay, a payment is on its way, the default method will be charged on a day, the charge waits for approval, or how to pay. It is worked out when the email is sent. When the customer cannot pay online, it shows the invoice's `payment_instructions`.
+- **The invoice email says what happens next**: there is nothing to pay, a payment is on its way or autopay is charging it now, the default method will be charged on a day, the charge waits for approval, or how to pay. It is worked out when the email is sent. When the customer cannot pay online, it shows the invoice's `payment_instructions`.
 - A charge that waits can only be approved after signing in. The email says so, and offers the link to pay instead.
 - To email an invoice again, call `notices.send_invoice` or use the `send` action. A receipt or a failed payment is not sent again.
 
