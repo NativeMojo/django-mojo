@@ -598,59 +598,114 @@ def _record_value(result):
     for key in ("written", "removed", "kept_aside"):
         if key in result:
             value[key] = list(result[key])
-    value["deferred"] = bool(result.get("deferred"))
     value["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     return value
 
 
+RECORD_READ_LIMIT = 65536  # every reader of the record reads at most this much
+RECORD_SIZE_LIMIT = 60 * 1024  # the writer keeps the serialised record under this
+LIST_CAP = 20  # paths kept per list once a list has to be cut; the rest is counted
+PATH_LISTS = ("written", "removed", "kept_aside")
+
+
+def _old_record(root):
+    """(value, state) for the record about to be replaced. state: ``absent``;
+    ``ok`` (value is a JSON object); ``unreadable`` (it exists but could not be
+    fully read, is over RECORD_READ_LIMIT, or is not a JSON object). Read only
+    under the lock after _record_safe, without following a link."""
+    full = root + RECORD
+    if not os.path.lexists(full):
+        return None, "absent"
+    text = _read_text(full, RECORD_READ_LIMIT + 1)
+    if text is None or len(text.encode("utf-8")) > RECORD_READ_LIMIT:
+        return None, "unreadable"
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None, "unreadable"
+    return (value, "ok") if isinstance(value, dict) else (None, "unreadable")
+
+
 def _deferral_pending(root):
     """True when the last outcome record says the unit check is still
-    deferred. Read only after _record_safe, without following a link."""
-    text = _read_text(root + RECORD)
-    try:
-        value = json.loads(text) if text else None
-    except ValueError:
+    deferred, or when it cannot be fully read or parsed: an unknown state
+    counts as pending, so the next run with reload issues both commands and
+    --no-reload keeps the deferral (harmless if nothing was pending)."""
+    value, state = _old_record(root)
+    if state == "absent":
         return False
-    return isinstance(value, dict) and value.get("deferred") is True
+    return state == "unreadable" or value.get("deferred") is True
 
 
 HISTORY_LIMIT = 10
 RECORD_FIELDS = ("schema", "action", "outcome", "exit", "items", "written", "removed",
-                 "kept_aside", "deferred", "at")
+                 "kept_aside", "written_more", "removed_more", "kept_aside_more",
+                 "deferred", "history_dropped", "history_truncated", "at")
 
 
-def _history(root):
+def _cap_lists(entry):
+    """Cut each path list to LIST_CAP, counting the rest in ``<list>_more``."""
+    for key in PATH_LISTS:
+        paths = entry.get(key)
+        if isinstance(paths, list) and len(paths) > LIST_CAP:
+            more = entry.get(key + "_more")
+            entry[key + "_more"] = (more if isinstance(more, int) else 0) + len(paths) - LIST_CAP
+            entry[key] = paths[:LIST_CAP]
+    return entry
+
+
+def _history(old, state):
     """(history, dropped) for the record about to be replaced: the old record's
     own fields (not its history) then its history, newest first, at most
-    HISTORY_LIMIT. An old record that is not a JSON object is dropped. Read
-    only after _record_safe, without following a link."""
-    text = _read_text(root + RECORD)
-    if text is None:
-        return [], os.path.lexists(root + RECORD)
-    try:
-        old = json.loads(text)
-    except ValueError:
-        return [], True
-    if not isinstance(old, dict):
-        return [], True
+    HISTORY_LIMIT, each path list capped. An old record that cannot be fully
+    read or is not a JSON object is dropped (``dropped``)."""
+    if state != "ok":
+        return [], state == "unreadable"
     earlier = old.get("history") if isinstance(old.get("history"), list) else []
     entries = [old] + [entry for entry in earlier if isinstance(entry, dict)]
-    return [{key: entry[key] for key in RECORD_FIELDS if key in entry}
+    return [_cap_lists({key: entry[key] for key in RECORD_FIELDS if key in entry})
             for entry in entries][:HISTORY_LIMIT], False
 
 
-def _record(root, owner_uid, result, write=None):
-    """The one outcome record: no secrets, root-owned, never followed. It
-    keeps the records it replaces in ``history`` (newest first, at most
+def _serialised(value):
+    return json.dumps(value, sort_keys=True) + "\n"
+
+
+def _record(root, owner_uid, result, write=None, reloaded=False):
+    """The one outcome record: no secrets, root-owned, never followed.
+
+    ``deferred`` is never cleared by a write alone: it is set when the record
+    it replaces was deferred (or could not be read), or when this run deferred
+    the unit check, unless this run (``reloaded``) completed both
+    daemon-reload and reset-failed. The old record is read under the lock.
+
+    It keeps the records it replaces in ``history`` (newest first, at most
     HISTORY_LIMIT), so an outcome not yet reported survives a later run;
-    ``history_dropped`` says an old record that was not a JSON object was
-    dropped."""
+    ``history_dropped`` says an old record that could not be read was dropped,
+    and stays on that entry in later records' history. The serialised record
+    stays under RECORD_SIZE_LIMIT: history path lists are capped at LIST_CAP
+    with a ``<list>_more`` count, then the oldest history entries are dropped,
+    counted in ``history_truncated`` (this write's drops; each history entry
+    keeps its own count). A current record too big on its own has its lists
+    capped first, so it never costs the history."""
     _record_safe(root, owner_uid)
+    old, state = _old_record(root)
+    pending = state == "unreadable" or (state == "ok" and old.get("deferred") is True)
     value = _record_value(result)
-    value["history"], dropped = _history(root)
+    value["deferred"] = bool(result.get("deferred")) or (pending and not reloaded)
+    history, dropped = _history(old, state)
     if dropped:
         value["history_dropped"] = True
-    (write or _atomic_write)(root + RECORD, json.dumps(value, sort_keys=True) + "\n", 0o644)
+    value["history"] = []
+    if len(_serialised(value).encode("utf-8")) >= RECORD_SIZE_LIMIT:
+        _cap_lists(value)  # this record alone is too big: never at the cost of history
+    value["history"] = history
+    truncated = 0
+    while len(_serialised(value).encode("utf-8")) >= RECORD_SIZE_LIMIT and history:
+        history.pop()
+        truncated += 1
+        value["history_truncated"] = truncated
+    (write or _atomic_write)(root + RECORD, _serialised(value), 0o644)
 
 
 def _record_early(root, owner_uid, result, write=None):
@@ -733,8 +788,9 @@ def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write
             return _result("repair", "refused", context, items, [str(err)])
         pending = _deferral_pending(root)
         result = _repair_locked(root, run, reload, context, items, write or _create_new, pending)
+        reloaded = result.pop("_reloaded", False)
         try:
-            _record(root, owner_uid, result, write_record)
+            _record(root, owner_uid, result, write_record, reloaded)
         except (OSError, RuntimeError) as err:
             problems = result["problems"] + [f"outcome record not written: {err}"]
             if result.get("written"):
@@ -756,7 +812,8 @@ def _systemd(run, reload, dropins_changed, pending, units=None):
     if units is None:
         units = [unit for unit, _ in CLOUD_UNITS]
     problems = _reload(run, units)
-    return problems, ({"deferred": [DEFERRED]} if problems else {})
+    # "_reloaded" is internal: repair and undo pop it and pass it to _record.
+    return problems, ({"deferred": [DEFERRED]} if problems else {"_reloaded": True})
 
 
 def _repair_locked(root, run, reload, context, items, write=_create_new, pending=False):
@@ -952,9 +1009,10 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
         extra["removed"] = removed
         if kept_aside:
             extra["kept_aside"] = kept_aside
+        reloaded = extra.pop("_reloaded", False)
         result = _result("undo", "failed" if problems else "undone", context, items, problems, **extra)
         try:
-            _record(root, owner_uid, result)
+            _record(root, owner_uid, result, reloaded=reloaded)
         except (OSError, RuntimeError) as err:
             problems = result["problems"] + [f"outcome record not written: {err}"]
             result = dict(result, problems=problems)

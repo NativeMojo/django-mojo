@@ -810,8 +810,10 @@ drop-in changed, or when an earlier run's unit check is still deferred; a
 failed `daemon-reload` or `reset-failed` is `failed`. With `--no-reload` only
 the read-only `systemctl cat` and `list-units` run, and the result's
 `deferred` says the unit check waits for the next `daemon-reload`. The record
-keeps `deferred` set, through further `--no-reload` runs and failures, until
-a run completes both the reload and the reset.
+keeps `deferred` set, through further `--no-reload` runs, failures and
+`unknown` outcomes, until a run completes both the reload and the reset. An
+old record that cannot be fully read or parsed counts as deferred, so the next
+run reloads and resets (harmless when nothing was pending).
 `undo` removes only files that still hold exactly what `repair` wrote, and
 only the file it checked: it moves the name aside and deletes it only if it is
 the same file and, read again after the move, still holds exactly those bytes.
@@ -844,8 +846,14 @@ and the time, never probe output. An unreadable OS identity (`unknown`) is
 recorded too, with no target file written; `not_applicable` writes nothing.
 The record keeps the records it replaces in `history` (same fields, newest
 first, at most 10), so an outcome not yet reported survives the next run; if
-the old record was not a JSON object, it is dropped and the new one says
-`history_dropped: true`. The record must be a regular, root-owned,
+the old record could not be fully read or was not a JSON object, it is dropped
+and the new one says `history_dropped: true`, a marker that stays on that
+entry in later records' `history`. The record stays under 60 KiB (readers read
+at most 64 KiB): each path list in a history entry keeps 20 paths and counts
+the rest in `<list>_more` (`written_more`, `removed_more`, `kept_aside_more`),
+then the oldest history entries are dropped, counted in `history_truncated`.
+A current record too large on its own has its own lists cut the same way
+first. The record must be a regular, root-owned,
 single-link file with no group or other write, and the lock a single-link,
 root-only file; anything else refuses `repair` or `undo` before the first
 change.
