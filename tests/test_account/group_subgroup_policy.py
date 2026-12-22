@@ -273,13 +273,32 @@ def test_policy_off_or_malformed_admits_nothing(opts):
         _restore(opts)
 
 
+@th.django_unit_test("#9107/#12924: a tenant manager's rights carry through a plain row on the parent")
+def test_tenant_manager_rights_carry_through_a_plain_row(opts):
+    # Until #12924 the nearest member row decided, and on P that row carries
+    # no grant. Ian's rule: rights held in a parent group apply in every
+    # descendant, and a closer, weaker membership does not hide them.
+    _restore(opts)
+    p = opts.ids["p"]
+    try:
+        _login(opts, "shadowed")
+        _created(opts, "by_shadowed", p,
+                 "a tenant manager whose own row on the parent has no grant", parent=p)
+    finally:
+        opts.client.logout()
+        _restore(opts)
+
+
 @th.django_unit_test("#9107: nobody else borrows an opted-in parent's policy")
 def test_others_are_refused(opts):
     _restore(opts)
     p, q, x = opts.ids["p"], opts.ids["q"], opts.ids["x"]
     try:
+        # "shadowed" (manages the tenant, plain member of P) is no longer
+        # refused: since #12924 rights held in a parent group apply in every
+        # descendant, even under a closer plain row. See
+        # test_tenant_manager_rights_carry_through_a_plain_row below.
         for actor, what in (("plain", "a plain member of the parent"),
-                            ("shadowed", "a tenant manager whose own row on the parent has no grant"),
                             ("u_mgr", "a manager of another opted-in tenant"),
                             ("q_mgr", "a manager of a sibling parent"),
                             ("row_mgr", "a user-row manage_group holder with no member grant")):

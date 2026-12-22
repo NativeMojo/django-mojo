@@ -202,13 +202,23 @@ class GroupMember(models.Model, MojoModel):
             body["actor"] = "system"
         self.log(json.dumps(body, indent=4), kind="member:permissions_changed")
 
+    def on_rest_save(self, request, data_dict):
+        # set_permissions saves mid-loop, so a REST create that carries
+        # `permissions` reaches on_rest_pre_save with a pk and created=False.
+        # Remember what the request started as (#12924).
+        self._rest_started_new = self.pk is None
+        try:
+            return super().on_rest_save(request, data_dict)
+        finally:
+            self.__dict__.pop("_rest_started_new", None)
+
     def on_rest_pre_save(self, changed_fields, created):
         """REST-only membership rules (#12924). Server code is not guarded.
 
         By the time this runs a group move has already passed the framework's
         SAVE check on the destination (MojoModel._rest_check_group_move).
         """
-        if created:
+        if self.__dict__.get("_rest_started_new", created):
             self._reject_create_outside_request_group()
             return
         if "user" in changed_fields:
@@ -216,7 +226,7 @@ class GroupMember(models.Model, MojoModel):
 
     def on_rest_saved(self, changed_fields, created):
         # Logged after the write, so a failed save leaves no move record.
-        if not created and "group" in changed_fields:
+        if not self.__dict__.get("_rest_started_new", created) and "group" in changed_fields:
             self._log_group_move(changed_fields["group"])
 
     def _reject_create_outside_request_group(self):
