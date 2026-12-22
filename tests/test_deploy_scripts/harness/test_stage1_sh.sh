@@ -107,6 +107,17 @@ for path in /usr/bin/python3 /usr/bin/dnf /run/mojo-stage1; do
         exit 1
     fi
 done
+# The packaged, unsubstituted script, with the same rewrites: step 0 runs
+# before its version check, so it must never reach the real /run.
+RAW="$TMP/stage1.raw.sh"
+sed -e "s|/usr/bin/python3\.9|$STUB/python3.9|g" \
+    -e "s|/usr/bin/python3 |$STUB/python3 |g" \
+    -e "s|/usr/bin/dnf|$STUB/dnf|g" \
+    -e "s|/run/mojo-stage1|$RUNDIR|g" "$REPO/mojo/deploy/provision/scripts/stage1.sh" > "$RAW"
+if grep -F -- /run/mojo-stage1 "$RAW" | grep -qvF -- "$RUNDIR"; then
+    echo "FATAL: the harness's unsubstituted copy still names /run/mojo-stage1"
+    exit 1
+fi
 REAL_MV="$(command -v mv)"
 REAL_CHMOD="$(command -v chmod)"
 REAL_RM="$(command -v rm)"
@@ -174,7 +185,7 @@ setup_stubs() {
     mkdir -p "$STUB"
     : > "$CALLLOG"
     rm -f "$CALLLOG".fail_* "$CALLLOG.repair_rc" "$CALLLOG.framework_fail" "$CALLLOG.install_n"
-    rm -rf "$CALLLOG.at_bootstrap"
+    rm -rf "$CALLLOG.at_bootstrap" "$CALLLOG.snap" "$CALLLOG.snap_on"
 
     # The /run/mojo-stage1 directory (#14765): records its flags, and makes
     # the directory without a real chown. Its first call in a run is for the
@@ -182,8 +193,20 @@ setup_stubs() {
     # fail_write fail the marker's call (fail_write leaves the directory
     # unwritable, so the marker's temp file cannot be created);
     # $CALLLOG.fail_nonce_dir fails the nonce's call.
+    # $CALLLOG.snap_on: copy what a poll would see under /run at each point
+    # inside step 0 into $CALLLOG.snap/<n>-<point> (315327 tests).
+    cat > "$STUB/snap" <<'EOF'
+#!/bin/bash
+[ -f "$CALLLOG.snap_on" ] || exit 0
+n=$(( $(ls "$CALLLOG.snap" 2>/dev/null | wc -l) + 1 ))
+d="$CALLLOG.snap/$(printf '%02d' "$n")-$1"
+mkdir -p "$d"
+for f in pinned run; do [ -f "$RUNDIR/$f" ] && cp "$RUNDIR/$f" "$d/$f"; done
+exit 0
+EOF
     cat > "$STUB/install" <<'EOF'
 #!/bin/bash
+"$(dirname "$0")/snap" before_install
 echo "CMD install $*" >> "$CALLLOG"
 n=$(( $(cat "$CALLLOG.install_n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CALLLOG.install_n"
 if [ "$n" = 1 ]; then which=nonce_; else which=; fi
@@ -206,7 +229,13 @@ EOF
 #!/bin/bash
 case "$*" in
     *mojo-stage1/pinned) echo "CMD mv $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_mv" ] && exit 1 ;;
-    *mojo-stage1/run) echo "CMD mv $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_nonce_mv" ] && exit 1 ;;
+    *mojo-stage1/run)
+        echo "CMD mv $*" >> "$CALLLOG"
+        "$(dirname "$0")/snap" before_run_rename
+        [ -f "$CALLLOG.fail_nonce_mv" ] && exit 1
+        "$REAL_MV" "$@"; rc=$?
+        "$(dirname "$0")/snap" after_run_rename
+        exit $rc ;;
 esac
 exec "$REAL_MV" "$@"
 EOF
@@ -214,7 +243,14 @@ EOF
     # fails (leaving it in place) when told to (315158 #1).
     cat > "$STUB/rm" <<'EOF'
 #!/bin/bash
-case "$*" in *mojo-stage1/pinned) echo "CMD rm $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_rm" ] && exit 1 ;; esac
+case "$*" in *mojo-stage1/pinned)
+    echo "CMD rm $*" >> "$CALLLOG"
+    "$(dirname "$0")/snap" before_rm
+    if [ -f "$CALLLOG.fail_rm" ]; then "$(dirname "$0")/snap" after_failed_rm; exit 1; fi
+    "$REAL_RM" "$@"; rc=$?
+    "$(dirname "$0")/snap" after_rm
+    exit $rc ;;
+esac
 exec "$REAL_RM" "$@"
 EOF
     # /usr/bin/python3.9, rewritten: runs the dnf it is handed.
@@ -319,7 +355,7 @@ setup_stubs
 ( env -u DJANGO_SETTINGS_MODULE PATH="$STUB:$PATH" PROJ_PATH="$PROJ" \
     BOOTSTRAP_CONF="$PROJ/var/bootstrap.conf" STAGE1_LOG="$TMP/raw.log" \
     CW_AGENT_ETC="$CWETC" CALLLOG="$CALLLOG" \
-    bash "$REPO/mojo/deploy/provision/scripts/stage1.sh" ); rc=$?
+    bash "$RAW" ); rc=$?
 if [ "$rc" -ne 0 ]; then ok "the packaged (unsubstituted) script exits non-zero"; else fail "the packaged script ran with an unsubstituted version pin"; fi
 assert_has "$TMP/raw.log" "never substituted" "and says why"
 assert_lacks "$CALLLOG" "CMD pip" "nothing was installed on that path"
@@ -545,6 +581,7 @@ assert_eq "$(stat -c '%a' "$RUNDIR/run" 2>/dev/null || stat -f '%Lp' "$RUNDIR/ru
     "644" "the nonce file is mode 0644"
 assert_eq "$(ls -A "$RUNDIR" | tr '\n' ' ')" "pinned run " "no temporary file is left beside them"
 assert_before "$NONCE_MV" "CMD aws " "the nonce is written before anything is fetched"
+assert_before "$NONCE_MV" "$CLEAR_CALL" "the nonce is written before the old marker is removed (315327 #2)"
 assert_before "$NONCE_MV" "CMD ec2_bootstrap.sh" "and before bootstrap"
 assert_eq "$(ls -A "$CALLLOG.at_bootstrap" | tr '\n' ' ')" "run " "during bootstrap there is a nonce and no marker"
 assert_eq "$(remote_repairs "$CALLLOG.at_bootstrap")" "0" "a converge during bootstrap is not ready"
@@ -669,6 +706,152 @@ run_stage1; rc=$?
 assert_eq "$rc" 0 "stage 1 still finishes"
 assert_eq "$(run_nonce)" "$OLD_NONCE" "both old files remain, so the old pin still matches (documented gap)"
 assert_has "$SHIPPED" "double fault" "the gap is documented in stage1.sh"
+
+# converge_node against the /run files in $1 with $2 installed (default the
+# previous release) and cloud-init failing with the known error; the second
+# wait exits $3 (default 0). Like build_runner, it strips stdout. Prints
+# "<repairs> <syncs>".
+remote_converge() {
+    runpy - "$1" "${2:-$OLD_PIN}" "${3:-0}" <<'PY'
+import os
+import sys
+from mojo.deploy.provision import remote
+
+snap, installed, second_rc = sys.argv[1], sys.argv[2], int(sys.argv[3])
+calls = []
+now = [0.0]
+
+
+def local(path):
+    return os.path.join(snap, os.path.basename(path))
+
+
+def run(cmd, timeout=900):
+    calls.append(cmd)
+    now[0] += 1
+    if cmd == "cloud-init status --wait":
+        return 1, "", ("importlib.metadata.PackageNotFoundError: "
+                       "No package metadata was found for cloud-init")
+    if cmd == "/usr/local/bin/cloud-init status --wait":
+        return second_rc, "", ""
+    if cmd.startswith("sudo test -O "):
+        paths = [w for w in cmd.split() if w.startswith("/run/")]
+        return (0, "", "") if all(os.path.isfile(local(p)) for p in paths) else (1, "", "")
+    if cmd.startswith("sudo cat "):
+        out, rc = "", 0
+        for path in cmd.split()[2:]:
+            if os.path.isfile(local(path)):
+                out += open(local(path)).read()
+            else:
+                rc = 1
+        return rc, out.strip(), ""
+    if " -c " in cmd and "importlib.metadata" in cmd:
+        return 0, installed, ""
+    if "os_python repair" in cmd:
+        return 0, '{"outcome": "repaired"}', ""
+    return 0, "", ""
+
+
+def sleeper(seconds):
+    now[0] += seconds
+
+
+remote.converge_node("node-1", runner=run, sleeper=sleeper, clock=lambda: now[0])
+print(sum(1 for c in calls if "os_python repair" in c), sum(1 for c in calls if "config_sync" in c))
+PY
+}
+
+echo "stage1.sh: nothing runs before step 0 (315327 #1)"
+s0_line() { grep -nF -- "$1" "$SHIPPED" | head -1 | cut -d: -f1; }
+SET_LINE="$(s0_line "set -euo pipefail")"
+S0_LINE="$(s0_line "# ── 0. ")"
+END_LINE="$(s0_line "# ── end of step 0")"
+if [ -n "$SET_LINE" ] && [ -n "$S0_LINE" ] && [ -n "$END_LINE" ]; then
+    between="$(sed -n "$((SET_LINE + 1)),$((S0_LINE - 1))p" "$SHIPPED" | grep -v '^[[:space:]]*$' | grep -v '^[[:space:]]*#')"
+    assert_eq "$between" "" "only blank lines and comments sit between set -euo pipefail and step 0"
+    NONCE_LINE="$(s0_line "write_run_nonce || step0_warn")"
+    RM_LINE="$(s0_line "clear_pin_marker || {")"
+    if [ -n "$NONCE_LINE" ] && [ -n "$RM_LINE" ] && [ "$NONCE_LINE" -lt "$RM_LINE" ]; then
+        ok "step 0 writes the nonce before it removes the marker"
+    else
+        fail "step 0 does not write the nonce before it removes the marker"
+    fi
+    for later in 'PROJ_PATH="${PROJ_PATH' 'exec >> "$STAGE1_LOG"' "trap 'die" 'case "$DJANGO_MOJO_VERSION"' 'DJANGO_MOJO_VERSION="'; do
+        l="$(s0_line "$later")"
+        if [ -n "$l" ] && [ "$END_LINE" -lt "$l" ]; then ok "step 0 ends before: $later"; else fail "step 0 does not come before: $later"; fi
+    done
+    body="$(sed -n "$((S0_LINE + 1)),$((END_LINE - 1))p" "$SHIPPED" | grep -v '^[[:space:]]*#')"
+    if grep -qE '(^|[^_[:alnum:]])(log|warn|die) ' <<< "$body"; then fail "step 0 calls the log helpers"; else ok "step 0 never calls log, warn or die"; fi
+else
+    fail "step 0 is not delimited (set: '$SET_LINE', start: '$S0_LINE', end: '$END_LINE')"
+fi
+
+for case_name in log_dir log_dir_failed_rm unsubstituted; do
+    echo "stage1.sh: an exit before the log is open leaves no old pin trusted ($case_name, 315313 #1)"
+    setup_tree
+    setup_stubs
+    seed_old_marker
+    log_target="$OUT"; script="$STAGE1"
+    case "$case_name" in
+        log_dir) mkdir -p "$TMP/logdir"; log_target="$TMP/logdir" ;;
+        log_dir_failed_rm) mkdir -p "$TMP/logdir"; log_target="$TMP/logdir"; touch "$CALLLOG.fail_rm" ;;
+        unsubstituted) script="$RAW"; log_target="$TMP/raw.log" ;;
+    esac
+    ( env -u DJANGO_SETTINGS_MODULE PATH="$STUB:$PATH" PROJ_PATH="$PROJ" \
+        BOOTSTRAP_CONF="$PROJ/var/bootstrap.conf" STAGE1_LOG="$log_target" \
+        CW_AGENT_ETC="$CWETC" CALLLOG="$CALLLOG" bash "$script" ) 2>/dev/null; rc=$?
+    if [ "$rc" -ne 0 ]; then ok "$case_name: stage 1 exits non-zero"; else fail "$case_name: stage 1 exited 0"; fi
+    assert_lacks "$CALLLOG" "CMD pip" "$case_name: it exited before any install"
+    assert_lacks "$CALLLOG" "CMD aws " "$case_name: and before any fetch"
+    if [ -n "$(run_nonce)" ] && [ "$(run_nonce)" != "$OLD_NONCE" ]; then ok "$case_name: the nonce was already replaced"; else fail "$case_name: the old nonce survived: $(run_nonce)"; fi
+    assert_eq "$(remote_converge "$RUNDIR" "$OLD_PIN" 0)" "0 0" "$case_name: zero repairs and zero syncs when the retry would pass"
+    assert_eq "$(remote_converge "$RUNDIR" "$OLD_PIN" 1)" "0 0" "$case_name: zero repairs and zero syncs when the retry would fail"
+done
+
+echo "stage1.sh: a failed removal is never ready at any point inside step 0 (315327 #2)"
+setup_tree
+setup_stubs
+seed_old_marker
+touch "$CALLLOG.fail_rm" "$CALLLOG.snap_on"
+run_stage1 2>/dev/null; rc=$?
+rm -f "$CALLLOG.snap_on"
+assert_eq "$rc" 0 "a failed removal never fails stage 1"
+points="$(ls "$CALLLOG.snap" 2>/dev/null | sed 's/^[0-9]*-//' | tr '\n' ' ')"
+case "$points" in
+    *before_run_rename\ after_run_rename*after_failed_rm*) ok "snapshots straddle the run-file rename and the failed removal: $points" ;;
+    *) fail "snapshots do not straddle the rename and the removal: '$points'" ;;
+esac
+seen_after=0
+for snap in "$CALLLOG.snap"/*; do
+    [ -d "$snap" ] || continue
+    point="${snap##*/}"; point="${point#[0-9][0-9]-}"
+    case "$point" in
+        before_install|before_run_rename)
+            # The accepted window: nothing has changed yet, so this is exactly
+            # what a poll just before stage1 started would see.
+            if [ "$seen_after" = 0 ] && [ "$(cat "$snap/pinned" 2>/dev/null)" = "$(printf '%s\n%s' "$OLD_PIN" "$OLD_NONCE")" ] \
+                    && [ "$(cat "$snap/run" 2>/dev/null)" = "$OLD_NONCE" ]; then
+                ok "$point: unchanged from before the run (the documented window)"
+            else
+                fail "$point: something changed before the rename"
+            fi ;;
+        *)
+            seen_after=1
+            assert_eq "$(remote_converge "$snap" "$OLD_PIN" 0)" "0 0" "$point: zero repairs and zero syncs" ;;
+    esac
+done
+# A poll that read pinned before the rename and run after it (remote.py reads
+# pinned first): never ready.
+mixed="$TMP/mixed"; rm -rf "$mixed"; mkdir -p "$mixed"
+before="$(ls -d "$CALLLOG.snap"/*-before_run_rename 2>/dev/null | head -1)"
+after="$(ls -d "$CALLLOG.snap"/*-after_run_rename 2>/dev/null | head -1)"
+if [ -n "$before" ] && [ -n "$after" ]; then
+    cp "$before/pinned" "$mixed/pinned"; cp "$after/run" "$mixed/run"
+    assert_eq "$(remote_converge "$mixed" "$OLD_PIN" 0)" "0 0" "pinned read before the rename, run after it: zero repairs, zero syncs"
+else
+    fail "no snapshots around the run-file rename"
+fi
+assert_has "$SHIPPED" "the window before this step's rename lands" "the remaining window is documented in stage1.sh"
 
 echo "stage1.sh: a failed repair warns and boot goes on"
 setup_tree

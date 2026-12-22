@@ -43,8 +43,11 @@ class Node:
     """
 
     def __init__(self, states, first=(1, "", SIGNATURE), repair=(0, REPAIRED, ""),
-                 second=(0, "status: done", ""), first_cost=60, root_installed=None):
+                 second=(0, "status: done", ""), first_cost=60, root_installed=None,
+                 stripped=False):
         self.states = list(states)
+        # build_runner strips stdout; `stripped` answers the same way.
+        self.stripped = stripped
         # The version root's interpreter imports, when it differs from what
         # the SSH account's would (user site-packages; Brenda 315158 #2).
         self.root_installed = root_installed
@@ -68,8 +71,20 @@ class Node:
     def _state(self):
         return self.states[min(self.poll, len(self.states) - 1)]
 
+    def _installed(self):
+        state = self._state()
+        return state["installed"] if isinstance(state, dict) else state[2]
+
     def _files(self):
         state = self._state()
+        if isinstance(state, dict):
+            # Raw file texts, for malformed markers (315313 warning).
+            files = {}
+            if state.get("pinned") is not None:
+                files[MARKER_PATH] = (state["pinned"], state.get("owned", True))
+            if state.get("run") is not None:
+                files[RUN_PATH] = (state["run"], True)
+            return files
         owned, marker, _ = state[:3]
         marker_nonce = state[3] if len(state) > 3 else NONCE
         run_nonce = state[4] if len(state) > 4 else NONCE
@@ -89,7 +104,8 @@ class Node:
             self.now += self.first_cost
             return self.first
         if cmd.startswith("sudo test -O "):
-            self.poll += 1
+            if MARKER_PATH in cmd:  # each poll starts with the marker
+                self.poll += 1
             files = self._files()
             paths = [w for w in cmd.split() if w.startswith("/run/")]
             good = all(p in files and files[p][1] for p in paths)
@@ -102,10 +118,12 @@ class Node:
                     out += files[path][0]
                 else:
                     rc = 1
+            if self.stripped:
+                out = out.strip()
             return rc, out, ("" if rc == 0 else "No such file")
         if cmd.startswith(("/usr/bin/python3 -E -P", "sudo /usr/bin/python3 -E -P")) \
                 and " -c " in cmd:
-            installed = self._state()[2]
+            installed = self._installed()
             if cmd.startswith("sudo ") and self.root_installed is not None:
                 installed = self.root_installed
             if installed is None:
@@ -163,7 +181,7 @@ def test_waits_for_pinned_helper_then_repairs_once(opts):
     marker_reads = [i for i, c in enumerate(node.calls) if c.startswith("sudo cat ")]
     th.assert_true(marker_reads and first_repair > marker_reads[-1],
                    "the repair runs only after the marker was read")
-    th.assert_eq(node.count("sudo test -O"), 3, "it polled until the marker existed")
+    th.assert_eq(node.count(f"sudo test -O {MARKER_PATH}"), 3, "it polled until the marker existed")
     th.assert_true(any(c.startswith("sleep 15") for c in node.calls), "it polls every 15 seconds")
     th.assert_true("cloud_init.repaired" in _codes(findings), f"the repair is reported: {_codes(findings)}")
     th.assert_eq(_blind(findings), [], "no BLIND finding on a recovered node")
@@ -402,10 +420,7 @@ def test_ready_only_after_publication(opts):
     ok, findings = _wait(node)
     th.assert_true(ok, f"must pass once published: {findings}")
     th.assert_eq(node.count("os_python repair"), 1, "exactly one repair")
-    th.assert_eq(node.count("sudo test -O"), 3, "ready only on the third poll")
-    reads = [c for c in node.calls if c.startswith("sudo cat ")]
-    th.assert_true(reads and all(MARKER_PATH in c and RUN_PATH in c for c in reads),
-                   f"the marker and this run's nonce are read together: {reads}")
+    th.assert_eq(node.count(f"sudo test -O {MARKER_PATH}"), 3, "ready only on the third poll")
 
 
 @th.django_unit_test("#14765 315231 #2: only the exact cloud-init package name is the known error")
@@ -430,3 +445,72 @@ def test_similar_package_names_are_left_alone(opts):
         node = Node([(True, APPLY_PIN, APPLY_PIN)], first=(1, "", text))
         ok, _ = _wait(node)
         th.assert_true(ok, f"the exact cloud-init error still recovers: {text!r}")
+
+
+# ── review 315313 (Brenda), Lead decisions 315327 ──
+
+@th.django_unit_test("#14765 315313 warning: each file has its own format; malformed pairs are never ready")
+def test_malformed_files_are_not_ready(opts):
+    from mojo.deploy.provision import remote
+    for label, state in (
+            ("the nonce twice in pinned, an empty run file",
+             {"pinned": f"{APPLY_PIN}\n{NONCE}\n{NONCE}\n", "run": "", "installed": APPLY_PIN}),
+            ("a version-only pinned, the nonce twice in run",
+             {"pinned": f"{APPLY_PIN}\n", "run": f"{NONCE}\n{NONCE}\n", "installed": APPLY_PIN}),
+            ("an uppercase nonce",
+             {"pinned": f"{APPLY_PIN}\n{NONCE.upper()}\n", "run": f"{NONCE.upper()}\n",
+              "installed": APPLY_PIN})):
+        for stripped in (False, True):
+            node = Node([state], stripped=stripped)
+            ok, findings = _wait(node)
+            th.assert_true(not ok, f"{label} (stripped={stripped}): must not pass")
+            th.assert_eq(node.count("os_python repair"), 0, f"{label}: zero repairs: {node.calls}")
+            th.assert_true(_blind(findings), f"{label}: stays BLIND")
+            node = Node([state], stripped=stripped)
+            remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
+            th.assert_eq(node.count("os_python repair"), 0, f"{label}: converge makes zero repairs")
+            th.assert_eq(node.count("config_sync"), 0, f"{label}: and zero syncs")
+
+
+@th.django_unit_test("#14765 315327: the real runner's stripped output of a good pair is ready")
+def test_stripped_runner_output_is_ready(opts):
+    node = Node([(True, APPLY_PIN, APPLY_PIN)], stripped=True)
+    ok, findings = _wait(node)
+    th.assert_true(ok, f"build_runner strips stdout; a good pair must still pass: {findings}")
+    th.assert_eq(node.count("os_python repair"), 1, "exactly one repair")
+
+
+@th.django_unit_test("#14765 315327 #2/#3: each file is read on its own, pinned before run")
+def test_pinned_is_read_before_run(opts):
+    node = Node([(True, APPLY_PIN, APPLY_PIN)])
+    ok, _ = _wait(node)
+    th.assert_true(ok, "control: a good pair passes")
+    reads = [c for c in node.calls if c.startswith(("sudo test -O ", "sudo cat "))]
+    th.assert_eq(reads, [f"sudo test -O {MARKER_PATH}", f"sudo cat {MARKER_PATH}",
+                         f"sudo test -O {RUN_PATH}", f"sudo cat {RUN_PATH}"],
+                 f"one test and one read per file, pinned first: {reads}")
+
+
+class RenameBetweenReads(Node):
+    """A failed removal left the old pair; this run's nonce rename lands after
+    the poll read `pinned` and before it reads `run`."""
+
+    def run(self, cmd, timeout=900):
+        result = super().run(cmd, timeout)
+        if cmd == f"sudo cat {MARKER_PATH}":
+            self.states = [(True, APPLY_PIN, APPLY_PIN, OLD_NONCE, NONCE)]
+        return result
+
+
+@th.django_unit_test("#14765 315327 #2: the nonce rename between the two reads is never ready")
+def test_rename_between_reads_is_not_ready(opts):
+    from mojo.deploy.provision import remote
+    old_pair = (True, APPLY_PIN, APPLY_PIN, OLD_NONCE, OLD_NONCE)
+    node = RenameBetweenReads([old_pair])
+    ok, findings = _wait(node)
+    th.assert_true(not ok, f"must not pass: {node.calls}")
+    th.assert_eq(node.count("os_python repair"), 0, "zero repairs")
+    node = RenameBetweenReads([old_pair])
+    remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
+    th.assert_eq(node.count("os_python repair"), 0, "converge makes zero repairs")
+    th.assert_eq(node.count("config_sync"), 0, "and zero syncs")
