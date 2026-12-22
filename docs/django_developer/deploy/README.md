@@ -798,15 +798,26 @@ changed vendor `ExecStart=`, the package missing under 3.9) is `refused`, also
 with nothing written. A destination holding anything but its exact bytes is
 never overwritten: that tool is `refused` and the others proceed. A second run
 changes nothing. systemd is reloaded only when a drop-in changed. `undo`
-removes only files that still hold exactly what `repair` wrote. Each `repair`
-and `undo` records its outcome (no secrets) in `/var/lib/mojo/os_python.json`.
+removes only files that still hold exactly what `repair` wrote. On a host
+where Maestro's `pin_cloud_init.sh` wrote the cloud-init files, `undo` removes
+those too, because the bytes are identical. Each `repair` and `undo` records
+its outcome (no secrets) in `/var/lib/mojo/os_python.json`; an unsafe record
+(a symlink, another owner, extra links) refuses the repair before anything is
+written.
+
+Exit 3 from `repair` can come with other tools `repaired`: a foreign
+destination refuses only its own tool. Callers must read `items` (and
+`written`), not just the exit code. If a write or the record fails after the
+first file was written, the outcome is `failed` (exit 1) and `written` lists
+what changed; systemd is still reloaded if a drop-in changed (not with
+`--no-reload`).
 
 | Exit | Outcome |
 |---|---|
 | 0 | `ok`, `repaired`, `undone`, `not_applicable` |
 | 2 | `mismatch` (check only) |
 | 3 | `refused`, `unknown` |
-| 1 | `failed`: repaired, but cloud-init, the unit or dnf still does not verify |
+| 1 | `failed`: something was written, but a write or the record failed, or cloud-init, the unit or dnf still does not verify |
 
 Every WARN and FAIL names its remedy. A duplicate entry usually means
 `/etc/logrotate.d/nginx` globs `/var/log/nginx/*.log` and so also claims

@@ -316,16 +316,22 @@ def _locked(root, owner_uid):
         os.close(fd)
 
 
-def _record(root, owner_uid, result):
-    """The one outcome record: no secrets, root-owned, never followed."""
+def _record_safe(root, owner_uid):
+    """Raise unless the outcome record is absent or a plain, single-link file
+    owned by owner_uid. Checked before any repair write and again at write."""
     full = root + RECORD
     if os.path.lexists(full):
         info = os.lstat(full)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_nlink != 1:
-            raise RuntimeError("unsafe outcome record")
+            raise RuntimeError("unsafe outcome record " + RECORD)
+
+
+def _record(root, owner_uid, result, write=None):
+    """The one outcome record: no secrets, root-owned, never followed."""
+    _record_safe(root, owner_uid)
     value = dict(result)
     value["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    _atomic_write(full, json.dumps(value, sort_keys=True) + "\n", 0o644)
+    (write or _atomic_write)(root + RECORD, json.dumps(value, sort_keys=True) + "\n", 0o644)
 
 
 def _result(action, outcome, context, items, problems=()):
@@ -359,17 +365,37 @@ def check(root="", run=default_run):
     return _result("check", "failed" if problems else "ok", context, items, problems)
 
 
-def repair(root="", run=default_run, reload=True, owner_uid=0):
+def repair(root="", run=default_run, reload=True, owner_uid=0, write=None, write_record=None):
+    """Repair the known mismatch. ``write`` and ``write_record`` are seams for
+    fixture tests (default: the atomic writer). ``unknown`` and a preflight
+    ``refused`` write nothing. A foreign destination refuses only its own tool,
+    so a ``refused`` result can come with other tools ``repaired``: read
+    ``items`` and ``written``. A failure after the first write is ``failed``
+    (exit 1) and lists what was written."""
     outcome, context, items = _assess(root, run)
     if outcome:
         return _result("repair", outcome, context, items)
     with _locked(root, owner_uid):
-        result = _repair_locked(root, run, reload, context, items)
-        _record(root, owner_uid, result)
+        # Preflight: an unsafe record would only be found after the repair
+        # was written, and then reported as "nothing written".
+        try:
+            _record_safe(root, owner_uid)
+        except (OSError, RuntimeError) as err:
+            return _result("repair", "refused", context, items, [str(err)])
+        result = _repair_locked(root, run, reload, context, items, write or _atomic_write)
+        try:
+            _record(root, owner_uid, result, write_record)
+        except (OSError, RuntimeError) as err:
+            if result["outcome"] in ("repaired", "failed"):
+                problems = result["problems"] + [f"outcome record not written: {err}"]
+                result = dict(_result("repair", "failed", context, items, problems),
+                              written=result.get("written", []))
+            else:
+                result = dict(result, problems=result["problems"] + [f"outcome record not written: {err}"])
     return result
 
 
-def _repair_locked(root, run, reload, context, items):
+def _repair_locked(root, run, reload, context, items, write=_atomic_write):
     statuses = {i["status"] for i in items.values()}
     if "unknown" in statuses:
         return _result("repair", "unknown", context, items)
@@ -394,25 +420,34 @@ def _repair_locked(root, run, reload, context, items):
             items[tool] = {"status": "refused",
                            "detail": "not ours, left as is: " + ", ".join(foreign)}
     dropins_changed = False
-    for tool in todo:
-        if items[tool]["status"] != "mismatch":
-            continue
-        for path, mode, content in owned_files(tool):
-            if _destination_state(root + path, content, mode) == "ours":
+    written = []
+    try:
+        for tool in todo:
+            if items[tool]["status"] != "mismatch":
                 continue
-            _atomic_write(root + path, content, mode)
-            if path.endswith(".conf"):
-                dropins_changed = True
-        items[tool] = {"status": "repaired"}
+            for path, mode, content in owned_files(tool):
+                if _destination_state(root + path, content, mode) == "ours":
+                    continue
+                write(root + path, content, mode)
+                written.append(path)
+                if path.endswith(".conf"):
+                    dropins_changed = True
+            items[tool] = {"status": "repaired"}
+    except (OSError, RuntimeError) as err:
+        # Something was (or may have been) written: never "refused".
+        problems = [f"write failed after {len(written)} file(s): {err}"]
+        if dropins_changed and reload:
+            _reload(run, [unit for unit, _ in CLOUD_UNITS])
+        return dict(_result("repair", "failed", context, items, problems), written=written)
     if dropins_changed and reload:
         _reload(run, [unit for unit, _ in CLOUD_UNITS])
     problems = _verify(run, items)
     if problems:
-        return _result("repair", "failed", context, items, problems)
+        return dict(_result("repair", "failed", context, items, problems), written=written)
     if any(i["status"] == "refused" for i in items.values()):
         return _result("repair", "refused", context, items)
     repaired = any(i["status"] == "repaired" for i in items.values())
-    return _result("repair", "repaired" if repaired else "ok", context, items)
+    return dict(_result("repair", "repaired" if repaired else "ok", context, items), written=written)
 
 
 def undo(root="", run=default_run, reload=True, owner_uid=0):
