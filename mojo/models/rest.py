@@ -386,12 +386,14 @@ def _is_too_long(field, value):
 
 
 def _is_not_finite_for(field, value):
-    """True when `value` is an infinite number or a NaN, or text a float or
-    decimal column would read as one."""
-    if (isinstance(value, str) and not field.is_relation
+    """True when `value` is an infinite number or a NaN, or text or digits a
+    float or decimal column would read as one."""
+    if (isinstance(value, (str, int)) and not field.is_relation
             and field.get_internal_type() in ("FloatField", "DecimalField")):
         try:
             value = float(value)
+        except OverflowError:
+            return True
         except ValueError:
             return False
     return is_not_finite(value)
@@ -405,6 +407,26 @@ def _is_within(data, value):
         if item is value or item == value:
             return True
         if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return False
+
+
+def _was_sent(data, keys, value):
+    """True when a request holds `value` under one of `keys`, at any depth.
+
+    For an id, which is often small: the same number under another name is a
+    coincidence, and so is a true, which Python counts as equal to 1.
+    """
+    pending = [data]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            for key in keys:
+                sent = item.get(key)
+                if type(sent) is type(value) and sent == value:
+                    return True
             pending.extend(item.values())
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
@@ -3032,7 +3054,8 @@ class MojoModel:
         try:
             return field.related_model.objects.get(pk=pk)
         except field.related_model.DoesNotExist:
-            if not _is_within(getattr(request, "DATA", None), field_value):
+            names = (field.name, getattr(field, "attname", field.name))
+            if not _was_sent(getattr(request, "DATA", None), names, field_value):
                 raise
         raise me.ValueException(f"{field.name} is not the id of an existing record")
 

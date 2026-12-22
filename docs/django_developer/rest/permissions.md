@@ -444,7 +444,7 @@ When a save payload assigns a ForeignKey field by primary key — e.g. `data={"g
 
 The event carries these metadata fields: `field_name`, `related_model`, `related_id`, `branch`. It is not a 403 response — the request still returns 200 with the field left at its previous value.
 
-An id that names no record is a 400, `"<field> is not the id of an existing record"`, and nothing is saved. So a caller who may save the row can tell an id that is not in use from one they may not view. A related model that must hide that difference uses the candidate protocol below, as `fileman.File` does. An id that did not come with the request (your own code passed it to `on_rest_save`) still raises `DoesNotExist`.
+An id that names no record is a 400, `"<field> is not the id of an existing record"`, and the row is not saved. So a caller who may save the row can tell an id that is not in use from one they may not view. A related model that must hide that difference uses the candidate protocol below, as `fileman.File` does. An id the request did not send under that field's name (your own code passed it to `on_rest_save`) still raises `DoesNotExist`.
 
 This prevents cross-model privilege escalation: a user with SAVE_PERMS on model A but no view access to model B cannot attach B records to A. The same gate has always applied when the value is a dict (which triggers a cascading save and additionally requires SAVE_PERMS on the target).
 

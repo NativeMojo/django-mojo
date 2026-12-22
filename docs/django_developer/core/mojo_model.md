@@ -615,9 +615,12 @@ instead, so it is still kept.
 
 A number too large for a float (`1e309`) is parsed as infinity, and the words
 `Infinity` and `NaN` are parsed as numbers too. One sent for a model field is a 400
-that names the field: `"priority must be a finite number"`. One inside JSON, or that a
-view or setter turns into a whole number, is the 400 `"Numbers must be finite"`. The
-incident keeps it as text. An infinite number your own code computed is still a 500.
+that names the field: `"priority must be a finite number"`. A `set_<field>` method gets
+the number as it was sent and must check it itself. One inside a JSON field, or an
+infinity that a view or setter passes to `int()`, is the 400 `"Numbers must be finite"`.
+The incident keeps it as text. An infinite number your own code computed is not
+blamed on the caller: a JSON or integer column refuses it, which is a 500, but a
+float column stores it.
 
 Text sent for a `CharField`, `SlugField` or `FileField` that is longer than its
 `max_length` is a 400 that names the field: `"name cannot be longer than 200 characters"`.

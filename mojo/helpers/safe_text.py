@@ -78,7 +78,7 @@ def is_not_finite(value):
 
 def sent_not_finite(value):
     """True when a request holds an infinite number or a NaN, as a number or in
-    JSON sent as text. The same words inside ordinary text do not count."""
+    text that is JSON as a whole. Those words inside a longer text do not count."""
     pending = [value]
     while pending:
         item = pending.pop()

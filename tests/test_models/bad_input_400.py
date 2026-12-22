@@ -320,7 +320,7 @@ def test_infinite_posted_field(opts):
     # A float column stores an infinity, and every later read is then not JSON.
     inf, nan = float("inf"), float("nan")
     for model, field, values in (
-            (GeoLocatedIP, "latitude", (inf, -inf, nan, "1e309", "NaN", "-Infinity")),
+            (GeoLocatedIP, "latitude", (inf, -inf, nan, "1e309", "NaN", "-Infinity", 10 ** 310, -10 ** 310)),
             (RuleSet, "priority", (inf, nan))):
         for value in values:
             err = _saved_by(model(), {field: value})
@@ -406,7 +406,7 @@ def test_unknown_related_id_custom_hook(opts):
             raise AssertionError("an unknown id must not reach the hook")
 
     field = SimpleNamespace(name="parent", related_model=Hooked)
-    for body, expected in (({"parent": NO_SUCH_ID}, me.ValueException), ({}, Group.DoesNotExist)):
+    for body, expected in (({"parent": NO_SUCH_ID}, me.ValueException), ({"qty": NO_SUCH_ID}, Group.DoesNotExist)):
         try:
             Group().on_rest_save_related_field(field, NO_SUCH_ID, objict(DATA=objict(body), user=None, group=None))
             raised = None
@@ -420,6 +420,7 @@ def test_own_numbers_and_ids_stay(opts):
     from django.db import DataError
     from mojo import errors as me
     from mojo.apps.account.models import Group
+    from mojo.models.rest import _was_sent
 
     def new():
         return Group(name=f"{PREFIX}own", kind="organization")
@@ -427,6 +428,15 @@ def test_own_numbers_and_ids_stay(opts):
     inf = float("inf")
     err = _saved_by(new(), {"name": "ok"}, {"name": "ok", "parent": NO_SUCH_ID})
     assert_true(isinstance(err, Group.DoesNotExist), f"an id the request never held must stay unhandled, got {err!r}")
+    # The same number elsewhere in the request is a coincidence, and True == 1.
+    ours = {"name": "ok", "parent": NO_SUCH_ID}
+    for body in ({"qty": NO_SUCH_ID}, {"rows": [NO_SUCH_ID]}, {"parent": NO_SUCH_ID + 1}):
+        err = _saved_by(new(), {"name": "ok", **body}, ours)
+        assert_true(isinstance(err, Group.DoesNotExist), f"{body}: our own id must stay unhandled, got {err!r}")
+    assert_true(not _was_sent({"parent": True}, ("parent",), 1), "a true is not the id 1")
+    for body in ({"parent": NO_SUCH_ID}, {"parent_id": NO_SUCH_ID}, {"batched": [{"parent": NO_SUCH_ID}]}):
+        err = _saved_by(new(), body, ours)
+        assert_true(isinstance(err, me.ValueException), f"{body}: the id was sent, so a 400, got {err!r}")
     err = _saved_by(new(), {"name": "ok"}, {"name": "ok", "last_activity": inf})
     assert_true(isinstance(err, OverflowError), f"a number the request never held must stay unhandled, got {err!r}")
     err = _saved_by(new(), {"name": "ok"}, {"name": "ok", "metadata": {"a": inf}})
@@ -438,6 +448,7 @@ def test_own_numbers_and_ids_stay(opts):
 
 @th.django_unit_test("only an infinite number the request sent becomes a 400 at the dispatcher")
 def test_infinite_refusal_needs_the_request(opts):
+    from types import SimpleNamespace
     from django.db import DataError, connection
     from objict import objict
     from mojo import errors as me
@@ -457,6 +468,14 @@ def test_infinite_refusal_needs_the_request(opts):
     def too_late(request):
         raise OverflowError("date value out of range")
 
+    class Refusal(Exception):
+        """PostgreSQL's answer when its messages are in German."""
+        sqlstate = "22P02"
+        diag = SimpleNamespace(message_detail="Token \u00bb-Infinity\u00ab ist ung\u00fcltig.")
+
+    def in_german(request):
+        raise DataError("ung\u00fcltige Eingabesyntax") from Refusal()
+
     def raised(view, data, **kwargs):
         try:
             _call_view(view, objict(DATA=objict(data)), (), kwargs)
@@ -464,7 +483,8 @@ def test_infinite_refusal_needs_the_request(opts):
             return err
 
     views = (("infinity", insert(inf), DataError), ("minus infinity", insert(-inf), DataError),
-             ("NaN", insert(nan), DataError), ("int()", whole, OverflowError))
+             ("NaN", insert(nan), DataError), ("int()", whole, OverflowError),
+             ("another language", in_german, DataError))
     for label, view, kind in views:
         for data in ({"a": inf}, {"rows": [{"a": nan}]}, {"text": '{"a": [1e309]}'}, {"text": "-Infinity"},
                      {"text": "1e309"}):

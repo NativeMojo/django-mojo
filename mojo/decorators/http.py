@@ -244,13 +244,13 @@ def _is_surrogate_refusal(err):
 def _is_not_finite_refusal(err):
     """How an infinite number or a NaN is refused: by Python when it is made a
     whole number, and by PostgreSQL for JSON, as invalid_text_representation
-    with the word in quotes in the detail."""
+    with the word itself in the detail, whatever language the rest is in."""
     if isinstance(err, OverflowError):
         return "infinity" in str(err).lower()
     cause = err.__cause__
     detail = getattr(getattr(cause, "diag", None), "message_detail", None) or ""
     return (getattr(cause, "sqlstate", None) == "22P02"
-            and re.search(r'"-?(?:Infinity|NaN)"', detail) is not None)
+            and re.search(r"\b(?:Infinity|NaN)\b", detail) is not None)
 
 
 def _call_view(func, request, args, kwargs):
