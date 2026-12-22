@@ -203,14 +203,24 @@ class GroupMember(models.Model, MojoModel):
         self.log(json.dumps(body, indent=4), kind="member:permissions_changed")
 
     def on_rest_save(self, request, data_dict):
-        # set_permissions saves mid-loop, so a REST create that carries
-        # `permissions` reaches on_rest_pre_save with a pk and created=False.
-        # Remember what the request started as (#12924).
+        """Remember the row as the request found it (#12924).
+
+        The person and move rules compare the stored group and person with
+        the final ones, not changed_fields: `group` and `group_id` both record
+        under "group", so a second alias would overwrite the original value.
+        set_permissions leaves its write to the framework's save while this
+        runs, so nothing is written before every check has passed.
+        """
         self._rest_started_new = self.pk is None
+        self._rest_from_group_id = self.group_id
+        self._rest_from_user_id = self.user_id
+        self._rest_defer_save = True
         try:
             return super().on_rest_save(request, data_dict)
         finally:
-            self.__dict__.pop("_rest_started_new", None)
+            for name in ("_rest_started_new", "_rest_from_group_id",
+                         "_rest_from_user_id", "_rest_defer_save"):
+                self.__dict__.pop(name, None)
 
     def on_rest_pre_save(self, changed_fields, created):
         """REST-only membership rules (#12924). Server code is not guarded.
@@ -221,13 +231,16 @@ class GroupMember(models.Model, MojoModel):
         if self.__dict__.get("_rest_started_new", created):
             self._reject_create_outside_request_group()
             return
-        if "user" in changed_fields:
+        if self.user_id != self.__dict__.get("_rest_from_user_id", self.user_id):
             raise merrors.ValueException("a membership's person cannot be changed")
 
     def on_rest_saved(self, changed_fields, created):
         # Logged after the write, so a failed save leaves no move record.
-        if not self.__dict__.get("_rest_started_new", created) and "group" in changed_fields:
-            self._log_group_move(changed_fields["group"])
+        if self.__dict__.get("_rest_started_new", created):
+            return
+        from_group_id = self.__dict__.get("_rest_from_group_id", self.group_id)
+        if self.group_id != from_group_id:
+            self._log_group_move(from_group_id)
 
     def _reject_create_outside_request_group(self):
         """A REST create authorized through a group lands in that group.
@@ -333,8 +346,11 @@ class GroupMember(models.Model, MojoModel):
                     self.remove_permission(perm, commit=False)
                 changed = True
             # One save per request: one audit record holding the whole diff,
-            # and a refusal above leaves nothing saved (#10293).
-            if changed:
+            # and a refusal above leaves nothing saved (#10293). Inside a REST
+            # save the framework's own save writes it, after every check
+            # (move, person, create group), so a refused request writes
+            # nothing (#12924).
+            if changed and not self.__dict__.get("_rest_defer_save", False):
                 self.save()
 
     def has_permission(self, perm_key):

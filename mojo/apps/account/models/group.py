@@ -257,7 +257,11 @@ class Group(MojoSecrets, MojoModel):
             return False
         from mojo.apps.account.services import group_hierarchy
         try:
-            chain = group_hierarchy.ancestors(self, include_self=True)
+            # validate_parent allows MAX_ANCESTOR_DEPTH nodes above a child,
+            # so the deepest valid chain is one longer counting the group.
+            chain = group_hierarchy.ancestors(
+                self, include_self=True,
+                max_depth=group_hierarchy.MAX_ANCESTOR_DEPTH + 1)
         except merrors.ValueException:
             return False
         if not all(group.is_active for group in chain):
