@@ -300,6 +300,11 @@ Use these when you need read-only access or scoped access within a domain:
 | `manage_metrics` | Metrics | Manage metrics permissions and accounts |
 | `write_metrics` | Metrics | Record metrics data |
 | `manage_shortlinks` | Shortlink | Manage short links and read click history. In no category, so role presets grant it by name |
+| `view_billing` | Billing | Read billing records, including internal notes |
+| `manage_billing` | Billing | Accounts and invoices: create, edit, issue, void, write off, use credit |
+| `record_payments` | Billing | Record money received and return a payment. Also reads accounts, invoices and payments |
+| `configure_billing` | Billing | Create and edit issuers. Global grants only |
+| `view_account_billing` | Billing | A customer reads their own group's bills on the `my/` endpoints. Opens no staff record |
 
 ## Permission Map — All Models
 
@@ -404,6 +409,11 @@ The `metrics` category grants full read+write access to all metrics operations. 
 | Asset | view_docit, manage_docit, docs, member | manage_docit, docs, owner | GROUP_FIELD=`book__group` |
 | Page | view_docit, manage_docit, docs, member | manage_docit, docs, owner | GROUP_FIELD=`book__group` |
 | PageRevision | view_docit, manage_docit, docs, member | manage_docit, docs, owner | GROUP_FIELD=`page__book__group` |
+| IssuerProfile | view_billing, manage_billing, configure_billing | configure_billing | Groupless: only a global grant reads it. Bare `billing` opens no billing model, on purpose — see [billing/access.md](../billing/access.md#permissions) |
+| BillingAccount | view_billing, manage_billing, record_payments | manage_billing | Group-scoped. An account owned by a user needs a global grant |
+| Invoice | view_billing, manage_billing, record_payments | manage_billing | GROUP_FIELD=`account__group` |
+| Payment | view_billing, manage_billing, record_payments | record_payments | GROUP_FIELD=`account__group` |
+| BillingEvent | view_billing, manage_billing | (read-only) | GROUP_FIELD=`account__group` |
 
 ## Resolved Issues
 

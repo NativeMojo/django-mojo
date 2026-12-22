@@ -1,6 +1,6 @@
 # Billing and accounting
 
-> Design contract. Not built yet. See [README.md](README.md).
+> Design contract. Not built yet (#14838). See [README.md](README.md).
 
 QuickBooks Online is the first connection. A spreadsheet export carries the same facts for anyone without it. Each business connects its own QuickBooks company.
 

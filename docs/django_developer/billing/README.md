@@ -1,14 +1,45 @@
-# Billing (design contract, not built yet)
+# Billing
 
-One shared billing app for any django-mojo project: one-time purchases, monthly and annual plans, invoices, receipts, discounts, shipping choices, tax, saved payment methods and accounting sync. Stripe is the first provider. Others fit behind the same interface.
+One shared billing app for any django-mojo project. `mojo.apps.billing` holds accounts, invoices, payments and account credit, with numbering, an audit trail and safe retries.
 
-**Nothing on these pages exists in the code yet.** They fix the rules that the server, portal-mojo pages and adopting projects all build from. A build task that needs a different rule changes this contract first.
+**Built now:** issuers, accounts, draft and issued invoices, payments recorded by staff or an integration, account credit, returned payments, write-offs, and read-only customer pages.
+
+**Not built yet:** everything else on these pages, such as plans, discounts, shipping, tax, card and bank payments through a provider, refunds, email and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
+
+## Turn it on
+
+1. Add `"mojo.apps.billing"` to `INSTALLED_APPS` and migrate.
+2. List its path in `MOJO_SENSITIVE_BODY_PATHS`, for example `["/api/billing"]`. Without it, a failed request keeps its body in an incident. Billing warns at startup when it is missing.
+3. Decide who may grant the billing permissions. See [Who can grant them](access.md#who-can-grant-them).
+4. Check who already holds `view_billing`. It opens the staff records, including internal notes. Give customers `view_account_billing` instead.
+5. Create an issuer, the company that sends the invoices, with `POST /api/billing/issuer`.
+
+## Use it
+
+```python
+import uuid
+
+from mojo.apps.billing.services import accounts, invoices, payments
+
+account = accounts.get_account(group=group, create=True, name="Acme Ltd", email="ap@example.com")
+invoice = invoices.create_invoice(
+    account, [{"description": "Setup", "quantity": 1, "unit_amount": 50000}], reference="ORDER-7")
+invoice = invoices.issue(invoice)
+
+payments.record_payment(
+    account, 50000, "check", "2026-12-01", key=str(uuid.uuid4()), invoices=[{"invoice": invoice.pk}])
+
+if invoices.status(invoice).funds_cleared:
+    ...                                         # ship the goods
+```
+
+Amounts are whole numbers in the currency's smallest unit: `50000` is 500.00 US dollars, and 50,000 yen, because yen has no smaller unit. See [Money and currency](records.md#money-and-currency).
 
 | Page | What it settles |
 |---|---|
 | [pricing.md](pricing.md) | Order of calculation, rounding, plan changes, worked examples |
 | [records.md](records.md) | Every record and field, and payment and invoice states |
-| [calls.md](calls.md) | Python calls, provider interface, events, daily run, settings |
+| [calls.md](calls.md) | Python calls, then the later provider interface, events, daily run and settings |
 | [access.md](access.md) | Who can see and do what, parent and child groups, security rules |
 | [accounting.md](accounting.md) | QuickBooks sync, annual income, open questions with safe defaults |
 | [REST API](../../web_developer/billing/README.md) | Endpoints and the fields customers see |
