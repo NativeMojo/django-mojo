@@ -111,6 +111,13 @@ function boot(options) {
   doc.querySelectorAll = sel => root.querySelectorAll(sel);
   doc.createElement = tag => new El(doc, { tag, attrs: {}, children: [] }, null);
   doc.addEventListener = (type, fn) => { (doc.listeners[type] = doc.listeners[type] || []).push(fn); };
+  // Provider buttons the rendered config left out (review 314884 drives
+  // switching between them); added before the page scripts bind.
+  for (const name of options.providerButtons || []) {
+    if (!root.querySelector('#btn-' + name)) {
+      doc.body.appendChild(new El(doc, { tag: 'button', attrs: { id: 'btn-' + name, type: 'button' } }, doc.body));
+    }
+  }
 
   // Controllable clock: timers fire only when the test advances time.
   let now = 0, nextTimer = 1;
@@ -170,7 +177,7 @@ function boot(options) {
   // startup refresh, each held until the scenario settles it.
   const logins = [], totps = [], forced = [], refreshes = [], logouts = [];
   let held = null, heldVerify = null, heldLogin = null, heldTotp = null, heldForced = null, heldRefresh = null, heldBegin = null;
-  const beginOpts = [];
+  const beginOpts = [], heldBegins = [];
   const holdInto = setter => new Promise((resolve, reject) => setter({ resolve, reject }));
   const MojoAuth = {
     init() {}, getTokenType: () => 'bearer', getRefreshToken: () => options.refresh || null,
@@ -211,8 +218,23 @@ function boot(options) {
     startOAuthLogin(provider, callbackUrl, opts) {
       begins.push(provider);
       beginOpts.push(opts || {});
-      return holdInto(h => { heldBegin = h; });
+      // Settled with an auth URL, it behaves as the real begin does: an
+      // aborted signal refuses, otherwise the provider is stored and the
+      // page navigates (hosted_mfa.js checks the real code).
+      const signal = opts && opts.signal;
+      return holdInto(h => { heldBegin = h; heldBegins.push(h); }).then(url => {
+        if (signal && signal.aborted) {
+          const e = new Error('Sign-in attempt was cancelled'); e.name = 'AbortError'; throw e;
+        }
+        store.set('oauth_provider', provider);
+        location.href = url;
+      });
     },
+    // The public shortcuts, as the real library defines them.
+    startGoogleLogin(cb, opts) { return MojoAuth.startOAuthLogin('google', cb, opts); },
+    startAppleLogin(cb, opts) { return MojoAuth.startOAuthLogin('apple', cb, opts); },
+    startGitHubLogin(cb, opts) { return MojoAuth.startOAuthLogin('github', cb, opts); },
+    startMicrosoftLogin(cb, opts) { return MojoAuth.startOAuthLogin('microsoft', cb, opts); },
     verifyOAuthEmail(provider, token, code) {
       verifies.push({ provider, token, code });
       return new Promise((resolve, reject) => { heldVerify = { resolve, reject }; });
@@ -248,6 +270,7 @@ function boot(options) {
       (ok ? h.resolve : h.reject)(value);
       return flush();
     },
+    settleBegin(i, ok, value) { (ok ? heldBegins[i].resolve : heldBegins[i].reject)(value); return flush(); },
     pagehide: () => (windowListeners.pagehide || []).forEach(fn => fn({ persisted: true })),
     resolveVerify(data) { heldVerify.resolve(data); return flush(); },
     rejectVerify(err) { heldVerify.reject(err); return flush(); },
@@ -458,6 +481,32 @@ if (input.mode === 'mfa') {
   assert.notEqual(p.$('view-signin').style.display, 'none', '(n) the sign-in form is back');
   assert.equal(p.verifies.length + p.resends.length, 0, '(n) nothing is sent');
 
+  // (o) review 314884: Try again is held, then "Use a different sign-in
+  // method". The abandoned begin never navigates or speaks; the provider
+  // chosen next is the only one that can navigate.
+  for (const late of ['success', 'failure']) {
+    p = boot({ storage: { oauth_provider: 'google' }, providerButtons: ['google', 'github'] });
+    await p.reject({ error: 'That account is disabled.' });
+    p.$('mat-pending-retry').click();
+    assert.deepEqual(p.begins, ['google'], `(o ${late}) Try again begins once`);
+    const retrySignal = p.beginOpts[0].signal;
+    assert.ok(retrySignal && !retrySignal.aborted, `(o ${late}) the retry carries a live signal`);
+    p.$('mat-pending-other').click();
+    assert.ok(retrySignal.aborted, `(o ${late}) another method aborts the held retry`);
+    assert.equal(formHidden(p), false, `(o ${late}) the form is back`);
+    assert.equal(p.$('mat-pending-retry').disabled, false, `(o ${late}) Try again is not left spinning`);
+    if (late === 'success') await p.settleBegin(0, true, 'https://google.example.test/auth');
+    else await p.settleBegin(0, false, { error: 'Provider unavailable' });
+    assert.deepEqual(p.navigations, [], `(o ${late}) the abandoned begin never navigates`);
+    assert.equal(p.store.has('oauth_provider'), false, `(o ${late}) nor stores its provider`);
+    assert.equal(p.$('mat-message').textContent, 'That account is disabled.', `(o ${late}) nor changes the message`);
+    p.$('btn-github').click();
+    assert.deepEqual(p.begins, ['google', 'github'], `(o ${late}) the new choice begins`);
+    await p.settleBegin(1, true, 'https://github.example.test/auth');
+    assert.deepEqual(p.navigations, ['https://github.example.test/auth'], `(o ${late}) only the new choice navigates`);
+    assert.equal(p.store.get('oauth_provider'), 'github', `(o ${late}) and the stored provider matches it`);
+  }
+
   console.log('oauth callback pending state machine passed');
 })().catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });
 
@@ -635,6 +684,65 @@ async function mfaScenarios() {
         assert.ok(view(p), `${page} (4b): the newer attempt reaches its own challenge`);
       }
     }
+  }
+
+  // (4c) review 314884: Start over holds a Google begin, then the person
+  // picks GitHub. Google is aborted: late success or failure changes
+  // nothing, and only GitHub navigates, with GitHub stored. Every provider
+  // button goes through the same attempt.
+  if (input.kind === 'callback') {
+    for (const late of ['success', 'failure']) {
+      p = await challenge({ providerButtons: ['google', 'github'] });
+      submitMfa(p, '000000');
+      await p.settle('totp', false, { error: 'Invalid code', code: 401 });
+      p.$('btn-mfa-restart').click();
+      assert.deepEqual(p.begins, ['google'], `${page} (4c ${late}): Start over begins Google`);
+      const googleSignal = p.beginOpts[0].signal;
+      p.$('btn-github').click();
+      assert.deepEqual(p.begins, ['google', 'github'], `${page} (4c ${late}): GitHub begins`);
+      assert.ok(googleSignal.aborted, `${page} (4c ${late}): choosing GitHub aborts the Google begin`);
+      const githubSignal = p.beginOpts[1].signal;
+      assert.ok(githubSignal && !githubSignal.aborted, `${page} (4c ${late}): GitHub's begin is live`);
+      const before = message(p);
+      if (late === 'success') await p.settleBegin(0, true, 'https://google.example.test/auth');
+      else await p.settleBegin(0, false, { error: 'Provider unavailable' });
+      assert.deepEqual(p.navigations, [], `${page} (4c ${late}): the abandoned Google begin never navigates`);
+      assert.equal(p.store.has('oauth_provider'), false, `${page} (4c ${late}): nor stores Google`);
+      assert.equal(message(p), before, `${page} (4c ${late}): nor shows anything`);
+      assert.ok(p.$('btn-github').classList.contains('is-loading'), `${page} (4c ${late}): GitHub is still starting`);
+      await p.settleBegin(1, true, 'https://github.example.test/auth');
+      assert.deepEqual(p.navigations, ['https://github.example.test/auth'], `${page} (4c ${late}): only GitHub navigates`);
+      assert.equal(p.store.get('oauth_provider'), 'github', `${page} (4c ${late}): GitHub is the stored provider`);
+    }
+    // Button to button: the older button stops spinning when it is replaced.
+    p = await challenge({ providerButtons: ['google', 'github'] });
+    p.$('btn-google').click();
+    p.$('btn-github').click();
+    await p.settleBegin(0, true, 'https://google.example.test/auth');
+    assert.deepEqual(p.navigations, [], `${page} (4c): a replaced button's begin never navigates`);
+    assert.equal(p.$('btn-google').classList.contains('is-loading'), false, `${page} (4c): the replaced button stops spinning`);
+    assert.equal(p.$('btn-google').disabled, false, `${page} (4c): and can be chosen again`);
+  } else {
+    // (4d) a held provider begin, then a password sign-in: the begin is
+    // aborted and never navigates.
+    p = boot({ providerButtons: ['google'] });
+    p.$('btn-google').click();
+    const googleSignal = p.beginOpts[0].signal;
+    p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+    p.$('form-signin').dispatch('submit');
+    assert.ok(googleSignal.aborted, `${page} (4d): a password sign-in aborts the held provider begin`);
+    await p.settleBegin(0, true, 'https://google.example.test/auth');
+    assert.deepEqual(p.navigations, [], `${page} (4d): the provider never navigates`);
+    await p.settle('login', true, CHALLENGE);
+    assert.ok(view(p), `${page} (4d): the password attempt reaches its challenge`);
+    // Switching to another view is choosing another method too.
+    assert.ok(p.$('link-forgot'), `${page} (4d): the rendered page offers Forgot password`);
+    p = boot({ providerButtons: ['google'] });
+    p.$('btn-google').click();
+    p.$('link-forgot').click();
+    assert.ok(p.beginOpts[0].signal.aborted, `${page} (4d): another view aborts the held provider begin`);
+    await p.settleBegin(0, true, 'https://google.example.test/auth');
+    assert.deepEqual(p.navigations, [], `${page} (4d): and it never navigates`);
   }
 
   // (5) forced password after MFA, on this page, including weak-password retry

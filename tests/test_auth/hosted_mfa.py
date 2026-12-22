@@ -163,7 +163,11 @@ def test_refresh_challenge_unsaved(opts):
 def test_begin_abort_never_navigates(opts):
     live = _run("begin-live")
     assert live["error"] is None and live["result"]["navigated"] == "https://provider.example.test/authorize", live
+    assert live["result"]["provider"] == "google", f"the navigating begin stores its provider: {live}"
     out = _run("begin-aborted")
     assert out["error"], f"an aborted begin must reject: {out}"
-    assert out["calls"][-1] == {"navigated": ""}, f"an aborted begin must not navigate: {out['calls']}"
+    # Review 314884: an abandoned begin neither navigates nor claims the
+    # stored provider the callback will complete with.
+    assert out["calls"][-1] == {"navigated": "", "provider": None}, \
+        f"an aborted begin must not navigate or store its provider: {out['calls']}"
     _untouched(out, "begin-aborted")

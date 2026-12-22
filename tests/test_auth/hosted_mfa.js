@@ -60,10 +60,11 @@ function answer(url) {
 }
 
 const pending = [];
+const session = {};
 const context = {
     console, URLSearchParams, Promise, setTimeout,
     AbortController,
-    sessionStorage: { setItem: () => {}, getItem: () => null, removeItem: () => {} },
+    sessionStorage: { setItem: (k, v) => { session[k] = String(v); }, getItem: k => (k in session ? session[k] : null), removeItem: k => { delete session[k]; } },
     localStorage: {
         getItem: key => (stored.has(key) ? stored.get(key) : null),
         setItem: (key, value) => { writes.push(['set', key]); stored.set(key, String(value)); },
@@ -107,8 +108,8 @@ async function run(auth) {
         await new Promise(r => setTimeout(r, 5));
         if (scenario === 'begin-aborted') c.abort();
         pending.splice(0).forEach(release => release());
-        try { await p; } finally { calls.push({ navigated: context.window.location.href }); }
-        return { navigated: context.window.location.href };
+        try { await p; } finally { calls.push({ navigated: context.window.location.href, provider: session.oauth_provider || null }); }
+        return { navigated: context.window.location.href, provider: session.oauth_provider || null };
     }
     case 'refresh-mfa': case 'refresh-forced':
         return auth.refreshToken();
