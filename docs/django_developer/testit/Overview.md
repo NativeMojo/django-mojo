@@ -144,6 +144,8 @@ Set a specific thread count with `-j N`:
 
 Before a parallel run starts its threads, the runner imports the project's URL conf once in the main thread, which loads every installed app's `rest` package the way the server does at start. Two threads can otherwise make the first import of two submodules of one `rest` package at the same moment and fail with "deadlock detected by _ModuleLock", because each package's `__init__` imports all of its submodules. If the URL conf cannot be imported, the runner prints one warning and the run carries on as before. Serial and `-v` runs skip this step.
 
+Django is set up once per process. `@th.django_unit_setup` and `@th.django_unit_test` call `django.setup()` only when nothing has set Django up yet, because it also reconfigures logging: it closes every open log handler and takes logging's locks in the opposite order to `handler.close()`. Repeated before each test, it deadlocked parallel runs. For the same reason a test must not call `logging.config.dictConfig` or `logging.shutdown` in the runner's process; do that in a subprocess.
+
 Modules marked `serial` in their `TESTIT` config always run sequentially after all parallel modules complete, regardless of `-j`.
 
 `@th.django_unit_setup` and `@th.django_unit_test` return the current worker
