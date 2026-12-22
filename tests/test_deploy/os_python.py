@@ -636,7 +636,8 @@ def test_undo_fails_after_first_removal(opts):
         except TypeError as err:
             result = {"outcome": "no remove seam", "error": str(err)}
         assert result["outcome"] == "failed" and result["exit"] == 1, result
-        assert len(result.get("removed", [])) == 1, result
+        # 315542: undo carries on past the failed delete (it used to stop after one).
+        assert len(result.get("removed", [])) == len(calls) - 1, result
         assert [c for c in run.commands if "daemon-reload" in c], "a removed drop-in is still reloaded"
         record = json.loads(_read(root, "/var/lib/mojo/os_python.json"))
         assert record["outcome"] == "failed", record
@@ -1182,5 +1183,78 @@ def test_undo_dropin_put_back(opts):
         _assert_check_failed(result, root, path, tool="cloud-init")
         assert not [c for c in run.commands if "daemon-reload" in c], run.commands
         assert not result.get("deferred"), result
+    finally:
+        shutil.rmtree(root)
+
+
+# ── Lead re-read 315542: a failed delete of a verified file never stops undo ──
+
+def _flaky_remove(target_index=2):
+    calls = []
+
+    def flaky(full):
+        calls.append(full)
+        if len(calls) == target_index:
+            raise OSError(30, "Read-only file system")
+        os.unlink(full)
+    return flaky, calls
+
+
+@th.django_unit_test("#14764 315542: a failed delete puts the file back, fails its tool and undo carries on")
+def test_undo_remove_failure_carries_on(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        every = [p for tool in os_python.TOOLS for p, _m, _c in os_python.owned_files(tool)]
+        flaky, calls = _flaky_remove()
+        run = FakeRunner()
+        result = os_python.undo(root=root, run=run, owner_uid=os.geteuid(), remove=flaky)
+        kept = [p for p in every if os.path.exists(root + p)]
+        assert len(kept) == 1, f"only the file whose delete failed is left: {kept}"
+        assert os.path.dirname(calls[1]) == os.path.dirname(root + kept[0]), (calls, kept)
+        tool = next(t for t in os_python.TOOLS if kept[0] in [p for p, _m, _c in os_python.owned_files(t)])
+        content = next(c for p, _m, c in os_python.owned_files(tool) if p == kept[0])
+        assert _read(root, kept[0]) == content, "the verified file is back at its name"
+        assert _aside(root, os.path.dirname(kept[0])) == [], "nothing left at a private name"
+        item = result["items"][tool]
+        assert item["status"] == "failed" and item["reason"] == "remove_failed", item
+        assert kept[0] in item["kept"] and kept[0] not in result["removed"], result
+        assert sorted(result["removed"]) == sorted(p for p in every if p != kept[0]), result["removed"]
+        for other in ("dnf", "aws"):
+            assert result["items"][other]["status"] == "undone", result["items"]
+        assert "Read-only file system" in json.dumps(result["problems"]), result["problems"]
+        assert kept[0] in json.dumps(result["problems"]), result["problems"]
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        record = _record_of(root)
+        assert record["items"][tool] == {"status": "failed", "reason": "remove_failed"}, record
+        assert record["outcome"] == "failed", record
+        assert [c for c in run.commands if c == "systemctl daemon-reload"], "removed drop-ins still reload"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 315542: a failed delete whose put-back also fails reports where the file is")
+def test_undo_remove_failure_link_back_fails(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        flaky, calls = _flaky_remove(target_index=6)  # cloud-init's wrappers, then dnf: the 6th delete
+        faults = _Faults(os_python, "/usr/local/bin/dnf", link_fails=True)
+        result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid(), remove=flaky,
+                                link=faults.link)
+        assert calls[5].startswith(root + "/usr/local/bin/.os-python-undo-dnf-"), calls
+        assert not os.path.lexists(root + "/usr/local/bin/dnf")
+        aside = _aside(root)
+        assert len(aside) == 1 and _read(root, "/usr/local/bin/" + aside[0]) == MAESTRO_WRAPPER.format(name="dnf")
+        private = "/usr/local/bin/" + aside[0]
+        dnf = result["items"]["dnf"]
+        assert dnf["status"] == "failed" and dnf["reason"] == "remove_failed", dnf
+        assert private in json.dumps(result["problems"]) and result["kept_aside"] == [private], result
+        assert _record_of(root)["kept_aside"] == [private], _record_of(root)
+        assert "/usr/local/bin/aws" in result["removed"], "undo carries on after dnf"
+        retry = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+        assert retry["exit"] == 1 and retry["items"]["dnf"]["reason"] == "stranded_from_earlier_undo", retry
     finally:
         shutil.rmtree(root)
