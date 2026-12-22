@@ -850,3 +850,110 @@ def test_problems_appended(opts):
         assert "No space" not in _read(root, "/var/lib/mojo/os_python.json"), "the record keeps no raw errors"
     finally:
         shutil.rmtree(root)
+
+
+# ── review 315287 (decisions 315292) ──
+
+@th.django_unit_test("#14764 review 315287 #1: undo never deletes a file edited in place after its check")
+def test_undo_in_place_edit_after_check(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        before = os.stat(root + "/usr/local/bin/dnf")
+
+        def appending_rename(src, dst):
+            if src.endswith("/usr/local/bin/dnf"):
+                with open(src, "a") as handle:  # same inode, new bytes
+                    handle.write("# operator line\n")
+            os.rename(src, dst)
+
+        result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid(), rename=appending_rename)
+        assert os.path.exists(root + "/usr/local/bin/dnf"), "the edited dnf was deleted"
+        after = os.stat(root + "/usr/local/bin/dnf")
+        assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino), "the same file is put back"
+        assert _read(root, "/usr/local/bin/dnf").endswith("# operator line\n"), "the operator bytes survive"
+        assert "/usr/local/bin/dnf" not in result.get("removed", []), result
+        dnf = result["items"]["dnf"]
+        assert dnf["status"] == "failed" and dnf["reason"] == "changed_during_undo", dnf
+        assert "/usr/local/bin/dnf" in dnf["kept"], dnf
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        leftovers = [n for n in os.listdir(root + "/usr/local/bin") if n.startswith(".os-python")]
+        assert not leftovers, leftovers
+        record = _record_of(root)
+        assert record["items"]["dnf"] == {"status": "failed", "reason": "changed_during_undo"}, record
+        assert "/usr/local/bin/dnf" not in record["removed"], record
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315287 #2: a directory at a destination never stops undo")
+def test_undo_directory_at_destination(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        first = os_python.owned_files("cloud-init")[0][0]
+        dirs = [first, "/usr/local/bin/dnf"]
+        for path in dirs:
+            os.unlink(root + path)
+            os.makedirs(root + path)
+        expected = sorted(p for tool in os_python.TOOLS for p, _m, _c in os_python.owned_files(tool)
+                          if p not in dirs and os.path.exists(root + p))
+        assert "/usr/local/bin/aws" in expected, expected
+        try:
+            result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid())
+        except OSError as err:
+            result = {"outcome": "raised", "error": repr(err), "removed": [], "items": {}}
+        for path in dirs:
+            assert os.path.isdir(root + path), f"{path} directory survives"
+        assert sorted(result["removed"]) == expected, result
+        assert _destinations(root) == [], _destinations(root)
+        assert first in result["items"]["cloud-init"]["kept"], result["items"]
+        assert "/usr/local/bin/dnf" in result["items"]["dnf"]["kept"], result["items"]
+        assert not result["problems"], result
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315287 #3: undo keeps a pending unit check until both reload and reset succeed")
+def test_undo_keeps_deferral_until_reset(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    reset_fails = ("systemctl reset-failed", (1, "", "Unit not loaded"))
+    try:
+        first = _repair(root, _broken_runner([reset_fails]))
+        assert first["outcome"] == "failed" and first.get("deferred"), first
+        assert _record_of(root)["deferred"] is True
+
+        run = FakeRunner([reset_fails])
+        second = os_python.undo(root=root, run=run, owner_uid=os.geteuid())
+        resets = [c for c in run.commands if c.startswith("systemctl reset-failed")]
+        assert resets and all(f"{u}.service" in resets[0] for u in MAESTRO_ARGS), run.commands
+        assert second.get("deferred"), second
+        assert second["outcome"] == "failed" and second["exit"] == 1, second
+        assert _record_of(root)["deferred"] is True, "a failed reset keeps the check pending"
+
+        run = FakeRunner()
+        third = os_python.undo(root=root, run=run, owner_uid=os.geteuid())
+        assert [c for c in run.commands if c == "systemctl daemon-reload"], run.commands
+        assert [c for c in run.commands if c.startswith("systemctl reset-failed")], run.commands
+        assert not third.get("deferred"), third
+        assert _record_of(root)["deferred"] is False, "both commands succeeded"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315287 #3: undo after a --no-reload repair runs both commands before clearing")
+def test_undo_after_no_reload_repair(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner(), reload=False)
+        assert _record_of(root)["deferred"] is True
+        run = FakeRunner([("systemctl reset-failed", (1, "", "denied"))])
+        result = os_python.undo(root=root, run=run, owner_uid=os.geteuid())
+        assert [c for c in run.commands if c.startswith("systemctl reset-failed")], run.commands
+        assert result.get("deferred") and _record_of(root)["deferred"] is True, result
+    finally:
+        shutil.rmtree(root)
