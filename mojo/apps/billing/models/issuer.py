@@ -25,6 +25,8 @@ class IssuerProfile(Revisioned, MojoModel):
     terms_days = models.PositiveSmallIntegerField(default=30)
     payment_instructions = models.TextField(blank=True, default="")
     second_approval_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
+    # Where a customer may be sent back to after paying. Empty means nobody can pay online.
+    return_origins = models.JSONField(blank=True, default=list)
     is_active = models.BooleanField(default=True)
 
     class RestMeta:
@@ -35,7 +37,7 @@ class IssuerProfile(Revisioned, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = []
         SEARCH_FIELDS = ["slug", "legal_name"]
-        JSON_REPLACE_FIELDS = ["address"]
+        JSON_REPLACE_FIELDS = ["address", "return_origins"]
         NO_SAVE_FIELDS = ["revision", "modified"]
         GRAPHS = {
             "basic": {"fields": ["id", "slug", "legal_name"]},
@@ -43,7 +45,7 @@ class IssuerProfile(Revisioned, MojoModel):
             "default": {"fields": [
                 "id", "created", "modified", "revision", "slug", "legal_name", "address", "email",
                 "timezone", "currency", "invoice_prefix", "credit_prefix", "terms_days",
-                "payment_instructions", "second_approval_amount", "is_active"]},
+                "payment_instructions", "second_approval_amount", "return_origins", "is_active"]},
         }
 
     def lock_stored(self):

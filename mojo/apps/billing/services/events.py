@@ -1,0 +1,55 @@
+"""Billing events for a project's own code.
+
+    from mojo.apps import billing
+    billing.on("invoice.paid", start_the_job)       # in AppConfig.ready
+
+A handler gets the `BillingEvent`. It runs in a job after the change is
+committed, at least once and in no promised order, so it must be safe to repeat.
+This module is loaded with the app itself, so it imports no models.
+"""
+KINDS = frozenset((
+    "issuer.created", "issuer.updated", "account.created", "account.updated",
+    "shipping_option.created", "shipping_option.updated",
+    "provider.created", "provider.updated", "provider.keys_set",
+    "invoice.created", "invoice.updated", "invoice.line_added", "invoice.line_removed",
+    "invoice.discount_added", "invoice.discount_removed", "invoice.shipping_set",
+    "invoice.issued", "invoice.credit_used", "invoice.paid", "invoice.reopened",
+    "invoice.voided", "invoice.written_off", "credit_note.issued",
+    "payment.started", "payment.pending", "payment.failed", "payment.cleared",
+    "payment.returned", "credit.granted",
+    "method.saved", "method.removed", "method.default_changed",
+    "discount.created", "discount.ended", "pending_item.created", "pending_item.removed",
+    "approval.requested", "approval.approved", "approval.rejected", "approval.failed",
+))
+_handlers = {}
+
+
+def _known(kind):
+    if kind not in KINDS:
+        raise ValueError(f"Unknown billing event: {kind}")
+    return kind
+
+
+def on(kind, handler):
+    """Call `handler(event)` after every event of this kind."""
+    _handlers.setdefault(_known(kind), []).append(handler)
+
+
+def off(kind, handler):
+    _handlers[_known(kind)].remove(handler)
+
+
+def has_handler(kind):
+    return bool(_handlers.get(_known(kind)))
+
+
+def send(event):
+    """Run every handler, then report the first failure. All of them run again."""
+    failed = None
+    for handler in list(_handlers.get(event.kind, ())):
+        try:
+            handler(event)
+        except Exception as err:
+            failed = failed or err
+    if failed is not None:
+        raise failed

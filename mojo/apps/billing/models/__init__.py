@@ -3,6 +3,11 @@ from .number_sequence import NumberSequence
 from .account import BillingAccount
 from .invoice import Invoice
 from .invoice_line import InvoiceLine
+from .provider import BillingProvider
+from .provider_customer import ProviderCustomer
+from .payment_method import PaymentMethod
+from .payment_attempt import PaymentAttempt
+from .provider_event import ProviderEvent
 from .payment import Payment
 from .allocation import PaymentAllocation
 from .discount import Discount

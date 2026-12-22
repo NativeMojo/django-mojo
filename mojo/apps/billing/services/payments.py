@@ -18,6 +18,7 @@ def _pay(account, payment, values, left):
     amount = limit if amount is None else inputs.amount(amount)
     if not 0 < amount <= limit:
         raise BillingError("over_limit", "More than the invoice owes or the payment has left")
+    ledger.check_no_attempt(invoice)
     ledger.move(payment, invoice, amount, "payment")
     ledger.recount_invoice(invoice)
     return left - amount
@@ -42,6 +43,8 @@ def record_payment(account, amount, method_kind, received_on, key, invoices=(), 
     ledger.check(account, expected_revision)
     if method_kind == "goodwill":
         inputs.text(reason, "reason")
+    if method_kind == "card":
+        raise BillingError("invalid_field", "A card payment comes from the payment provider")
     if not isinstance(invoices, (list, tuple)):
         raise BillingError("invalid_field", "invoices must be a list")
     payment = Payment(
@@ -74,6 +77,7 @@ def use_credit(invoice, amount=None, key=None, expected_revision=None, request=N
     amount = limit if amount is None else inputs.amount(amount)
     if not 0 < amount <= limit:
         raise BillingError("over_limit", "More than the balance or the credit")
+    ledger.check_no_attempt(row)
     left = amount
     for payment in Payment.objects.filter(
             account=account, state="cleared", unused_amount__gt=0).order_by("received_on", "pk"):
@@ -90,6 +94,19 @@ def use_credit(invoice, amount=None, key=None, expected_revision=None, request=N
     return row
 
 
+def take_back(account, payment):
+    """Take a payment off every invoice it paid, and off the account's credit."""
+    # One row per invoice and kind. One row for both would let a later void
+    # strand another payment's money.
+    for part in ledger.net_rows(payment):
+        invoice = Invoice.objects.get(pk=part["invoice"])
+        ledger.move(payment, invoice, -part["net"], part["kind"])
+        ledger.recount_invoice(invoice)
+    payment.state = "returned"
+    ledger.recount_payment(payment)
+    ledger.recount_account(account)
+
+
 @transaction.atomic
 def return_payment(payment, reason=None, key=None, expected_revision=None, request=None):
     """Take back a payment that bounced, including credit from it spent on
@@ -101,15 +118,9 @@ def return_payment(payment, reason=None, key=None, expected_revision=None, reque
     reason = inputs.text(reason, "reason")
     row = Payment.objects.get(pk=payment.pk)
     ledger.check(row, expected_revision, "cleared")
-    # One row per invoice and kind. One row for both would let a later void
-    # strand another payment's money.
-    for part in ledger.net_rows(row):
-        invoice = Invoice.objects.get(pk=part["invoice"])
-        ledger.move(row, invoice, -part["net"], part["kind"])
-        ledger.recount_invoice(invoice)
-    row.state = "returned"
-    ledger.recount_payment(row)
-    ledger.recount_account(account)
+    if row.attempt_id:
+        raise BillingError("wrong_state", "The payment provider reports when this one is returned")
+    take_back(account, row)
     ledger.finish(account, "payment.returned", fingerprint, key, request, reason=reason,
                   payment=row, amount=row.amount)
     return row

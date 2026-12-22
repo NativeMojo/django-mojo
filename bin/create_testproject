@@ -416,6 +416,10 @@ TEMPLATES = [
 
 STATIC_URL = "/static/"
 
+# Billing: provider keys stay out of the request log, and the fake provider works.
+MOJO_SENSITIVE_BODY_PATHS = ["/api/billing"]
+BILLING_ALLOW_FAKE_PROVIDER = True
+
 EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 
 CORS_ALLOW_ALL_ORIGINS = True

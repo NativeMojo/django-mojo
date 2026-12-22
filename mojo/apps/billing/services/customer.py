@@ -1,15 +1,16 @@
-"""What a signed-in customer may see. Nothing in the request widens it."""
+"""What a signed-in customer may see and pay. Nothing in the request widens it."""
 from django.db.models import Q
 
 from mojo.helpers.request import is_key_backed_session, is_request_user, restricted_identity
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import BillingAccount, Invoice
 
-PERM = "view_account_billing"
+VIEW = "view_account_billing"
+PAY = "pay_account_billing"
 
 
 def group_ids(request, perm):
-    """Groups whose bills this caller may see: direct membership, or a key's own group."""
+    """Groups where this caller has `perm`: direct membership, or a key's own group."""
     identity = restricted_identity(request)
     if identity is not None and not identity.override_user:     # a group key as itself
         if not identity.has_permission(perm):
@@ -26,8 +27,9 @@ def group_ids(request, perm):
     return [pk for pk, member in latest.items() if member.has_permission(perm)]
 
 
-def accounts(request):
-    found = Q(group_id__in=group_ids(request, PERM))
+def accounts(request, perm):
+    """A person may do everything on an account of their own."""
+    found = Q(group_id__in=group_ids(request, perm))
     if is_request_user(request) and not is_key_backed_session(request):
         found |= Q(user_id=request.user.pk)
     return BillingAccount.objects.filter(found)
@@ -42,9 +44,9 @@ def find(rows, uuid):
     raise BillingError("not_found", "Not found")
 
 
-def invoices(request, account=None):
+def invoices(request, perm, account=None):
     """Numbered invoices only, which hides drafts and voided drafts."""
-    mine = accounts(request)
+    mine = accounts(request, perm)
     if account is not None:
         mine = [find(mine, account)]
     return Invoice.objects.filter(account__in=mine, number__isnull=False)

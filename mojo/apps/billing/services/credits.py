@@ -48,6 +48,7 @@ def credit(invoice, reason=None, lines=None, customer_note="", key=None, expecte
     total = sum(asked.values())
     if not total:
         raise BillingError("over_limit", "Nothing is left to credit")
+    ledger.check_no_attempt(row)
     note = CreditNote(
         account=account, issuer=row.issuer, invoice=row, mode=row.mode, currency=row.currency,
         reason=reason, customer_note=customer_note, total_amount=total,

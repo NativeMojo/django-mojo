@@ -98,11 +98,11 @@ class ApprovalRequest(Revisioned, MojoModel):
         return self.state
 
     def _decide(self, call, value, *names):
-        from mojo.apps.billing.services import inputs
+        from mojo.apps.billing.services import attempts, inputs
         fresh_auth.require_fresh(self.active_request, 900)
         values = inputs.action(value, *names)
         values.pop("key")       # a repeat is answered from the row's own state
-        call(self, self.active_request, **values)
+        attempts.run(lambda: call(self, self.active_request, **values))
         self.refresh_from_db()
 
     def on_action_approve(self, value):

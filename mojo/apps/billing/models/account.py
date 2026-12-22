@@ -32,6 +32,8 @@ class BillingAccount(Revisioned, MojoModel):
     po_number = models.CharField(max_length=64, blank=True, default="")
     internal_notes = models.TextField(blank=True, default="")
     credit_amount = models.BigIntegerField(default=0, validators=MONEY)
+    default_payment_method = models.ForeignKey(
+        "billing.PaymentMethod", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
 
     class Meta:
         constraints = [
@@ -59,7 +61,7 @@ class BillingAccount(Revisioned, MojoModel):
         SEARCH_FIELDS = ["name", "email", "po_number"]
         JSON_REPLACE_FIELDS = ["billing_address", "shipping_address"]
         NO_SAVE_FIELDS = ["modified", "revision", "issuer", "group", "user", "currency", "mode",
-                          "credit_amount"]
+                          "credit_amount", "default_payment_method"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "uuid", "revision", "issuer_id", "group_id", "user_id", "name", "email", "currency",
@@ -73,7 +75,7 @@ class BillingAccount(Revisioned, MojoModel):
                     "email", "extra_emails", "billing_address", "shipping_address", "currency",
                     "mode", "terms_days",
                     "po_number", "internal_notes", "credit_amount"],
-                "graphs": {"issuer": "basic"}},
+                "graphs": {"issuer": "basic", "default_payment_method": "default"}},
             "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount"]},
         }
 

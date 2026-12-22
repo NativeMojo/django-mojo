@@ -11,15 +11,18 @@ import json
 
 from django.db.models import Sum
 
+from mojo.apps import jobs
 from mojo.apps.account.services import group_hierarchy
+from mojo.helpers import dates
 from mojo.helpers.crypto.hash import hash_to_hex
 from mojo.helpers.request import safe_actor_context
 from mojo.models.rest import _resolve_stamp_actor
-from mojo.apps.billing.errors import BillingError
+from mojo.apps.billing.errors import BillingError, PaymentInProgress
 from mojo.apps.billing.models import (
-    BillingAccount, BillingEvent, Invoice, IssuerProfile, NumberSequence, Payment,
-    PaymentAllocation, ShippingOption)
-from mojo.apps.billing.services import inputs
+    BillingAccount, BillingEvent, BillingProvider, Invoice, IssuerProfile, NumberSequence,
+    Payment, PaymentAllocation, PaymentAttempt, ShippingOption)
+from mojo.apps.billing.models.payment_attempt import OPEN
+from mojo.apps.billing.services import events, inputs
 
 
 def lock_account(account_id):
@@ -50,6 +53,13 @@ def check(row, expected_revision, *states):
         raise BillingError("wrong_state", f"This record is {row.state}")
 
 
+def check_no_attempt(invoice):
+    """A payment that is open at the provider could still take this money."""
+    attempt = PaymentAttempt.objects.filter(invoice=invoice, status__in=OPEN).first()
+    if attempt is not None:
+        raise PaymentInProgress(attempt)
+
+
 def actor_of(request):
     if request is None:
         return {"credential_kind": "system"}
@@ -61,10 +71,16 @@ def actor_of(request):
 
 
 def record(request, **values):
-    """Write one audit event."""
+    """Write one audit event. When the project listens for its kind, a job that
+    starts only if this is committed sends it."""
     event = BillingEvent(user=_resolve_stamp_actor(request), actor=actor_of(request), **values)
     inputs.clean(event)
+    if not events.has_handler(event.kind):
+        event.sent_at = dates.utcnow()
     event.save()
+    if event.sent_at is None:
+        jobs.publish("mojo.apps.billing.asyncjobs.send_event", {"event": event.pk}, max_retries=0,
+                     idempotency_key=f"billing-event-{event.pk}")
 
 
 def finish(account, kind, fingerprint, key, request, reason="", invoice=None, payment=None, **data):
@@ -76,11 +92,11 @@ def finish(account, kind, fingerprint, key, request, reason="", invoice=None, pa
 def log_edit(row, verb, changed=()):
     """Record a plain create or edit, with field names only."""
     name = {IssuerProfile: "issuer", BillingAccount: "account", Invoice: "invoice",
-            ShippingOption: "shipping_option"}[type(row)]
+            ShippingOption: "shipping_option", BillingProvider: "provider"}[type(row)]
     data = {"fields": list(changed)}
     if name == "issuer":
         links = {"issuer": row}
-    elif name == "shipping_option":
+    elif name in ("shipping_option", "provider"):
         links, data[name] = {"issuer_id": row.issuer_id}, row.pk
     else:
         links = {"issuer_id": row.issuer_id, name: row}
@@ -147,6 +163,7 @@ def recount_payment(payment):
 
 
 def recount_invoice(invoice):
+    was = Invoice.objects.get(pk=invoice.pk)
     # Money or a credit note that arrives after a write-off shrinks the write-off.
     owed = 0
     if invoice.state == "issued":
@@ -155,7 +172,24 @@ def recount_invoice(invoice):
         owed = invoice.total_amount - invoice.credited_amount - net(invoice)
     invoice.written_off_amount = min(invoice.written_off_amount, owed)
     invoice.balance_amount = owed - invoice.written_off_amount
+    invoice.pending_amount = PaymentAttempt.objects.filter(
+        invoice=invoice, status="submitted").aggregate(pending=Sum("amount"))["pending"] or 0
     save(invoice)
+    if invoice.state == "issued":
+        _note_paid(was, invoice)
+
+
+def _note_paid(was, invoice):
+    """An event of its own when an invoice becomes paid, or stops being paid."""
+    if invoice.shown_status() == "paid":
+        kind = None if was.shown_status() == "paid" else "invoice.paid"
+    else:
+        reopened = was.state == "issued" and not was.balance_amount and invoice.balance_amount
+        kind = "invoice.reopened" if reopened else None
+    if kind:
+        record(None, issuer_id=invoice.issuer_id, account_id=invoice.account_id, invoice=invoice,
+               kind=kind, data={"total_amount": invoice.total_amount,
+                                "balance_amount": invoice.balance_amount})
 
 
 def recount_account(account):

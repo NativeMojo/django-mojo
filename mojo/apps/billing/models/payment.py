@@ -7,8 +7,9 @@ from mojo.models import MojoModel
 from .revisioned import CURRENCY, MAX_AMOUNT, MONEY, Revisioned, new_uuid
 
 # `goodwill` is credit the business gives. Nobody paid it, so it is never income.
+# `card` comes only from a provider.
 METHODS = [("bank", "Bank"), ("check", "Check"), ("cash", "Cash"), ("other", "Other"),
-           ("goodwill", "Goodwill")]
+           ("goodwill", "Goodwill"), ("card", "Card")]
 STATES = [("cleared", "Cleared"), ("returned", "Returned")]
 
 
@@ -32,6 +33,10 @@ class Payment(Revisioned, MojoModel):
     reference = models.CharField(max_length=128, blank=True, default="", db_index=True)
     received_on = models.DateField(db_index=True)
     hold_until = models.DateTimeField(null=True, blank=True)
+    # Only on money that came through a provider.
+    attempt = models.OneToOneField("billing.PaymentAttempt", null=True, blank=True,
+                                   on_delete=models.PROTECT, related_name="payment")
+    provider_ref = models.CharField(max_length=255, blank=True, default="", db_index=True)
 
     class Meta:
         constraints = [
@@ -49,25 +54,27 @@ class Payment(Revisioned, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = ["return_payment"]
-        SEARCH_FIELDS = ["reference"]
+        SEARCH_FIELDS = ["reference", "provider_ref"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "method_kind", "amount", "unused_amount",
-            "currency", "state", "reference", "received_on", "hold_until", "allocations"]
+            "currency", "state", "reference", "received_on", "hold_until", "attempt",
+            "provider_ref", "allocations"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "uuid", "revision", "account_id", "method_kind", "amount", "unused_amount",
-                "currency", "state", "reference", "received_on", "hold_until"]},
+                "currency", "state", "reference", "received_on", "hold_until", "attempt_id",
+                "provider_ref"]},
             "list": {
                 "fields": [
                     "id", "uuid", "revision", "created", "account_id", "method_kind", "amount",
                     "unused_amount", "currency", "state", "reference", "received_on",
-                    "hold_until"],
+                    "hold_until", "attempt_id", "provider_ref"],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "method_kind", "amount",
                     "unused_amount", "currency", "state", "reference", "received_on",
-                    "hold_until"],
+                    "hold_until", "attempt_id", "provider_ref"],
                 "graphs": {"account": "basic", "allocations": "default"}},
         }
 
@@ -78,20 +85,21 @@ class Payment(Revisioned, MojoModel):
 
     @classmethod
     def create_from_request(cls, request, **kwargs):
-        from mojo.apps.billing.services import approvals, inputs
+        from mojo.apps.billing.services import approvals, attempts, inputs
         account = inputs.account(request, cls)
         fresh_auth.require_fresh(request, 900)
         data = inputs.only(request.DATA, "account", "expected_revision", "idempotency_key",
                            "amount", "method_kind", "received_on", "reference", "hold_until",
                            "invoices", "reason")
         kind = "goodwill" if data.get("method_kind") == "goodwill" else "manual_payment"
-        return approvals.run_or_ask(
-            request, kind, account, inputs.request_key(data.get("idempotency_key")),
-            inputs.revision(data.get("expected_revision")),
+        key = inputs.request_key(data.get("idempotency_key"))
+        revision = inputs.revision(data.get("expected_revision"))
+        return attempts.run(lambda: approvals.run_or_ask(
+            request, kind, account, key, revision,
             amount=data.get("amount"), method_kind=data.get("method_kind"),
             received_on=data.get("received_on"), invoices=data.get("invoices") or [],
             reference=data.get("reference", ""), hold_until=data.get("hold_until"),
-            reason=data.get("reason", ""))
+            reason=data.get("reason", "")))
 
     def on_action_return_payment(self, value):
         from mojo.apps.billing.services import approvals, inputs

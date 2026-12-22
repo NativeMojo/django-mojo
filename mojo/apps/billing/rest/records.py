@@ -1,8 +1,8 @@
 import mojo.decorators as md
 from mojo.apps.billing.errors import billing_errors
 from mojo.apps.billing.models import (
-    ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Discount, Invoice, IssuerProfile,
-    Payment, PendingItem, ShippingOption)
+    ApprovalRequest, BillingAccount, BillingEvent, BillingProvider, CreditNote, Discount, Invoice,
+    IssuerProfile, Payment, PaymentAttempt, PendingItem, ProviderEvent, ShippingOption)
 from mojo.apps.billing.models.invoice import PRICED
 from mojo.apps.billing.services import inputs, invoices
 
@@ -85,6 +85,30 @@ def on_credit_note(request, pk=None):
 @billing_errors
 def on_approval(request, pk=None):
     return ApprovalRequest.on_rest_request(request, pk)
+
+
+@md.URL('provider')
+@md.URL('provider/<int:pk>')
+@md.uses_model_security(BillingProvider)
+@billing_errors
+def on_provider(request, pk=None):
+    return BillingProvider.on_rest_request(request, pk)
+
+
+@md.URL('attempt')
+@md.URL('attempt/<int:pk>')
+@md.uses_model_security(PaymentAttempt)
+@billing_errors
+def on_attempt(request, pk=None):
+    return PaymentAttempt.on_rest_request(request, pk)
+
+
+@md.URL('provider_event')
+@md.URL('provider_event/<int:pk>')
+@md.uses_model_security(ProviderEvent)
+@billing_errors
+def on_provider_event(request, pk=None):
+    return ProviderEvent.on_rest_request(request, pk)
 
 
 @md.POST('preview')

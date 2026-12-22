@@ -15,6 +15,7 @@ class Invoice(Revisioned, MojoModel):
     """A bill. Editable while a draft, fixed once issued.
 
     services.ledger recomputes `balance_amount` from the allocations.
+    `pending_amount` is on its way through a provider and pays nothing yet.
     `written_off_amount` is set by write_off and cannot be rebuilt from them.
     `discounts` and `shipping` are the draft's own copies, so pricing it again
     never depends on a record that changed since.
@@ -36,6 +37,7 @@ class Invoice(Revisioned, MojoModel):
     balance_amount = models.BigIntegerField(default=0, validators=MONEY)
     written_off_amount = models.BigIntegerField(default=0, validators=MONEY)
     credited_amount = models.BigIntegerField(default=0, validators=MONEY)
+    pending_amount = models.BigIntegerField(default=0, validators=MONEY)
     discounts = models.JSONField(blank=True, default=list)
     shipping = models.JSONField(blank=True, default=dict)
     ship_to = models.JSONField(blank=True, default=dict)
@@ -88,7 +90,8 @@ class Invoice(Revisioned, MojoModel):
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "issuer", "mode", "currency", "state", "number",
             "subtotal_amount", "discount_amount", "shipping_amount", "total_amount",
-            "balance_amount", "written_off_amount", "credited_amount", "discounts", "shipping",
+            "balance_amount", "written_off_amount", "credited_amount", "pending_amount",
+            "discounts", "shipping",
             "ship_to", "issued_on", "due_on", "bill_to", "issued_by_profile", "lines",
             "allocations", "credit_notes"]
         GRAPHS = {
@@ -97,6 +100,7 @@ class Invoice(Revisioned, MojoModel):
                     "id", "uuid", "revision", "account_id", "issuer_id", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
+                    "pending_amount",
                     "issued_on", "due_on", "reference", "po_number"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")]},
             "list": {
@@ -104,6 +108,7 @@ class Invoice(Revisioned, MojoModel):
                     "id", "uuid", "revision", "created", "account_id", "issuer_id", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
+                    "pending_amount",
                     "issued_on", "due_on", "reference", "po_number"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],
                 "graphs": {"account": "basic"}},
@@ -112,6 +117,7 @@ class Invoice(Revisioned, MojoModel):
                     "id", "uuid", "revision", "created", "modified", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
+                    "pending_amount",
                     "issued_on", "due_on", "reference", "po_number",
                     "bill_to", "ship_to", "discounts", "shipping", "issued_by_profile",
                     "customer_note", "internal_notes", "payment_instructions"],
@@ -130,7 +136,8 @@ class Invoice(Revisioned, MojoModel):
                            "customer_note", "payment_instructions"],
                 "extra": [("customer_status", "status"), ("applied_amount", "paid_amount"),
                           ("issued_by_profile", "issuer"), ("customer_payments", "payments"),
-                          ("shipping_label", "shipping_name")],
+                          ("shipping_label", "shipping_name"),
+                          ("payable_online", "can_pay_online")],
                 "graphs": {"lines": "customer", "credit_notes": "customer"}},
         }
 
@@ -150,6 +157,8 @@ class Invoice(Revisioned, MojoModel):
             return "credited"
         if not self.balance_amount:
             return "written_off" if self.written_off_amount else "paid"
+        if self.pending_amount >= self.balance_amount:
+            return "processing"
         if self.due_on < dates.get_local_time(self.issued_by_profile["timezone"]).date():
             return "overdue"
         return "part_paid" if self.applied_amount() else "open"
@@ -157,6 +166,11 @@ class Invoice(Revisioned, MojoModel):
     def customer_status(self):
         status = self.shown_status()
         return "closed" if status == "written_off" else status
+
+    def payable_online(self):
+        from mojo.apps.billing.services import providers
+        return bool(self.state == "issued" and self.balance_amount and not self.pending_amount
+                    and providers.can(self.account, "start_payment"))
 
     def shipping_label(self):
         return self.shipping.get("name", "")
@@ -193,14 +207,16 @@ class Invoice(Revisioned, MojoModel):
         return invoices.create_invoice(account, key=key, request=request, **data)
 
     def _run(self, call, value, *names):
-        from mojo.apps.billing.services import inputs
-        call(self, request=self.active_request, **inputs.action(value, *names))
+        from mojo.apps.billing.services import attempts, inputs
+        values = inputs.action(value, *names)
+        attempts.run(lambda: call(self, request=self.active_request, **values))
         self.refresh_from_db()
 
     def _ask(self, kind, value, *names):
         """Run a call that a second person may have to approve first."""
-        from mojo.apps.billing.services import approvals, inputs
-        approvals.run_or_ask(self.active_request, kind, self, **inputs.action(value, *names))
+        from mojo.apps.billing.services import approvals, attempts, inputs
+        values = inputs.action(value, *names)
+        attempts.run(lambda: approvals.run_or_ask(self.active_request, kind, self, **values))
         self.refresh_from_db()
 
     def on_action_issue(self, value):

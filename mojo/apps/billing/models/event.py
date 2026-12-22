@@ -27,11 +27,15 @@ class BillingEvent(models.Model, MojoModel):
     data = models.JSONField(blank=True, default=dict)
     request_key = models.CharField(max_length=32, null=True, blank=True)
     fingerprint = models.CharField(max_length=64, blank=True, default="")
+    # When the project's handlers finished. Set at once when there are none.
+    sent_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(
             fields=["account", "request_key"], condition=Q(request_key__isnull=False),
             name="billing_event_request")]
+        indexes = [models.Index(fields=["created"], condition=Q(sent_at__isnull=True),
+                                name="billing_event_unsent")]
 
     class RestMeta:
         GROUP_FIELD = "account__group"
@@ -46,7 +50,7 @@ class BillingEvent(models.Model, MojoModel):
         SEARCH_FIELDS = ["kind"]
         SENSITIVE_FIELDS = ["request_key", "fingerprint"]
         NO_SAVE_FIELDS = ["modified", "issuer", "account", "invoice", "payment", "kind", "user",
-                          "actor", "reason", "data", "request_key", "fingerprint"]
+                          "actor", "reason", "data", "request_key", "fingerprint", "sent_at"]
         GRAPHS = {
             "basic": {"fields": ["id", "uuid", "issuer_id", "account_id", "invoice_id", "payment_id",
                                  "kind", "user_id", "reason"]},
@@ -54,7 +58,7 @@ class BillingEvent(models.Model, MojoModel):
                                 "payment_id", "kind", "user_id", "reason"]},
             "default": {
                 "fields": ["id", "uuid", "created", "modified", "account", "invoice", "payment",
-                           "kind", "user", "actor", "reason", "data"],
+                           "kind", "user", "actor", "reason", "data", "sent_at"],
                 "graphs": {"issuer": "basic"}},
         }
 

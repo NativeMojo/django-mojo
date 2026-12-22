@@ -100,6 +100,7 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
     used = ledger.net_rows(row)
     if any(part["kind"] == "payment" for part in used):
         raise BillingError("wrong_state", "Return the payment on this invoice first")
+    ledger.check_no_attempt(row)
     for part in used:
         payment = Payment.objects.get(pk=part["payment"])
         ledger.move(payment, row, -part["net"], "credit")
@@ -150,6 +151,7 @@ def status(invoice):
     return objict(state=row.state, status=row.shown_status(), mode=row.mode,
                   currency=row.currency, total_amount=row.total_amount,
                   balance_amount=row.balance_amount, credited_amount=row.credited_amount,
+                  pending_amount=row.pending_amount,
                   is_paid=paid,
                   funds_cleared=paid and not row.held_until,
                   hold_until=row.held_until)

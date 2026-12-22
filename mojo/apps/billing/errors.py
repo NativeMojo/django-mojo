@@ -6,12 +6,16 @@ STATUS = {
     "invalid_field": 400,
     "own_request": 403,
     "idempotency_key_required": 400,
+    "not_supported": 400,
     "not_found": 404,
     "record_changed": 409,
     "idempotency_conflict": 409,
     "wrong_state": 409,
     "already_exists": 409,
+    "payment_in_progress": 409,
     "over_limit": 422,
+    "payment_refused": 422,
+    "provider_unavailable": 503,
 }
 
 
@@ -22,6 +26,15 @@ class BillingError(me.ValueException):
         status = STATUS[error_code]
         super().__init__(message, code=status, status=status)
         self.error_code = error_code
+
+
+class PaymentInProgress(BillingError):
+    """The invoice has an open payment at a provider. services.attempts.run
+    closes it there and tries again."""
+
+    def __init__(self, attempt):
+        super().__init__("payment_in_progress", "A payment on this invoice is in progress")
+        self.attempt = attempt
 
 
 class ApprovalNeeded(Exception):

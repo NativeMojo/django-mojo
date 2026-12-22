@@ -10,7 +10,7 @@ from django.db import transaction
 from mojo.apps.account.services import group_hierarchy
 from mojo.helpers import dates
 from mojo.models.rest import _resolve_stamp_actor
-from mojo.apps.billing.errors import ApprovalNeeded, BillingError
+from mojo.apps.billing.errors import ApprovalNeeded, BillingError, PaymentInProgress
 from mojo.apps.billing.models import ApprovalRequest, BillingEvent, IssuerProfile
 from mojo.apps.billing.services import (
     credits, discounts, drafts, inputs, invoices, ledger, payments, pending)
@@ -173,6 +173,8 @@ def approve(approval, request, expected_revision=None):
         with transaction.atomic():
             result = _raise_limit(row, request) if row.kind == "limit_change" \
                 else _run_saved(row, request)
+    except PaymentInProgress:
+        raise                   # nothing is decided until that payment is settled
     except BillingError as err:
         return _decide(row, "failed", request, error=err.reason)
     return _decide(row, "approved", request, result_id=result)

@@ -19,6 +19,7 @@ ADDRESS_KEYS = {"line1", "line2", "city", "region", "postal_code", "country"}
 MAX_EXTRA_EMAILS = 20
 MAX_DETAIL_BYTES = 4096
 MAX_REGIONS = 300
+MAX_ORIGINS = 20
 REGION = re.compile(r"[A-Z]{2}(-[A-Z0-9]{1,3})?")
 
 
@@ -164,6 +165,8 @@ def clean(row):
         _bad("detail must be an object of at most 4 KB")
     if "regions" in fields and not _is_region_list(row.regions):
         _bad("regions must be a list of codes such as US or US-CA")
+    if "return_origins" in fields and not _is_origin_list(row.return_origins):
+        _bad("return_origins must be a list of addresses such as https://app.example.com")
     if "timezone" in fields and row.timezone not in pytz.all_timezones_set:
         _bad("timezone is not known")
 
@@ -171,6 +174,22 @@ def clean(row):
 def _is_region_list(value):
     return (isinstance(value, list) and len(value) <= MAX_REGIONS and
             all(isinstance(code, str) and REGION.fullmatch(code) for code in value))
+
+
+def _is_origin_list(value):
+    from mojo.apps.account.services.redirect_allowlist import matches_allowlist
+    return (isinstance(value, list) and len(value) <= MAX_ORIGINS and
+            all(isinstance(entry, str) and entry.startswith(("https://", "http://"))
+                and matches_allowlist(entry, [entry], source="billing") for entry in value))
+
+
+def return_url(value, issuer):
+    """Where the provider sends the customer back to. Only the issuer's own pages."""
+    from mojo.apps.account.services.redirect_allowlist import matches_allowlist
+    if not isinstance(value, str) or len(value) > 2000 or not matches_allowlist(
+            value, issuer.return_origins, source="billing"):
+        _bad("return_url is not one of the issuer's return_origins")
+    return value
 
 
 def _is_small_object(value):
