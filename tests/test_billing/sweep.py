@@ -4,6 +4,7 @@ from testit import helpers as th
 EDITABLE = {
     "IssuerProfile": {"slug", "legal_name", "address", "email", "timezone", "currency",
                       "invoice_prefix", "credit_prefix", "terms_days", "payment_instructions",
+                      "logo_url", "brand_color", "footer",
                       "second_approval_amount", "return_origins", "auto_issue_days",
                       "customer_can_cancel", "is_active"},
     "BillingProvider": {"is_active"},
@@ -41,6 +42,7 @@ PERMS = {   # who may read, who may write
     "CreditNoteLine": (OFFICE, {"manage_billing"}),
     "ApprovalRequest": (READ | {"approve_money"}, {"approve_money"}),
     "BillingEvent": (OFFICE, {"manage_billing"}),
+    "Notice": (OFFICE, {"manage_billing"}),
 }
 
 

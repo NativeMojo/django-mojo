@@ -10,13 +10,15 @@ DECIDE = "approve_money"
 
 def _rows(w, account):
     """One of each record on an account, enough to try every request once."""
-    from mojo.apps.billing.models import ApprovalRequest, AutopayConsent, BillingProvider, PaymentAttempt
+    from mojo.apps.billing.models import (
+        ApprovalRequest, AutopayConsent, BillingProvider, GuestLink, PaymentAttempt)
     from mojo.apps.billing.services import credits, discounts, invoices, pending, subscriptions
     from mojo.helpers import dates
     w.pay(account, 50)
     third = w.issued(account)
     subscription = w.subscribe(account, w.plan(issuer=account.issuer))
     AutopayConsent.objects.create(account=account, text="x", starts_on="2020-01-01")
+    GuestLink.objects.create(invoice=third, token_hash=bt.new_key(), expires_at=dates.utcnow())
     provider, _ = BillingProvider.objects.get_or_create(issuer_id=account.issuer_id, kind="fake", mode="test")
     return dict(
         attempt=PaymentAttempt.objects.create(account=account, invoice=third, provider=provider, amount=5,
@@ -63,6 +65,7 @@ def _requests(account, rows, group):
     yield "end", f"discount/{rows['discount'].pk}", {**where, "end": bt.action(rows["discount"], reason="x")}
     yield "remove", f"pending_item/{rows['charge'].pk}", {**where, "remove": bt.action(rows["charge"], reason="x")}
     yield "credit", f"invoice/{rows['third'].pk}", {**where, "credit": bt.action(rows["third"], reason="x")}
+    yield "revoke_links", f"invoice/{rows['third'].pk}", {**where, "revoke_links": bt.action(rows["third"])}
     yield "reject", f"approval/{rows['ask'].pk}", {**where, "reject": bt.action(rows["ask"], reason="x")}
     yield "add_line", f"invoice/{draft.pk}", {**where, "add_line": bt.action(
         draft, description="Rush", quantity=1, unit_amount=5, reason="x")}
@@ -92,9 +95,10 @@ def _send(caller, path, body, group):
 
 def _stored(account):
     from mojo.apps.billing.models import (
-        ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, CreditNote, Discount, Invoice, Payment,
-        PendingItem, Subscription)
-    return [list(BillingAccount.objects.filter(pk=account.pk).values())] + [
+        ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, CreditNote, Discount, GuestLink,
+        Invoice, Payment, PendingItem, Subscription)
+    return [list(BillingAccount.objects.filter(pk=account.pk).values()),
+            list(GuestLink.objects.filter(invoice__account=account).order_by("pk").values())] + [
         list(model.objects.filter(account=account).order_by("pk").values())
         for model in (Invoice, Payment, BillingEvent, Discount, PendingItem, CreditNote, ApprovalRequest,
                       Subscription, AutopayConsent)]

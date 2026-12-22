@@ -21,6 +21,7 @@ class Invoice(Revisioned, MojoModel):
     `discounts` and `shipping` are the draft's own copies, so pricing it again
     never depends on a record that changed since.
     `recurring_on` is the billing date of an invoice that subscriptions made.
+    `template_version` is the page it was issued with, so it always prints the same.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -54,6 +55,7 @@ class Invoice(Revisioned, MojoModel):
     customer_note = models.TextField(blank=True, default="")
     internal_notes = models.TextField(blank=True, default="")
     payment_instructions = models.TextField(blank=True, default="")
+    template_version = models.PositiveSmallIntegerField(default=1)
 
     class Meta:
         constraints = [
@@ -89,7 +91,8 @@ class Invoice(Revisioned, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = [
             "issue", "void", "use_credit", "write_off", "credit", "add_line", "remove_line",
-            "add_discount", "remove_discount", "set_shipping", "rebill"]
+            "add_discount", "remove_discount", "set_shipping", "rebill", "create_link",
+            "revoke_links"]
         SEARCH_FIELDS = ["number", "reference", "po_number", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "issuer", "mode", "currency", "state", "number",
@@ -97,7 +100,7 @@ class Invoice(Revisioned, MojoModel):
             "balance_amount", "written_off_amount", "credited_amount", "pending_amount",
             "discounts", "shipping",
             "ship_to", "issued_on", "due_on", "recurring_on", "autopay_state", "bill_to",
-            "issued_by_profile", "lines", "allocations", "credit_notes"]
+            "issued_by_profile", "template_version", "lines", "allocations", "credit_notes"]
         GRAPHS = {
             "basic": {
                 "fields": [
@@ -189,12 +192,18 @@ class Invoice(Revisioned, MojoModel):
         day = self._charge_day if hasattr(self, "_charge_day") else autopay.will_charge(self)
         return day and day.isoformat()
 
-    def payable_online(self):
+    def payment_on_its_way(self):
+        """A payment is at the bank, or waits for a person to look at it."""
         from mojo.apps.billing.models import PaymentAttempt
+        return bool(self.balance_amount and (
+            self.pending_amount
+            or PaymentAttempt.objects.filter(invoice=self, status="held").exists()))
+
+    def payable_online(self, own_page=False):
         from mojo.apps.billing.services import providers
-        return bool(self.state == "issued" and self.balance_amount and not self.pending_amount
-                    and not PaymentAttempt.objects.filter(invoice=self, status="held").exists()
-                    and providers.can(self.account, "start_payment"))
+        return bool(self.state == "issued" and self.balance_amount
+                    and not self.payment_on_its_way()
+                    and providers.can(self.account, "start_payment", own_page))
 
     def shipping_label(self):
         return self.shipping.get("name", "")
@@ -290,3 +299,13 @@ class Invoice(Revisioned, MojoModel):
     def on_action_use_credit(self, value):
         from mojo.apps.billing.services import payments
         self._run(payments.use_credit, value, "amount")
+
+    def on_action_create_link(self, value):
+        """The answer is the link's address. It cannot be shown again."""
+        from mojo.apps.billing.services import inputs, links
+        link, url = links.create(self, request=self.active_request, **inputs.action(value))
+        return {"status": True, "data": {"url": url, "expires_at": link.expires_at}}
+
+    def on_action_revoke_links(self, value):
+        from mojo.apps.billing.services import links
+        self._run(links.revoke, value)

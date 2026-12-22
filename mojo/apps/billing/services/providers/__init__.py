@@ -48,10 +48,10 @@ def active(account):
     return row
 
 
-def can(account, name):
+def can(account, name, own_page=False):
     """Whether this account's provider can open a page for a call now. Without
-    return_origins there is no address to come back to."""
-    if not account.issuer.return_origins:
+    return_origins there is no address to come back to, except to our `own_page`."""
+    if not (own_page or account.issuer.return_origins):
         return False
     try:
         connect(active(account)).check(name)

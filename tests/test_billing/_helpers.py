@@ -22,11 +22,12 @@ def reset(name):
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
         ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, BillingProvider, CreditNote,
-        CreditNoteLine, Discount, Invoice, InvoiceLine, IssuerProfile, NumberSequence, Payment,
-        PaymentAllocation, PaymentAttempt, PaymentMethod, PendingItem, Plan, PlanPrice,
+        CreditNoteLine, Discount, GuestLink, Invoice, InvoiceLine, IssuerProfile, Notice,
+        NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod, PendingItem, Plan, PlanPrice,
         ProviderCustomer, ProviderEvent, ShippingOption, Subscription)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
+    Notice.objects.filter(account__in=accounts).delete()
     BillingEvent.objects.filter(issuer__in=issuers).delete()
     ApprovalRequest.objects.filter(issuer__in=issuers).delete()
     CreditNoteLine.objects.filter(credit_note__account__in=accounts).delete()
@@ -42,6 +43,7 @@ def reset(name):
     AutopayConsent.objects.filter(account__in=accounts).delete()
     Payment.objects.filter(account__in=accounts).delete()
     PaymentAttempt.objects.filter(account__in=accounts).delete()
+    GuestLink.objects.filter(invoice__account__in=accounts).delete()
     Invoice.objects.filter(account__in=accounts).delete()
     PaymentMethod.objects.filter(account__in=accounts).delete()
     ProviderCustomer.objects.filter(account__in=accounts).delete()

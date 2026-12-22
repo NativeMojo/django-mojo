@@ -1,3 +1,4 @@
+from django.core.validators import RegexValidator, URLValidator
 from django.db import models
 
 from mojo.apps.account.services import fresh_auth, group_hierarchy
@@ -26,6 +27,12 @@ class IssuerProfile(Revisioned, MojoModel):
     credit_prefix = models.CharField(max_length=16, blank=True, default="CN-")
     terms_days = models.PositiveSmallIntegerField(default=30)
     payment_instructions = models.TextField(blank=True, default="")
+    # How its bills look. An invoice keeps its own copy from the day it is issued.
+    logo_url = models.URLField(
+        max_length=500, blank=True, default="", validators=[URLValidator(schemes=["https"])])
+    brand_color = models.CharField(
+        max_length=7, blank=True, default="", validators=[RegexValidator(r"^#[0-9a-fA-F]{6}\Z")])
+    footer = models.CharField(max_length=1000, blank=True, default="")
     second_approval_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
     # Where a customer may be sent back to after paying. Empty means nobody can pay online.
     return_origins = models.JSONField(blank=True, default=list)
@@ -49,7 +56,8 @@ class IssuerProfile(Revisioned, MojoModel):
             "default": {"fields": [
                 "id", "created", "modified", "revision", "slug", "legal_name", "address", "email",
                 "timezone", "currency", "invoice_prefix", "credit_prefix", "terms_days",
-                "payment_instructions", "second_approval_amount", "return_origins",
+                "payment_instructions", "logo_url", "brand_color", "footer",
+                "second_approval_amount", "return_origins",
                 "auto_issue_days", "customer_can_cancel", "is_active"]},
         }
 

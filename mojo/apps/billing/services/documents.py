@@ -1,0 +1,93 @@
+"""An issued invoice and its receipt as HTML, for a screen and for paper.
+
+`values` is all that a template sees. Never edit a template that has been released:
+add the next version and raise VERSION, so that an old invoice keeps its look.
+"""
+import datetime
+
+from django.template.loader import render_to_string
+
+from mojo.apps.billing.models.payment import METHODS
+from mojo.apps.billing.services import pricing
+
+VERSION = 1
+
+
+def render(invoice):
+    """`invoice` and `receipt`. The receipt is empty until money was paid."""
+    template = f"billing/invoice_v{invoice.template_version}.html"
+    shown = values(invoice)
+    return {"invoice": render_to_string(template, {**shown, "is_receipt": False}),
+            "receipt": render_to_string(template, {**shown, "is_receipt": True})
+            if shown["paid_amount"] else ""}
+
+
+def values(invoice):
+    """What was agreed comes from the invoice's own copies, never from the account
+    or the issuer. Total less credited, goodwill, paid and closed is the balance."""
+    issuer = invoice.issued_by_profile
+    lines = list(invoice.lines.all())
+    received = invoice.customer_payments()
+    paid = [row for row in received if row["method_kind"] != "goodwill"]
+    color = issuer.get("brand_color", "")
+    return {
+        "number": invoice.number, "status": invoice.customer_status(),
+        "is_test": invoice.mode == "test", "currency": invoice.currency,
+        "issued_on": invoice.issued_on, "due_on": invoice.due_on,
+        "po_number": invoice.po_number, "reference": invoice.reference,
+        "customer_note": invoice.customer_note,
+        "payment_instructions": invoice.payment_instructions,
+        "business": {
+            "name": issuer["name"], "address": _address(issuer["address"]),
+            "email": issuer["email"], "footer": issuer.get("footer", ""),
+            "logo_url": issuer.get("logo_url", ""), "brand_color": color,
+            "text_color": _text_on(color)},
+        "bill_to": {"name": invoice.bill_to["name"],
+                    "address": _address(invoice.bill_to["address"])},
+        "ship_to": _address(invoice.ship_to), "shipping_name": invoice.shipping_label(),
+        "lines": [_line(row) for row in lines if row.kind != pricing.SHIPPING],
+        "subtotal_amount": invoice.subtotal_amount, "discount_amount": invoice.discount_amount,
+        "shipping_list_amount": sum(
+            row.list_amount for row in lines if row.kind == pricing.SHIPPING),
+        "shipping_amount": invoice.shipping_amount, "total_amount": invoice.total_amount,
+        "credited_amount": invoice.credited_amount,
+        "goodwill_amount": sum(row["amount"] for row in received) - sum(
+            row["amount"] for row in paid),
+        "paid_amount": sum(row["amount"] for row in paid),
+        "closed_amount": invoice.written_off_amount, "balance_amount": invoice.balance_amount,
+        "payments": [{"received_on": datetime.date.fromisoformat(row["received_on"]),
+                      "method": dict(METHODS)[row["method_kind"]], "amount": row["amount"]}
+                     for row in paid],
+        "credit_notes": [{"number": row.number, "issued_on": row.issued_on,
+                          "total_amount": row.total_amount, "customer_note": row.customer_note}
+                         for row in invoice.credit_notes.order_by("pk")],
+    }
+
+
+def _line(row):
+    period = None
+    if row.period_start:        # `period_end` is the first day after it
+        period = {"first": row.period_start,
+                  "last": row.period_end - datetime.timedelta(days=1)}
+    return {"description": row.description, "period": period,
+            "quantity": f"{row.quantity.normalize():f}", "unit_amount": row.unit_amount,
+            "list_amount": row.list_amount, "discount_amount": row.discount_amount,
+            "net_amount": row.net_amount}
+
+
+def _address(value):
+    """An address as the lines to print."""
+    place = " ".join(filter(None, (value.get("region"), value.get("postal_code"))))
+    town = ", ".join(filter(None, (value.get("city"), place)))
+    return [line for line in (value.get("line1"), value.get("line2"), town, value.get("country"))
+            if line]
+
+
+def _text_on(color):
+    """Black or white, whichever is easier to read on this colour."""
+    if not color:
+        return ""
+    parts = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    red, green, blue = (part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4
+                        for part in parts)
+    return "#000000" if 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.179 else "#ffffff"

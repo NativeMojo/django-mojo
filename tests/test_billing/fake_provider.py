@@ -25,6 +25,9 @@ class Driver:
     def pay_out(self):
         return self.sandbox.pay_out()
 
+    def guest_page(self, ref):
+        return self.sandbox.payment(ref).guest
+
     def webhook(self, object_ref, age=0, object_kind="payment"):
         return self.sandbox.webhook(self.secret, object_kind, object_ref, age=age)
 

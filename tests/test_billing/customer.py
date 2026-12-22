@@ -207,7 +207,8 @@ def test_shapes(opts):
         "payment_instructions", "lines", "payments", "credit_notes", "can_pay_online", "account"}, \
         f"invoice fields: {sorted(full)}"
     assert full["po_number"] == "PO-5" and full["issuer"] == {
-        "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC"}, \
+        "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC",
+        "logo_url": "", "brand_color": "", "footer": ""}, \
         f"the issuer is shown as it was at issue: {full['issuer']}"
     assert full["bill_to"] == {"name": "Customer", "address": {}, "email": "ap@example.com"}, \
         f"and so is the customer: {full['bill_to']}"

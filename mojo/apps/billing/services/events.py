@@ -25,6 +25,7 @@ KINDS = frozenset((
     "subscription.ended", "subscription.end_set", "subscription.end_cleared",
     "autopay.turned_on", "autopay.turned_off", "autopay.held", "autopay.approved",
     "autopay.failed", "payment.action_required",
+    "link.created", "link.revoked",
 ))
 _handlers = {}
 

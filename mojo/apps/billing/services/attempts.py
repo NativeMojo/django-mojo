@@ -13,7 +13,7 @@ from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates, logit
 from mojo.apps.billing.errors import BillingError, PaymentInProgress
 from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt, PaymentMethod
-from mojo.apps.billing.models.payment_attempt import AUTOPAY
+from mojo.apps.billing.models.payment_attempt import AUTOPAY, GUEST
 from mojo.apps.billing.services import inputs, ledger, methods, payments, providers
 from mojo.apps.billing.services.providers.base import ProviderRefused, ProviderUnavailable
 
@@ -41,14 +41,15 @@ def run(call):
 
 
 def start_payment(invoice, return_url, method=None, amount=None, key=None, expected_revision=None,
-                  request=None):
+                  request=None, source=""):
     """Start paying an invoice. Without `amount` it pays the balance. `method` is
     the uuid of a saved method. The attempt's `_redirect_url` is where to send the
-    customer, or None when nothing is left for them to do.
+    customer, or None when nothing is left for them to do. `source` is `guest`
+    for someone who is not signed in.
 
     The same `key` returns the same attempt, and never charges twice."""
     attempt, is_new = run(lambda: _open(
-        invoice, return_url, method, amount, key, expected_revision, request))
+        invoice, return_url, method, amount, key, expected_revision, request, source))
     if not is_new:
         # A closed or expired one is never started again.
         if not attempt.is_open() or attempt.expires_at <= dates.utcnow():
@@ -60,11 +61,11 @@ def start_payment(invoice, return_url, method=None, amount=None, key=None, expec
 
 
 @transaction.atomic
-def _open(invoice, return_url, method, amount, key, expected_revision, request):
+def _open(invoice, return_url, method, amount, key, expected_revision, request, source=""):
     """Save the attempt before anyone is called. Returns it, and whether it is new."""
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "payment.started", key,
-        {"invoice": invoice.pk, "method": method, "amount": amount})
+        {"invoice": invoice.pk, "method": method, "amount": amount, "source": source})
     if event:
         inputs.return_url(return_url, account.issuer)       # a repeat may use it too
         return PaymentAttempt.objects.get(uuid=event.data["attempt"]), False
@@ -79,8 +80,8 @@ def _open(invoice, return_url, method, amount, key, expected_revision, request):
     providers.connect(provider).check("start_payment" if method is None else "charge_saved_method")
     inputs.return_url(return_url, row.issuer)
     saved = None if method is None else _own_method(account, provider, method)
-    return create(account, row, provider, amount, saved, fingerprint=fingerprint, key=key,
-                  request=request), True
+    return create(account, row, provider, amount, saved, source=source, fingerprint=fingerprint,
+                  key=key, request=request), True
 
 
 def create(account, invoice, provider, amount, method=None, source="", expires=EXPIRES,
@@ -117,7 +118,8 @@ def start(attempt, return_url=None):
             state = provider.call(
                 "charge_saved_method", method_ref=attempt.payment_method.provider_ref, **values)
         else:
-            state = provider.call("start_payment", expires_at=attempt.expires_at, **values)
+            state = provider.call("start_payment", expires_at=attempt.expires_at,
+                                  guest=attempt.source == GUEST, **values)
     except (ProviderRefused, ProviderUnavailable) as err:
         if _no_answer(attempt, getattr(err, "failure_code", None)):
             raise
