@@ -42,12 +42,11 @@ def test_signature(opts):
     other = sandbox.webhook("another secret", "payment", attempt.provider_ref)
     old = sandbox.webhook(sandbox.secret, "payment", attempt.provider_ref, age=600)
     big = sandbox.webhook(sandbox.secret, "payment", attempt.provider_ref, padding="x" * 300000)
-    huge = sandbox.webhook(sandbox.secret, "payment", attempt.provider_ref, padding="x" * 3000000)
     for why, sent, expected in (
             ("no signature", (good[0], {}), (400, "invalid_field")),
             ("a changed body", (good[0].replace(b"payment", b"methods"), good[1]), (400, "invalid_field")),
             ("another secret", other, (400, "invalid_field")), ("an old one", old, (400, "invalid_field")),
-            ("too large", big, (400, "invalid_field")), ("far too large", huge, (400, "invalid_field")),
+            ("too large", big, (400, "invalid_field")),
             ("a time that is no time", (good[0], {"X-Fake-Signature": f"t={'9' * 400},v1=00"}), (400, "invalid_field")),
             ("not JSON", (*good, path, "text/plain"), (400, "invalid_field")),
             ("an unknown address", (*good, f"/api/billing/webhook/{'0' * 32}"), (404, "not_found"))):

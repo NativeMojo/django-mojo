@@ -1,5 +1,3 @@
-from django.core.exceptions import RequestDataTooBig
-
 import mojo.decorators as md
 from mojo.apps.billing.errors import BillingError, billing_errors
 from mojo.apps.billing.services import webhooks
@@ -14,9 +12,5 @@ from mojo.apps.billing.services import webhooks
 def on_webhook(request, uuid):
     if request.content_type != "application/json":
         raise BillingError("invalid_field", "Send JSON")
-    try:
-        body = request.body
-    except RequestDataTooBig:
-        raise BillingError("invalid_field", "The body is too large")
-    webhooks.receive(uuid, body, request.headers)
+    webhooks.receive(uuid, request.body, request.headers)
     return {"status": True}
