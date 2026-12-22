@@ -236,3 +236,172 @@ def test_kept_aside_shown(opts):
     _report(opts, _record("failed", problems=["x"]))
     event = _events()[-1]
     assert "kept_aside" not in event.metadata and "kept aside" not in event.details, event.details
+
+
+# ── Lead decisions 315564 (Brenda's review of 0a833790): the real #14764 writer, history, overlap ──
+
+def _maestro():
+    """Patch maestro_sync as configured; yields the enqueue_push mock."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def patched():
+        with mock.patch("mojo.apps.incident.services.maestro_sync.get_config",
+                        return_value=("https://maestro.example", "key")), \
+                mock.patch("mojo.apps.incident.services.maestro_sync.enqueue_push") as push:
+            yield push
+    return patched()
+
+
+def _node_record(root):
+    from mojo.deploy import os_python as op
+    return root + op.RECORD
+
+
+def _outcomes():
+    return [e.metadata.get("outcome") for e in _events()]
+
+
+@th.django_unit_test("#14766 315564: a boot failure followed by an ok activation is reported once, with the ok")
+def test_history_boot_failure_then_ok(opts):
+    import shutil
+    from test_deploy import os_python as t
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import RuleSet
+    _clean()
+    RuleSet.ensure_os_python_rules()
+    root = t._node()
+    try:
+        boot = t._repair(root, t._broken_runner([("/usr/local/bin/dnf --version", (1, "", "error"))]),
+                         reload=False)
+        assert boot["outcome"] == "failed", boot
+        activation = t._repair(root, t._broken_runner())
+        assert activation["outcome"] == "ok", activation
+        with _maestro() as push:
+            first = rep.report(_node_record(root))
+            again = rep.report(_node_record(root))
+            th.run_pending_jobs(channel=HANDLERS)
+            th.run_pending_jobs(channel=HANDLERS)
+        assert first["reported"], first
+        assert _outcomes() == ["failed", "ok"], f"oldest first, then the current record: {_outcomes()}"
+        assert not again["reported"] and again["reason"] == "already reported", again
+        assert push.call_count == 1, f"the boot failure reaches Maestro once, got {push.call_count}"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14766 315564: a stranded undo followed by a repair still reports the kept_aside path")
+def test_history_stranded_undo_then_repair(opts):
+    import shutil
+    from test_deploy import os_python as t
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.deploy import os_python as op
+    _clean()
+    root = t._node()
+    try:
+        t._repair(root, t._broken_runner())
+        stranded = t._Faults(op, "/usr/local/bin/dnf", link_fails=True).undo(root, t.FakeRunner())
+        aside = stranded["kept_aside"]
+        assert stranded["outcome"] == "failed" and aside, stranded
+        t._repair(root, t._broken_runner())
+        rep.report(_node_record(root))
+        undo_events = [e for e in _events() if e.metadata.get("action") == "undo"]
+        assert len(undo_events) == 1, _outcomes()
+        event = undo_events[0]
+        assert event.metadata.get("kept_aside") == aside, event.metadata
+        assert aside[0] in event.details, event.details
+        assert event.level == 7, event.level
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14766 315564: a missing OS identity is reported as an unknown, level-6 event")
+def test_missing_identity_reported_unknown(opts):
+    import shutil
+    from test_deploy import os_python as t
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    _clean()
+    root = t._node()
+    try:
+        os.unlink(root + "/etc/os-release")
+        result = t._repair(root, t._broken_runner())
+        assert result["outcome"] == "unknown", result
+        reported = rep.report(_node_record(root))
+        assert reported["reported"], reported
+        events = _events()
+        assert len(events) == 1 and events[0].level == 6, [(e.level, e.metadata) for e in events]
+        assert events[0].metadata.get("outcome") == "unknown", events[0].metadata
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14766 315564: history_dropped gives one level-6 unknown event saying earlier outcomes were lost")
+def test_history_dropped_reported(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    _clean()
+    path = _write(opts, _record("ok", history=[], history_dropped=True))
+    rep.report(path)
+    rep.report(path)
+    events = _events()
+    lost = [e for e in events if e.level == 6]
+    assert len(lost) == 1, [(e.level, e.metadata) for e in events]
+    assert lost[0].metadata.get("outcome") == "unknown", lost[0].metadata
+    assert "lost" in lost[0].details, lost[0].details
+    assert _outcomes().count("ok") == 1, _outcomes()
+
+
+@th.django_unit_test("#14766 315564: two overlapping reports of one outcome give one event and one push")
+def test_overlapping_reports_once(opts):
+    import threading
+    import time
+    from django.db import connections
+    from mojo.apps.incident import reporter
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import RuleSet
+    _clean()
+    RuleSet.ensure_os_python_rules()
+    path = _write(opts, _record("failed", problems=["verification failed"]))
+    results = {}
+
+    def second():
+        try:
+            results["second"] = rep.report(path)
+        finally:
+            connections.close_all()
+
+    state = {"thread": None}
+
+    def pausing(real):
+        def paused(*args, **kwargs):
+            # The first report has looked and found nothing; a second report
+            # starts now, from its own connection, before the first inserts.
+            if state["thread"] is None:
+                state["thread"] = threading.Thread(target=second)
+                state["thread"].start()
+                time.sleep(1.0)
+            return real(*args, **kwargs)
+        return paused
+
+    with _maestro() as push:
+        with mock.patch.object(reporter, "record_event", pausing(reporter.record_event)), \
+                mock.patch.object(reporter, "report_event", pausing(reporter.report_event)):
+            results["first"] = rep.report(path)
+        assert state["thread"] is not None, "the first report inserted"
+        state["thread"].join(30)
+        assert not state["thread"].is_alive(), "the second report finished"
+        th.run_pending_jobs(channel=HANDLERS)
+        th.run_pending_jobs(channel=HANDLERS)
+    assert len(_events()) == 1, f"one event for one outcome, got {_outcomes()} {results}"
+    assert push.call_count == 1, f"one Maestro push, got {push.call_count}"
+    assert [results["first"]["reported"], results["second"]["reported"]].count(True) == 1, results
+
+
+@th.django_unit_test("#14766 315564: an outcome that is not a string is unknown")
+def test_non_string_outcome(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    _clean()
+    for bad in ([], {"x": 1}, 7, None):
+        result = rep.report(_write(opts, {"schema": 1, "action": "repair", "outcome": bad,
+                                          "problems": [f"case {bad!r}"]}))
+        assert result["reported"] and result["outcome"] == "unknown", (bad, result)
+    assert [e.level for e in _events()] == [6, 6, 6, 6], [e.level for e in _events()]
