@@ -100,14 +100,25 @@ def test_hosted_oauth_begin_legacy(opts):
 @th.django_unit_test("hosted pages pass their group on every OAuth start")
 def test_hosted_oauth_templates_forward_group(opts):
     import re
+    # Every hosted provider start (the buttons, Start over, Try again) goes
+    # through auth_base's one startProvider, so one call carries the group
+    # (#13060 review 314884); the pages route all four buttons to it.
     starts = re.compile(r"MojoAuth\.(startOAuthLogin|start(?:Google|Apple|GitHub|Microsoft)Login)\(([^)]*)\)")
+    templates = ROOT / "mojo/apps/account/templates/account"
     found = 0
     for name in ("login.html", "register.html", "auth_base.html"):
-        source = (ROOT / "mojo/apps/account/templates/account" / name).read_text()
+        source = (templates / name).read_text()
         for match in starts.finditer(source):
             found += 1
             assert "group_uuid:" in match.group(2), f"{name}: {match.group(0)} must pass the page's group_uuid"
-    assert found >= 9, f"expected the four buttons on login and register plus the retry, found {found}"
+    assert found >= 1, "the shared provider start must call MojoAuth.startOAuthLogin"
+    base = (templates / "auth_base.html").read_text()
+    assert "group_uuid: GROUP_UUID" in base, "the shared provider start must pass the page's group"
+    for name in ("login.html", "register.html"):
+        source = (templates / name).read_text()
+        for provider in ("google", "apple", "github", "microsoft"):
+            assert f'm.startProvider("{provider}"' in source, \
+                f"{name}: the {provider} button must use the shared provider start"
 
 
 # Today's bodies for the link and code sends, with no options (#11789).

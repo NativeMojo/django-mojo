@@ -299,8 +299,17 @@ the password check; the `code` proves they have the authenticator app.
 }
 ```
 
-The `mfa_token` is consumed on use. If the code is wrong, the token is **not**
-consumed — the user may try again with the same `mfa_token` until it expires.
+The `mfa_token` is consumed **before** the code is checked. A wrong code
+(`401 Invalid code`) therefore spends the challenge too: sending the right code
+with the same `mfa_token` afterwards is refused with `401 Invalid or expired MFA
+token`. To try again, the user signs in again (password, or a new provider
+round trip) to get a fresh `mfa_token`. Never retry automatically.
+
+If the account must replace a temporary password, a correct code returns
+`requires_password_change: true` and a single-use `forced_password_token` (a
+`tp:` credential) instead of tokens. Finish with
+`POST /api/auth/password/forced`; see
+[Temporary passwords](auth_pages.md#temporary-passwords).
 
 ---
 
@@ -341,7 +350,19 @@ regeneration.
 - An incident is logged on the user's account (`totp:recovery_used`).
 - If the last remaining code is consumed, the user receives a security
   notification prompting them to generate new codes.
-- The `mfa_token` is consumed on use (same as the TOTP verify flow).
+- The `mfa_token` is consumed on use (same as the TOTP verify flow), and before
+  the recovery code is checked: a wrong recovery code (`403`) also spends the
+  challenge, and the user must sign in again. The refused attempt does not use
+  up any recovery code.
+- A correct recovery code may return the temporary-password step instead of
+  tokens, exactly as `/api/auth/totp/verify` does.
+
+### The hosted pages
+
+The hosted `/auth` and `/register` pages run this flow themselves; see
+[Two-step verification](auth_pages.md#two-step-verification). Custom pages
+built on `mojo-auth.js` call `MojoAuth.verifyTotp(mfaToken, code, options)` or
+`MojoAuth.recoverTotp(mfaToken, recoveryCode, options)`.
 
 **Typical UI flow:**
 

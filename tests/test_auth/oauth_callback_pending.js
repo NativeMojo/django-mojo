@@ -111,6 +111,13 @@ function boot(options) {
   doc.querySelectorAll = sel => root.querySelectorAll(sel);
   doc.createElement = tag => new El(doc, { tag, attrs: {}, children: [] }, null);
   doc.addEventListener = (type, fn) => { (doc.listeners[type] = doc.listeners[type] || []).push(fn); };
+  // Provider buttons the rendered config left out (review 314884 drives
+  // switching between them); added before the page scripts bind.
+  for (const name of options.providerButtons || []) {
+    if (!root.querySelector('#btn-' + name)) {
+      doc.body.appendChild(new El(doc, { tag: 'button', attrs: { id: 'btn-' + name, type: 'button' } }, doc.body));
+    }
+  }
 
   // Controllable clock: timers fire only when the test advances time.
   let now = 0, nextTimer = 1;
@@ -119,7 +126,10 @@ function boot(options) {
   const clearTimeout = id => { timers.delete(id); };
   function advance(ms) {
     const until = now + ms;
-    for (;;) {
+    for (let fired = 0; ; fired++) {
+      // A runaway timer (one that keeps rescheduling itself) must fail the
+      // test, not grow memory until the host kills node.
+      if (fired > 10000) throw new Error('advance(): more than 10000 timers fired; timer loop');
       const due = [...timers.entries()].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
       if (!due) break;
       timers.delete(due[0]);
@@ -163,10 +173,36 @@ function boot(options) {
 
   // MojoAuth stub: the completion is held until the test settles it.
   const completions = [], begins = [], verifies = [], resends = [];
-  let held = null, heldVerify = null;
+  // #13060: password login, TOTP verify/recover, forced password and the
+  // startup refresh, each held until the scenario settles it.
+  const logins = [], totps = [], forced = [], refreshes = [], logouts = [];
+  let held = null, heldVerify = null, heldLogin = null, heldTotp = null, heldForced = null, heldRefresh = null, heldBegin = null;
+  const beginOpts = [], heldBegins = [], heldLogins = [];
+  const holdInto = setter => new Promise((resolve, reject) => setter({ resolve, reject }));
   const MojoAuth = {
-    init() {}, getTokenType: () => 'bearer', getRefreshToken: () => null,
-    isPasskeySupported: () => false, isAuthenticated: () => false, logout() {},
+    init() {}, getTokenType: () => 'bearer', getRefreshToken: () => options.refresh || null,
+    isPasskeySupported: () => false, isAuthenticated: () => false,
+    logout() { logouts.push(1); },
+    login(username, password, opts) {
+      logins.push({ username, password, opts });
+      return holdInto(h => { heldLogin = h; heldLogins.push(h); });
+    },
+    verifyTotp(token, code, opts) {
+      totps.push({ kind: 'verify', token, code, opts });
+      return holdInto(h => { heldTotp = h; });
+    },
+    recoverTotp(token, code, opts) {
+      totps.push({ kind: 'recover', token, code, opts });
+      return holdInto(h => { heldTotp = h; });
+    },
+    completeForcedPassword(token, password, opts) {
+      forced.push({ token, password, opts });
+      return holdInto(h => { heldForced = h; });
+    },
+    refreshToken(opts) {
+      refreshes.push({ opts });
+      return holdInto(h => { heldRefresh = h; });
+    },
     sanitizeMessage: text => text,
     getError(err) {
       if (!err) return 'We could not complete your request.';
@@ -174,15 +210,31 @@ function boot(options) {
       if (err.error === 'geofence_blocked') return 'This service is not available in your country.';
       return err.error || err.message || 'We could not complete your request.';
     },
-    completeOAuthLogin(provider) {
-      completions.push({ provider, search: current.search });
+    completeOAuthLogin(provider, opts) {
+      completions.push({ provider, search: current.search, opts });
       if (options.completionThrows) throw new Error('completion exploded');
       return new Promise((resolve, reject) => { held = { resolve, reject }; });
     },
-    startOAuthLogin(provider) {
+    startOAuthLogin(provider, callbackUrl, opts) {
       begins.push(provider);
-      return new Promise(() => {});
+      beginOpts.push(opts || {});
+      // Settled with an auth URL, it behaves as the real begin does: an
+      // aborted signal refuses, otherwise the provider is stored and the
+      // page navigates (hosted_mfa.js checks the real code).
+      const signal = opts && opts.signal;
+      return holdInto(h => { heldBegin = h; heldBegins.push(h); }).then(url => {
+        if (signal && signal.aborted) {
+          const e = new Error('Sign-in attempt was cancelled'); e.name = 'AbortError'; throw e;
+        }
+        store.set('oauth_provider', provider);
+        location.href = url;
+      });
     },
+    // The public shortcuts, as the real library defines them.
+    startGoogleLogin(cb, opts) { return MojoAuth.startOAuthLogin('google', cb, opts); },
+    startAppleLogin(cb, opts) { return MojoAuth.startOAuthLogin('apple', cb, opts); },
+    startGitHubLogin(cb, opts) { return MojoAuth.startOAuthLogin('github', cb, opts); },
+    startMicrosoftLogin(cb, opts) { return MojoAuth.startOAuthLogin('microsoft', cb, opts); },
     verifyOAuthEmail(provider, token, code) {
       verifies.push({ provider, token, code });
       return new Promise((resolve, reject) => { heldVerify = { resolve, reject }; });
@@ -201,6 +253,7 @@ function boot(options) {
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     URL, URLSearchParams, Promise, JSON, Math, Date, Array, Object, String, Number, Error,
+    AbortController,
     console,
     addEventListener: (type, fn) => { (windowListeners[type] = windowListeners[type] || []).push(fn); },
   };
@@ -211,6 +264,15 @@ function boot(options) {
   const $ = id => doc.getElementById(id);
   return {
     $, doc, advance, navigations, reloads, replaced, completions, begins, store, verifies, resends,
+    logins, totps, forced, refreshes, logouts, beginOpts,
+    settle(which, ok, value) {
+      const h = { login: heldLogin, totp: heldTotp, forced: heldForced, refresh: heldRefresh, begin: heldBegin }[which];
+      (ok ? h.resolve : h.reject)(value);
+      return flush();
+    },
+    settleLogin(i, ok, value) { (ok ? heldLogins[i].resolve : heldLogins[i].reject)(value); return flush(); },
+    settleBegin(i, ok, value) { (ok ? heldBegins[i].resolve : heldBegins[i].reject)(value); return flush(); },
+    pagehide: () => (windowListeners.pagehide || []).forEach(fn => fn({ persisted: true })),
     resolveVerify(data) { heldVerify.resolve(data); return flush(); },
     rejectVerify(err) { heldVerify.reject(err); return flush(); },
     get url() { return current.pathname + current.search; },
@@ -228,7 +290,9 @@ const formHidden = page => page.doc.body.classList.contains('mat-oauth-pending')
   && page.$('mat-page').hasAttribute('inert') && page.$('mat-page').getAttribute('aria-hidden') === 'true';
 
 // ---------------------------------------------------------------- scenarios
-(async () => {
+if (input.mode === 'mfa') {
+  mfaScenarios().catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });
+} else (async () => {
   // (a) held completion -> success -> redirect
   let p = boot({ storage: { oauth_provider: 'google' } });
   assert.equal(p.completions.length, 1, '(a) the callback must fire exactly one completion');
@@ -418,5 +482,491 @@ const formHidden = page => page.doc.body.classList.contains('mat-oauth-pending')
   assert.notEqual(p.$('view-signin').style.display, 'none', '(n) the sign-in form is back');
   assert.equal(p.verifies.length + p.resends.length, 0, '(n) nothing is sent');
 
+  // (o) review 314884: Try again is held, then "Use a different sign-in
+  // method". The abandoned begin never navigates or speaks; the provider
+  // chosen next is the only one that can navigate.
+  for (const late of ['success', 'failure']) {
+    p = boot({ storage: { oauth_provider: 'google' }, providerButtons: ['google', 'github'] });
+    await p.reject({ error: 'That account is disabled.' });
+    p.$('mat-pending-retry').click();
+    assert.deepEqual(p.begins, ['google'], `(o ${late}) Try again begins once`);
+    const retrySignal = p.beginOpts[0].signal;
+    assert.ok(retrySignal && !retrySignal.aborted, `(o ${late}) the retry carries a live signal`);
+    p.$('mat-pending-other').click();
+    assert.ok(retrySignal.aborted, `(o ${late}) another method aborts the held retry`);
+    assert.equal(formHidden(p), false, `(o ${late}) the form is back`);
+    assert.equal(p.$('mat-pending-retry').disabled, false, `(o ${late}) Try again is not left spinning`);
+    if (late === 'success') await p.settleBegin(0, true, 'https://google.example.test/auth');
+    else await p.settleBegin(0, false, { error: 'Provider unavailable' });
+    assert.deepEqual(p.navigations, [], `(o ${late}) the abandoned begin never navigates`);
+    assert.equal(p.store.has('oauth_provider'), false, `(o ${late}) nor stores its provider`);
+    assert.equal(p.$('mat-message').textContent, 'That account is disabled.', `(o ${late}) nor changes the message`);
+    p.$('btn-github').click();
+    assert.deepEqual(p.begins, ['google', 'github'], `(o ${late}) the new choice begins`);
+    await p.settleBegin(1, true, 'https://github.example.test/auth');
+    assert.deepEqual(p.navigations, ['https://github.example.test/auth'], `(o ${late}) only the new choice navigates`);
+    assert.equal(p.store.get('oauth_provider'), 'github', `(o ${late}) and the stored provider matches it`);
+  }
+
   console.log('oauth callback pending state machine passed');
 })().catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });
+
+// ---------------------------------------------------------------- #13060 MFA
+// The hosted pages' shared authenticator step, driven through the real inline
+// scripts. input.kind is "callback" (an OAuth landing) or "plain" (the
+// password form). Every response is synthetic.
+// Fake elements link to the whole page graph; assert.equal's failure diff
+// inspects both sides in full and can exhaust memory. Compare elements by
+// identity and print only a short tag.
+const tag = el => (el && el.tagName ? `<${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}>` : String(el));
+const same = (actual, expected, message) =>
+  assert.ok(actual === expected, `${message} (got ${tag(actual)}, expected ${tag(expected)})`);
+
+async function mfaScenarios() {
+  const TOKEN = 'mfa-' + 'b'.repeat(28);
+  const CHALLENGE = { mfa_required: true, mfa_token: TOKEN, mfa_methods: ['totp'], expires_in: 300 };
+  const SESSION = { access_token: 'jwt', user: { display_name: 'Jo Doe' } };
+  const FORCED = { requires_password_change: true, forced_password_token: 'tp:fixture-13060' };
+  const page = input.page;
+  const leaks = p => [...p.store.values()].some(v => String(v).includes(TOKEN)) || p.url.includes(TOKEN)
+    || p.navigations.some(n => n.includes(TOKEN));
+  const view = p => p.$('view-mfa');
+  const submitMfa = (p, value) => { p.$('mfa-code').value = value; view(p).querySelector('form').dispatch('submit'); };
+  const message = p => p.$('mat-message').textContent;
+  const eye = p => p.doc.querySelectorAll('.mat-eye').find(b => b.getAttribute('data-target') === 'signin-password');
+  // The first-factor password is empty and masked again, eye control included.
+  const passwordReset = (p, label) => {
+    if (!p.$('signin-password')) return;
+    assert.equal(p.$('signin-password').value, '', `${label}: the password field is empty`);
+    assert.equal(p.$('signin-password').type, 'password', `${label}: the password field is masked again`);
+    assert.equal(eye(p).getAttribute('aria-label'), 'Show password', `${label}: the eye control is reset`);
+  };
+
+  async function challenge(options) {
+    const p = boot(Object.assign({ storage: { oauth_provider: 'google' } }, options || {}));
+    if (input.kind === 'callback') {
+      assert.equal(p.completions.length, 1, `${page}: one completion`);
+      assert.ok(p.completions[0].opts && p.completions[0].opts.signal, `${page}: the completion carries the attempt signal`);
+      await p.resolve(CHALLENGE);
+    } else {
+      p.$('signin-username').value = 'test-user';
+      p.$('signin-password').value = 'first-factor-pw';
+      // Review 314296 #1: the person revealed the password before signing in.
+      eye(p).click();
+      assert.equal(p.$('signin-password').type, 'text', `${page}: Show password reveals the field`);
+      p.$('form-signin').dispatch('submit');
+      p.$('form-signin').dispatch('submit');
+      assert.equal(p.logins.length, 1, `${page}: a repeated submit sends one login`);
+      assert.ok(p.logins[0].opts.signal, `${page}: login carries the attempt signal`);
+      assert.equal(p.logins[0].opts.group_uuid, '', `${page}: login keeps the page group`);
+      await p.settle('login', true, CHALLENGE);
+    }
+    return p;
+  }
+
+  // (1) the challenge opens the shared view; nothing is stored or navigated
+  let p = await challenge();
+  assert.ok(view(p) && view(p).classList.contains('is-active'), `${page} (1): the MFA view is shown`);
+  assert.equal(p.doc.body.classList.contains('mat-oauth-pending'), false, `${page} (1): the pending view ends`);
+  assert.equal(p.$('mat-page').hasAttribute('inert'), false, `${page} (1): the page is usable`);
+  same(p.doc.activeElement, p.$('mfa-code'), `${page} (1): focus goes to the code field`);
+  assert.equal(p.$('mfa-code').getAttribute('autocomplete'), 'one-time-code', `${page} (1): one-time-code autocomplete`);
+  assert.equal(p.$('mfa-code').getAttribute('inputmode'), 'numeric', `${page} (1): numeric keypad`);
+  assert.equal(p.$('mfa-code').getAttribute('aria-describedby'), 'mfa-sub', `${page} (1): the field is described`);
+  assert.ok(p.doc.querySelector('label[for=mfa-code]'), `${page} (1): the field has a label`);
+  assert.deepEqual(p.navigations, [], `${page} (1): no redirect without a session`);
+  assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${page} (1): no signed-in overlay`);
+  assert.ok(!leaks(p), `${page} (1): the MFA token never reaches storage or the URL`);
+  passwordReset(p, `${page} (1)`);
+
+  // (2) empty code sends nothing; a code is sent once with the group; success signs in
+  submitMfa(p, '  ');
+  assert.equal(p.totps.length, 0, `${page} (2): an empty code is not sent`);
+  assert.ok(p.$('mat-message').classList.contains('is-error'), `${page} (2): asks for the code`);
+  // Review 314296 #6: a value that cannot be an authenticator code is never
+  // sent, because the server spends the challenge before comparing.
+  assert.equal(p.$('mfa-code').getAttribute('maxlength'), null,
+               `${page} (2): no raw length limit that could cut a pasted code (review 314694 #2)`);
+  for (const bad of ['12345', '1234567', '12345678', '12 345', '12345a', 'abcdef']) {
+    submitMfa(p, bad);
+    assert.equal(p.totps.length, 0, `${page} (2): ${JSON.stringify(bad)} is not sent`);
+    assert.equal(message(p), 'Authenticator codes are six digits. Check the code and enter it again.',
+                 `${page} (2): explains ${JSON.stringify(bad)}: ${message(p)}`);
+    assert.equal(p.$('mfa-code').disabled, false, `${page} (2): the same challenge stays usable`);
+  }
+  submitMfa(p, ' 123 456 ');
+  view(p).querySelector('form').dispatch('submit');
+  assert.equal(p.totps.length, 1, `${page} (2): double submit sends one verification`);
+  assert.equal(p.totps[0].kind, 'verify', `${page} (2): authenticator mode verifies`);
+  assert.equal(p.totps[0].token, TOKEN, `${page} (2): with the challenge token`);
+  assert.equal(p.totps[0].code, '123456', `${page} (2): with the trimmed code`);
+  assert.ok(p.totps[0].opts.signal && 'group_uuid' in p.totps[0].opts, `${page} (2): with the signal and page group`);
+  assert.equal(p.$('btn-mfa-mode').disabled, true, `${page} (2): mode switch is disabled while sending`);
+  p.$('btn-mfa-mode').click();
+  assert.equal(p.$('mfa-code').getAttribute('autocomplete'), 'one-time-code', `${page} (2): mode cannot change mid-request`);
+  await p.settle('totp', true, SESSION);
+  same(view(p), null, `${page} (2): the view is removed`);
+  assert.ok(p.$('mat-overlay').classList.contains('is-visible') || p.$('mat-pending'), `${page} (2): signed in`);
+  p.advance(2000);
+  assert.deepEqual(p.navigations, ['https://auth.example.test/dashboard'], `${page} (2): goes to the destination once`);
+  assert.equal(p.completions.length, input.kind === 'callback' ? 1 : 0, `${page} (2): the OAuth code is never re-posted`);
+
+  // (3) recovery mode uses the same pending challenge
+  p = await challenge();
+  p.$('btn-mfa-mode').click();
+  assert.equal(p.doc.querySelector('label[for=mfa-code]').textContent, 'Recovery code', `${page} (3): recovery label`);
+  assert.equal(p.$('mfa-code').getAttribute('inputmode'), 'text', `${page} (3): recovery codes are text`);
+  submitMfa(p, 'abcd-efgh');
+  assert.deepEqual(p.totps.map(t => [t.kind, t.token, t.code]), [['recover', TOKEN, 'abcd-efgh']],
+                   `${page} (3): one recovery request with the same challenge`);
+
+  // (4) a wrong code closes the challenge in place: nothing is retried or
+  // started until the person clicks Start over (review 314296 #3).
+  const closedInPlace = (p, label) => {
+    assert.ok(view(p), `${label}: the closed step stays to explain`);
+    assert.ok(message(p).endsWith('Please sign in again.'), `${label}: says to sign in again: ${message(p)}`);
+    assert.equal(p.$('btn-mfa-verify').disabled, true, `${label}: Verify is disabled`);
+    same(p.doc.activeElement, p.$('btn-mfa-restart'), `${label}: focus goes to Start over`);
+    assert.deepEqual(p.begins, [], `${label}: no provider flow starts by itself`);
+    assert.deepEqual(p.navigations, [], `${label}: no navigation`);
+    p.advance(60000);
+    assert.deepEqual(p.begins, [], `${label}: nor after a wait`);
+  };
+  p = await challenge();
+  submitMfa(p, '000000');
+  await p.settle('totp', false, { error: 'Invalid code', code: 401 });
+  assert.equal(message(p), 'Invalid code. Please sign in again.', `${page} (4): ${message(p)}`);
+  closedInPlace(p, `${page} (4)`);
+  view(p).querySelector('form').dispatch('submit');
+  assert.equal(p.totps.length, 1, `${page} (4): the verification is never retried`);
+  const restartBtn = p.$('btn-mfa-restart');
+  restartBtn.click();
+  restartBtn.click();
+  same(view(p), null, `${page} (4): Start over removes the step`);
+  if (input.kind === 'callback') {
+    assert.deepEqual(p.begins, ['google'], `${page} (4): one click begins exactly one provider flow`);
+    assert.equal(p.completions.length, 1, `${page} (4): the authorization code is never re-posted`);
+  } else {
+    assert.deepEqual(p.begins, [], `${page} (4): a password restart starts no provider flow`);
+    assert.notEqual(p.$('view-signin').style.display, 'none', `${page} (4): the sign-in form is back`);
+    passwordReset(p, `${page} (4)`);
+    assert.equal(p.logins.length, 1, `${page} (4): login is not re-sent`);
+  }
+
+  // (4b) a held provider restart belongs to its attempt: a newer sign-in or
+  // leaving the page aborts it, and its late answer changes nothing
+  // (review 314694 #1). The real begin navigates only while its signal is
+  // live; hosted_mfa.js proves that half.
+  if (input.kind === 'callback') {
+    for (const replace of ['pagehide', 'password']) {
+      p = await challenge();
+      submitMfa(p, '000000');
+      await p.settle('totp', false, { error: 'Invalid code', code: 401 });
+      p.$('btn-mfa-restart').click();
+      assert.deepEqual(p.begins, ['google'], `${page} (4b ${replace}): one begin`);
+      const restartSignal = p.beginOpts[0].signal;
+      assert.ok(restartSignal && !restartSignal.aborted, `${page} (4b ${replace}): the begin carries a live signal`);
+      if (replace === 'pagehide') {
+        p.pagehide();
+        p.pageshow(true);
+      } else if (p.$('form-signin')) {
+        p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+        p.$('form-signin').dispatch('submit');
+        assert.equal(p.logins.length, 1, `${page} (4b): the newer password sign-in starts`);
+      } else {
+        continue;
+      }
+      assert.ok(restartSignal.aborted, `${page} (4b ${replace}): the older begin is aborted`);
+      const before = message(p);
+      await p.settle('begin', false, { error: 'Provider unavailable' });
+      assert.equal(message(p), before, `${page} (4b ${replace}): a late begin failure shows nothing`);
+      if (replace === 'password') {
+        await p.settle('login', true, CHALLENGE);
+        assert.ok(view(p), `${page} (4b): the newer attempt reaches its own challenge`);
+      }
+    }
+  }
+
+  // (4c) review 314884: Start over holds a Google begin, then the person
+  // picks GitHub. Google is aborted: late success or failure changes
+  // nothing, and only GitHub navigates, with GitHub stored. Every provider
+  // button goes through the same attempt.
+  if (input.kind === 'callback') {
+    for (const late of ['success', 'failure']) {
+      p = await challenge({ providerButtons: ['google', 'github'] });
+      submitMfa(p, '000000');
+      await p.settle('totp', false, { error: 'Invalid code', code: 401 });
+      p.$('btn-mfa-restart').click();
+      assert.deepEqual(p.begins, ['google'], `${page} (4c ${late}): Start over begins Google`);
+      const googleSignal = p.beginOpts[0].signal;
+      p.$('btn-github').click();
+      assert.deepEqual(p.begins, ['google', 'github'], `${page} (4c ${late}): GitHub begins`);
+      assert.ok(googleSignal.aborted, `${page} (4c ${late}): choosing GitHub aborts the Google begin`);
+      const githubSignal = p.beginOpts[1].signal;
+      assert.ok(githubSignal && !githubSignal.aborted, `${page} (4c ${late}): GitHub's begin is live`);
+      const before = message(p);
+      if (late === 'success') await p.settleBegin(0, true, 'https://google.example.test/auth');
+      else await p.settleBegin(0, false, { error: 'Provider unavailable' });
+      assert.deepEqual(p.navigations, [], `${page} (4c ${late}): the abandoned Google begin never navigates`);
+      assert.equal(p.store.has('oauth_provider'), false, `${page} (4c ${late}): nor stores Google`);
+      assert.equal(message(p), before, `${page} (4c ${late}): nor shows anything`);
+      assert.ok(p.$('btn-github').classList.contains('is-loading'), `${page} (4c ${late}): GitHub is still starting`);
+      await p.settleBegin(1, true, 'https://github.example.test/auth');
+      assert.deepEqual(p.navigations, ['https://github.example.test/auth'], `${page} (4c ${late}): only GitHub navigates`);
+      assert.equal(p.store.get('oauth_provider'), 'github', `${page} (4c ${late}): GitHub is the stored provider`);
+    }
+    // Button to button: the older button stops spinning when it is replaced.
+    p = await challenge({ providerButtons: ['google', 'github'] });
+    p.$('btn-google').click();
+    p.$('btn-github').click();
+    await p.settleBegin(0, true, 'https://google.example.test/auth');
+    assert.deepEqual(p.navigations, [], `${page} (4c): a replaced button's begin never navigates`);
+    assert.equal(p.$('btn-google').classList.contains('is-loading'), false, `${page} (4c): the replaced button stops spinning`);
+    assert.equal(p.$('btn-google').disabled, false, `${page} (4c): and can be chosen again`);
+  } else {
+    // (4d) a held provider begin, then a password sign-in: the begin is
+    // aborted and never navigates.
+    p = boot({ providerButtons: ['google'] });
+    p.$('btn-google').click();
+    const googleSignal = p.beginOpts[0].signal;
+    p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+    p.$('form-signin').dispatch('submit');
+    assert.ok(googleSignal.aborted, `${page} (4d): a password sign-in aborts the held provider begin`);
+    await p.settleBegin(0, true, 'https://google.example.test/auth');
+    assert.deepEqual(p.navigations, [], `${page} (4d): the provider never navigates`);
+    await p.settle('login', true, CHALLENGE);
+    assert.ok(view(p), `${page} (4d): the password attempt reaches its challenge`);
+    // Switching to another view is choosing another method too.
+    assert.ok(p.$('link-forgot'), `${page} (4d): the rendered page offers Forgot password`);
+    p = boot({ providerButtons: ['google'] });
+    p.$('btn-google').click();
+    p.$('link-forgot').click();
+    assert.ok(p.beginOpts[0].signal.aborted, `${page} (4d): another view aborts the held provider begin`);
+    await p.settleBegin(0, true, 'https://google.example.test/auth');
+    assert.deepEqual(p.navigations, [], `${page} (4d): and it never navigates`);
+  }
+
+  // (5) forced password after MFA, on this page, including weak-password retry
+  p = await challenge();
+  submitMfa(p, '123456');
+  await p.settle('totp', true, FORCED);
+  assert.ok(view(p), `${page} (5): the challenge view moves on to the password step`);
+  same(p.$('mfa-code'), null, `${page} (5): the code field is gone`);
+  same(p.doc.activeElement, p.$('mfa-new-password'), `${page} (5): focus goes to the new password`);
+  assert.deepEqual(p.navigations, [], `${page} (5): tokenless, so no redirect`);
+  p.$('mfa-new-password').value = 'New-pass-13060!';
+  p.$('mfa-confirm-password').value = 'different';
+  view(p).querySelector('form').dispatch('submit');
+  assert.equal(p.forced.length, 0, `${page} (5): mismatched passwords are not sent`);
+  p.$('mfa-confirm-password').value = 'New-pass-13060!';
+  view(p).querySelector('form').dispatch('submit');
+  view(p).querySelector('form').dispatch('submit');
+  assert.equal(p.forced.length, 1, `${page} (5): one forced-password request`);
+  assert.equal(p.forced[0].token, 'tp:fixture-13060', `${page} (5): with the tp: credential`);
+  assert.ok(p.forced[0].opts.signal, `${page} (5): and the attempt signal`);
+  await p.settle('forced', false, { error: 'Password is too weak.', code: 400 });
+  assert.ok(view(p), `${page} (5): a weak password keeps the step`);
+  assert.equal(message(p), 'Password is too weak.', `${page} (5): shows why`);
+  p.$('mfa-new-password').value = 'Stronger-pass-13060!';
+  p.$('mfa-confirm-password').value = 'Stronger-pass-13060!';
+  view(p).querySelector('form').dispatch('submit');
+  assert.equal(p.forced.length, 2, `${page} (5): the still-valid credential is used again`);
+  assert.equal(p.forced[1].token, 'tp:fixture-13060', `${page} (5): same credential`);
+  await p.settle('forced', true, SESSION);
+  p.advance(2000);
+  assert.deepEqual(p.navigations, ['https://auth.example.test/dashboard'], `${page} (5): finishes sign-in`);
+  assert.ok(![...p.store.values()].some(v => String(v).includes('tp:')), `${page} (5): tp: never stored`);
+
+  // (5b) an invalid forced credential restarts
+  p = await challenge();
+  submitMfa(p, '123456');
+  await p.settle('totp', true, FORCED);
+  p.$('mfa-new-password').value = 'New-pass-13060!';
+  p.$('mfa-confirm-password').value = 'New-pass-13060!';
+  view(p).querySelector('form').dispatch('submit');
+  await p.settle('forced', false, { error: 'Invalid forced password credential', code: 403 });
+  closedInPlace(p, `${page} (5b)`);
+  assert.equal(p.$('mfa-new-password').value, '', `${page} (5b): the new password is cleared`);
+
+  // (6) Start over while a verification is in flight: its late success is ignored
+  p = await challenge();
+  submitMfa(p, '123456');
+  p.$('btn-mfa-restart').click();
+  same(view(p), null, `${page} (6): Start over removes the view`);
+  passwordReset(p, `${page} (6)`);
+  await p.settle('totp', true, SESSION);
+  p.advance(2000);
+  assert.deepEqual(p.navigations, [], `${page} (6): a late verification never navigates`);
+  assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${page} (6): nor shows signed in`);
+  assert.ok(p.totps[0].opts.signal.aborted, `${page} (6): the abandoned request is aborted`);
+
+  // (7) an expired / unknown-outcome failure restarts the same way
+  p = await challenge();
+  submitMfa(p, '123456');
+  await p.settle('totp', false, new Error('Failed to fetch'));
+  closedInPlace(p, `${page} (7)`);
+
+  // (8) an unsupported method fails closed
+  p = boot({ storage: { oauth_provider: 'google' } });
+  const unsupported = { mfa_required: true, mfa_token: TOKEN, mfa_methods: ['sms', 'passkey'] };
+  if (input.kind === 'callback') await p.resolve(unsupported);
+  else {
+    p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+    p.$('form-signin').dispatch('submit');
+    await p.settle('login', true, unsupported);
+  }
+  assert.ok(view(p), `${page} (8): the view explains`);
+  assert.equal(p.$('mfa-code').disabled, true, `${page} (8): no code entry`);
+  view(p).querySelector('form').dispatch('submit');
+  assert.equal(p.totps.length, 0, `${page} (8): nothing is sent`);
+  assert.ok(p.$('mat-message').classList.contains('is-error'), `${page} (8): an error is shown`);
+  same(p.doc.activeElement, p.$('btn-mfa-restart'), `${page} (8): focus goes to Start over`);
+
+  // (9) leaving the page drops the in-memory challenge
+  p = await challenge();
+  p.pagehide();
+  same(view(p), null, `${page} (9): pagehide clears the challenge`);
+  assert.ok(message(p).includes('sign in again'), `${page} (9): restored pages say to sign in again`);
+  passwordReset(p, `${page} (9)`);
+
+  // (9b) leaving after a verified code, before the delayed redirect: the
+  // restored page never navigates (review 314296 #2)
+  p = await challenge();
+  submitMfa(p, '123456');
+  await p.settle('totp', true, SESSION);
+  p.pagehide();
+  p.pageshow(true);
+  p.advance(5000);
+  assert.deepEqual(p.navigations, [], `${page} (9b): a scheduled redirect dies with the page`);
+  assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${page} (9b): no Signed in overlay after restore`);
+
+  // (9c) leaving mid-verification: the held answer is never adopted
+  p = await challenge();
+  submitMfa(p, '123456');
+  p.pagehide();
+  assert.ok(p.totps[0].opts.signal.aborted, `${page} (9c): the held verification is aborted`);
+  p.pageshow(true);
+  await p.settle('totp', true, SESSION);
+  p.advance(5000);
+  assert.deepEqual(p.navigations, [], `${page} (9c): no navigation`);
+  assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${page} (9c): no Signed in overlay`);
+
+  if (input.kind === 'callback') {
+    // (10) Start over on the pending view abandons a held completion's challenge
+    p = boot({ storage: { oauth_provider: 'google' } });
+    p.$('mat-pending-restart').click();
+    await p.resolve(CHALLENGE);
+    same(view(p), null, `${page} (10): an abandoned completion never opens the challenge`);
+  } else {
+    // (9d) leaving before the first response: the held login is never adopted
+    p = boot();
+    p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+    p.$('form-signin').dispatch('submit');
+    assert.equal(p.$('btn-signin').disabled, true, `${page} (9d): signing in`);
+    p.pagehide();
+    assert.ok(p.logins[0].opts.signal.aborted, `${page} (9d): the held login is aborted`);
+    p.pageshow(true);
+    assert.equal(p.$('btn-signin').disabled, false, `${page} (9d): the restored form is usable`);
+    await p.settle('login', true, SESSION);
+    p.advance(5000);
+    assert.deepEqual(p.navigations, [], `${page} (9d): a late login never navigates`);
+    assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${page} (9d): nor shows signed in`);
+    await (async () => {
+      p = boot();
+      p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+      p.$('form-signin').dispatch('submit');
+      p.pagehide(); p.pageshow(true);
+      await p.settle('login', true, CHALLENGE);
+      same(view(p), null, `${page} (9d): a late challenge never opens`);
+    })();
+
+    // (9f) review 315000: a held password sign-in, then Forgot password and
+    // Back. The abandoned attempt releases Sign In; its late success or
+    // failure changes nothing, and a fresh submit sends exactly one new login
+    // that the late answer cannot reset, whichever arrives first.
+    for (const late of ['success', 'failure']) {
+      for (const order of ['late-first', 'fresh-first']) {
+        const tag = `${page} (9f ${late} ${order})`;
+        p = boot();
+        const btn = p.$('btn-signin');
+        p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p1';
+        p.$('form-signin').dispatch('submit');
+        assert.equal(btn.disabled, true, `${tag}: signing in`);
+        p.$('link-forgot').click();
+        assert.ok(p.logins[0].opts.signal.aborted, `${tag}: Forgot password aborts the held login`);
+        p.$('btn-back-signin').click();
+        assert.equal(btn.disabled, false, `${tag}: Sign In is usable again after Back`);
+        assert.equal(btn.classList.contains('is-loading'), false, `${tag}: and no longer spinning`);
+        const storeBefore = JSON.stringify([...p.store.entries()]);
+        const settleOld = () => late === 'success'
+          ? p.settleLogin(0, true, SESSION)
+          : p.settleLogin(0, false, { error: 'Invalid credentials', code: 401 });
+        if (order === 'late-first') {
+          await settleOld();
+          assert.equal(btn.disabled, false, `${tag}: the late answer leaves Sign In usable`);
+          assert.equal(message(p), '', `${tag}: the late answer shows nothing`);
+        }
+        p.$('signin-password').value = 'p2';
+        p.$('form-signin').dispatch('submit');
+        assert.equal(p.logins.length, 2, `${tag}: the fresh submit sends exactly one new login`);
+        assert.equal(p.logins[1].password, 'p2', `${tag}: with the new password`);
+        assert.ok(!p.logins[1].opts.signal.aborted, `${tag}: the fresh login is live`);
+        assert.equal(btn.disabled, true, `${tag}: Sign In is busy with the fresh login`);
+        if (order === 'fresh-first') {
+          await settleOld();
+          assert.equal(btn.disabled, true, `${tag}: the late answer does not reset the newer submit`);
+          assert.ok(btn.classList.contains('is-loading'), `${tag}: which is still spinning`);
+          assert.equal(message(p), '', `${tag}: the late answer shows nothing`);
+        }
+        p.advance(5000);
+        assert.deepEqual(p.navigations, [], `${tag}: the late answer never navigates`);
+        assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${tag}: nor shows signed in`);
+        assert.equal(JSON.stringify([...p.store.entries()]), storeBefore, `${tag}: nor writes storage`);
+        await p.settleLogin(1, true, CHALLENGE);
+        assert.ok(view(p), `${tag}: the fresh login reaches its challenge`);
+        assert.equal(p.logins.length, 2, `${tag}: no further login is sent`);
+      }
+    }
+
+    // (9e) leaving during the startup session check: nothing late happens
+    p = boot({ refresh: 'old-refresh' });
+    p.pagehide();
+    assert.ok(p.refreshes[0].opts.signal.aborted, `${page} (9e): the held refresh is aborted`);
+    p.pageshow(true);
+    assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${page} (9e): the checking overlay is gone`);
+    await p.settle('refresh', true, SESSION);
+    p.advance(5000);
+    assert.deepEqual(p.navigations, [], `${page} (9e): a late refresh never navigates`);
+    assert.equal(p.logouts.length, 0, `${page} (9e): and never logs out`);
+
+    // (12) a refresh that answers with a challenge is not a session
+    // (review 314296 #4): no Signed in, redirect or logout
+    for (const answer of [CHALLENGE, FORCED]) {
+      p = boot({ refresh: 'old-refresh' });
+      await p.settle('refresh', true, answer);
+      p.advance(5000);
+      assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), `${page} (12): no Signed in overlay`);
+      assert.deepEqual(p.navigations, [], `${page} (12): no redirect or handoff`);
+      assert.equal(p.logouts.length, 0, `${page} (12): the stored session is not logged out`);
+      same(view(p), null, `${page} (12): no challenge step from a session check`);
+    }
+
+    // (11) a startup session refresh cannot finish a newer explicit attempt
+    p = boot({ refresh: 'old-refresh' });
+    assert.equal(p.refreshes.length, 1, `${page} (11): the stored session is checked`);
+    p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+    p.$('form-signin').dispatch('submit');
+    assert.ok(p.refreshes[0].opts.signal.aborted, `${page} (11): the explicit attempt aborts the check`);
+    await p.settle('refresh', true, SESSION);
+    p.advance(2000);
+    assert.deepEqual(p.navigations, [], `${page} (11): a late refresh never redirects`);
+    await p.settle('login', true, CHALLENGE);
+    assert.ok(view(p), `${page} (11): the new attempt still reaches its challenge`);
+    p = boot({ refresh: 'old-refresh' });
+    p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+    p.$('form-signin').dispatch('submit');
+    await p.settle('refresh', false, new Error('aborted'));
+    assert.equal(p.logouts.length, 0, `${page} (11): an aborted check never logs out`);
+  }
+  console.log(`hosted MFA scenarios passed: ${page}`);
+}

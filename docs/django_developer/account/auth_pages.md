@@ -495,6 +495,15 @@ Methods rendered are those listed in the resolved auth config's
 - Forgot password (code or link method; auto-routes via SMS when identity is phone)
 - Reset code entry / set new password (from `?token=pr:...`)
 - Accept an invitation: choose a password (from `?token=iv:...`)
+- Two-step verification: when a sign-in answers with an MFA challenge
+  (`mfa_required`), the page shows an authenticator-code step (with a
+  recovery-code option), then any required permanent-password step, before it
+  stores a session. The step is built in `auth_base.html`, so `/auth` and
+  `/register` both have it. A submitted code spends the challenge, so a wrong or
+  uncertain answer asks the person to sign in again. Client behaviour, helpers
+  and the abort `signal` option are in the
+  [web developer reference](../../web_developer/account/auth_pages.md#two-step-verification).
+  OAuth logins keep skipping MFA by default ([oauth.md](oauth.md#mfa-behaviour)).
 
 #### Magic-link request confirmation
 

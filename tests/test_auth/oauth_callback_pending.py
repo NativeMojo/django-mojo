@@ -243,3 +243,44 @@ def test_callback_state_machine(opts):
                             input=payload, capture_output=True, text=True, timeout=20)
     assert_eq(result.returncode, 0,
               "the hosted OAuth callback state machine must pass: " + (result.stderr or result.stdout))
+
+
+def _run_mfa(template, query, kind, label):
+    node = shutil.which('node')
+    assert_true(node, "Node.js is required for the hosted-page regression")
+    tree = _parse(_render(template, query))
+    path = '/auth' if template.endswith('login.html') else '/register'
+    payload = json.dumps({
+        'mode': 'mfa', 'kind': kind, 'page': label,
+        'url': 'https://auth.example.test' + path + '?' + '&'.join(f"{k}={v}" for k, v in query.items()),
+        'tree': tree.root,
+        'scripts': tree.scripts,
+    })
+    result = subprocess.run([node, str(Path(__file__).with_suffix('.js'))],
+                            input=payload, capture_output=True, text=True, timeout=20)
+    assert_eq(result.returncode, 0,
+              f"{label}: the hosted MFA step must pass: " + (result.stderr or result.stdout))
+    assert_true(f"hosted MFA scenarios passed: {label}" in result.stdout,
+                f"{label}: the MFA scenarios must run to the end: {result.stdout!r}")
+
+
+@th.django_unit_test("#13060: OAuth landing on the login page completes MFA, recovery and forced password")
+def test_mfa_oauth_login(opts):
+    _run_mfa('account/login.html', CALLBACK_QUERY, 'callback', 'login callback')
+
+
+@th.django_unit_test("#13060: OAuth landing on the registration page completes MFA and forced password")
+def test_mfa_oauth_register(opts):
+    _run_mfa('account/register.html', CALLBACK_QUERY, 'callback', 'register callback')
+
+
+@th.django_unit_test("#13060: password sign-in completes MFA, recovery and forced password")
+def test_mfa_password_login(opts):
+    _run_mfa('account/login.html', {'redirect': '/dashboard'}, 'plain', 'login password')
+
+
+@th.django_unit_test("#13060: the hosted pages no longer stop at an MFA message")
+def test_mfa_message_only_branch_gone(opts):
+    page = (ROOT / "mojo/apps/account/templates/account/login.html").read_text()
+    assert_true("MFA required — check your authenticator" not in page,
+                "the message-only MFA branch must be replaced by the shared step")

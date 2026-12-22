@@ -342,40 +342,57 @@
     if (signinForm) {
         signinForm.addEventListener("submit", function (e) {
             e.preventDefault();
+            var btn = $("btn-signin");
+            // One sign-in in flight at a time: a repeated submit sends nothing.
+            if (btn.disabled) return;
             var u = $("signin-username").value.trim(), p = $("signin-password").value;
             if (!u || !p) { m.showMessage("Please enter your username and password.", "error"); return; }
-            var btn = $("btn-signin"); m.setLoading(btn, true); m.hideMessage();
-            MojoAuth.login(u, p, { group_uuid: cfg.groupUuid })
+            // A new attempt: an older one (or the startup session check) can
+            // no longer store tokens or move the page (#13060). If anything
+            // else ends it first (another view, a provider, the passkey,
+            // leaving the page), Sign In is usable again (review 315000).
+            var attempt = m.beginAttempt(function () { m.setLoading(btn, false); });
+            m.setLoading(btn, true); m.hideMessage();
+            MojoAuth.login(u, p, { group_uuid: cfg.groupUuid, signal: attempt.signal })
                 .then(function (data) {
-                    if (data && data.mfa_required) { m.showMessage("MFA required — check your authenticator app or phone.", "info"); m.setLoading(btn, false); return; }
+                    if (!attempt.live()) return;
+                    attempt.finish();
                     m.setLoading(btn, false);
-                    m.onAuthSuccess(data);
+                    // An MFA challenge goes to the shared authenticator step.
+                    m.onAuthSuccess(data, { type: "password" });
                 })
-                .catch(function (err) { m.setLoading(btn, false); m.showMessage(MojoAuth.getError(err) || "Invalid credentials.", "error"); });
+                .catch(function (err) {
+                    if (!attempt.live()) return;
+                    attempt.finish();
+                    m.setLoading(btn, false);
+                    m.showMessage(MojoAuth.getError(err) || "Invalid credentials.", "error");
+                });
         });
     }
 
     on("btn-google", "click", function () {
-        m.setLoading($("btn-google"), true);
-        MojoAuth.startGoogleLogin(undefined, { group_uuid: cfg.groupUuid }).catch(function (err) { m.setLoading($("btn-google"), false); m.showMessage(MojoAuth.getError(err) || "Could not start Google sign-in.", "error"); });
+        m.hideMessage();
+        m.startProvider("google", { btn: $("btn-google"), verb: "sign-in" });
     });
 
     on("btn-apple", "click", function () {
-        m.setLoading($("btn-apple"), true);
-        MojoAuth.startAppleLogin(undefined, { group_uuid: cfg.groupUuid }).catch(function (err) { m.setLoading($("btn-apple"), false); m.showMessage(MojoAuth.getError(err) || "Could not start Apple sign-in.", "error"); });
+        m.hideMessage();
+        m.startProvider("apple", { btn: $("btn-apple"), verb: "sign-in" });
     });
 
     on("btn-github", "click", function () {
-        m.setLoading($("btn-github"), true);
-        MojoAuth.startGitHubLogin(undefined, { group_uuid: cfg.groupUuid }).catch(function (err) { m.setLoading($("btn-github"), false); m.showMessage(MojoAuth.getError(err) || "Could not start GitHub sign-in.", "error"); });
+        m.hideMessage();
+        m.startProvider("github", { btn: $("btn-github"), verb: "sign-in" });
     });
 
     on("btn-microsoft", "click", function () {
-        m.setLoading($("btn-microsoft"), true);
-        MojoAuth.startMicrosoftLogin(undefined, { group_uuid: cfg.groupUuid }).catch(function (err) { m.setLoading($("btn-microsoft"), false); m.showMessage(MojoAuth.getError(err) || "Could not start Microsoft sign-in.", "error"); });
+        m.hideMessage();
+        m.startProvider("microsoft", { btn: $("btn-microsoft"), verb: "sign-in" });
     });
 
     on("btn-passkey", "click", function () {
+        // Another method: a held provider begin must not carry the page off.
+        m.abandonAttempt();
         var btn = $("btn-passkey"); m.setLoading(btn, true); m.hideMessage();
         MojoAuth.loginWithPasskeyDiscoverable({ group_uuid: cfg.groupUuid })
             .then(m.onAuthSuccess)
@@ -395,13 +412,16 @@
             });
     });
 
-    on("link-forgot", "click", function () { showView("forgot"); });
-    on("link-magic", "click", function () { showView("magic"); });
-    on("btn-go-sms", "click", function () { showView("sms"); });
-    on("btn-back-signin", "click", function () { showView(PRIMARY); });
-    on("btn-back-forgot", "click", function () { showView("forgot"); });
-    on("btn-back-signin-magic", "click", function () { showView(PRIMARY); });
-    on("btn-back-signin-sms", "click", function () { showView(PRIMARY); });
+    // Switching views is choosing another method: a held provider begin is
+    // abandoned and never navigates (#13060 review 314884).
+    function switchTo(name) { m.abandonAttempt(); showView(name); }
+    on("link-forgot", "click", function () { switchTo("forgot"); });
+    on("link-magic", "click", function () { switchTo("magic"); });
+    on("btn-go-sms", "click", function () { switchTo("sms"); });
+    on("btn-back-signin", "click", function () { switchTo(PRIMARY); });
+    on("btn-back-forgot", "click", function () { switchTo("forgot"); });
+    on("btn-back-signin-magic", "click", function () { switchTo(PRIMARY); });
+    on("btn-back-signin-sms", "click", function () { switchTo(PRIMARY); });
 
     // ---- SMS-code login (passwordless) -----------------------------------
     var smsForm = $("form-sms");

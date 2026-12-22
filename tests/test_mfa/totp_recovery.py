@@ -346,6 +346,82 @@ def _mfa_login(opts):
 
 
 # ===========================================================================
+# Contracts the hosted pages rely on (#13060)
+#
+# The hosted MFA step never retries a challenge: after any submitted code it
+# makes the person sign in again. These pin the server behaviour behind that.
+# ===========================================================================
+
+def _fresh_challenge(opts):
+    from mojo.decorators.limits import clear_rate_limits, clear_code_attempts
+    clear_rate_limits(ip="127.0.0.1")
+    clear_code_attempts("totp", opts.user_id)
+    resp = opts.client.post("/api/login", {"username": TEST_USER, "password": TEST_PWORD})
+    assert_eq(resp.status_code, 200, f"Password login failed: {resp.status_code}")
+    token = resp.response.data.mfa_token
+    assert_true(token, "password login must return an mfa_token for a TOTP account")
+    return token
+
+
+@th.django_unit_test("#13060: a wrong authenticator code spends the challenge")
+def test_wrong_totp_code_consumes_challenge(opts):
+    import pyotp
+    from mojo.decorators.limits import clear_code_attempts
+    mfa_token = _fresh_challenge(opts)
+    resp = opts.client.post("/api/auth/totp/verify", {"mfa_token": mfa_token, "code": "000000"})
+    assert_eq(resp.status_code, 401, f"a wrong code must be refused, got {resp.status_code}")
+    code = pyotp.TOTP(opts.totp_secret).now()
+    resp = opts.client.post("/api/auth/totp/verify", {"mfa_token": mfa_token, "code": code})
+    assert_eq(resp.status_code, 401,
+              f"the challenge must be spent by the wrong code, so a right one is refused; got {resp.status_code}")
+    # A fresh sign-in is the way back.
+    mfa_token = _fresh_challenge(opts)
+    resp = opts.client.post("/api/auth/totp/verify", {"mfa_token": mfa_token, "code": code})
+    assert_eq(resp.status_code, 200, f"a fresh challenge with a right code must sign in, got {resp.status_code}")
+    assert_true(resp.response.data.access_token, "a verified challenge must return a session")
+    clear_code_attempts("totp", opts.user_id)
+
+
+@th.django_unit_test("#13060: a wrong recovery code spends the challenge")
+def test_wrong_recovery_code_consumes_challenge(opts):
+    from mojo.apps.account.models.totp import UserTOTP
+    mfa_token = _fresh_challenge(opts)
+    resp = opts.client.post("/api/auth/totp/recover",
+                            {"mfa_token": mfa_token, "recovery_code": "zzzz-zzzz-zzzz"})
+    assert_eq(resp.status_code, 403, f"a wrong recovery code must be refused, got {resp.status_code}")
+    good = opts.recovery_codes[-1]
+    resp = opts.client.post("/api/auth/totp/recover", {"mfa_token": mfa_token, "recovery_code": good})
+    assert_eq(resp.status_code, 401,
+              f"the challenge must be spent by the wrong code, so a right one is refused; got {resp.status_code}")
+    totp = UserTOTP.objects.get(user_id=opts.user_id, is_enabled=True)
+    assert_true(totp.verify_and_consume_recovery_code(good) is True,
+                "a refused attempt on a spent challenge must not use up the recovery code")
+
+
+@th.django_unit_test("#13060: verification for an account that must change its password returns that step, not a session")
+def test_forced_password_after_verification(opts):
+    import pyotp
+    from mojo.apps.account.models import User
+    from mojo.decorators.limits import clear_code_attempts
+    mfa_token = _fresh_challenge(opts)
+    User.objects.filter(pk=opts.user_id).update(requires_password_change=True)
+    try:
+        code = pyotp.TOTP(opts.totp_secret).now()
+        resp = opts.client.post("/api/auth/totp/verify", {"mfa_token": mfa_token, "code": code})
+        assert_eq(resp.status_code, 200, f"a right code must be accepted, got {resp.status_code}")
+        data = resp.response.data
+        assert_true(data.requires_password_change is True,
+                    "the answer must ask for a new password")
+        assert_true(str(data.forced_password_token or "").startswith("tp:"),
+                    "the answer must carry the one-time tp: credential")
+        assert_true(not data.get("access_token") and not data.get("refresh_token"),
+                    "no session may be issued before the password is replaced")
+    finally:
+        User.objects.filter(pk=opts.user_id).update(requires_password_change=False)
+        clear_code_attempts("totp", opts.user_id)
+
+
+# ===========================================================================
 # Teardown
 # ===========================================================================
 

@@ -404,7 +404,11 @@ match, which compares scheme, host, port and path only.
 To sign in under a group, pass it as an option:
 `MojoAuth.startOAuthLogin('google', undefined, { group_uuid })`, or
 `MojoAuth.startGoogleLogin(undefined, { group_uuid })` (the Apple, GitHub and
-Microsoft shortcuts take the same arguments). `begin` then gets
+Microsoft shortcuts take the same arguments). An optional `signal` (an
+`AbortSignal`) in the same options cancels the begin request; once aborted, a
+late answer never navigates. The provider is saved to `sessionStorage`
+(`oauth_provider`) only when the begin navigates, so the callback completes
+with the provider the person was actually sent to. `begin` then gets
 `&group_uuid=<uuid>`, and a new account is checked against that group's
 registration rules (`registration.enabled` and `registration.methods`) and
 joins the group. The hosted auth pages pass their own group this way. With no
