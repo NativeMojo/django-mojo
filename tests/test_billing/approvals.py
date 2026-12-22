@@ -43,7 +43,8 @@ def test_payment(opts):
     boss = w.signed_in(approver)
     bill = w.issued(account, 1000)
     assert _waiting(_pay(asker, account, 999)) is None, "below the limit nobody else is needed"
-    BillingEvent.objects.filter(account=account, kind="payment.cleared").delete()
+    BillingEvent.objects.filter(account=account, kind="payment.cleared").update(
+        created=dates.utcnow() - datetime.timedelta(hours=25))
     body = bt.payment_body(account, 1000, invoices=[{"invoice": bill.pk}], reference="CHK 9")
     before = _count(Payment, account)
     got = asker.post("payment", body)

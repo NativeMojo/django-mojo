@@ -21,12 +21,14 @@ def reset(name):
     """Delete a test's rows. Every link is PROTECT, so the order matters."""
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
+        AccountingConnection, AccountingLink,
         ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, BillingProvider, CreditNote,
         CreditNoteLine, Discount, Invoice, InvoiceLine, IssuerProfile, NumberSequence, Payment,
         PaymentAllocation, PaymentAttempt, PaymentMethod, PendingItem, Plan, PlanPrice,
         ProviderCustomer, ProviderEvent, ShippingOption, Subscription)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
+    AccountingLink.objects.filter(connection__issuer__in=issuers).delete()
     BillingEvent.objects.filter(issuer__in=issuers).delete()
     ApprovalRequest.objects.filter(issuer__in=issuers).delete()
     CreditNoteLine.objects.filter(credit_note__account__in=accounts).delete()
@@ -49,6 +51,7 @@ def reset(name):
     BillingProvider.objects.filter(issuer__in=issuers).delete()
     accounts.delete()
     NumberSequence.objects.filter(issuer__in=issuers).delete()
+    AccountingConnection.objects.filter(issuer__in=issuers).delete()
     issuers.delete()
     for group in Group.objects.filter(name__startswith=name).order_by("-id"):
         group.delete()
@@ -142,6 +145,20 @@ class World:
         sandbox.secret = made.webhook_secret
         sandbox.row = keys.set_keys(row, api_key=made.api_key, webhook_secret=made.webhook_secret)
         return sandbox
+
+    def books(self, issuer=None, starts_on="2020-01-01"):
+        """The books of a fake accounting connection, with its stored `row` and its
+        `connector`. Redis may still hold those of an earlier database, so they start empty."""
+        from datetime import date
+        from mojo.apps.billing.models import AccountingConnection
+        from mojo.apps.billing.services.accounting import fake
+        row = AccountingConnection.objects.create(
+            issuer=issuer or self.issuer, kind="fake", mode="test", starts_on=date.fromisoformat(starts_on))
+        connector = fake.FakeConnector(mode="test", ref=str(row.pk))
+        books = connector.books
+        books.clear()
+        books.row, books.connector = row, connector
+        return books
 
     def start(self, invoice, **fields):
         """Start an online payment, as a customer's request does."""
@@ -275,10 +292,12 @@ def at_once(count, call):
 
 
 def assert_books(account):
-    """Recompute every balance on the account from its allocation rows."""
+    """Recompute every balance on the account from its allocation rows, and what it owes
+    from its accounting documents."""
     from django.db.models import Sum
     from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt
-    account, credit = fresh(account), 0
+    from mojo.apps.billing.services.accounting import documents
+    account, credit, all_owed = fresh(account), 0, 0
     invoice_attempts = PaymentAttempt.objects.filter(account=account)
     for attempt in invoice_attempts:
         paid = [(p.amount, p.currency) for p in Payment.objects.filter(attempt=attempt)]
@@ -328,8 +347,13 @@ def assert_books(account):
         expected = invoice.total_amount - credited - net if invoice.state == "issued" else 0
         owed = invoice.balance_amount + invoice.written_off_amount
         assert owed == expected, f"invoice {invoice.pk} owes {owed}, rows say {expected}"
+        all_owed += owed
     billed.sort()
     for (one, _, end), (other, start, _) in zip(billed, billed[1:]):
         assert one != other or end <= start, f"a day was billed twice: {billed}"
     assert account.credit_amount == credit, \
         f"account credit is {account.credit_amount}, its payments hold {credit}"
+    posted = sum(document.total_amount for document in documents.read(
+        documents.events(account.issuer, account.mode).filter(account=account)))
+    assert posted == all_owed - credit, \
+        f"accounting says the account owes {posted}, billing says {all_owed - credit}"

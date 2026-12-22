@@ -11,11 +11,12 @@ EDITABLE = {
                        "terms_days", "po_number", "internal_notes"},
     "ShippingOption": {"slug", "name", "speed", "description", "currency", "rule", "amount",
                        "unit_amount", "free_over_amount", "min_days", "max_days", "regions",
-                       "tax_category", "is_active"},
-    "Plan": {"slug", "name", "description", "tax_category", "is_active"},
+                       "tax_category", "accounting_code", "is_active"},
+    "Plan": {"slug", "name", "description", "tax_category", "accounting_code", "is_active"},
     "Subscription": {"custom_unit_amount", "reference", "detail"},
     "Invoice": {"reference", "po_number", "customer_note", "internal_notes",
                 "payment_instructions"},
+    "AccountingConnection": {"starts_on", "is_active"},
 }
 READ = {"view_billing", "manage_billing", "record_payments"}
 OFFICE = {"view_billing", "manage_billing"}
@@ -41,6 +42,8 @@ PERMS = {   # who may read, who may write
     "CreditNoteLine": (OFFICE, {"manage_billing"}),
     "ApprovalRequest": (READ | {"approve_money"}, {"approve_money"}),
     "BillingEvent": (OFFICE, {"manage_billing"}),
+    "AccountingConnection": (SETUP, {"configure_billing"}),
+    "AccountingLink": (OFFICE, {"manage_billing"}),
 }
 
 
@@ -94,7 +97,7 @@ def test_graphs(opts):
         ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Invoice, InvoiceLine,
         PaymentAttempt, PaymentMethod, Plan, Subscription)
     private = {"id", "internal_notes", "reason", "discounts", "shipping", "account", "account_id", "issuer_id", "email", "group", "user",
-               "provider", "provider_id", "provider_ref"}
+               "provider", "provider_id", "provider_ref", "accounting_code"}
     for model in (BillingAccount, Invoice, InvoiceLine, CreditNote, PaymentAttempt, PaymentMethod,
                   Plan, Subscription):
         assert "customer" in model.RestMeta.GRAPHS, f"{model.__name__} needs a customer graph"
@@ -124,7 +127,7 @@ def test_list_queries(opts):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
     from mojo.apps.billing.models import (
-        ApprovalRequest, BillingEvent, BillingProvider, PaymentAttempt, PaymentMethod, ProviderEvent,
+        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, PaymentAttempt, PaymentMethod, ProviderEvent,
         ShippingOption)
     from mojo.apps.billing.services import credits, discounts, pending
     from mojo.helpers import dates
@@ -151,6 +154,8 @@ def test_list_queries(opts):
             account=account, invoice=bill, provider=provider, payment_method=method, amount=5,
             currency="USD", status="failed", expires_at=dates.utcnow())
         ProviderEvent.objects.create(provider=provider, event_ref="x", kind="x", object_kind="payment")
+        AccountingLink.objects.create(connection=w.books(account.issuer).row,
+                                      event=BillingEvent.objects.get(invoice=bill, kind="invoice.issued"))
     headers = w.staff(*bt.STAFF, "configure_billing").headers
     client = Client(HTTP_AUTHORIZATION=headers["Authorization"])
 
@@ -163,7 +168,8 @@ def test_list_queries(opts):
         assert len(got["data"]) == size, f"{url} returned {len(got['data'])} rows"
         return len(queries)
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
-                 "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event"):
+                 "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
+                 "accounting", "accounting_link"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())
