@@ -1,0 +1,324 @@
+"""#14764: mojo.deploy.os_python — detect, repair, verify and undo the AL2023
+OS Python mismatch, on fixture --root trees with a scripted runner.
+
+No live node and no real systemctl: every probe goes through the injected run
+seam, and every file the tool reads or writes lives under a temporary root.
+The five cloud-init files must stay byte-identical to Maestro's
+aws/pin_cloud_init.sh at 379f942e2 (#4076), so the two never fight; that text
+is kept here as a fixture.
+"""
+import json
+import os
+import shutil
+import stat
+import tempfile
+
+from testit import helpers as th
+
+PY39 = "/usr/bin/python3.9"
+
+# Maestro aws/pin_cloud_init.sh at 379f942e2: what its write_if_changed calls
+# produce (printf '%s\n'), reproduced from the script's own text.
+MAESTRO_ARGS = {"cloud-init": "init", "cloud-config": "modules --mode=config",
+                "cloud-final": "modules --mode=final"}
+MAESTRO_DROPIN = ("#4076: use the distro Python for cloud-init.\n[Service]\nExecStart=\n"
+                  "ExecStart=/usr/bin/python3.9 /usr/bin/cloud-init {args}\n")
+MAESTRO_WRAPPER = '#!/bin/sh\nexec /usr/bin/python3.9 /usr/bin/{name} "$@"\n'
+# django-mojo-skeleton aws/README.md:301-305 at 29fd8c4.
+SKELETON_AWS = '#!/bin/bash\nexec /usr/bin/python3.9 -s /usr/bin/aws "$@"\n'
+
+FORBIDDEN = ("alternatives", "dnf install", "reinstall", "rpm -e", "reboot", "systemctl start")
+
+
+class FakeRunner:
+    """run(argv) double: the first rule whose needle is in the joined command
+    wins; anything unmatched succeeds with no output. Records every command."""
+
+    def __init__(self, rules=None):
+        self.rules = list(rules or [])
+        self.commands = []
+
+    def __call__(self, argv, timeout=30):
+        cmd = " ".join(argv)
+        self.commands.append(cmd)
+        for needle, response in self.rules:
+            if needle in cmd:
+                return response
+        return (0, "", "")
+
+
+def _write(root, path, text, mode=0o644):
+    full = root + path
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as handle:
+        handle.write(text)
+    os.chmod(full, mode)
+
+
+def _node(awscli=True, os_id="amzn", version="2023"):
+    """A fixture AL2023 node in the broken state: python3 is 3.12, the vendor
+    scripts carry a /usr/bin/python3 shebang, 3.9 is present."""
+    root = tempfile.mkdtemp(prefix="testit_os_python.")
+    _write(root, "/etc/os-release", f'NAME="Amazon Linux"\nID="{os_id}"\nVERSION_ID="{version}"\n')
+    _write(root, PY39, "", 0o755)
+    for name in ("cloud-init", "cloud-id", "dnf"):
+        _write(root, f"/usr/bin/{name}", "#!/usr/bin/python3\nimport sys\n", 0o755)
+    if awscli:
+        _write(root, "/usr/bin/aws", "#! /usr/bin/python3 -s\nimport awscli\n", 0o755)
+    for unit, args in MAESTRO_ARGS.items():
+        _write(root, f"/usr/lib/systemd/system/{unit}.service",
+               f"[Unit]\nDescription={unit}\n[Service]\nType=oneshot\nExecStart=/usr/bin/cloud-init {args}\n")
+    _write(root, "/etc/systemd/system/cloud-init-local.service.d/skip-ec2.conf",
+           "[Unit]\nConditionPathExists=!/etc/cloud/ec2\n")
+    return root
+
+
+def _broken_runner(extra=None, awscli=True):
+    """The node before repair: python3 is 3.12, vendor tools fail with their
+    known signatures, everything imports under 3.9, and after repair the
+    wrappers and the unit work."""
+    rules = list(extra or [])
+    rules += [
+        ("/usr/bin/python3 -c", (0, "3.12\n", "")),
+        (f"{PY39} -c import importlib.metadata", (0, "", "")),
+        (f"{PY39} -c import dnf", (0, "", "")),
+        (f"{PY39} -c import awscli", (0, "", "") if awscli else (1, "", "No module named 'awscli'")),
+        ("rpm -q awscli-2", (0, "awscli-2-2.15.30-1.amzn2023.noarch", "") if awscli else (1, "", "")),
+        ("/usr/bin/cloud-init --version", (1, "", "importlib.metadata.PackageNotFoundError: "
+                                                  "No package metadata was found for cloud-init")),
+        ("/usr/bin/dnf --version", (1, "", "ModuleNotFoundError: No module named 'dnf'")),
+        ("/usr/bin/aws --version", (1, "", "ModuleNotFoundError: No module named 'awscli'")),
+        ("systemctl cat cloud-final.service", (0, "[Service]\nExecStart=/usr/bin/cloud-init modules --mode=final\n"
+                                                  "ExecStart=\nExecStart=/usr/bin/python3.9 /usr/bin/cloud-init modules --mode=final\n", "")),
+        ("systemctl list-units --failed", (0, "", "")),
+    ]
+    return FakeRunner(rules)
+
+
+def _read(root, path):
+    with open(root + path) as handle:
+        return handle.read()
+
+
+def _destinations(root):
+    found = []
+    for base in ("/etc/systemd/system", "/usr/local/bin"):
+        for directory, _, files in os.walk(root + base):
+            for name in files:
+                found.append(os.path.join(directory, name)[len(root):])
+    return sorted(p for p in found if not p.endswith("skip-ec2.conf"))
+
+
+def _no_forbidden(run, label):
+    for cmd in run.commands:
+        for word in FORBIDDEN:
+            assert word not in cmd, f"{label}: forbidden command issued: {cmd}"
+
+
+def _repair(root, run, reload=True):
+    from mojo.deploy import os_python
+    return os_python.repair(root=root, run=run, reload=reload, owner_uid=os.geteuid())
+
+
+@th.django_unit_test("#14764: a known mismatch is repaired with exactly the expected files")
+def test_repair_writes_expected_files(opts):
+    root = _node()
+    try:
+        before = {p: _read(root, p) for p in ("/usr/bin/cloud-init", "/usr/bin/dnf", "/usr/bin/aws")}
+        skip = _read(root, "/etc/systemd/system/cloud-init-local.service.d/skip-ec2.conf")
+        run = _broken_runner()
+        result = _repair(root, run)
+        assert result["outcome"] == "repaired", result
+        assert result["exit"] == 0, result
+        expected = sorted([f"/etc/systemd/system/{u}.service.d/10-python39.conf" for u in MAESTRO_ARGS]
+                          + ["/usr/local/bin/cloud-init", "/usr/local/bin/cloud-id",
+                             "/usr/local/bin/dnf", "/usr/local/bin/aws"])
+        assert _destinations(root) == expected, _destinations(root)
+        for unit, args in MAESTRO_ARGS.items():
+            path = f"/etc/systemd/system/{unit}.service.d/10-python39.conf"
+            assert _read(root, path) == MAESTRO_DROPIN.format(args=args), f"{path} differs from Maestro #4076"
+            assert stat.S_IMODE(os.stat(root + path).st_mode) == 0o644, path
+        for name in ("cloud-init", "cloud-id"):
+            assert _read(root, f"/usr/local/bin/{name}") == MAESTRO_WRAPPER.format(name=name), name
+        assert _read(root, "/usr/local/bin/dnf") == MAESTRO_WRAPPER.format(name="dnf")
+        assert _read(root, "/usr/local/bin/aws") == SKELETON_AWS
+        for name in ("cloud-init", "cloud-id", "dnf", "aws"):
+            assert stat.S_IMODE(os.stat(root + f"/usr/local/bin/{name}").st_mode) == 0o755, name
+        for path, text in before.items():
+            assert _read(root, path) == text, f"{path} is package-owned and must not change"
+        assert _read(root, "/etc/systemd/system/cloud-init-local.service.d/skip-ec2.conf") == skip
+        reloads = [c for c in run.commands if "daemon-reload" in c]
+        assert len(reloads) == 1, run.commands
+        resets = [c for c in run.commands if "reset-failed" in c]
+        assert resets == ["systemctl reset-failed cloud-init.service cloud-config.service cloud-final.service"], resets
+        _no_forbidden(run, "repair")
+        record = json.loads(_read(root, "/var/lib/mojo/os_python.json"))
+        assert record["outcome"] == "repaired", record
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: without awscli-2 only three wrappers are written")
+def test_repair_without_awscli(opts):
+    root = _node(awscli=False)
+    try:
+        run = _broken_runner(awscli=False)
+        result = _repair(root, run)
+        assert result["outcome"] == "repaired", result
+        wrappers = [p for p in _destinations(root) if p.startswith("/usr/local/bin/")]
+        assert wrappers == ["/usr/local/bin/cloud-id", "/usr/local/bin/cloud-init", "/usr/local/bin/dnf"], wrappers
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: a second run is ok, changes nothing and issues no reload; --no-reload issues no systemctl")
+def test_second_run_and_no_reload(opts):
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        mtimes = {p: os.stat(root + p).st_mtime_ns for p in _destinations(root)}
+        run = _broken_runner()
+        result = _repair(root, run)
+        assert result["outcome"] == "ok", result
+        assert result["exit"] == 0, result
+        assert {p: os.stat(root + p).st_mtime_ns for p in _destinations(root)} == mtimes, "nothing rewritten"
+        assert not [c for c in run.commands if "daemon-reload" in c or "reset-failed" in c], run.commands
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        run = _broken_runner()
+        result = _repair(root, run, reload=False)
+        assert result["outcome"] == "repaired", result
+        changing = [c for c in run.commands if c.startswith("systemctl") and ("reload" in c or "reset" in c)]
+        assert not changing, f"--no-reload must issue no systemctl change: {changing}"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: a changed vendor ExecStart is refused with nothing written, naming the unit")
+def test_changed_execstart_refused(opts):
+    root = _node()
+    try:
+        _write(root, "/usr/lib/systemd/system/cloud-config.service",
+               "[Service]\nExecStart=/usr/bin/cloud-init modules --mode=config --new-flag\n")
+        run = _broken_runner()
+        result = _repair(root, run)
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+        assert "cloud-config.service" in json.dumps(result), result
+        assert _destinations(root) == [], _destinations(root)
+        _no_forbidden(run, "changed ExecStart")
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: a foreign aws wrapper is left alone and its item refused; a symlink destination is refused")
+def test_foreign_destinations(opts):
+    root = _node()
+    try:
+        _write(root, "/usr/local/bin/aws", "#!/bin/sh\n# operator's own\nexec /opt/aws/bin/aws \"$@\"\n", 0o755)
+        result = _repair(root, _broken_runner())
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+        assert result["items"]["aws"]["status"] == "refused", result["items"]
+        assert result["items"]["dnf"]["status"] == "repaired", result["items"]
+        assert "operator's own" in _read(root, "/usr/local/bin/aws"), "the foreign wrapper must be untouched"
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        os.makedirs(root + "/usr/local/bin", exist_ok=True)
+        os.symlink("/usr/bin/true", root + "/usr/local/bin/cloud-id")
+        result = _repair(root, _broken_runner())
+        assert result["items"]["cloud-init"]["status"] == "refused", result["items"]
+        assert os.path.islink(root + "/usr/local/bin/cloud-id"), "the symlink must stay"
+        assert not os.path.exists(root + "/etc/systemd/system/cloud-init.service.d/10-python39.conf"), \
+            "no cloud-init file may be written when one of its destinations is refused"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: cloud-init metadata missing under 3.9 is refused; an unrelated failing tool is unknown; nothing written")
+def test_refused_and_unknown(opts):
+    root = _node()
+    try:
+        run = _broken_runner([(f"{PY39} -c import importlib.metadata", (1, "", "PackageNotFoundError"))])
+        result = _repair(root, run)
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+        assert _destinations(root) == [], _destinations(root)
+    finally:
+        shutil.rmtree(root)
+    root = _node()
+    try:
+        run = _broken_runner([("/usr/bin/dnf --version", (1, "", "Segmentation fault"))])
+        _write(root, "/usr/bin/dnf", "#!/usr/libexec/platform-python\n", 0o755)
+        result = _repair(root, run)
+        assert result["outcome"] == "unknown" and result["exit"] == 3, result
+        assert result["items"]["dnf"]["status"] == "unknown", result["items"]
+        assert _destinations(root) == [], "an unknown problem anywhere means no write"
+        _no_forbidden(run, "unknown")
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: Ubuntu is not_applicable with no probe after os-release")
+def test_not_applicable(opts):
+    from mojo.deploy import os_python
+    root = _node(os_id="ubuntu", version="24.04")
+    try:
+        run = _broken_runner()
+        result = _repair(root, run)
+        assert result["outcome"] == "not_applicable" and result["exit"] == 0, result
+        assert run.commands == [], run.commands
+        result = os_python.check(root=root, run=run)
+        assert result["outcome"] == "not_applicable" and run.commands == [], (result, run.commands)
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: check reports a mismatch with exit 2 and writes nothing")
+def test_check_mismatch(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        run = _broken_runner()
+        result = os_python.check(root=root, run=run)
+        assert result["exit"] == 2, result
+        assert result["items"]["cloud-init"]["status"] == "mismatch", result["items"]
+        assert _destinations(root) == [] and not os.path.exists(root + "/var/lib/mojo"), "check is read-only"
+        _repair(root, _broken_runner())
+        result = os_python.check(root=root, run=_broken_runner())
+        assert result["outcome"] == "ok" and result["exit"] == 0, result
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: a repair whose verification fails is failed, exit 1")
+def test_verify_failure(opts):
+    root = _node()
+    try:
+        run = _broken_runner([("systemctl list-units --failed", (0, "cloud-final.service loaded failed failed", ""))])
+        result = _repair(root, run)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert "cloud-final.service" in json.dumps(result), result
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764: undo removes only exact matches")
+def test_undo(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    try:
+        _repair(root, _broken_runner())
+        with open(root + "/usr/local/bin/dnf", "a") as handle:
+            handle.write("# edited by an operator\n")
+        run = FakeRunner()
+        result = os_python.undo(root=root, run=run, reload=True, owner_uid=os.geteuid())
+        assert result["outcome"] == "undone" and result["exit"] == 0, result
+        assert _destinations(root) == ["/usr/local/bin/dnf"], _destinations(root)
+        assert "edited by an operator" in _read(root, "/usr/local/bin/dnf")
+        assert [c for c in run.commands if "daemon-reload" in c], "removing drop-ins reloads"
+        _no_forbidden(run, "undo")
+        assert _read(root, "/usr/bin/cloud-init").startswith("#!/usr/bin/python3"), "vendor files untouched"
+    finally:
+        shutil.rmtree(root)

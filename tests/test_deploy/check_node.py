@@ -1348,3 +1348,117 @@ def test_profile_section_honours_the_conf_key_and_never_reads_the_conf(opts):
 def test_profile_is_a_section(opts):
     from mojo.deploy import check_node
     assert "profile" in check_node.SECTIONS, f"profile must be a selectable section: {check_node.SECTIONS}"
+
+
+# ---------------------------------------------------------------------------
+# os_tools — the AL2023 OS Python mismatch (#14764)
+# ---------------------------------------------------------------------------
+
+AL2023 = 'NAME="Amazon Linux"\nID="amzn"\nVERSION_ID="2023"'
+CLOUD_INIT_BROKEN = ("Traceback (most recent call last):\nimportlib.metadata.PackageNotFoundError: "
+                     "No package metadata was found for cloud-init")
+
+
+def _os_tools(rules):
+    from mojo.deploy import check_node as cn
+    report = cn.Report()
+    run = FakeRunner(list(rules) + [("cat /etc/os-release", (0, AL2023, ""))])
+    cn.check_os_tools(report, run, PROJ)
+    return report, run
+
+
+def _no_fail_no_repair(report, run, label):
+    from mojo.deploy import check_node as cn
+    th.assert_true(all(f["status"] != cn.FAIL for f in report.findings),
+                   f"{label}: os_tools never FAILs: {report.findings}")
+    for cmd in run.commands:
+        th.assert_true("os_python repair" not in cmd and "tee " not in cmd and "systemctl daemon" not in cmd
+                       and "reset-failed" not in cmd,
+                       f"{label}: os_tools is read-only, issued {cmd}")
+
+
+@th.django_unit_test()
+def test_os_tools_section_registered(opts):
+    """#14764: the section exists and --section os_tools is accepted."""
+    from mojo.deploy import check_node as cn
+    th.assert_in("os_tools", cn.SECTIONS,
+                 "os_tools must be a section, so --section os_tools is accepted")
+    import inspect
+    th.assert_in('"os_tools" in wanted', inspect.getsource(cn.main),
+                 "main must run the os_tools section when it is wanted")
+
+
+@th.django_unit_test()
+def test_os_tools_healthy(opts):
+    from mojo.deploy import check_node as cn
+    report, run = _os_tools([("cloud-init --version", (0, "/usr/bin/cloud-init 22.2.2", "")),
+                             ("dnf --version", (0, "4.14.0", "")),
+                             ("list-units --failed", (0, "", ""))])
+    statuses = _statuses(report, "os_tools")
+    th.assert_eq(statuses.get("cloud-init"), cn.PASS, f"{report.findings}")
+    th.assert_eq(statuses.get("dnf"), cn.PASS, f"{report.findings}")
+    th.assert_eq(statuses.get("cloud-* units"), cn.PASS, f"{report.findings}")
+    _no_fail_no_repair(report, run, "healthy")
+
+
+@th.django_unit_test()
+def test_os_tools_cloud_init_broken_names_cause_and_fix(opts):
+    from mojo.deploy import check_node as cn
+    report, run = _os_tools([("cloud-init --version", (1, CLOUD_INIT_BROKEN, "")),
+                             ("test -x /usr/bin/python3.9", (0, "", "")),
+                             ("/usr/bin/python3 --version", (0, "Python 3.12.3", ""))])
+    finding = _find(report, "os_tools", "cloud-init broken")
+    th.assert_true(finding is not None, f"{report.findings}")
+    th.assert_eq(finding["status"], cn.WARN, f"{finding}")
+    th.assert_in("Python 3.12.3", finding["detail"], "the cause names python3 and its version")
+    th.assert_in("python3.9", finding["detail"], "the cause names 3.9")
+    th.assert_in("python3 -m mojo.deploy.os_python repair", finding["fix"], "fix names the module")
+    _no_fail_no_repair(report, run, "cloud-init broken")
+
+    report, run = _os_tools([("cloud-init --version", (1, CLOUD_INIT_BROKEN, "")),
+                             ("test -x /usr/bin/python3.9", (1, "", ""))])
+    finding = _find(report, "os_tools", "cloud-init broken")
+    th.assert_true("python3.9" not in finding["detail"], f"no cause line without 3.9: {finding}")
+
+
+@th.django_unit_test()
+def test_os_tools_failed_units_dnf_and_timeouts(opts):
+    from mojo.deploy import check_node as cn
+    report, run = _os_tools([("list-units --failed", (0, "cloud-final.service loaded failed failed Execute cloud user/final scripts", ""))])
+    finding = _find(report, "os_tools", "failed cloud-init units")
+    th.assert_true(finding and "cloud-final.service" in finding["detail"], f"{report.findings}")
+    th.assert_eq(finding["status"], cn.WARN, f"{finding}")
+
+    report, _ = _os_tools([("dnf --version", (1, "ModuleNotFoundError: No module named 'dnf'", ""))])
+    th.assert_eq(_statuses(report, "os_tools").get("dnf broken"), cn.WARN, f"{report.findings}")
+    report, _ = _os_tools([("dnf --version", (1, "Error: This command has to be run with superuser privileges (under the root user on most systems).", ""))])
+    th.assert_eq(_statuses(report, "os_tools").get("dnf needs root"), cn.INFO, f"{report.findings}")
+
+    report, run = _os_tools([("list-units --failed", (124, "", "timed out"))])
+    th.assert_eq(_statuses(report, "os_tools").get("cloud-* units unread"), cn.INFO, f"{report.findings}")
+    _no_fail_no_repair(report, run, "timeout")
+
+
+@th.django_unit_test()
+def test_os_tools_other_os_absent_cloud_init_and_direct_callers(opts):
+    from mojo.deploy import check_node as cn
+    report = cn.Report()
+    run = FakeRunner([("cat /etc/os-release", (0, 'ID=ubuntu\nVERSION_ID="24.04"', ""))])
+    cn.check_os_tools(report, run, PROJ)
+    findings = _findings(report, "os_tools")
+    th.assert_eq(len(findings), 1, f"Ubuntu gets one INFO: {findings}")
+    th.assert_eq(findings[0]["status"], cn.INFO, f"{findings}")
+    th.assert_eq(len(run.commands), 1, f"no probe after os-release: {run.commands}")
+
+    report, _ = _os_tools([("command -v cloud-init", (1, "", ""))])
+    th.assert_eq(_statuses(report, "os_tools").get("cloud-init absent"), cn.INFO, f"{report.findings}")
+
+    report, run = _os_tools([("grep -rlI /usr/bin/dnf", (0, "/etc/cron.d/security-updates", ""))])
+    finding = _find(report, "os_tools", "absolute path")
+    th.assert_true(finding and finding["status"] == cn.WARN and "security-updates" in finding["detail"],
+                   f"{report.findings}")
+    _no_fail_no_repair(report, run, "direct callers")
+
+    report, _ = _os_tools([("os_python.json", (0, json.dumps({"action": "repair", "outcome": "refused", "at": "x"}), ""))])
+    finding = _find(report, "os_tools", "last os_python outcome")
+    th.assert_true(finding and finding["status"] == cn.WARN, f"a refused last outcome warns: {report.findings}")
