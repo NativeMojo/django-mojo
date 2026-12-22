@@ -426,10 +426,10 @@ def _remove_checked(full, content, rename=None, remove=None, read=None, link=Non
     "absent", "foreign" (not ours, never touched: a symlink, a directory or
     other non-regular file, or other bytes), "removed", "changed" (what was
     moved aside was not exactly ours by then; nothing of it is deleted) or
-    "check_failed" (``error`` says why; nothing is deleted). ``leftover`` is
-    the private name when what was moved aside could not be put back.
-    A failed deletion of a verified file is still raised, after the file is
-    put back; its message names any private name left behind.
+    "check_failed" (``error`` says why; nothing is deleted) or
+    "remove_failed" (the verified file could not be moved, or not deleted;
+    it is put back the same way). ``leftover`` is the private name when what was moved aside
+    could not be put back.
     ``rename``, ``remove``, ``read`` and ``link`` are seams for fixture tests."""
     rename = rename or os.rename
     remove = remove or os.unlink
@@ -465,6 +465,8 @@ def _remove_checked(full, content, rename=None, remove=None, read=None, link=Non
             rename(full, tmp)
         except FileNotFoundError:
             return "changed", None, None  # gone meanwhile: nothing of ours to delete
+        except OSError as err:
+            return "remove_failed", None, err  # not moved: still at its name
         # Everything after the move is guarded: an error here takes the same
         # way back as a byte mismatch.
         error = None
@@ -479,11 +481,9 @@ def _remove_checked(full, content, rename=None, remove=None, read=None, link=Non
             try:
                 remove(tmp)
             except OSError as err:
-                # Put our own file back rather than leave it under a private name.
-                leftover = _put_back(tmp, full, link)
-                if leftover:
-                    raise OSError(err.errno, f"{err.strerror}; {full} is kept at {leftover}") from err
-                raise
+                # Put our own file back rather than leave it under a private
+                # name; the caller fails this tool and carries on (315542).
+                return "remove_failed", _put_back(tmp, full, link), err
             return "removed", None, None
     # Not exactly ours any more (another file, or ours edited in place), or
     # not checkable: put it back, never over a newer name.
@@ -788,13 +788,20 @@ def _repair_locked(root, run, reload, context, items, write=_create_new, pending
     return _result("repair", "repaired" if repaired else "ok", context, items, problems, **extra)
 
 
+# _remove_checked states that keep the file and fail its tool -> reason.
+FAILED_REASONS = {"changed": "changed_during_undo", "check_failed": "undo_check_failed",
+                  "remove_failed": "remove_failed"}
+
+
 def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename=None,
          read=None, link=None):
     """Remove only destinations holding exactly what repair writes, and only
     the very file that was checked (see _remove_checked). A file that changed
     between the check and the removal is kept, and its tool is ``failed``
     (``changed_during_undo``); one whose check could not complete is kept and
-    ``failed`` (``undo_check_failed``). A file moved aside that could not be
+    ``failed`` (``undo_check_failed``), and so is one that could not be
+    moved or deleted (``remove_failed``); undo carries on. A file moved
+    aside that could not be
     put back is named in ``problems`` and ``kept_aside``. A name an earlier
     undo left aside makes its tool ``failed`` (``stranded_from_earlier_undo``)
     and is never touched. The record is checked before the first removal; a
@@ -833,7 +840,8 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
                                                              read, link)
                     if leftover:
                         kept_aside.append(leftover[len(root):])
-                    if state in ("removed", "changed", "check_failed") and path.endswith(".conf") \
+                    if state in ("removed", "changed", "check_failed", "remove_failed") \
+                            and path.endswith(".conf") \
                             and not os.path.lexists(root + path):
                         # A drop-in gone from its public name, removed or left
                         # aside, changes what systemd must load.
@@ -844,16 +852,17 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
                         if not failed:
                             items[tool].update(status="undone", reason="removed")
                         continue
-                    if state not in ("changed", "check_failed"):
+                    if state not in FAILED_REASONS:
                         if state == "foreign":
                             kept.append(path)
                         continue
                     kept.append(path)
                     if not failed:
-                        reason = "changed_during_undo" if state == "changed" else "undo_check_failed"
-                        items[tool].update(status="failed", reason=reason)
+                        items[tool].update(status="failed", reason=FAILED_REASONS[state])
                     failed = True
-                    what = "changed during undo" if state == "changed" else f"could not be checked ({error})"
+                    what = {"changed": "changed during undo",
+                            "check_failed": f"could not be checked ({error})",
+                            "remove_failed": f"could not be deleted ({error})"}[state]
                     if leftover:
                         problems.append(f"{path} {what} and could not be put back; it is kept at "
                                         f"{leftover[len(root):]}")

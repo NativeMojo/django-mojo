@@ -819,6 +819,9 @@ A file swapped in or edited in place meanwhile is put back (never over a newer
 one), and that tool is `failed` (`changed_during_undo`). If the check after
 the move cannot complete (a read error), the file is put back the same way and
 the tool is `failed` (`undo_check_failed`); nothing moved aside is deleted.
+A verified file that cannot be moved or deleted is put back too, and its tool
+is `failed` (`remove_failed`). Either way `undo` carries on with every other
+destination and exits 1.
 When a file cannot be put back, it stays in its own directory under a private
 name starting `.os-python-undo-`, which `problems` and the record's
 `kept_aside` name. Any such name makes later `undo` runs `failed`
