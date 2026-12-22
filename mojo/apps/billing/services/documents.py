@@ -31,7 +31,7 @@ def values(invoice):
     paid = [row for row in received if row["method_kind"] != "goodwill"]
     color = issuer.get("brand_color", "")
     return {
-        "number": invoice.number, "status": invoice.customer_status(),
+        "number": invoice.number, "status": invoice.page_status(),
         "is_test": invoice.mode == "test", "currency": invoice.currency,
         "issued_on": invoice.issued_on, "due_on": invoice.due_on,
         "po_number": invoice.po_number, "reference": invoice.reference,

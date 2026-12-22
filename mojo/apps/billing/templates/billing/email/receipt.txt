@@ -5,7 +5,7 @@
 Thank you. {{ business.name }} received your payment of {{ amount|money:currency }} on {{ received_on|date:"j F Y" }}.
 {% for bill in bills %}
 Invoice {{ bill.number }}: {{ bill.amount|money:currency }}
-See the receipt: {{ bill.url }}
+See the invoice and receipt: {{ bill.url }}
 {% endfor %}{% if credit_amount %}
 {{ credit_amount|money:currency }} of it is credit on your account.
 {% endif %}

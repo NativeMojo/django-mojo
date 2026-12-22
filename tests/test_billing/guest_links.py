@@ -147,7 +147,7 @@ def test_needs_no_origins(opts):
 def test_not_payable(opts):
     from mojo.apps.billing.models import PaymentAttempt
     from mojo.apps.billing.services import attempts, invoices, links
-    w = bt.World(opts, "link-not")
+    w = bt.World(opts, "link-not", payment_instructions="Bank: 77")
     sandbox, account = w.provider(), w.account(mode="test")
     paid, moving, held, closed, print_only = (w.issued(account) for _ in range(5))
     w.pay(account, 100, paid)
@@ -164,9 +164,14 @@ def test_not_payable(opts):
         shown = links.show(link)
         assert (shown["status"], shown["can_pay"]) == (status, False), f"{status}: {shown['status']} {shown['can_pay']}"
         assert bool(shown["html"]["receipt"]) == (status == "paid"), f"{status}: a receipt is for money"
+        page = shown["html"]["invoice"]
+        assert "Bank: 77" not in page, f"{status}: it asks for money that may be paid already"
+        assert ("Payment on its way" in page) == (status == "processing"), f"{status}: the bill says something else"
         assert bt.refusal(_pay, link, bill) == code, f"a {status} bill"
     link, _ = _link(print_only, can_pay=False, minutes=15)
-    assert links.show(link)["can_pay"] is False, "a link for printing has no button"
+    shown = links.show(link)
+    assert shown["can_pay"] is False, "a link for printing has no button"
+    assert "Bank: 77" in shown["html"]["invoice"], "but it says how to pay"
     assert bt.refusal(_pay, link, print_only) == "wrong_state", "and cannot pay"
     assert sandbox.calls().count("start_payment") == before, "nothing was started"
 

@@ -193,11 +193,18 @@ class Invoice(Revisioned, MojoModel):
         return day and day.isoformat()
 
     def payment_on_its_way(self):
-        """A payment is at the bank, or waits for a person to look at it."""
-        from mojo.apps.billing.models import PaymentAttempt
+        """A payment is at the bank, waits for a person to look at it, or autopay has
+        started one that has no result yet."""
+        from mojo.apps.billing.models.payment_attempt import AUTOPAY, PaymentAttempt
         return bool(self.balance_amount and (
-            self.pending_amount
-            or PaymentAttempt.objects.filter(invoice=self, status="held").exists()))
+            self.pending_amount or PaymentAttempt.objects.filter(
+                Q(status="held") | Q(source=AUTOPAY, status__in=("created", "unknown")),
+                invoice=self).exists()))
+
+    def page_status(self):
+        """The status on the bill itself and on its page, which offers no payment
+        while one is on its way."""
+        return "processing" if self.payment_on_its_way() else self.customer_status()
 
     def payable_online(self, own_page=False):
         from mojo.apps.billing.services import providers

@@ -133,7 +133,7 @@ An invoice with `mode` `test` is not a real bill. Mark it clearly.
 | `POST /api/billing/my/pay/<invoice uuid>` | `pay_account_billing` | Start a payment |
 | `GET /api/billing/my/payment/<payment uuid>` | `view_account_billing` | How it is doing |
 
-Show a pay button when the full invoice has `can_pay_online`. It is `false` while money is on its way, or while a payment needs a person. It says that the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
+Show a pay button when the full invoice has `can_pay_online`. It is `false` while money is on its way, while autopay is charging it, or while a payment needs a person. It says that the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
 
 ```
 POST /api/billing/my/pay/<invoice uuid>
@@ -290,7 +290,7 @@ The page itself is `GET /api/billing/pay` and the same for everyone. It reads th
 | `POST /api/billing/guest/payment` | `token` | `status`, `amount` and `currency` of the last payment started from a link to this invoice |
 
 - `html` is ready to show and safe to put in a page. It brings its own styles. `receipt` is empty until money was paid.
-- `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, and one that waits for a person.
+- `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, an autopay charge without a result yet, and a payment that waits for a person.
 - `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again and show it.
 - The rules for `idempotency_key`, `payment.status`, `payment_in_progress`, `payment_refused` and `provider_unavailable` are those of [`my/pay`](#pay-an-invoice-online).
 - A link that is unknown, expired or revoked, or whose invoice is void, always answers 404 `not_found`. So does one that was emailed to an address the account no longer has.
