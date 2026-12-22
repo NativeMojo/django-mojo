@@ -433,10 +433,10 @@ def test_publish_fault_before_rules_retried(opts):
         fault = _FailOnce(Event.record_event_metrics)
         with mock.patch.object(Event, "record_event_metrics", lambda self: fault(self)):
             try:
-                rep.report(path)
-                raise AssertionError("the injected fault reaches the caller")
-            except RuntimeError:
-                pass
+                first = rep.report(path)
+            except RuntimeError as err:
+                raise AssertionError(f"a publish fault is counted, not raised (315697 B): {err!r}")
+        assert first.get("failed") == 1, first
         th.run_pending_jobs(channel=HANDLERS)
         assert len(_events()) == 1 and _incidents() == [], (_outcomes(), _incidents())
         assert _events()[0].metadata.get("os_python_published") is False, _events()[0].metadata
@@ -466,10 +466,10 @@ def test_publish_fault_after_incident_not_republished(opts):
         assert fault is not None, "the published flag is set after publish() returns"
         with mock.patch.object(rep, "_mark_published", fault):
             try:
-                rep.report(path)
-                raise AssertionError("the injected fault reaches the caller")
-            except RuntimeError:
-                pass
+                first = rep.report(path)
+            except RuntimeError as err:
+                raise AssertionError(f"a publish fault is counted, not raised (315697 B): {err!r}")
+        assert first.get("failed") == 1, first
         th.run_pending_jobs(channel=HANDLERS)
         th.run_pending_jobs(channel=HANDLERS)
         assert _events()[0].incident_id is not None, "the incident was attached before the fault"
@@ -530,3 +530,87 @@ def test_history_loss_from_history_reported_once(opts):
         assert _outcomes().count("repaired") == 1 and _outcomes().count("ok") == 1, _outcomes()
     finally:
         shutil.rmtree(root)
+
+
+# ── Lead decisions 315697 A and B (Brenda's 315694): a stable identity for cut lists; a bounded publish retry ──
+
+@th.django_unit_test("#14766 315697 A: an undo with 100 paths, reported before and after a repair, is one event and one push")
+def test_long_list_reported_once_across_history(opts):
+    import shutil
+    from test_deploy import os_python as t
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import RuleSet
+    from mojo.deploy import os_python as op
+    _clean()
+    RuleSet.ensure_os_python_rules()
+    root = t._node()
+    try:
+        t._repair(root, t._broken_runner())
+        for i in range(100):
+            open(os.path.join(root + "/usr/local/bin", ".os-python-undo-dnf-1234567-%012x" % i), "w").close()
+        undone = op.undo(root=root, run=t.FakeRunner(), owner_uid=os.geteuid(), reload=False)
+        assert undone["outcome"] == "failed" and len(undone["kept_aside"]) == 100, undone["outcome"]
+        with _maestro() as push:
+            rep.report(_node_record(root))
+            th.run_pending_jobs(channel=HANDLERS)
+            t._repair(root, t._broken_runner())
+            rep.report(_node_record(root))
+            th.run_pending_jobs(channel=HANDLERS)
+            th.run_pending_jobs(channel=HANDLERS)
+        undo_events = [e for e in _events() if e.metadata.get("action") == "undo"]
+        assert len(undo_events) == 1, f"one event for one undo, got {_outcomes()}"
+        assert push.call_count == 1, f"one Maestro push, got {push.call_count}"
+        assert "80 more" in undo_events[0].details, undo_events[0].details
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14766 315697 A: two undos sharing their first 20 paths but differing later are two events")
+def test_shared_prefix_lists_distinct(opts):
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    _clean()
+    prefix = [f"/usr/local/bin/.os-python-undo-dnf-1-{n:04d}" for n in range(20)]
+    items = {"dnf": {"status": "failed", "reason": "stranded_from_earlier_undo"}}
+    for digest in ("a" * 64, "b" * 64):
+        rep.report(_write(opts, _record("failed", action="undo", items=items, kept_aside=prefix,
+                                        kept_aside_more=5, kept_aside_sha256=digest)))
+    assert len(_events()) == 2, f"two distinct undos, got {_outcomes()}"
+
+
+@th.django_unit_test("#14766 315697 B: a history entry whose publish always fails is tried twice and never blocks the current ok")
+def test_publish_failing_every_time(opts):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+    from mojo.apps.incident.management.commands import report_os_python as rep
+    from mojo.apps.incident.models import Event, RuleSet
+    _clean()
+    RuleSet.ensure_os_python_rules()
+    failed = _record("failed", problems=["boot failure"], at="2026-12-21T00:00:00+00:00")
+    failed.pop("context")
+    path = _write(opts, _record("ok", at="2026-12-21T01:00:00+00:00", history=[failed]))
+    real = Event.publish
+    calls = []
+
+    def always_fails(self, *args, **kwargs):
+        calls.append(self.pk)
+        raise RuntimeError("publish fault before the rules run")
+
+    exits = []
+    with _maestro() as push, mock.patch.object(Event, "publish", always_fails):
+        for run in range(3):
+            try:
+                call_command("report_os_python", record=path)
+                exits.append(0)
+            except CommandError:
+                exits.append(1)
+            except RuntimeError as err:
+                raise AssertionError(f"run {run}: one entry's failure stopped the report: {err!r}")
+            if run == 0:
+                assert "ok" in _outcomes(), f"the current ok is recorded on the first run: {_outcomes()}"
+    assert len(calls) == 2, f"exactly two publish attempts across three runs, got {len(calls)}"
+    assert exits == [1, 1, 0], f"non-zero only when an entry failed in that run: {exits}"
+    event = [e for e in _events() if e.metadata.get("outcome") == "failed"][0]
+    assert event.metadata.get("os_python_publish_attempts") == 2, event.metadata
+    assert event.metadata.get("os_python_publish_failed") is True, event.metadata
+    assert len(_events()) == 2 and push.call_count == 0, (_outcomes(), push.call_count)
+    del real
