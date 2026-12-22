@@ -151,12 +151,17 @@ class LoggerMiddleware:
                      or request_helper.sensitive_body_label(request))
         if sensitive:
             return json.dumps({"sensitive_body": sensitive})
-        if LOGIT_DEBUG_ALL:
+        if LOGIT_DEBUG_ALL and not response.streaming:
             return response.content
 
         # Check for log_context first (fastest path)
         if hasattr(response, 'log_context') and response.log_context:
             return json.dumps(response.log_context)
+
+        # A streamed body has no `content`, and reading it here would use it up
+        # before the client gets it.
+        if response.streaming:
+            return f"Response: {response.status_code}, streamed"
 
         # Conditional processing based on fast checks
         if not self.should_log_full_content(request, response):

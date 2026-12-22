@@ -267,6 +267,24 @@ def test_streaming_password_error_is_eager(opts):
         "sent and the client silently receives a truncated file")
 
 
+@th.django_unit_test("a vault file downloads over HTTP and the download is recorded")
+def test_download_over_http(opts):
+    """The body is streamed, and the request-logging middleware used to read
+    `content` from it: every download answered 500 after a granted row."""
+    from mojo.apps.filevault.models import VaultFile
+    from mojo.apps.filevault.services import vault as vault_service
+
+    before = _logs(opts, vault_file_id=opts.file_id, action="download", result="granted").count()
+    token = vault_service.generate_download_token(
+        VaultFile.objects.get(pk=opts.file_id), "127.0.0.1", ttl=60)
+    resp = opts.client.get(f"/api/filevault/file/download/{token}")
+    assert_eq(resp.status_code, 200,
+              f"a valid download token must return the file: {str(resp.response)[:200]}")
+    assert_eq(resp.response, "tenant A secret file", "the whole decrypted file must arrive")
+    assert_eq(_logs(opts, vault_file_id=opts.file_id, action="download", result="granted").count(),
+              before + 1, "exactly one granted download row must be written")
+
+
 @th.django_unit_test("cleanup")
 def test_vault_access_log_cleanup(opts):
     from mojo.apps.account.models import User, Group
