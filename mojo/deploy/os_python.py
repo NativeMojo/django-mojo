@@ -400,7 +400,10 @@ def _atomic_write(full, content, mode):
         raise
 
 
-def _remove_checked(full, content, rename=None, remove=None):
+UNDO_PREFIX = ".os-python-undo-"
+
+
+def _remove_checked(full, content, rename=None, remove=None, read=None, link=None):
     """Delete ``full`` only if it is the file that was checked.
 
     The file is opened without following links, and its type (on the raw
@@ -409,70 +412,122 @@ def _remove_checked(full, content, rename=None, remove=None):
     if its (st_dev, st_ino) is the handle's AND the file, re-read from offset
     0 through the checked handle, still holds exactly ``content`` at exactly
     its size: an in-place edit keeps the inode, so identity alone is not
-    enough. Anything else that was moved aside is linked back to ``full``
-    (link() never replaces an existing name) and kept.
+    enough. Anything else that was moved aside, and anything moved aside when
+    the check after the move cannot complete (an OSError there), is linked
+    back to ``full`` (link() never replaces an existing name) and kept; the
+    private name is dropped only after that link succeeded. Nothing moved
+    aside is ever deleted on those paths.
 
     Accepted residual: a writer that already holds the file open can still
     write between that final read and the unlink. After the move no new
     opener can reach the file by its public name.
 
-    Returns (state, leftover): state is "absent", "foreign" (not ours, never
-    touched: a symlink, a directory or other non-regular file, or other
-    bytes), "removed" or "changed" (what was moved aside was not exactly
-    ours by then; nothing of it is deleted). ``leftover`` is the private
-    name when it could not be put back because ``full`` was taken again.
-    ``rename`` and ``remove`` are seams for fixture tests."""
+    Never raises for a check: returns (state, leftover, error). state is
+    "absent", "foreign" (not ours, never touched: a symlink, a directory or
+    other non-regular file, or other bytes), "removed", "changed" (what was
+    moved aside was not exactly ours by then; nothing of it is deleted) or
+    "check_failed" (``error`` says why; nothing is deleted). ``leftover`` is
+    the private name when what was moved aside could not be put back.
+    A failed deletion of a verified file is still raised, after the file is
+    put back; its message names any private name left behind.
+    ``rename``, ``remove``, ``read`` and ``link`` are seams for fixture tests."""
     rename = rename or os.rename
     remove = remove or os.unlink
+    read = read or _read_upto
+    link = link or (lambda src, dst: os.link(src, dst, follow_symlinks=False))
     try:
         fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return "absent", None
+        return "absent", None, None
     except OSError:
-        return "foreign", None  # a symlink (ELOOP), or not openable
+        return "foreign", None, None  # a symlink (ELOOP), or not openable
     # The type is checked on the raw descriptor: os.fdopen raises on a
     # directory, and that must not stop undo for the other destinations.
     try:
         checked = os.fstat(fd)
     except OSError:
         os.close(fd)
-        return "foreign", None
+        return "foreign", None, None
     if not stat.S_ISREG(checked.st_mode):
         os.close(fd)
-        return "foreign", None
+        return "foreign", None, None
     expected = content.encode()
     with os.fdopen(fd, "rb") as handle:
-        if _read_upto(handle.fileno(), len(expected) + 1) != expected:
-            return "foreign", None
+        try:
+            first = read(handle.fileno(), len(expected) + 1)
+        except OSError as err:
+            return "check_failed", None, err  # nothing moved yet
+        if first != expected:
+            return "foreign", None, None
         tmp = os.path.join(os.path.dirname(full),
-                           f".os-python-undo-{os.getpid()}-{os.urandom(6).hex()}")
+                           f"{UNDO_PREFIX}{os.path.basename(full)}-{os.getpid()}-{os.urandom(6).hex()}")
         try:
             rename(full, tmp)
         except FileNotFoundError:
-            return "changed", None  # gone meanwhile: nothing of ours to delete
-        moved = os.lstat(tmp)
-        same_file = (moved.st_dev, moved.st_ino) == (checked.st_dev, checked.st_ino)
-        if same_file and os.fstat(handle.fileno()).st_size == len(expected) \
-                and _read_upto(handle.fileno(), len(expected) + 1) == expected:
+            return "changed", None, None  # gone meanwhile: nothing of ours to delete
+        # Everything after the move is guarded: an error here takes the same
+        # way back as a byte mismatch.
+        error = None
+        try:
+            moved = os.lstat(tmp)
+            same_file = (moved.st_dev, moved.st_ino) == (checked.st_dev, checked.st_ino)
+            exact = same_file and os.fstat(handle.fileno()).st_size == len(expected) \
+                and read(handle.fileno(), len(expected) + 1) == expected
+        except OSError as err:
+            exact, error = False, err
+        if exact:
             try:
                 remove(tmp)
-            except OSError:
+            except OSError as err:
                 # Put our own file back rather than leave it under a private name.
-                with contextlib.suppress(OSError):
-                    os.link(tmp, full, follow_symlinks=False)
-                    os.unlink(tmp)
+                leftover = _put_back(tmp, full, link)
+                if leftover:
+                    raise OSError(err.errno, f"{err.strerror}; {full} is kept at {leftover}") from err
                 raise
-            return "removed", None
-    # Not exactly ours any more (another file, or ours edited in place): put
-    # it back, never over a newer name, and drop the private name only after
-    # the link succeeded.
+            return "removed", None, None
+    # Not exactly ours any more (another file, or ours edited in place), or
+    # not checkable: put it back, never over a newer name.
+    return ("check_failed" if error else "changed"), _put_back(tmp, full, link), error
+
+
+def _put_back(tmp, full, link):
+    """Link ``tmp`` back to ``full`` (never over an existing name), then drop
+    ``tmp``. Returns ``tmp`` if it is still there, else None."""
     try:
-        os.link(tmp, full, follow_symlinks=False)
+        link(tmp, full)
     except OSError:
-        return "changed", tmp
-    with contextlib.suppress(OSError):
+        return tmp
+    try:
         os.unlink(tmp)
-    return "changed", None
+    except OSError:
+        return tmp
+    return None
+
+
+def _stranded(root):
+    """{tool: [private paths]} for names an earlier undo left aside in a
+    destination directory. A name that carries a destination's file name
+    belongs to that tool; any other belongs to every tool with a destination
+    in that directory. Read only: nothing is deleted or renamed."""
+    dirs = {}
+    for tool in TOOLS:
+        for path, _mode, _content in owned_files(tool):
+            dirs.setdefault(os.path.dirname(path), []).append((tool, os.path.basename(path)))
+    found = {}
+    for directory, owners in sorted(dirs.items()):
+        try:
+            names = sorted(os.listdir(root + directory))
+        except OSError:
+            continue
+        for name in names:
+            if not name.startswith(UNDO_PREFIX):
+                continue
+            rest = name[len(UNDO_PREFIX):]
+            tools = {tool for tool, base in owners if rest.startswith(base + "-")} \
+                or {tool for tool, _base in owners}
+            for tool in sorted(tools):
+                found.setdefault(tool, []).append(f"{directory}/{name}")
+    return found
 
 
 def _read_upto(fd, limit):
@@ -530,7 +585,7 @@ def _record_value(result):
     value = {key: result[key] for key in ("schema", "action", "outcome", "exit") if key in result}
     value["items"] = {tool: {"status": item.get("status"), "reason": item.get("reason")}
                       for tool, item in result.get("items", {}).items()}
-    for key in ("written", "removed"):
+    for key in ("written", "removed", "kept_aside"):
         if key in result:
             value[key] = list(result[key])
     value["deferred"] = bool(result.get("deferred"))
@@ -733,58 +788,87 @@ def _repair_locked(root, run, reload, context, items, write=_create_new, pending
     return _result("repair", "repaired" if repaired else "ok", context, items, problems, **extra)
 
 
-def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename=None):
+def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename=None,
+         read=None, link=None):
     """Remove only destinations holding exactly what repair writes, and only
     the very file that was checked (see _remove_checked). A file that changed
     between the check and the removal is kept, and its tool is ``failed``
-    (``changed_during_undo``). The record is checked before the first
-    removal; a failure after it is ``failed`` (exit 1) and lists ``removed``.
-    ``remove`` and ``rename`` are seams for fixture tests."""
+    (``changed_during_undo``); one whose check could not complete is kept and
+    ``failed`` (``undo_check_failed``). A file moved aside that could not be
+    put back is named in ``problems`` and ``kept_aside``. A name an earlier
+    undo left aside makes its tool ``failed`` (``stranded_from_earlier_undo``)
+    and is never touched. The record is checked before the first removal; a
+    failure after it is ``failed`` (exit 1) and lists ``removed``.
+    ``remove``, ``rename``, ``read`` and ``link`` are seams for fixture tests."""
     outcome, context = _identity_outcome(root)
     if outcome:
         return _result("undo", outcome, context, {})
     items = {}
     removed = []
+    kept_aside = []
     problems = []
-    dropins_removed = False
+    dropins_changed = False
     with _locked(root, owner_uid):
         try:
             _record_safe(root, owner_uid)
         except (OSError, RuntimeError) as err:
             return _result("undo", "refused", context, items, [str(err)], removed=removed)
         pending = _deferral_pending(root)
+        stranded = _stranded(root)
+        for tool, paths in stranded.items():
+            for path in paths:
+                if path not in kept_aside:
+                    kept_aside.append(path)
+                    problems.append(f"{path} was left aside by an earlier undo; it is kept for "
+                                    "the operator to restore or remove")
         try:
             for tool in TOOLS:
-                gone, kept, changed = [], [], []
-                items[tool] = {"status": "untouched", "reason": "nothing_ours",
-                               "removed": gone, "kept": kept}
+                gone, kept = [], []
+                failed = tool in stranded
+                items[tool] = ({"status": "failed", "reason": "stranded_from_earlier_undo"} if failed
+                               else {"status": "untouched", "reason": "nothing_ours"})
+                items[tool].update(removed=gone, kept=kept)
                 for path, _mode, content in owned_files(tool):
-                    state, leftover = _remove_checked(root + path, content, rename, remove)
+                    state, leftover, error = _remove_checked(root + path, content, rename, remove,
+                                                             read, link)
+                    if leftover:
+                        kept_aside.append(leftover[len(root):])
+                    if state in ("removed", "changed", "check_failed") and path.endswith(".conf") \
+                            and not os.path.lexists(root + path):
+                        # A drop-in gone from its public name, removed or left
+                        # aside, changes what systemd must load.
+                        dropins_changed = True
                     if state == "removed":
                         gone.append(path)
                         removed.append(path)
-                        dropins_removed = dropins_removed or path.endswith(".conf")
-                        if not changed:
+                        if not failed:
                             items[tool].update(status="undone", reason="removed")
-                    elif state == "changed":
-                        kept.append(path)
-                        changed.append(path)
-                        items[tool].update(status="failed", reason="changed_during_undo")
-                        if leftover:
-                            problems.append(f"{path} changed during undo and its name was taken "
-                                            f"again; the other file is kept at {leftover[len(root):]}")
-                        else:
-                            problems.append(f"{path} changed during undo; left as is")
-                    elif state == "foreign":
-                        kept.append(path)
+                        continue
+                    if state not in ("changed", "check_failed"):
+                        if state == "foreign":
+                            kept.append(path)
+                        continue
+                    kept.append(path)
+                    if not failed:
+                        reason = "changed_during_undo" if state == "changed" else "undo_check_failed"
+                        items[tool].update(status="failed", reason=reason)
+                    failed = True
+                    what = "changed during undo" if state == "changed" else f"could not be checked ({error})"
+                    if leftover:
+                        problems.append(f"{path} {what} and could not be put back; it is kept at "
+                                        f"{leftover[len(root):]}")
+                    else:
+                        problems.append(f"{path} {what}; left as is")
         except OSError as err:
             problems.append(f"remove failed after {len(removed)} file(s): {err}")
         # The same three units as repair: reset-failed on a unit whose drop-in
         # is gone is harmless, and a pending check clears only when both
         # daemon-reload and reset-failed succeed.
-        reload_problems, extra = _systemd(run, reload, dropins_removed, pending)
+        reload_problems, extra = _systemd(run, reload, dropins_changed, pending)
         problems += reload_problems
         extra["removed"] = removed
+        if kept_aside:
+            extra["kept_aside"] = kept_aside
         result = _result("undo", "failed" if problems else "undone", context, items, problems, **extra)
         try:
             _record(root, owner_uid, result)

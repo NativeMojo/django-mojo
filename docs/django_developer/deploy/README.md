@@ -816,7 +816,16 @@ a run completes both the reload and the reset.
 only the file it checked: it moves the name aside and deletes it only if it is
 the same file and, read again after the move, still holds exactly those bytes.
 A file swapped in or edited in place meanwhile is put back (never over a newer
-one), and that tool is `failed` (`changed_during_undo`). A directory, symlink
+one), and that tool is `failed` (`changed_during_undo`). If the check after
+the move cannot complete (a read error), the file is put back the same way and
+the tool is `failed` (`undo_check_failed`); nothing moved aside is deleted.
+When a file cannot be put back, it stays in its own directory under a private
+name starting `.os-python-undo-`, which `problems` and the record's
+`kept_aside` name. Any such name makes later `undo` runs `failed`
+(`stranded_from_earlier_undo`, exit 1) and is never deleted or renamed: the
+operator restores it (move it back to the name in its middle) or removes it.
+A drop-in left absent this way still gets `daemon-reload` and `reset-failed`,
+or `deferred` under `--no-reload`. A directory, symlink
 or other non-regular file at a destination is kept, and `undo` carries on
 with the other destinations. Like `repair`, `undo` keeps a deferred unit check
 until both `daemon-reload` and `reset-failed` succeed. On a
