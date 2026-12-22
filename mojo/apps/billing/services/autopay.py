@@ -1,9 +1,8 @@
 """Charging an account's default payment method, when the customer agreed to it.
 
-The billing run charges, see recurring.py. Whether to charge is decided and the try is
-saved under the account lock, so a customer who says no first is not charged. A try
-nobody knows the result of blocks the next one. After each failure the next run waits,
-or gives up.
+The billing run charges, see recurring.py. It decides and saves the try under the account
+lock, so a customer who said no before that is not charged. A try with no known result
+blocks the next one. After a failure a later run tries again, or gives up.
 """
 import datetime
 
@@ -138,9 +137,11 @@ def review(account, invoice):
 
 
 def _is_unusual(account, invoice):
-    """Over twice the full price of the last bill of the same subscriptions, or of the
-    account's others when all of these are new. The first bill of a new subscription no
-    larger than the ones before is left out."""
+    """Whether it is over twice the largest of the bills before it: the last one of each
+    subscription on it, or of each other one of the account when all of these are new.
+
+    Those count at full price, without part periods and discounts. A new subscription is
+    left out when it costs no more than the largest one the account already pays for."""
     billed = InvoiceLine.objects.filter(
         invoice__account=account, invoice__state="issued", subscription__isnull=False
     ).exclude(invoice=invoice)
@@ -178,7 +179,7 @@ def approve(invoice, key=None, expected_revision=None, request=None):
         return event.invoice
     row = Invoice.objects.get(pk=invoice.pk)
     ledger.check(row, expected_revision, "issued")
-    if not row.needs_approval():
+    if not row.is_held():
         raise BillingError("wrong_state", "This invoice does not wait for approval")
     held = BillingEvent.objects.filter(invoice=row, kind="autopay.held").latest("pk")
     row.autopay_state = "approved"

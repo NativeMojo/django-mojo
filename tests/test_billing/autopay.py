@@ -181,7 +181,7 @@ def test_too_large(opts):
             f"{why}: expected {total} {waits or 'charged'}, got {bill.total_amount} {bill.autopay_state!r}"
         held = [event.data for event in _events(account, "autopay.held") if event.invoice_id == bill.pk]
         assert held == ([{"amount": total, "why": waits}] if waits else []), f"{why}: told once: {held}"
-        assert bt.fresh(bill).needs_approval() is bool(waits), f"{why}: and the customer is asked"
+        assert bt.fresh(bill).is_held() is bool(waits), f"{why}: and the customer is asked"
 
     account = w.account(mode="test")
     w.save_method(sandbox, account)
@@ -212,7 +212,7 @@ def test_approve(opts):
         w.run(account, "2037-03-01")
         return account, _due(_bills(account)[1], "2037-03-11")
     account, bill = held()
-    assert (_waits_for(bill), bill.needs_approval()) == (None, True), "it waits"
+    assert (_waits_for(bill), bill.is_held()) == (None, True), "it waits"
     assert _went(w, account, "2037-03-11", "2037-03-12") == [] and bt.fresh(bill).balance_amount == 125000, \
         "without approval nothing is charged"
     assert not _gets_a_job(account, "2037-03-12"), "and the run has nothing to do"
@@ -240,7 +240,7 @@ def test_approve(opts):
     w.agree(account, max_amount=125000)
     assert bt.fresh(bill).autopay_state == "held", "a higher limit does not make it usual"
     w.pay(account, 125000, bill)
-    assert (bt.fresh(bill).needs_approval(), bt.refusal(autopay.approve, bill)) == (False, "wrong_state"), \
+    assert (bt.fresh(bill).is_held(), bt.refusal(autopay.approve, bill)) == (False, "wrong_state"), \
         "paid by hand, there is nothing to approve"
     bt.assert_books(account)
 

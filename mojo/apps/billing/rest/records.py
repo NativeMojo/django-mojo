@@ -5,7 +5,7 @@ from mojo.apps.billing.models import (
     IssuerProfile, Payment, PaymentAttempt, PendingItem, Plan, ProviderEvent, ShippingOption,
     Subscription)
 from mojo.apps.billing.models.invoice import PRICED
-from mojo.apps.billing.services import inputs, invoices
+from mojo.apps.billing.services import inputs, invoices, plans, shipping
 
 
 @md.URL('issuer')
@@ -137,3 +137,17 @@ def on_preview(request):
     values = inputs.only(request.DATA, "account", *PRICED)
     values.pop("account")
     return {"status": True, "data": invoices.preview(account, **values)}
+
+
+@md.GET('options')
+@md.requires_auth()
+@billing_errors
+def on_options(request):
+    """The plans and shipping options an account can have. Staff of one business cannot
+    list those of the issuer, so it needs what creating an invoice needs."""
+    account = inputs.account(request, Invoice)
+    return {"status": True, "data": {
+        "plans": plans.options(account),
+        "shipping_options": [
+            {name: getattr(row, name) for name in ("slug", "name", "rule", "amount", "unit_amount")}
+            for row in shipping.available(account)]}}

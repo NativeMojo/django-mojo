@@ -57,7 +57,7 @@ class BillingAccount(Revisioned, MojoModel):
         SAVE_PERMS = ["manage_billing"]
         CAN_DELETE = False
         DENY_AI = True
-        POST_SAVE_ACTIONS = []
+        POST_SAVE_ACTIONS = ["stop_autopay"]
         SEARCH_FIELDS = ["name", "email", "po_number"]
         JSON_REPLACE_FIELDS = ["billing_address", "shipping_address"]
         NO_SAVE_FIELDS = ["modified", "revision", "issuer", "group", "user", "currency", "mode",
@@ -75,13 +75,30 @@ class BillingAccount(Revisioned, MojoModel):
                     "email", "extra_emails", "billing_address", "shipping_address", "currency",
                     "mode", "terms_days",
                     "po_number", "internal_notes", "credit_amount"],
+                "extra": [("autopay_terms", "autopay")],
                 "graphs": {"issuer": "basic", "default_payment_method": "default"}},
-            "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount"]},
+            "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount"],
+                         "extra": [("group_id", "group"), ("_can", "can")]},
         }
 
     def lock_stored(self):
         from mojo.apps.billing.services import ledger
         return ledger.lock_account(self.pk)
+
+    def autopay_terms(self):
+        """What the customer agreed to, or None. Sent as `autopay`."""
+        from mojo.apps.billing.services import autopay
+        consent = autopay.find(self)
+        return consent and {
+            "max_amount": consent.max_amount, "starts_on": consent.starts_on.isoformat()}
+
+    def on_action_stop_autopay(self, value):
+        """For a customer who asked. Only they can turn it on."""
+        from mojo.apps.billing.services import autopay, inputs
+        values = inputs.action(value, "reason")
+        inputs.text(values.get("reason"), "reason")
+        autopay.turn_off(self, request=self.active_request, **values)
+        self.refresh_from_db()
 
     @classmethod
     def create_from_request(cls, request, **kwargs):

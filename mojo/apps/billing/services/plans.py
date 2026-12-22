@@ -1,7 +1,7 @@
 """What a plan costs, from which day."""
 from django.db import transaction
 
-from mojo.apps.billing.models import PlanPrice
+from mojo.apps.billing.models import Plan, PlanPrice
 from mojo.apps.billing.services import inputs, ledger
 
 
@@ -17,6 +17,18 @@ def prices_on(plan, day):
 def price_on(plan, currency, day):
     """That price in one currency, or None."""
     return prices_on(plan, day).get(currency)
+
+
+def options(account):
+    """The plans an account can start today, each with its price in the account's currency."""
+    today, found = account.issuer.local_day(), []
+    for plan in Plan.objects.filter(issuer=account.issuer_id, is_active=True).prefetch_related(
+            "prices").order_by("name", "pk"):
+        amount = price_on(plan, account.currency, today)
+        if amount is not None:
+            found.append({"slug": plan.slug, "name": plan.name, "interval": plan.interval,
+                          "calendar_month": plan.calendar_month, "unit_amount": amount})
+    return found
 
 
 @transaction.atomic

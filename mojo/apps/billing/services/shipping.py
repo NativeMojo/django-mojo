@@ -15,6 +15,15 @@ def _serves(option, ship_to):
     return not option.regions or country in option.regions or region in option.regions
 
 
+def available(account):
+    """The active options in the account's currency that serve its address, whatever
+    their rule."""
+    ship_to = account.shipping_address or account.billing_address
+    rows = ShippingOption.objects.filter(
+        issuer=account.issuer_id, currency=account.currency, is_active=True)
+    return [row for row in rows.order_by("name", "pk") if _serves(row, ship_to)]
+
+
 def choose(account, ship_to, option=None, weight=None, amount=None):
     """The copy of a shipping option that goes on a draft."""
     row = ShippingOption.objects.filter(

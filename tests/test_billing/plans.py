@@ -76,3 +76,35 @@ def test_rest(opts):
     assert all(found["plan"] == data["id"] for _, found in kinds), "that names the plan"
     listed = w.staff("view_billing").get("plan", search="kiosk", issuer=w.issuer.pk).json["data"]
     assert [row["current_prices"][0]["unit_amount"] for row in listed] == [9900], f"found by its slug: {listed}"
+
+
+@th.django_unit_test("options: the plans and shipping one business can have")
+def test_options(opts):
+    from mojo.apps.billing.models import Plan
+    w = bt.World(opts, "plan-options")
+    group, other = w.group(), w.new_issuer()
+    account = w.account(group, billing_address={"country": "US", "region": "CO"})
+    kiosk = w.plan((9900, "2020-01-01"), (10900, "2099-01-01"), slug="kiosk", name="Kiosk", calendar_month=True)
+    w.plan(120000, slug="yearly", name="Yearly", interval="year", description="PRIVATE")
+    for fields in ({"issuer": other}, {"slug": "off", "is_active": False}):
+        w.plan(**fields)
+    w.plan((5, "2099-01-01"), slug="later")
+    Plan.objects.create(issuer=w.issuer, slug="unpriced", name="Unpriced", interval="month")
+    w.option("ground", regions=["US"], description="PRIVATE")
+    w.option("weight", name="By weight", rule="weight", unit_amount=30, regions=["US-CO"])
+    w.option("abroad", regions=["CA"])
+    w.option("euro", currency="EUR")
+    w.option("gone", is_active=False)
+    got = w.signed_in(w.member(group, "manage_billing")).get("options", account=account.pk)
+    assert got.status_code == 200 and got.json["data"] == {
+        "plans": [
+            {"slug": kiosk.slug, "name": "Kiosk", "interval": "month", "calendar_month": True, "unit_amount": 9900},
+            {"slug": "yearly", "name": "Yearly", "interval": "year", "calendar_month": False, "unit_amount": 120000}],
+        "shipping_options": [
+            {"slug": "weight", "name": "By weight", "rule": "weight", "amount": 750, "unit_amount": 30},
+            {"slug": "ground", "name": "Ground", "rule": "flat", "amount": 750, "unit_amount": 0}]}, \
+        f"active, priced today, in the account's currency, for its address: {got.json}"
+    for who, caller in (("who may only look", w.signed_in(w.member(group, "view_billing"))),
+                        ("another business", w.signed_in(w.member(w.group(), "manage_billing")))):
+        refused = caller.get("options", account=account.pk)
+        assert refused.status_code in (403, 404), f"{who}: {refused.status_code} {refused.json}"

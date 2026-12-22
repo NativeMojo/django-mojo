@@ -133,7 +133,8 @@ class Invoice(Revisioned, MojoModel):
             "customer": {
                 "fields": ["uuid", "number", "mode", "currency", "total_amount",
                            "balance_amount", "issued_on", "due_on", "revision"],
-                "extra": [("customer_status", "status")]},
+                "extra": [("customer_status", "status"), ("is_held", "needs_approval"),
+                          ("charge_day", "charge_on")]},
             "customer_detail": {
                 "fields": ["uuid", "number", "mode", "currency", "total_amount",
                            "balance_amount", "issued_on", "due_on", "revision",
@@ -143,7 +144,8 @@ class Invoice(Revisioned, MojoModel):
                 "extra": [("customer_status", "status"), ("applied_amount", "paid_amount"),
                           ("issued_by_profile", "issuer"), ("customer_payments", "payments"),
                           ("shipping_label", "shipping_name"),
-                          ("payable_online", "can_pay_online")],
+                          ("payable_online", "can_pay_online"), ("account_uuid", "account"),
+                          ("is_held", "needs_approval"), ("charge_day", "charge_on")],
                 "graphs": {"lines": "customer", "credit_notes": "customer"}},
         }
 
@@ -173,9 +175,19 @@ class Invoice(Revisioned, MojoModel):
         status = self.shown_status()
         return "closed" if status == "written_off" else status
 
-    def needs_approval(self):
-        """Autopay waits until the customer approves this one."""
+    def account_uuid(self):
+        return self.account.uuid
+
+    def is_held(self):
+        """Autopay waits until the customer approves it. Sent as `needs_approval`."""
         return self.autopay_state == "held" and self.balance_amount > 0
+
+    def charge_day(self):
+        """When autopay charges it, or None. Sent as `charge_on`. A list sets
+        `_charge_day`, so that it takes no query per row."""
+        from mojo.apps.billing.services import autopay
+        day = self._charge_day if hasattr(self, "_charge_day") else autopay.will_charge(self)
+        return day and day.isoformat()
 
     def payable_online(self):
         from mojo.apps.billing.models import PaymentAttempt

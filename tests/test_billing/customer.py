@@ -191,9 +191,9 @@ def test_shapes(opts):
     paid, void, forgiven = _bills(w, account)["shown"]
     caller = w.signed_in(w.member(group, SEE))
     row = caller.get("my/accounts").json["data"][0]
-    assert set(row) == {"uuid", "name", "mode", "currency", "credit_amount"}, f"account fields: {sorted(row)}"
+    assert set(row) == {"uuid", "name", "mode", "currency", "credit_amount", "group", "can"}, f"account fields: {sorted(row)}"
     listed = {"uuid", "number", "status", "mode", "currency", "total_amount", "balance_amount", "issued_on",
-              "due_on", "revision"}
+              "due_on", "revision", "needs_approval", "charge_on"}
     rows = {row["uuid"]: row for row in caller.get("my/invoices").json["data"]}
     assert all(set(row) == listed for row in rows.values()), "invoice list fields"
     assert [rows[bill.uuid]["status"] for bill in (paid, void, forgiven)] == ["part_paid", "void", "closed"], \
@@ -204,7 +204,7 @@ def test_shapes(opts):
     assert set(full) == listed | {
         "subtotal_amount", "discount_amount", "shipping_amount", "credited_amount", "paid_amount",
         "po_number", "reference", "bill_to", "ship_to", "shipping_name", "issuer", "customer_note",
-        "payment_instructions", "lines", "payments", "credit_notes", "can_pay_online"}, \
+        "payment_instructions", "lines", "payments", "credit_notes", "can_pay_online", "account"}, \
         f"invoice fields: {sorted(full)}"
     assert full["po_number"] == "PO-5" and full["issuer"] == {
         "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC"}, \
