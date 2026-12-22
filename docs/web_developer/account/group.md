@@ -245,6 +245,19 @@ the stored values unchanged writes nothing. Read it at
 needs the global `manage_logs`, `view_logs`, `security` or `admin`
 permission; group managers cannot read it.
 
+### Moving a Member to Another Group
+
+**POST** `/api/group/member/<id>` with `{"group": <new group id>}` (or
+`group_id`, or `?group=`) moves the membership. It needs manage rights on
+**both** groups. Rights held in any parent group count, at any depth, even if
+the caller also has a plainer membership closer to the group. Without manage
+rights on the destination the request gets `403` and the membership stays
+where it was. An allowed move is recorded in the audit log.
+
+A membership's person is fixed: sending `user` or `user_id` for an existing
+membership returns `400`. Creating a membership puts it in the group the
+request names (`?group=`); a body `group` that differs returns `403`.
+
 ### Guest Members (view-only)
 
 Setting the `guest` marker makes a member view-only for any endpoint whose

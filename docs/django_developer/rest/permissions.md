@@ -261,6 +261,37 @@ membership against that group — so a caller cannot read another tenant's row b
 passing their own `?group=`. `request.group` is set automatically to the
 resolved instance group.
 
+### Permissions inherited from parent groups
+
+`Group.user_has_permission` grants when **any** active membership the user
+holds in the group or in any of its ancestors carries the permission. Rights
+held in a parent group apply in every descendant, at every depth the hierarchy
+allows (`group_hierarchy.MAX_ANCESTOR_DEPTH`), and a closer, weaker membership
+does not hide them (#12924): someone who manages R and is a plain member of a
+grandchild B still manages B. To demote someone, change their membership at
+the ancestor. A deactivated group or ancestor darkens the whole chain.
+
+`Group.get_member_for_user(check_parents=True)` is unchanged: it still returns
+the **nearest** active membership within 8 levels, for callers that need one
+row (graph choice, member-level permission edits).
+
+### Moving a row to another group
+
+An update is authorized against the row **as stored**. When the update then
+changes the row's owning group (the direct `group` FK, or the local FK a
+`GROUP_FIELD` names, in any spelling: `group`, `group_id`, `?group=`), the
+framework re-runs the model's own `["SAVE_PERMS", "VIEW_PERMS"]` check with
+the row in its **destination** group, using the inherited resolution above
+(#12924). A move to no group needs the platform-wide permission.
+
+Without it the update is refused with **403**, nothing is saved, and a
+`group_move_denied` incident is filed (`model_name`, `model_id`,
+`from_group_id`, `to_group_id`). A destination the caller cannot even view
+counts as a refused move too, instead of the silent `fk_attach_denied` skip.
+Single, batch and assistant updates all reach this check through
+`on_rest_save`. `?group=` naming the row's current group is still a no-op
+(#9250). Server code that saves the model directly is not checked.
+
 ### `GROUP_FIELD` — naming a non-`group` or indirect owning FK
 
 `GROUP_FIELD` defaults to `"group"`. Set it when the owning-group FK has a
