@@ -1,9 +1,10 @@
 from django.db import models
 from django.db.models import Q
 
-from mojo.apps.account.services import fresh_auth
+from mojo.apps.account.services import fresh_auth, group_hierarchy
 from mojo.helpers import dates
 from mojo.models import MojoModel
+from .issuer import IssuerProfile
 from .revisioned import CURRENCY, Revisioned
 
 KINDS = [
@@ -90,6 +91,15 @@ class ApprovalRequest(Revisioned, MojoModel):
                 "extra": [("shown_status", "status")],
                 "graphs": {"issuer": "basic"}},
         }
+
+    def lock_stored(self):
+        """The row as stored, under the lock its call takes."""
+        if self.account_id:
+            super().lock_stored()
+        else:
+            group_hierarchy.lock_rows(IssuerProfile.objects.filter(pk=self.issuer_id)).get()
+        return ApprovalRequest.objects.select_related(
+            "issuer", "account", "invoice", "payment").get(pk=self.pk)
 
     def shown_status(self):
         """Sent as `status`. A request nobody decided in time shows as expired."""

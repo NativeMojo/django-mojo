@@ -122,6 +122,16 @@ def save_new(invoice, lines):
         ledger.save(discount)
 
 
+def keep_unused(invoice):
+    """A one-time discount that took nothing off waits for the next invoice."""
+    used = {share["key"] for line in invoice.lines.all() for share in line.discounts}
+    for copy in [row for row in invoice.discounts if row["key"] not in used]:
+        for discount in Discount.objects.filter(pk=copy["discount"], used_on=invoice):
+            discount.used_on = None
+            ledger.save(discount)
+            invoice.discounts.remove(copy)
+
+
 def release(invoice):
     """Put back what a draft or voided invoice used up."""
     for item in PendingItem.objects.filter(line__invoice=invoice):
@@ -173,7 +183,7 @@ def add_line(invoice, reason=None, key=None, expected_revision=None, request=Non
     reason = inputs.text(reason, "reason")
 
     def change(account, row, lines):
-        lines.append(_line(_next(lines, "position"), {"kind": "charge", **values}))
+        lines.append(_line(_next(lines, "position"), {**values, "kind": values.get("kind") or "charge"}))
     return _edit(invoice, "invoice.line_added", change, values, key, expected_revision, request,
                  reason)
 

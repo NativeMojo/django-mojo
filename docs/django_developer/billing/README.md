@@ -1,10 +1,10 @@
 # Billing
 
-One shared billing app for any django-mojo project. `mojo.apps.billing` holds accounts, invoices, payments and account credit, with numbering, an audit trail and safe retries.
+One shared billing app for any django-mojo project. `mojo.apps.billing` holds accounts, invoices, discounts, credit notes, payments and account credit, with numbering, an audit trail and safe retries.
 
-**Built now:** issuers, accounts, draft and issued invoices, payments recorded by staff or an integration, account credit, returned payments, write-offs, and read-only customer pages.
+**Built now:** issuers, accounts, draft and issued invoices, discounts, charges for the next invoice, shipping options, credit notes, payments recorded by staff or an integration, account credit, goodwill, returned payments, write-offs, a second person for large amounts, and read-only customer pages.
 
-**Not built yet:** everything else on these pages, such as plans, discounts, shipping, tax, card and bank payments through a provider, refunds, events sent to the project, email and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
+**Not built yet:** everything else on these pages, such as plans, tax, card and bank payments through a provider, refunds, events sent to the project, email and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
 
 ## Turn it on
 
@@ -13,6 +13,7 @@ One shared billing app for any django-mojo project. `mojo.apps.billing` holds ac
 3. Decide who may grant the billing permissions. See [Who can grant them](access.md#who-can-grant-them).
 4. Check who already holds `view_billing`. It opens the staff records, including internal notes. Give customers `view_account_billing` instead.
 5. Create an issuer, the company that sends the invoices, with `POST /api/billing/issuer`.
+6. If large amounts need a second person, set the issuer's `second_approval_amount` and give `approve_money` to whoever may approve. See [Second approval](access.md#second-approval).
 
 ## Use it
 
@@ -33,14 +34,14 @@ if invoices.status(invoice).funds_cleared:
     ...                                         # ship the goods
 ```
 
-Amounts are whole numbers in the currency's smallest unit: `50000` is 500.00 US dollars, and 50,000 yen, because yen has no smaller unit. See [Money and currency](records.md#money-and-currency).
+Amounts are whole numbers in the currency's smallest unit: `50000` is 500.00 US dollars, and 50,000 yen, because yen has no smaller unit. See [Money and currency](records.md#money-and-currency). Discounts, shipping, credit notes and the rest have their own [examples](calls.md#examples).
 
 | Page | What it settles |
 |---|---|
-| [pricing.md](pricing.md) | Order of calculation, rounding, plan changes, worked examples |
+| [pricing.md](pricing.md) | Order of calculation, rounding, discounts, shipping, plan changes, worked examples |
 | [records.md](records.md) | Every record and field, and payment and invoice states |
-| [calls.md](calls.md) | Python calls, then the later provider interface, events, daily run and settings |
-| [access.md](access.md) | Who can see and do what, parent and child groups, security rules |
+| [calls.md](calls.md) | Python calls with examples, then the later provider interface, events, daily run and settings |
+| [access.md](access.md) | Who can see and do what, second approval, parent and child groups, security rules |
 | [accounting.md](accounting.md) | QuickBooks sync, annual income, open questions with safe defaults |
 | [REST API](../../web_developer/billing/README.md) | Endpoints and the fields customers see |
 

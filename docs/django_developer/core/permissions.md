@@ -301,9 +301,10 @@ Use these when you need read-only access or scoped access within a domain:
 | `write_metrics` | Metrics | Record metrics data |
 | `manage_shortlinks` | Shortlink | Manage short links and read click history. In no category, so role presets grant it by name |
 | `view_billing` | Billing | Read billing records, including internal notes |
-| `manage_billing` | Billing | Accounts and invoices: create, edit, issue, void, write off, use credit |
-| `record_payments` | Billing | Record money received and return a payment. Also reads accounts, invoices and payments |
+| `manage_billing` | Billing | Accounts and invoices: create, edit, issue, void, credit, write off, use credit. Also discounts, waiting charges and shipping options |
+| `record_payments` | Billing | Record money received or goodwill credit, and return a payment. Also reads accounts, invoices, payments and approval requests |
 | `configure_billing` | Billing | Create and edit issuers. Global grants only |
+| `approve_money` | Billing | Approve or reject a money call that waits for a second person |
 | `view_account_billing` | Billing | A customer reads their own group's bills on the `my/` endpoints. Opens no staff record |
 
 ## Permission Map — All Models
@@ -413,6 +414,10 @@ The `metrics` category grants full read+write access to all metrics operations. 
 | BillingAccount | view_billing, manage_billing, record_payments | manage_billing | Group-scoped. An account owned by a user needs a global grant |
 | Invoice | view_billing, manage_billing, record_payments | manage_billing | GROUP_FIELD=`account__group` |
 | Payment | view_billing, manage_billing, record_payments | record_payments | GROUP_FIELD=`account__group` |
+| Discount, PendingItem | view_billing, manage_billing | manage_billing | GROUP_FIELD=`account__group` |
+| CreditNote | view_billing, manage_billing | (read-only) | GROUP_FIELD=`account__group`. Made with the invoice's `credit` action |
+| ShippingOption | view_billing, manage_billing | manage_billing | Groupless: only a global grant reads it |
+| ApprovalRequest | view_billing, manage_billing, record_payments, approve_money | approve_money | GROUP_FIELD=`account__group`. Only its `approve` and `reject` actions change it |
 | BillingEvent | view_billing, manage_billing | (read-only) | GROUP_FIELD=`account__group` |
 
 ## Resolved Issues

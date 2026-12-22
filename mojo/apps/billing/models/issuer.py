@@ -53,9 +53,6 @@ class IssuerProfile(Revisioned, MojoModel):
         fresh_auth.require_fresh(self.active_request, 900)
         if IssuerProfile.objects.exclude(pk=self.pk).filter(slug=self.slug).exists():
             raise BillingError("already_exists", "That slug is taken")
-
-    def atomic_save(self):
-        from mojo.apps.billing.services import approvals
-        if self.pk is not None:
+        if not created:
+            from mojo.apps.billing.services import approvals
             approvals.ask_to_raise_limit(self)
-        super().atomic_save()

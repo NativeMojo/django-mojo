@@ -41,6 +41,13 @@ def test_end(opts):
     assert invoices.create_invoice(account, bt.lines(1000)).discount_amount == 0, "a new one has neither"
     assert bt.refusal(discounts.end_discount, first, "Again") == "wrong_state", "it has ended already"
     assert bt.fresh(second).is_active and bt.fresh(second).revision == 2, "an end date is a change like any other"
+    dated = discounts.add_discount(account, name="c", percent_bps=1000, starts_on="2099-02-01",
+                                   ends_on="2099-03-01", reason="x")
+    for row, day, why in ((second, "2099-01-01", "one that is over cannot be revived"),
+                          (dated, "2099-03-02", "it cannot be made longer"),
+                          (dated, "2099-01-31", "it cannot end before it starts")):
+        assert bt.refusal(discounts.end_discount, row, "x", ends_on=day) == "invalid_field", why
+    assert discounts.end_discount(dated, "x", ends_on="2099-02-15").ends_on.day == 15, "sooner is fine"
 
 
 @th.django_unit_test("next invoice: waiting charges and one-time discounts go on once, and come back")
@@ -56,6 +63,7 @@ def test_next_invoice(opts):
     plain = invoices.create_invoice(account, bt.lines(100))
     assert plain.total_amount == 100, "an unrelated order must not pick them up"
     assert bt.refusal(invoices.create_invoice, account) == "invalid_field", "an invoice needs a line"
+    assert bt.refusal(invoices.create_invoice, account, include_pending="yes") == "invalid_field", "true or false"
     bill = invoices.create_invoice(account, include_pending=True)
     line = bill.lines.get()
     assert (line.kind, line.list_amount, line.discount_amount, line.tax_category, line.detail) == \
@@ -78,6 +86,26 @@ def test_next_invoice(opts):
         "a removed charge is never billed"
     assert PendingItem.objects.filter(account=account).count() == Discount.objects.filter(
         account=account).count() == 1, "one of each in the end"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("next invoice: a one-time discount that takes nothing off is not used up")
+def test_unused(opts):
+    from mojo.apps.billing.services import discounts, invoices, pending
+    w = bt.World(opts, "disc-unused")
+    account = w.account()
+    pending.add_pending(account, "Overage", 1000, reason="Used more")
+    once = discounts.add_discount(account, name="Once", percent_bps=2000, next_invoice_only=True, reason="x")
+    kept = discounts.add_discount(account, name="Kept", percent_bps=500, reason="x")
+    bill = invoices.create_invoice(account, include_pending=True)
+    assert bt.fresh(once).used_on_id == bill.pk, "the draft may still get a line it covers"
+    bill = invoices.issue(bill)
+    assert (bill.total_amount, [row["discount"] for row in bill.discounts]) == (1000, [kept.pk]), \
+        f"it covers no charge: {bill.total_amount} {bill.discounts}"
+    assert bt.fresh(once).used_on_id is None, "so it waits for the next invoice"
+    bill = invoices.issue(invoices.create_invoice(account, bt.lines(10000), include_pending=True))
+    assert bill.discount_amount == 2500 and bt.fresh(once).used_on_id == bill.pk, \
+        f"which it does take something off: {bill.discount_amount}"
     bt.assert_books(account)
 
 

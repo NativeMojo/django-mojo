@@ -7,27 +7,26 @@ import datetime
 
 from django.db import transaction
 
-from mojo.apps.account.services import group_hierarchy
 from mojo.helpers import dates
 from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import ApprovalNeeded, BillingError
-from mojo.apps.billing.models import ApprovalRequest, BillingEvent, IssuerProfile
+from mojo.apps.billing.models import ApprovalRequest, BillingEvent
 from mojo.apps.billing.services import (
     credits, discounts, drafts, inputs, invoices, ledger, payments, pending)
 
 EXPIRES_DAYS = 7
 WINDOW = datetime.timedelta(hours=24)
 LIMIT = "second_approval_amount"
-# kind: the call, what it is called on, its event, and the amount it moves
+# kind: the call, what it is called on, and the amount it moves
 CALLS = {
-    "manual_payment": (payments.record_payment, "account", "payment.cleared", lambda r: r.amount),
-    "goodwill": (payments.record_payment, "account", "credit.granted", lambda r: r.amount),
-    "payment_return": (payments.return_payment, "payment", "payment.returned", lambda r: r.amount),
-    "credit_note": (credits.credit, "invoice", "credit_note.issued", lambda r: r.total_amount),
+    "manual_payment": (payments.record_payment, "account", lambda r: r.amount),
+    "goodwill": (payments.record_payment, "account", lambda r: r.amount),
+    "payment_return": (payments.return_payment, "payment", lambda r: r.amount),
+    "credit_note": (credits.credit, "invoice", lambda r: r.total_amount),
     # A percent discount has no amount yet, so it always needs a second person.
-    "discount": (discounts.add_discount, "account", "discount.created", lambda r: r.fixed_amount),
-    "pending_item": (pending.add_pending, "account", "pending_item.created", pending.amount),
-    "invoice_issue": (invoices.issue, "invoice", "invoice.issued", drafts.manual_amount),
+    "discount": (discounts.add_discount, "account", lambda r: r.fixed_amount),
+    "pending_item": (pending.add_pending, "account", pending.amount),
+    "invoice_issue": (invoices.issue, "invoice", drafts.manual_amount),
 }
 
 
@@ -42,23 +41,23 @@ def who(user_id, actor):
     return ("key", actor["api_key_id"]) if actor.get("api_key_id") else None
 
 
-def _note(account, key, **found):
+def _note(event, **found):
     """Add to the event a call just wrote, in the same transaction."""
-    event = BillingEvent.objects.get(account=account, request_key=key)
     event.data.update(found)
     event.save(update_fields=["data", "modified"])
 
 
-def _recent(account, event_kind):
-    """What went through without a second person in the last 24 hours."""
+def _recent(event):
+    """What went through without a second person in the last 24 hours, of the
+    same kind as this event."""
     return sum(BillingEvent.objects.filter(
-        account=account, kind=event_kind, created__gte=dates.utcnow() - WINDOW,
+        account=event.account_id, kind=event.kind, created__gte=dates.utcnow() - WINDOW,
         data__has_key="limit_amount").values_list("data__limit_amount", flat=True))
 
 
-def _save_request(request, issuer, kind, values, event_reason="", **fields):
+def _save_request(request, issuer, kind, values, reason="", **fields):
     row = ApprovalRequest(
-        issuer=issuer, kind=kind, values=values, reason=event_reason,
+        issuer=issuer, kind=kind, values=values, reason=reason,
         requested_by=_resolve_stamp_actor(request), requested_actor=ledger.actor_of(request),
         expires_at=dates.utcnow() + datetime.timedelta(days=EXPIRES_DAYS), **fields)
     inputs.clean(row)
@@ -79,7 +78,7 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
     The account is locked before anything else, so a repeat with the same
     request ID finds either the finished call or the waiting request.
     """
-    call, link, event_kind, amount_of = CALLS[kind]
+    call, link, amount_of = CALLS[kind]
     key = inputs.request_key(key)
     revision = {} if expected_revision is None else {"expected_revision": expected_revision}
 
@@ -104,8 +103,9 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
                     amount = amount_of(result)
                     if amount == 0:
                         return result
-                    if amount is not None and amount + _recent(account, event_kind) < limit:
-                        _note(account, key, limit_amount=amount)
+                    event = BillingEvent.objects.get(account=account, request_key=key)
+                    if amount is not None and amount + _recent(event) < limit:
+                        _note(event, limit_amount=amount)
                         return result
                     raise _Undo
             except _Undo:
@@ -119,21 +119,13 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
     raise ApprovalNeeded(waiting)
 
 
-def _lock(approval):
-    """The row as stored, under the lock its call takes."""
-    if approval.account_id:
-        ledger.lock_account(approval.account_id)
-    else:
-        group_hierarchy.lock_rows(IssuerProfile.objects.filter(pk=approval.issuer_id)).get()
-    return ApprovalRequest.objects.select_related(
-        "issuer", "account", "invoice", "payment").get(pk=approval.pk)
-
-
 def _involved(row):
-    """Everyone who may not approve: whoever asked, and for a draft whoever worked on it."""
+    """Everyone who may not approve: whoever asked, and for a draft whoever worked
+    on it. Deciding an earlier request for it is not work on it."""
     calls = [(row.requested_by_id, row.requested_actor)]
     if row.kind == "invoice_issue":
-        calls += BillingEvent.objects.filter(invoice=row.invoice).values_list("user", "actor")
+        calls += BillingEvent.objects.filter(invoice=row.invoice).exclude(
+            kind__startswith="approval.").values_list("user", "actor")
     return {who(*call) for call in calls}
 
 
@@ -149,18 +141,19 @@ def _decide(row, state, request, reason="", **found):
 
 
 def _run_saved(row, request):
-    call, link, event_kind, amount_of = CALLS[row.kind]
+    call, link, amount_of = CALLS[row.kind]
     result = call(getattr(row, link), key=row.request_key, request=request, **row.values)
     if amount_of(result) != row.amount:
         raise BillingError("record_changed", "The amount changed since this was asked for")
-    _note(row.account, row.request_key, approval=row.pk)
+    _note(BillingEvent.objects.get(account=row.account, request_key=row.request_key),
+          approval=row.pk)
     return result.pk
 
 
 @transaction.atomic
 def approve(approval, request, expected_revision=None):
     """Do what was asked for. If it is refused now, the request fails and nothing moves."""
-    row = _lock(approval)
+    row = approval.lock_stored()
     if row.state == "approved":
         return row
     if row.shown_status() != "waiting":
@@ -181,7 +174,7 @@ def approve(approval, request, expected_revision=None):
 @transaction.atomic
 def reject(approval, request, reason=None, expected_revision=None):
     """Refuse it. Whoever asked may also use this to take the request back."""
-    row = _lock(approval)
+    row = approval.lock_stored()
     if row.state == "rejected":
         return row
     if row.shown_status() != "waiting":
@@ -191,7 +184,7 @@ def reject(approval, request, reason=None, expected_revision=None):
 
 
 def ask_to_raise_limit(issuer):
-    """Called before an issuer is saved. Lowering the limit is an ordinary edit.
+    """Called before an issuer is edited over REST. Lowering the limit is an ordinary edit.
     Raising or removing it waits for a second person, or one person could lift
     the limit, act, and put it back."""
     inputs.clean(issuer)

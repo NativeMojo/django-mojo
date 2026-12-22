@@ -10,8 +10,8 @@ QuickBooks Online is the first connection. A spreadsheet export carries the same
 2. Sync adds records. A correction is a new credit note or reversing entry, never an edit or deletion.
 3. Card and bank payments through a provider go to a clearing account. Each payout becomes one deposit: payments, less refunds, disputes and fees. The clearing account should return to zero.
 4. A lost dispute always posts its cash side: out of clearing and back onto the customer's unpaid invoice. Only writing off the debt is left to the firm.
-5. Voiding an invoice already sent posts a reversing credit for what is left after its credit notes.
-6. Manual checks and wires go to undeposited funds unless staff choose an account.
+5. Voiding an invoice already sent posts a reversing credit. An invoice with a credit note cannot be voided.
+6. Manual checks and wires go to undeposited funds unless staff choose an account. A payment with `method_kind` `goodwill` is not money and goes to no bank or clearing account. See question 14.
 7. Nothing dated on or before `closed_through` is changed. A late correction is dated in the first open month and noted.
 8. Failures wait in a list for staff. Billing never stops because accounting is down.
 9. A timeout is `unknown`. We look the record up by our reference before sending again.

@@ -37,7 +37,10 @@ def _count(model, account):
 @th.django_unit_test("approval: a payment at the limit waits, and someone else approves it")
 def test_payment(opts):
     from mojo.apps.billing.models import BillingEvent, Payment
-    w, account, asker, boss = _world(opts, "appr")
+    from mojo.helpers import dates
+    w, account, asker, _ = _world(opts, "appr")
+    approver = w.user(*bt.STAFF, DECIDE)
+    boss = w.signed_in(approver)
     bill = w.issued(account, 1000)
     assert _waiting(_pay(asker, account, 999)) is None, "below the limit nobody else is needed"
     BillingEvent.objects.filter(account=account, kind="payment.cleared").delete()
@@ -47,6 +50,7 @@ def test_payment(opts):
     row = _waiting(got)
     assert row and {"id", "status", "amount", "expires_at"} <= set(got.json["data"]["approval"]), f"{got.json}"
     assert (row.shown_status(), row.amount, row.kind) == ("waiting", 1000, "manual_payment"), "it waits"
+    assert 6 <= (row.expires_at - dates.utcnow()).days <= 7, f"for 7 days: {row.expires_at}"
     assert _count(Payment, account) == before and bt.fresh(bill).balance_amount == 1000, "nothing moved"
     assert _waiting(asker.post("payment", body)).pk == row.pk, "a retry finds the same request"
     assert bt.answer(asker.post("payment", {**body, "amount": 1001})) == (409, "idempotency_conflict"), \
@@ -56,6 +60,10 @@ def test_payment(opts):
     assert done.status_code == 200 and done.json["data"]["status"] == "approved", f"{done.json}"
     paid = Payment.objects.get(pk=done.json["data"]["result_id"])
     assert (paid.amount, paid.reference, bt.fresh(bill).balance_amount) == (1000, "CHK 9", 0), "now it is done"
+    assert BillingEvent.objects.get(payment=paid).data["approval"] == row.pk, "the payment's event names it"
+    row = bt.fresh(row)
+    assert (row.decided_by_id, row.decided_actor.get("user_id")) == (approver.pk, approver.pk) and row.decided_at, \
+        f"who approved it is kept: {row.decided_by_id} {row.decided_actor} {row.decided_at}"
     again = _decide(boss, row)
     assert again.status_code == 200 and _count(Payment, account) == before + 1, "approving twice pays once"
     final = asker.post("payment", body)
@@ -73,6 +81,20 @@ def test_no_limit(opts):
     assert _waiting(_pay(asker, account, 10 ** 9)) is None, "no limit is set"
     IssuerProfile.objects.filter(pk=w.issuer.pk).update(second_approval_amount=1)
     assert w.pay(account, 5000).amount == 5000, "a project's own call is trusted"
+    issuer = bt.fresh(w.issuer)
+    issuer.set_expected_revision(issuer.revision)
+    issuer.second_approval_amount = 10 ** 6
+    issuer.atomic_save()
+    assert bt.fresh(issuer).second_approval_amount == 10 ** 6, "and so is its own change of the limit"
+
+
+@th.django_unit_test("approval: with a limit of zero only what moves nothing goes through")
+def test_zero(opts):
+    w, account, asker, _ = _world(opts, "appr-zero", limit=0)
+    draft = w.draft(account, 5000)
+    assert _waiting(asker.post(f"invoice/{draft.pk}", {"issue": bt.action(draft)})) is None, \
+        "nothing was added by hand to this draft"
+    assert _waiting(_pay(asker, account, 1)), "everything else waits"
 
 
 @th.django_unit_test("approval: every kind of money call is covered")
@@ -125,6 +147,20 @@ def test_splitting(opts):
     other = w.account(w.group())
     assert _waiting(_pay(asker, other, 600)) is None, "another account counts by itself"
     assert _waiting(_pay(asker, account, 999, method_kind="goodwill", reason="x")) is None, "and another kind"
+    third, new = w.account(w.group()), {"reason": "x", "idempotency_key": bt.new_key()}
+    for kind, first, second in (
+            ("discount", *(("discount", {**new, "account": third.pk, "name": "Off", "fixed_amount": amount,
+                                         "idempotency_key": bt.new_key()}) for amount in (600, 400))),
+            ("pending_item", *(("pending_item", {**new, "account": third.pk, "description": "x", "quantity": 1,
+                                                 "unit_amount": amount, "idempotency_key": bt.new_key()})
+                               for amount in (600, 400))),
+            ("credit_note", *((f"invoice/{bill.pk}", {"credit": bt.action(bill, reason="x")})
+                              for bill in (w.issued(third, 600), w.issued(third, 400)))),
+            ("payment_return", *((f"payment/{paid.pk}", {"return_payment": bt.action(paid, reason="x")})
+                                 for paid in (w.pay(third, 600), w.pay(third, 400))))):
+        assert _waiting(asker.post(*first)) is None, f"{kind}: 600 is fine"
+        found = _waiting(asker.post(*second))
+        assert found and found.kind == kind, f"{kind}: 400 more waits"
     BillingEvent.objects.filter(account=account).update(created=dates.utcnow() - datetime.timedelta(hours=25))
     assert _waiting(_pay(asker, account, 600)) is None, "a day later it starts again"
     _decide(boss, row)
@@ -148,11 +184,19 @@ def test_issue(opts):
     assert row and row.amount == 1000, "a charge added by hand counts"
     assert bt.answer(_decide(helper, row)) == (403, "own_request"), "whoever added it cannot approve it"
     helper.post(f"invoice/{draft.pk}", {"add_line": bt.action(
-        draft, description="More", quantity=1, unit_amount=9000, reason="x")})
+        draft, kind="item", description="More", quantity=1, unit_amount=9000, reason="x")})
     done = _decide(boss, row)
     assert done.json["data"]["status"] == "failed" and done.json["data"]["error"], \
-        f"the draft changed after it was asked for: {done.json}"
+        f"the draft changed after it was asked for, though not the amount: {done.json}"
     assert bt.fresh(draft).state == "draft", "and nothing was issued"
+
+    def ask():
+        return _waiting(asker.post(f"invoice/{draft.pk}", {"issue": bt.action(draft)}))
+    assert _decide(boss, ask(), "reject", reason="Explain it").json["data"]["status"] == "rejected", "not yet"
+    row = ask()
+    assert bt.answer(_decide(helper, row)) == (403, "own_request"), "still not whoever added to it"
+    assert _decide(boss, row).json["data"]["status"] == "approved" and bt.fresh(draft).state == "issued", \
+        "whoever decided an earlier request may approve the next one"
 
 
 @th.django_unit_test("approval: what cannot work is refused at once, and what stops working fails")
@@ -176,6 +220,7 @@ def test_failures(opts):
 @th.django_unit_test("approval: reject, expiry, revision and who may decide")
 def test_decide(opts):
     from mojo.apps.billing.models import ApprovalRequest, Payment
+    from mojo.apps.billing.services import approvals
     from mojo.helpers import dates
     w, account, asker, boss = _world(opts, "appr-who")
     before = _count(Payment, account)
@@ -185,6 +230,8 @@ def test_decide(opts):
     row = ask()
     assert bt.answer(_decide(boss, row, "reject")) == (400, "invalid_field"), "a rejection needs a reason"
     assert _decide(boss, row, "reject", reason="No").json["data"]["status"] == "rejected", "rejected"
+    assert _decide(boss, row, "reject", reason="No").json["data"]["status"] == "rejected", "a repeat is fine"
+    assert bt.fresh(row).decision_reason == "No", "the reason is kept"
     assert bt.answer(_decide(boss, row)) == (409, "wrong_state"), "and then it is over"
     row = ask()
     assert _decide(asker, row, "reject", reason="Oops").json["data"]["status"] == "rejected", \
@@ -194,6 +241,7 @@ def test_decide(opts):
     assert boss.get(f"approval/{row.pk}").json["data"]["status"] == "expired", "shown as expired"
     assert bt.answer(_decide(boss, row)) == (409, "wrong_state"), "and cannot be approved"
     row = ask()
+    assert bt.refusal(approvals.approve, row, None) == "own_request", "nobody in particular cannot approve"
     old = {"approve": {**bt.action(row), "expected_revision": 9}}
     assert bt.answer(boss.post(f"approval/{row.pk}", old)) == (409, "record_changed"), "an old revision"
     for who, caller, expected in (
@@ -253,6 +301,10 @@ def test_limit(opts):
     row = _waiting(edit(second_approval_amount=900))
     assert row and row.kind == "limit_change" and limit() == 500, "higher waits"
     assert _waiting(edit(second_approval_amount=900)).pk == row.pk, "asked twice, one request"
+    for bad in ([], {}, "abc", -1):
+        assert bt.answer(edit(second_approval_amount=bad)) == (400, "invalid_field"), f"{bad!r} is no limit"
+    plain = boss.post(f"approval/{row.pk}", {"state": "approved", "expected_revision": 1})
+    assert plain.status_code == 200 and bt.fresh(row).state == "waiting", f"no field is edited: {plain.json}"
     assert bt.answer(edit(second_approval_amount=900, legal_name="New")) == (400, "invalid_field"), \
         "it must be an edit of its own"
     assert bt.answer(admin.post(path, {"second_approval_amount": 900, "expected_revision": 1})) == \

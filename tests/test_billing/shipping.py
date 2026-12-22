@@ -69,6 +69,9 @@ def test_where(opts):
     assert bt.fresh(bill).ship_to == {"country": "GB"} and bt.fresh(bill).shipping["option"] == "ny", \
         "both change together"
     assert bt.refusal(drafts.set_shipping, bill, "us") == "invalid_field", "the draft's own address is used next"
+    billed = w.account(billing_address={"country": "GB"})
+    bill = invoices.create_invoice(billed, bt.lines(5), shipping={"option": "ny"})
+    assert bill.ship_to == {"country": "GB"}, "without a shipping address it goes to the billing address"
 
 
 @th.django_unit_test("shipping: staff set the options, and a draft keeps its copy")
@@ -94,6 +97,9 @@ def test_records(opts):
     assert bt.answer(boss.post(path, {**edit, "amount": 8})) == (409, "record_changed"), \
         "an old revision is refused"
     assert bt.fresh(bill).shipping_amount == 2500, "the draft keeps the price it was given"
+    forgot = {"set_shipping": bt.action(bill, ship_to={"country": "CA"})}
+    assert bt.answer(boss.post(f"invoice/{bill.pk}", forgot)) == (400, "invalid_field"), \
+        "without an option it would take the shipping off by accident"
     reader = w.staff("view_billing")
     assert reader.get(path).status_code == 200 and reader.post(path, edit).status_code == 403, "readers only read"
     member = w.signed_in(w.member(w.group(), *bt.STAFF))
