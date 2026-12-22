@@ -42,10 +42,12 @@ import hashlib
 import json
 import socket
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import connections, router, transaction
 
-from mojo.helpers import advisory_locks
+from mojo.helpers import advisory_locks, logit
+
+logger = logit.get_logger(__name__, "incident.log")
 
 # Event category and RuleSet category (matched through the event's scope).
 # Deliberately outside system:health: so it can never satisfy the incident
@@ -100,8 +102,18 @@ def _read(path):
     return value, None
 
 
+FINGERPRINT_KEYS = ("schema", "action", "outcome", "items", "problems", "context", "kept_aside",
+                    "written_more", "removed_more", "kept_aside_more",
+                    "written_sha256", "removed_sha256", "kept_aside_sha256")
+# Publish attempts per event before it is marked os_python_publish_failed.
+PUBLISH_ATTEMPTS = 2
+
+
 def fingerprint(record, server):
-    basis = {key: record.get(key) for key in ("schema", "action", "outcome", "items", "problems", "context", "kept_aside")}
+    # The cut-list keys (#14764 caps every path list at 20) keep two outcomes
+    # that share their first 20 paths distinct; a record moves into history
+    # unchanged, so its fingerprint does too.
+    basis = {key: record.get(key) for key in FINGERPRINT_KEYS}
     basis["server"] = server
     return hashlib.sha256(json.dumps(basis, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -126,8 +138,11 @@ def _details(outcome, record):
     aside = _kept_aside(record)
     for path in aside[:LIST_LIMIT]:
         lines.append(f"kept aside by undo (restore or remove it): {path}")
-    if len(aside) > LIST_LIMIT:
-        lines.append(f"kept aside: {len(aside) - LIST_LIMIT} more")
+    more = max(len(aside) - LIST_LIMIT, 0)
+    if isinstance(record.get("kept_aside_more"), int):
+        more += record["kept_aside_more"]
+    if more:
+        lines.append(f"kept aside: {more} more")
     if level_for(outcome) >= QUIET_BELOW:
         lines.append("Check the node with: sudo python3 -m mojo.deploy.os_python check")
     return "\n".join(lines)
@@ -179,13 +194,28 @@ def report(path=DEFAULT_RECORD):
 
     server = socket.gethostname()
     entries = _entries(record)
-    earlier = sum(_report_one(entry, server) for entry in entries[:-1])
+    earlier, failed = 0, 0
+    for entry in entries[:-1]:
+        try:
+            earlier += _report_one(entry, server)
+        except Exception:
+            # One entry's failure never stops the later ones (the current
+            # record included); it is counted and the command exits non-zero.
+            logger.exception("report_os_python: an earlier outcome was not reported")
+            failed += 1
     outcome = _outcome(record.get("outcome"))
     level = level_for(outcome)
-    if not _report_one(record, server):
-        return {"reported": earlier > 0, "reason": "already reported", "outcome": outcome,
-                "level": level, "reported_history": earlier}
-    return {"reported": True, "outcome": outcome, "level": level, "reported_history": earlier}
+    try:
+        current = _report_one(record, server)
+    except Exception:
+        logger.exception("report_os_python: the current outcome was not reported")
+        failed += 1
+        current = False
+    result = {"reported": True, "outcome": outcome, "level": level, "reported_history": earlier,
+              "failed": failed}
+    if not current:
+        result.update(reported=earlier > 0, reason="not reported" if failed else "already reported")
+    return result
 
 
 @contextlib.contextmanager
@@ -209,7 +239,14 @@ def _session_lock(alias, digest):
 def _report_one(record, server):
     """File one event for ``record`` unless its fingerprint is already
     recorded, or publish again an earlier event whose publish failed. True
-    when an event was filed or published now."""
+    when an event was filed or published now. A publish error is raised to
+    report(), which counts it.
+
+    Each publish of a problem event is counted (``os_python_publish_attempts``,
+    committed before ``publish()``). An unpublished event with no incident is
+    retried only while it has fewer than PUBLISH_ATTEMPTS; the failure that
+    reaches the limit marks it ``os_python_publish_failed`` and it is never
+    published again. It stays as the saved problem event."""
     from mojo.apps.incident import reporter
     from mojo.apps.incident.models import Event
 
@@ -224,27 +261,53 @@ def _report_one(record, server):
                         .order_by("id").first())
             if existing is None:
                 event = _insert(reporter, outcome, level, digest, record)
-            elif ((existing.metadata or {}).get("os_python_published") is False
-                    and existing.incident_id is None):
+            elif _retry_publish(existing):
                 event = existing  # its publish failed before any incident: retry it
             else:
                 return False
         if level >= QUIET_BELOW:
             # Published after the commit: the rules engine (ticket, Maestro
             # push) never runs for an event that could still roll back.
-            event.publish()
+            attempts = _update_metadata(alias, event.pk, count_attempt=True)
+            try:
+                event.publish()
+            except Exception:
+                if attempts >= PUBLISH_ATTEMPTS:
+                    _update_metadata(alias, event.pk, os_python_publish_failed=True)
+                raise
             _mark_published(alias, event.pk)
     return True
 
 
-def _mark_published(alias, pk):
-    """Set ``os_python_published`` once publish() has returned."""
+def _retry_publish(event):
+    metadata = event.metadata or {}
+    attempts = metadata.get("os_python_publish_attempts")
+    attempts = attempts if isinstance(attempts, int) else 0
+    return (metadata.get("os_python_published") is False and event.incident_id is None
+            and metadata.get("os_python_publish_failed") is not True
+            and attempts < PUBLISH_ATTEMPTS)
+
+
+def _update_metadata(alias, pk, count_attempt=False, **values):
+    """Change the event's metadata in its own committed transaction. Returns
+    the publish attempt count after the change."""
     from mojo.apps.incident.models import Event
     with transaction.atomic(using=alias):
         event = Event.objects.using(alias).select_for_update().get(pk=pk)
         metadata = dict(event.metadata or {})
-        metadata["os_python_published"] = True
+        attempts = metadata.get("os_python_publish_attempts")
+        attempts = attempts if isinstance(attempts, int) else 0
+        if count_attempt:
+            attempts += 1
+            metadata["os_python_publish_attempts"] = attempts
+        metadata.update(values)
         Event.objects.using(alias).filter(pk=pk).update(metadata=metadata)
+    return attempts
+
+
+def _mark_published(alias, pk):
+    """Set ``os_python_published`` once publish() has returned."""
+    _update_metadata(alias, pk, os_python_published=True)
 
 
 def _insert(reporter, outcome, level, digest, record):
@@ -260,8 +323,12 @@ def _insert(reporter, outcome, level, digest, record):
     }
     if _kept_aside(record):
         metadata["kept_aside"] = _kept_aside(record)[:LIST_LIMIT]
+    for key in ("kept_aside_more", "kept_aside_sha256"):
+        if key in record:
+            metadata[key] = record[key]
     if level >= QUIET_BELOW:
         metadata["os_python_published"] = False
+        metadata["os_python_publish_attempts"] = 0
     common = dict(title=_title(outcome, record), category=CATEGORY, level=level, group=None, **metadata)
     if level < QUIET_BELOW:
         return reporter.record_event(_details(outcome, record), **common)
@@ -285,3 +352,6 @@ class Command(BaseCommand):
             self.stdout.write(f"OS Python outcome reported: {result['outcome']} (level {result['level']})")
         else:
             self.stdout.write(f"OS Python outcome not reported: {result['reason']}")
+        if result.get("failed"):
+            raise CommandError(f"OS Python outcomes not reported: {result['failed']} entr"
+                               f"{'y' if result['failed'] == 1 else 'ies'} failed (see the log)")

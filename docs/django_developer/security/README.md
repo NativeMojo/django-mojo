@@ -1408,8 +1408,17 @@ time, so it is reported once. A session-level advisory lock on the fingerprint
 publish, so overlapping reports file one event. A problem event is saved with
 `os_python_published: false` and set to true once `publish()` returns; if
 publishing failed before an incident was attached, the next report publishes
-that same event again. An event that has an incident is never published
-again: its ticket and Maestro push are the rules engine's. An `outcome` that is not a known string is `unknown`. Files an
+that same event again, up to two attempts in all (`os_python_publish_attempts`,
+counted before each try). After the second failure it is marked
+`os_python_publish_failed: true`, never tried again, and stays as the saved
+problem event. An event that has an incident is never published again: its
+ticket and Maestro push are the rules engine's. Each entry is reported on its
+own, so one that fails never stops the later ones (the current record
+included); the command then exits non-zero and post_deploy logs a warning.
+The record caps each path list at 20 (#14764) with a `<list>_more` count and
+a `<list>_sha256` of the full list; both are part of the fingerprint, so an
+outcome is reported once as it moves into `history`, and two outcomes that
+share their first 20 paths stay distinct. An `outcome` that is not a known string is `unknown`. Files an
 `undo` left aside (the record's `kept_aside`) are listed in the event, up to
 20, for the operator to restore or remove. Reporting is warn-only and never
 stops a deploy.
