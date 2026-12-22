@@ -66,10 +66,10 @@ shared with web-mojo:
 | **Security** | 37 | All security work: exploitable weaknesses, defense-in-depth hardening, and features whose purpose is a security control. |
 
 Features and chores that fit no open project go to the workspace Intake (309).
-Board 11 (Inbox) no longer opens. `.claude/maestro.json` and the rule doc named
-below still say 11: use 310. Routing to Security, and the rest of the two-board
-protocol, lives in the workspace `nativemojo-board-conventions` rule doc, which
-every `maestro-*` skill fetches via `get_workspace_context`. Read it before
+`.claude/maestro.json` names **one** board (310) — that is the filing default,
+not the whole queue. Board 11 (Inbox) is archived and no longer opens. Routing
+to Security, and the rest of the two-board protocol, lives in the workspace
+`nativemojo-board-conventions` rule doc, which every `maestro-*` skill fetches via `get_workspace_context`. Read it before
 filing, scoping or building. Three things that bite if you miss them:
 
 - **Enumerate both boards.** Any time you list work — pick something to scope
@@ -91,8 +91,7 @@ different axis from kind.
 > consolidated into board 11 on 2026-07-30 and archived; **Security** (37) was
 > split out on 2026-07-31. Bugs later moved to board 310. If you find a doc
 > describing three intake boards, or one describing a single board with no
-> routing, it predates one of those changes — the workspace rule doc wins,
-> except on board 11.
+> routing, it predates one of those changes — the workspace rule doc wins.
 
 A board item's markdown
 description is the workspec; its `stage` column value is inbox → accepted →
