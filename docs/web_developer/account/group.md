@@ -249,8 +249,9 @@ permission; group managers cannot read it.
 
 **POST** `/api/group/member/<id>` with `{"group": <new group id>}` (or
 `group_id`, or `?group=`) moves the membership. It needs manage rights on
-**both** groups. Rights held in any parent group count, at any depth, even if
-the caller also has a plainer membership closer to the group. Without manage
+**both** groups. Rights come from your nearest membership: your own
+membership in the group, or else the closest parent group you belong to. A
+closer membership replaces what you hold higher up. Without manage
 rights on the destination the request gets `403` and the membership stays
 where it was. An allowed move is recorded in the audit log.
 

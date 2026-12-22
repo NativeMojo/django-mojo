@@ -11,9 +11,9 @@ person never changes over REST; an allowed membership move is audited as
 `member:moved`; a create lands in request.group only. Server code is trusted.
 
 Regressions 13-18 also check the shared resolution itself through an ordinary
-update with no move (Ian 313776 / 313778: rights held in any parent group
-count in every descendant, at every depth, even under a closer weaker
-membership).
+update with no move (workspace rule 96480: rights held in a parent group
+count in every descendant, at every depth, until the user has a closer
+membership; the nearest membership decides, #14913).
 
 All data is test-owned (fresh users and groups per test); nothing shared is
 patched.
@@ -449,7 +449,7 @@ def test_inherited_four_levels(opts):
         world.cleanup()
 
 
-@th.django_unit_test("#12924 15a: a closer plain membership does not hide root rights (resolution)")
+@th.django_unit_test("#12924 15a: a closer plain membership replaces root rights (resolution, #14913)")
 def test_shadowing_resolution(opts):
     world = _World()
     try:
@@ -459,8 +459,8 @@ def test_shadowing_resolution(opts):
         world.member(actor, target)
         _login(opts, actor)
         status, body = _ordinary_update(opts, target, world, "15a_b")
-        assert status == 200, \
-            f"15a (plain row in B): an ordinary update in B expected 200, got {status} {body}"
+        assert status == 403, \
+            f"15a (plain row in B): an ordinary update in B expected 403, got {status} {body}"
 
         world2 = _World()
         try:
@@ -470,8 +470,8 @@ def test_shadowing_resolution(opts):
             world2.member(actor2, mid2)
             _login(opts, actor2)
             status, body = _ordinary_update(opts, target2, world2, "15a_p")
-            assert status == 200, \
-                f"15a (plain row in P): an ordinary update in B expected 200, got {status} {body}"
+            assert status == 403, \
+                f"15a (plain row in P): an ordinary update in B expected 403, got {status} {body}"
         finally:
             world2.cleanup()
     finally:
@@ -479,7 +479,7 @@ def test_shadowing_resolution(opts):
         world.cleanup()
 
 
-@th.django_unit_test("#12924 15: a closer plain membership does not block an inherited move")
+@th.django_unit_test("#12924 15: a closer plain membership blocks an inherited move (#14913)")
 def test_shadowing_move(opts):
     world = _World()
     try:
@@ -488,7 +488,7 @@ def test_shadowing_move(opts):
         world.member(actor, root, MANAGE)
         world.member(actor, target)
         _login(opts, actor)
-        _expect_move_allowed(opts, world, actor, source, target, "15 plain in B")
+        _expect_move_refused(opts, world, actor, source, target, "15 plain in B")
 
         world2 = _World()
         try:
@@ -497,7 +497,7 @@ def test_shadowing_move(opts):
             world2.member(actor2, root2, MANAGE)
             world2.member(actor2, mid2)
             _login(opts, actor2)
-            _expect_move_allowed(opts, world2, actor2, source2, target2, "15 plain in P")
+            _expect_move_refused(opts, world2, actor2, source2, target2, "15 plain in P")
         finally:
             world2.cleanup()
     finally:

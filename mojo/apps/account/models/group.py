@@ -240,16 +240,17 @@ class Group(MojoSecrets, MojoModel):
 
     def user_has_permission(self, user, perms, check_user=True):
         """True when the user holds `perms` here: globally (check_user), or
-        through ANY active membership in this group or any ancestor.
+        through their NEAREST active membership in this group or an ancestor.
 
-        Permissions held in a parent group apply in every descendant, at every
-        depth the hierarchy allows, even when the user also has a closer,
-        weaker membership (Ian, #12924 directives 313776 / 313778). A closer
-        membership does not demote; a demotion is made at the ancestor. The
-        chain is the hierarchy's own (cycle-guarded, MAX_ANCESTOR_DEPTH), not
-        get_member_for_user's 8-level nearest-match walk, which keeps its own
-        behaviour for its other callers. A deactivated group or ancestor
-        darkens the whole chain (DM-048).
+        Walking up from this group (self first), the first group where the
+        user has an active membership decides. Permissions held in a parent
+        group apply in every descendant until the user is given their own
+        membership closer down; that closer membership then replaces the
+        inherited one in its group and below, whether it grants more or less
+        (workspace rule 96480). The chain is the hierarchy's own
+        (cycle-guarded, MAX_ANCESTOR_DEPTH), not get_member_for_user's 8-level
+        walk; where both reach, they pick the same row. A deactivated group
+        or ancestor darkens the whole chain (DM-048).
         """
         if check_user and user.has_permission(perms):
             return True
@@ -267,9 +268,17 @@ class Group(MojoSecrets, MojoModel):
         if not all(group.is_active for group in chain):
             return False
         from mojo.apps.account.models.member import GroupMember
-        members = GroupMember.objects.filter(
-            group_id__in=[group.pk for group in chain], user=user, is_active=True)
-        return any(member.has_permission(perms) for member in members)
+        nearest = {}
+        for member in GroupMember.objects.filter(
+                group_id__in=[group.pk for group in chain], user=user,
+                is_active=True).order_by("id"):
+            # highest pk wins, as get_member_for_user's .last()
+            nearest[member.group_id] = member
+        for group in chain:  # self first, then each parent
+            member = nearest.get(group.pk)
+            if member is not None:
+                return member.has_permission(perms)
+        return False
 
     @classmethod
     def from_db(cls, db, field_names, values):
@@ -861,8 +870,8 @@ class Group(MojoSecrets, MojoModel):
             return True
         ms = self.get_member_for_user(request.user, check_parents=True)
         if ms is None:
-            # The nearest-membership walk stops at 8 levels; an ancestor
-            # beyond that still grants what it holds (#12924).
+            # get_member_for_user stops at 8 levels; past that, the nearest
+            # membership still decides, through user_has_permission.
             return self.user_has_permission(request.user, perms, check_user=False)
         if self.member_has_full_view(request.user, member=ms):
             return True

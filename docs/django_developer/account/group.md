@@ -323,8 +323,8 @@ from mojo.apps.account.models import GroupMember
 # Get a user's membership in a group
 member = group.get_member_for_user(user, check_parents=True)
 
-# Check permission within group context: any active membership in this
-# group or any ancestor that holds the permission counts (#12924)
+# Check permission within group context: the user's nearest active
+# membership (this group first, then each parent) decides (#14913)
 has_perm = group.user_has_permission(user, ["manage_members"])
 
 # Invite a user by email
@@ -488,8 +488,8 @@ another database, the record and the member save are not in one transaction.
 
 Over REST a membership's **person never changes**: an update that sets `user`
 or `user_id` to someone else is refused with 400, whoever asks. Its **group**
-can change, but only for a caller with manage rights on both groups, held
-directly or through any ancestor (see
+can change, but only for a caller with manage rights on both groups, from
+their nearest membership in each (see
 [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)).
 Without rights on the destination the update gets 403 and a
 `group_move_denied` incident, and the row stays. An allowed move writes one
