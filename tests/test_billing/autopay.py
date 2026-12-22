@@ -347,6 +347,9 @@ def test_customer_needed(opts):
         attempts.start(autopay._next_try(bill, day("2037-03-01")))
         assert _tries(bill)[0].status == "action_required" and _waits_for(bill) is None, "left open"
         if who == "the next run":
+            sandbox.fail_next("cancel_payment", "other")
+            assert _went(w, account, "2037-03-01") == [] and _tries(bill)[0].is_open() and len(_tries(bill)) == 1, \
+                "while the provider does not close it, it makes no other"
             assert _went(w, account, "2037-03-01", "2037-03-01") == [] and bt.fresh(bill).autopay_state == "failed", \
                 "it closes the try and gives up"
         else:
@@ -406,7 +409,7 @@ def test_lost_answer(opts):
 
 @th.django_unit_test("autopay: credit first, and it gives up on a returned payment or without a method")
 def test_credit_and_giving_up(opts):
-    from mojo.apps.billing.services import attempts, methods
+    from mojo.apps.billing.services import attempts, methods, payments
     w, sandbox = _world(opts, "auto-credit")
     account, bill = _customer(w, sandbox)
     w.pay(account, 4000)
@@ -420,6 +423,12 @@ def test_credit_and_giving_up(opts):
     assert _went(w, account, "2037-03-02", "2037-03-08") == ["autopay.failed"] and len(_tries(bill)) == 1, "it gives up"
     assert _events(account, "autopay.failed")[0].data == {"failure_code": "returned", "amount": 5900, "tries": 1}, "why"
     bt.assert_books(account)
+
+    account, bill = _customer(w, sandbox)
+    payments.return_payment(w.pay(account, 9900, bill), "Bounced")
+    assert _waits_for(bill) is None, "a check they sent bounced, so the card is not charged for it"
+    assert _went(w, account, "2037-03-01") == ["autopay.failed"] and _tries(bill) == [], "a person looks at it"
+    assert _events(account, "autopay.failed")[0].data == {"failure_code": "returned", "amount": 9900, "tries": 0}, "why"
 
     account, bill = _customer(w, sandbox)
     w.pay(account, 20000)
