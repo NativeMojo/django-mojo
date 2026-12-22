@@ -7,7 +7,8 @@ Billing accounts, plans and subscriptions, invoices, discounts, shipping, credit
 | For | Endpoints |
 |---|---|
 | Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `attempt`, `provider`, `provider_event`](#record-endpoints), [`preview`](#preview) and [`options`](#options) |
-| Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods) |
+| Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
+| Whoever has a pay link | [`pay`, `guest/invoice`, `guest/pay`, `guest/payment`](#pay-by-link) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
 
 Everything marked **Later** is a design contract and does not exist yet.
@@ -30,7 +31,7 @@ Everything marked **Later** is a design contract and does not exist yet.
 | 400 | `idempotency_key_required` | Send a request ID |
 | 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider, the server's settings do not allow it. `error` says which. |
 | 403 | `own_request` | Someone else must approve this request |
-| 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On a new subscription, a plan that is not there or takes no new ones. |
+| 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On `guest/`, a link that does not work, for whatever reason. On a new subscription, a plan that is not there or takes no new ones. |
 | 409 | `record_changed` | Someone else changed it. Reload. On `my/autopay`, the words changed: show them again. |
 | 409 | `idempotency_conflict` | This request ID was used for something else |
 | 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, approving a rejected request, turning on autopay without a saved method, or billing a period again that has been billed |
@@ -102,7 +103,7 @@ This is the complete list. Anything else is staff only.
 - **Account**: `uuid`, `name`, `mode`, `currency`, `credit_amount`, `group` (the id of the group that pays, or `null` for a person's own account), `can` (`pay` and `cancel`, whether this caller may)
 - **Overview**: `currency`, `balance_amount` (all that is owed), `overdue_amount`, `credit_amount`, `next_invoice` (`date` and `estimated_amount`, or `null` when no subscription brings one)
 - **Invoice in a list**: `uuid`, `number`, `status`, `mode`, `currency`, `total_amount`, `balance_amount`, `issued_on`, `due_on`, `revision`, `needs_approval` (an automatic charge waits for the customer), `charge_on` (the day autopay will charge it, or `null`)
-- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`
+- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`; an invoice from before these last three existed has the first four), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`
 - **Line**: `kind`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `detail`, `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`)
 - **Credit note**: `number`, `issued_on`, `total_amount`, `customer_note`
 - **Payment on an invoice**: `uuid`, `status`, `amount` (what it pays on this invoice), `currency`, `method_kind`, `received_on`. They add up to `paid_amount`. A returned payment is not listed. `method_kind` `goodwill` is credit from the business. Do not show it as money the customer paid. `card` always came through the provider.
@@ -177,6 +178,10 @@ An unknown field is refused.
 - After 422 `payment_refused`, show `error` and use a new `idempotency_key`.
 
 `POST /api/billing/my/use_credit/<invoice uuid>` pays from the account's `credit_amount` instead. It needs `pay_account_billing` and an `idempotency_key`. Without `amount` it uses as much as it can. It returns the full invoice.
+
+### Print an invoice or receipt
+
+`POST /api/billing/my/print/<invoice uuid>` needs `view_account_billing`. It returns `url` and `expires_at`. Open the `url` in a new tab: it is billing's own page with a Print button, for paper or a PDF, and it works for 15 minutes. It shows the invoice, and the receipt once money was paid. Nobody can pay on it. It needs no body, and an unknown field is refused. A void invoice answers 409 `wrong_state`.
 
 ### Subscriptions
 
@@ -267,23 +272,29 @@ An upgrade invoice will take the full balance only, never a part.
 Later fields:
 
 - **Invoice in a list**: `disputed` (#14833)
-- **Full invoice**: `tax_amount`, the issuer's tax numbers, `tax_notes` (#14832), the issuer's logo and footer (#14836)
+- **Full invoice**: `tax_amount`, the issuer's tax numbers, `tax_notes` (#14832)
 - **Line**: `tax_amount`, `taxes` (name, rate, amount), `zero_tax_reason` (#14832)
-- **Payment**: `last4`
 - **Subscription**: `scheduled_change` (`plan`, `quantity`, `effective_on`, `invoice`, `expires_at`) (#14835)
 - **Covered plan**: `plan` (`name`), `status`, `billed_to` (always "Your parent organization")
 
-## Pay-by-link endpoints
+## Pay-by-link
 
-Later.
+A link such as `https://<this server>/api/billing/pay#<token>` shows one invoice to whoever holds it, and lets them pay it without signing in. Staff make one with the invoice's [`create_link`](#invoices). The page behind it is ready to use: it shows the invoice, takes the customer to the provider, and has the receipt to print when they come back.
 
-No sign-in. The page reads the token from the URL fragment and sends it in the body.
+The page itself is `GET /api/billing/pay` and the same for everyone. It reads the token from the URL fragment and sends it in the body of these calls. They need no sign-in, and you need them only for a page of your own.
 
 | Endpoint | Body | Returns |
 |---|---|---|
-| `POST /api/billing/guest/invoice` | `token` | The full invoice shape without `uuid`, `payments[].uuid` and `payments[].last4` |
-| `POST /api/billing/guest/pay` | `token`, `return_url`, `idempotency_key` | The same as `my/pay`. Always the full balance. |
-| `POST /api/billing/guest/payment` | `token`, `payment` | That payment's status, only if it began from this link |
+| `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `balance_text` (such as `USD 120.00`), and `html` with `invoice` and `receipt` |
+| `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision` | `redirect_url` and `payment` (`status`, `amount`, `currency`). Always the full balance. |
+| `POST /api/billing/guest/payment` | `token` | `status`, `amount` and `currency` of the last payment started from a link to this invoice |
+
+- `html` is ready to show and safe to put in a page. It brings its own styles. `receipt` is empty until money was paid.
+- `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, and one that waits for a person.
+- `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again and show it.
+- The rules for `idempotency_key`, `payment.status`, `payment_in_progress`, `payment_refused` and `provider_unavailable` are those of [`my/pay`](#pay-an-invoice-online).
+- A link that is unknown, expired or revoked, or whose invoice is void, always answers 404 `not_found`.
+- More than 120 requests a minute from one address, or 10 payments an hour from one link, get 429.
 
 ## Record endpoints
 
@@ -296,7 +307,7 @@ A permission held globally covers every account. One held on a group, by a membe
 | `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | `stop_autopay`: `manage_billing` |
 | `plan` | `view_billing`, `manage_billing`, global | `manage_billing`, global | `add_price`: `manage_billing`, global |
 | `subscription` | `view_billing`, `manage_billing` | `manage_billing` | `cancel`, `undo_cancel`: `manage_billing` |
-| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`: `manage_billing` |
+| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `create_link`, `revoke_links`: `manage_billing` |
 | `payment` | `view_billing`, `manage_billing`, `record_payments` | Create only, `record_payments` | `return_payment`: `record_payments` |
 | `discount` | `view_billing`, `manage_billing` | Create only, `manage_billing` | `end`: `manage_billing` |
 | `pending_item` | `view_billing`, `manage_billing` | Create only, `manage_billing` | `remove`: `manage_billing` |
@@ -418,7 +429,8 @@ Ending one gives no money back. Credit the days that were billed with a [credit 
 | `invoice_prefix`, `credit_prefix` | `INV-`, `CN-` | Send an empty text for no prefix |
 | `terms_days` | 30 | |
 | `second_approval_amount` | Empty | From this amount a second person must approve. Empty is never. Raising or removing it [waits](#second-approval), and must be the only change in the edit. |
-| `return_origins` | `[]` | Where a customer may be sent back to after paying: up to 20 addresses such as `https://app.example.com`. Scheme, host and port must match, and a path also allows the pages below it. Nobody can pay online while it is empty. |
+| `logo_url`, `brand_color`, `footer` | Empty | For the page behind a pay link and the printed bill. An `https` address, six digits such as `#0f766e`, and up to 1,000 characters. An issued invoice keeps what it had. |
+| `return_origins` | `[]` | Where a customer may be sent back to after paying: up to 20 addresses such as `https://app.example.com`. Scheme, host and port must match, and a path also allows the pages below it. While it is empty nobody can pay online, except from a [pay link](#pay-by-link). |
 | `auto_issue_days` | Empty | Invoices from subscriptions are issued this many days after they were made. `0` is at once. Empty means staff issue them. |
 | `customer_can_cancel` | `false` | Customers may end their own subscriptions |
 | `is_active` | `true` | Off also stops the invoices of its subscriptions |
@@ -502,6 +514,8 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `write_off` | `reason` | The rest of the balance is no longer expected |
 | `use_credit` | Optional `amount` | Paid from the account's credit, as much as possible without `amount` |
 | `rebill` | Nothing more | For a voided invoice with a `recurring_on`: a **new draft** for the same periods, at the prices that hold for them. **The reply is the new draft**, not this invoice. Staff issue it. Refused with `wrong_state` when a period was billed again already. |
+| `create_link` | Nothing more | A [pay link](#pay-by-link) to an issued invoice. **The reply is `url` and `expires_at`**, not the invoice. Show the `url` at once: it cannot be read again, and a repeat makes a new link. It lasts 30 days, from the due date when that is later than today. `not_supported` until the server has its `BASE_URL`. |
+| `revoke_links` | Nothing more | Stops every link to this invoice |
 
 The first five work on a draft only and price it again.
 
@@ -640,7 +654,7 @@ When the issuer has a `second_approval_amount`, these can wait for someone else:
 | `account_id`, `invoice_id`, `provider_id` | |
 | `amount`, `currency` | |
 | `failure_code` | `declined`, `insufficient_funds`, `expired_card`, `canceled`, `other`, or empty. `action_required` when the customer's bank stopped an automatic charge. |
-| `source` | `autopay` for an automatic charge, otherwise empty |
+| `source` | `autopay` for an automatic charge, `guest` for one from a [pay link](#pay-by-link), otherwise empty |
 | `provider_ref` | What the provider calls it |
 | `expires_at`, `checked_at` | When its page ends, and when the provider was last asked |
 | `payment_method` | The saved method that was charged, or `null`. On one attempt, not in a list. |
@@ -665,7 +679,7 @@ A `held` attempt needs a person: the provider's record does not match. It blocks
 ### Edits and actions
 
 - An action is posted to the record as one key, as above. Send one action at a time and no other fields with it, except `group`. A reason is up to 500 characters. An unknown field inside the action is refused.
-- An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, and `rebill`, which returns the new draft.
+- An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, `rebill`, which returns the new draft, and `create_link`, which returns the link.
 - In a plain edit, a blocked or unknown field is ignored, as on every django-mojo endpoint.
 - Recording or returning a payment, approving or rejecting, creating or changing an issuer or a provider, and setting its keys ask a signed-in person for a recent login (440). API keys are not asked.
 
@@ -680,7 +694,7 @@ These replies hold internal notes and staff names, so never show them to custome
 | Record | Read | Create and edit | Actions |
 |---|---|---|---|
 | `account` | | | `hold`, `release_hold`: `manage_billing` (#14837) |
-| `invoice` | | | `send`, `create_link`, `revoke_links`: `manage_billing` (#14836) |
+| `invoice` | | | `send`: `manage_billing` (#14836) |
 | `subscription` | | | `change` (with `preview`), `force_change`, `cancel_change`: `manage_billing` (#14835) |
 | `payment` | | | `refund`: `refund_payments`. `return_payment` stays for manual payments only. |
 | `tax_exemption` | `view_billing` | Create only, `manage_billing` | `approve`, `reject`: `manage_billing` |

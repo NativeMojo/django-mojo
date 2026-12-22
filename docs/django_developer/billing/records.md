@@ -20,16 +20,17 @@
 
 ## Who is billing, and who pays
 
-**IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `is_active`, `revision`.
+**IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `logo_url`, `brand_color`, `footer`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `is_active`, `revision`.
 
 - `timezone` decides the issue date, when an invoice becomes overdue, and which day it is for the [billing run](calls.md#the-billing-run).
 - `currency` is only the default for new accounts.
 - `address` takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`. So does every other address here.
 - `second_approval_amount` is the amount from which a second person must approve. Empty means never. See [Second approval](access.md#second-approval).
-- `return_origins` lists the web addresses a payment page may send a customer back to, up to 20. While it is empty nobody can pay online.
+- `return_origins` lists the web addresses a payment page may send a customer back to, up to 20. While it is empty nobody can pay online, except from a [pay link](calls.md#pay-links-and-printed-bills).
+- `logo_url` (`https` only), `brand_color` (such as `#0f766e`) and `footer` are for the page and the printed bill. Each invoice keeps its own copy.
 - `auto_issue_days` is how many days an invoice made by the billing run stays a draft, counted from the day it was made. `0` issues it in the same run. Empty means staff issue it.
 - `customer_can_cancel` lets customers end their own subscriptions. It is off by default.
-- Later: `trading_name`, `phone`, `logo`, `footer` (#14836), `tax_ids` (#14832), `card_max_amount`, `ach_hold_days` (#14833), `upgrade_when`, `change_timing` (#14835), `reminder_days` (#14837).
+- Later: `tax_ids` (#14832), `card_max_amount`, `ach_hold_days` (#14833), `upgrade_when`, `change_timing` (#14835), `reminder_days` (#14837).
 
 **NumberSequence**: `issuer`, `mode`, `kind` (`invoice`, `credit_note`), `next_number`. Unique on the first three. Locked last, inside the issue transaction, so numbers have no gaps. A number is the issuer's prefix and at least five digits, such as `INV-00001`. Test numbers start with `TEST-`.
 
@@ -122,7 +123,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 
 ## Invoices
 
-**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `recurring_on`, `autopay_state`, `revision`.
+**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `recurring_on`, `autopay_state`, `template_version`, `revision`.
 
 - `total_amount = subtotal_amount - discount_amount + shipping_amount`. `subtotal_amount` is the full price of every line but shipping, and `discount_amount` is what discounts take off those lines. `shipping_amount` is what shipping costs after its own discount.
 - `discounts` and `shipping` are the draft's own copies of each discount and of the shipping option. Each discount has a `key` (its number on this invoice), `discount` (the id of the account's discount, or empty when it was given to this invoice only), `name`, `percent_bps`, `fixed_amount`, `covers` and `reason`. Only staff see these two fields.
@@ -135,7 +136,8 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - `pending_amount` is money on its way through a provider. It lowers no balance until it arrives.
 - `recurring_on` is the billing date, on an invoice that subscriptions made. One invoice covers every subscription of the account due that day. It is empty on any other invoice.
 - `autopay_state` says how [autopay](calls.md#autopay) stands: empty (nothing in the way), `held` (waits for the customer's approval), `approved`, or `failed` (no more tries).
-- Later: `voided_at`, `void_reason`, `created_by` (today the `BillingEvent` rows say who, when and why), `tax_amount`, `tax_provider`, `tax_calculation_ref`, `tax_transaction_ref`, `tax_status`, `tax_facts` (#14832), `template_version` (#14836).
+- `template_version` is the [template](calls.md#pay-links-and-printed-bills) it was issued with, so it always prints the same.
+- Later: `voided_at`, `void_reason`, `created_by` (today the `BillingEvent` rows say who, when and why), `tax_amount`, `tax_provider`, `tax_calculation_ref`, `tax_transaction_ref`, `tax_status`, `tax_facts` (#14832).
 - Later, #14832: `tax_facts` holds the business and customer tax numbers, place and date of supply, reverse-charge wording and exchange rate where a country needs them.
 
 **InvoiceLine**: `invoice`, `position`, `kind`, `description`, `quantity` (up to four decimals, above zero), `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `discounts`, `tax_category`, `detail`, `subscription`, `period_start`, `period_end`, `is_void`.
@@ -270,7 +272,7 @@ Credit is the money left on an account's payments after their invoices are paid.
 
 - An attempt is not money. A `Payment` is made only when the provider confirms it, and names the attempt.
 - `status` is `created`, `action_required`, `submitted`, `unknown` or `held` while it is open, then `succeeded`, `failed` or `canceled`. At most one attempt per invoice is open, enforced by the database.
-- `source` is `autopay` when [autopay](calls.md#autopay) made it, and otherwise empty.
+- `source` is `autopay` when [autopay](calls.md#autopay) made it, `guest` when it was started from a [pay link](calls.md#pay-links-and-printed-bills), and otherwise empty.
 - `expires_at` is 30 minutes after it was made, or 24 hours for autopay. `checked_at` is when the provider was last asked.
 - Money that arrives for a void or already paid invoice stays on the `Payment` as credit, and files an incident.
 
@@ -322,9 +324,12 @@ A reversed loss lowers `returned_amount` and puts the money back with new alloca
 - `sent_at` is when the project's own handlers finished. It is set at once when nobody listens for that kind.
 - [Events for projects](calls.md#events-for-projects) lists every kind.
 
-**GuestLink** (Later, #14836): `invoice`, `recipient`, `token_hash`, `expires_at`, `revoked_at`, `last_used_at`, `created_by`.
+**GuestLink**, a [pay link](calls.md#pay-links-and-printed-bills) to one invoice: `invoice`, `recipient`, `token_hash`, `can_pay`, `expires_at`, `revoked_at`. No REST access.
 
-**Notice** (Later, #14836): `account`, `invoice`, `subscription`, `kind`, `recipient`, `due_on`, `status` (`queued`, `sending`, `sent`, `failed`, `unknown`), `provider_ref`. Unique on kind, target, recipient and due date. `unknown` is never sent again automatically.
+- `recipient` is the address the link was sent to, and empty when someone passed it on by hand.
+- `can_pay` is off on a link that is only for printing.
+
+**Notice**, one email about one event to one address: `event`, `account`, `invoice`, `recipient`, `sent_at`. Unique on event and recipient. The table is there, and the emails that fill it are later (#14836). Without `sent_at` nobody knows whether it arrived, so it is never sent again automatically.
 
 **AccountingConnection** (Later, #14838): `issuer`, `kind` (`quickbooks`, `export`), `company_ref`, `company_name`, `mode`, `status`, `tax_mode`, `clearing_account`, `fee_account`, `default_income_account`, `deferred_account`, `code_map`, `closed_through`, `connected_by`. Secrets: `access_token`, `refresh_token`.
 

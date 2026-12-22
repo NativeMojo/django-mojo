@@ -15,7 +15,7 @@ The billing app protects its own records. The framework knows nothing about bill
 | Permission | Allows |
 |---|---|
 | `view_billing` | Read every staff record |
-| `manage_billing` | Create and edit accounts and drafts, and preview a price. Issue, void, credit, write off and use credit. Discounts, waiting charges and shipping options. Plans, prices and subscriptions. Bill a voided period again, and stop a customer's autopay. |
+| `manage_billing` | Create and edit accounts and drafts, and preview a price. Issue, void, credit, write off and use credit. Discounts, waiting charges and shipping options. Plans, prices and subscriptions. Bill a voided period again, stop a customer's autopay, and make or stop [pay links](#pay-by-link). |
 | `record_payments` | Record a payment received outside a provider or goodwill credit, and return one |
 | `configure_billing` | Create and edit issuers and payment providers, and set provider keys. Later also tax and accounting connections. |
 | `approve_money` | Approve or reject what [waits for a second person](#second-approval) |
@@ -67,7 +67,7 @@ There is no endpoint for totals. The standard lists add up: `GET /api/billing/in
 - A spreadsheet export uses the `basic` graph, so `basic` holds plain columns and never notes or addresses.
 - Lists and exports carry foreign keys as numbers, such as `issuer_id`. A list nests only `account`, and the subscription list also `plan`. Beside those numbers, some lists send one value of the linked row, such as `invoice_number` or `requested_by_name`. All of it is loaded with the page, so a list costs the same number of queries for one row or a hundred.
 - The name of whoever did something is never stored. `actor_name`, `requested_by_name` and `decided_by_name` are read from the person each time, so they go when the person is erased. Only staff see them.
-- The request ID and fingerprint on an event and on an approval request are in `SENSITIVE_FIELDS`, so they can be neither read nor searched, and no graph lists them. Later, token hashes and certificate numbers go in both `NO_SHOW_FIELDS` and `SENSITIVE_FIELDS`. An autopay consent, with the address it came from, has no REST access at all.
+- The request ID and fingerprint on an event and on an approval request are in `SENSITIVE_FIELDS`, so they can be neither read nor searched, and no graph lists them. Later, certificate numbers go in both `NO_SHOW_FIELDS` and `SENSITIVE_FIELDS`. An autopay consent, with the address it came from, and a guest link have no REST access at all.
 - `NO_SAVE_FIELDS` lists every field that is not meant to be edited, including `group`, `account`, `mode`, `state`, `revision` and all money fields. A test fails when a model field is neither on that list nor on the short list of editable fields, so a new field is never editable by accident.
 - The framework calls a `set_<name>` method for any matching key in the request, so a billing model has one only for an editable field, and for `expected_revision`. `BillingProvider` uses `MojoSecrets` and inherits `set_secret` and `set_secrets`, so it lists `secret`, `secrets` and `mojo_secrets` in `NO_SAVE_FIELDS`. Its keys change only through the `set_keys` action, and a reply shows only `has_keys`.
 
@@ -163,7 +163,8 @@ Standard refusals from the framework are unchanged: `error` and `code`, where `c
 | `idempotency_key`, `expected_revision` | The framework has no equivalent, and repeating a money request must be safe |
 | Paying and saved methods on the customer pages | They talk to the provider and return the page to go to |
 | Provider webhooks | There is no signed-in caller, and the signature is on the raw body |
-| Pay-by-link (Later) | There is no signed-in caller |
+| [Pay-by-link](#pay-by-link) | There is no signed-in caller |
+| Printing from the customer pages | The answer is a link, not a record |
 | `preview` and `options` | They save nothing and have no record |
 | Autopay, approving a charge and ending a plan on the customer pages | They are the customer's own decisions. Staff can only stop autopay. |
 
@@ -173,7 +174,7 @@ These are for a customer looking at their own account. They use thin handlers of
 
 | Permission on the group | Allows |
 |---|---|
-| `view_account_billing` | See accounts, issued and void invoices with their payments and credit notes, how an online payment is doing, masked saved methods, subscriptions, the next invoice and autopay. |
+| `view_account_billing` | See accounts, issued and void invoices with their payments and credit notes, how an online payment is doing, masked saved methods, subscriptions, the next invoice and autopay. Print an invoice or receipt. |
 | `pay_account_billing` | Pay an invoice online or with the account's credit. Save, choose and remove payment methods. Turn autopay on and off, and approve a charge that waits. It does not open the pages that only read, so give `view_account_billing` with it. |
 | `change_account_plan` | End a subscription, when the issuer's `customer_can_cancel` is on. Later, #14835: change the plan or the quantity. |
 
@@ -185,7 +186,7 @@ These are for a customer looking at their own account. They use thin handlers of
 - The customer graph shows `uuid`, never the numeric `id`, and lists no raw foreign key. The one exception is `group` on `my/accounts`, the id of the group that pays. The project's own pages know it already, and need it to match the two.
 - A test checks that every customer graph exists, because the serializer falls back to `default` when one is missing.
 - An unknown, malformed or draft invoice and someone else's give the same 404. So does an invoice the caller may see but not pay. The same goes for a payment and a saved method.
-- Later: a changed saved method emails the billing contact (#14836).
+- Later, with no task yet: a changed saved method emails the billing contact.
 
 ### What autopay consent keeps
 
@@ -218,15 +219,16 @@ The customer handlers read the person's own membership row, or the key's own per
 
 ## Pay-by-link
 
-Later, #14836.
+Whoever holds the link can use it, without signing in. How to make one is in [calls.md](calls.md#pay-links-and-printed-bills).
 
-- The link shows and pays **one** issued invoice. It never shows other invoices, saved methods or account details beyond that invoice.
+- The link shows and pays **one** issued invoice. It never shows other invoices, saved methods or account details beyond that invoice. The answers hold no `id` and no `uuid`, and not the customer's billing email.
 - The token has 256 random bits. Only its hash is stored. It expires, can be revoked, and stops when the invoice is void. After payment it shows the receipt until it expires.
-- The token travels in the URL fragment and is posted in the request body, so it stays out of server logs, referrers and analytics.
-- Pages send `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a policy that blocks framing.
-- Requests are rate limited by address and by token. Every bad, expired or revoked token gives the same answer.
-- A guest cannot save a payment method or turn on autopay.
-- Changing the billing email revokes unpaid links sent to the old address.
+- A link that was emailed also stops when its address is no longer one of the account's billing addresses. This is checked each time it is used.
+- The token travels in the URL fragment and is posted in the request body, so it stays out of server logs, referrers and analytics. The page takes it out of the address bar. No link is made while `MOJO_SENSITIVE_BODY_PATHS` does not cover the billing path.
+- The page sends `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a policy that blocks framing and any script but its own.
+- Requests are limited to 120 a minute for one address, and starting a payment to 10 an hour for one link. Every bad, expired or revoked token gives the same answer.
+- A guest always pays the full balance. They cannot save a payment method or turn on autopay. The attempt has the `source` `guest`, and the provider's page shows none of the customer's saved methods and not their email.
+- The link that [`my/print`](../../web_developer/billing/README.md#print-an-invoice-or-receipt) gives a signed-in customer lasts 15 minutes and cannot pay.
 
 ## Payments and providers
 
@@ -234,21 +236,21 @@ How it works is in [providers.md](providers.md).
 
 - The browser never sends a currency, provider or account reference. A signed-in customer may ask to pay part of an invoice, and the server requires more than zero and no more than the balance.
 - Card and bank details are typed on the provider's page. They never reach the project.
-- `return_url` must be on the issuer's `return_origins`. No open redirects.
+- `return_url` must be on the issuer's `return_origins`, or be the page of our own pay links. No open redirects.
 - Money is recorded only from a fresh read of the provider. The provider's account, mode, customer, our reference, the amount and the currency must all match the attempt.
 - The provider's mode and account are checked when keys are saved. Test keys are refused in `live` rows, and live keys in `test` rows.
 - Keys can be replaced but never read back. Error text shown to users is billing's own and never includes a provider's.
 - A webhook has no signed-in caller, so only a valid signature counts. It only says which record to read.
-- Autopay always charges the full balance, after the account's credit. Later, guests pay the full balance too (#14836), and a daily check confirms the provider's account (#14833).
+- Autopay always charges the full balance, after the account's credit. So does a guest. Later, a daily check confirms the provider's account (#14833).
 
 ## Output and stored data
 
 - Customer responses come from the fixed customer graphs. They match the lists in the [REST API](../../web_developer/billing/README.md), and the caller cannot choose another.
 - Customers never see internal notes, staff names, the reason for a discount, charge or credit note, the names of discounts, manual payment references, provider references, fees, payouts, delivery history, other accounts or accounting codes.
-- Descriptions, names, notes and `detail` are plain text, returned exactly as stored. Whoever shows them must escape them. Later, billing's own email and printed invoices do this too (#14836), and logos come from the project's own file storage.
+- Descriptions, names, notes and `detail` are plain text, returned exactly as stored. Whoever shows them must escape them. Billing's own pages and printed invoices do. A logo is an `https` address the business chooses.
 - Later, #14838: spreadsheet exports put an apostrophe before any text cell that starts with `=`, `+`, `-`, `@`, tab or return.
 - Later, #14836: email subjects contain the invoice number and business name only.
-- Logs and incidents contain record ids, never names, addresses, tokens or provider bodies. The framework copies request bodies into error incidents, so a project that turns billing on lists the billing path in the existing `MOJO_SENSITIVE_BODY_PATHS` setting. Billing warns at startup when it is missing, refuses to add a provider or its keys, and never puts a token or address in an error message or log line itself. Later, with the setting on, a test posts a guest token to a failing endpoint and checks that no incident stores it.
+- Logs and incidents contain record ids, never names, addresses, tokens or provider bodies. The framework copies request bodies into error incidents, so a project that turns billing on lists the billing path in the existing `MOJO_SENSITIVE_BODY_PATHS` setting. Billing warns at startup when it is missing, refuses to add a provider or its keys, and never puts a token or address in an error message or log line itself. A test posts a guest token to a failing endpoint and checks that no incident stores it.
 - Later, with no task yet: erasing a person removes contact details from the account. Issued invoices are kept for the legal retention period.
 
 ## Accounting connection

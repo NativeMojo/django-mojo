@@ -100,6 +100,16 @@ Each one prices the draft again and returns it.
 | `plain(amount, currency)` | For a spreadsheet: `plain(-3500, "USD")` is `-35.00` |
 | `decimals(currency)` | How many decimals the currency has: 2 for `USD`, 0 for `JPY` |
 
+| `links` | What it does. See [Pay links and printed bills](#pay-links-and-printed-bills). |
+|---|---|
+| `create(invoice, key=None, expected_revision=None, request=None)` | A link that shows and pays this issued invoice without signing in. Returns the `GuestLink` and the full address. The address cannot be read again, so a repeat with the same key gives a new link. |
+| `make(invoice, recipient="", can_pay=True, minutes=None)` | The same without an event or a lock, for your own code to pass on. `recipient` is the billing address it is sent to: the link stops when that address leaves the account. Without `minutes` it lasts 30 days, from the due date when that is later than today. |
+| `revoke(invoice, key=None, expected_revision=None, request=None)` | Stop every link to this invoice, also the ones to print |
+
+| `documents` | What it does |
+|---|---|
+| `render(invoice)` | An issued invoice as HTML: `invoice`, and `receipt`, which is empty until money was paid |
+
 `methods` has the calls for [saved methods](providers.md#saved-methods), and `keys` has [`set_keys`](providers.md#add-the-row-and-its-keys).
 
 | `approvals` | What it does |
@@ -432,6 +442,28 @@ A held invoice stays held when credit brings it under the limit. When the custom
 - A customer who turns it off stops every charge that has not been started.
 - A lost dispute or an unauthorized bank return will turn autopay off (Later, #14833).
 
+## Pay links and printed bills
+
+A link opens a page of this server, `BASE_URL` plus `/api/billing/pay`. It shows one issued invoice, takes the payment through the [provider](providers.md), and prints the invoice and the receipt. Nobody signs in. Who can see what is in [access.md](access.md#pay-by-link).
+
+```python
+from mojo.apps.billing.services import links
+
+link, url = links.create(invoice, key=str(uuid.uuid4()))        # put `url` in your own message
+```
+
+- It needs `BASE_URL`, and the billing path in `MOJO_SENSITIVE_BODY_PATHS`. Without them the answer is `not_supported`.
+- The page is billing's own, so the issuer needs no `return_origins` for it. The Pay button shows when the account's provider can open a page.
+- To let a signed-in customer print, use [`my/print`](../../web_developer/billing/README.md#print-an-invoice-or-receipt). There is no PDF file: the page prints on A4 and Letter, and every browser can save that as a PDF.
+
+**The look.** Each business sets its own on its issuer: `legal_name`, `address`, `email`, `logo_url`, `brand_color`, `payment_instructions` and `footer`. Put what the law wants on a bill, such as a company number, in the `footer`. An invoice keeps all of it as it was on the day it was issued. The logo is only an address, so keep old logo files online.
+
+**Your own template.** A project can replace `billing/invoice_v1.html` with a file of the same name in its own templates folder. Do so before the first invoice, or the old ones change with it. It gets the values of `documents.values(invoice)`. `{% load billing_text %}` gives the filter `{{ amount|money:currency }}`. Billing prints text with Django's normal escaping, so never mark a value as safe.
+
+**Versions.** An invoice keeps the number of its template in `template_version`. A released template is never edited. A change is a new file, `invoice_v2.html`, and `documents.VERSION = 2`.
+
+**On test money** the page and the paper say TEST.
+
 ## Events for projects
 
 Billing writes a `BillingEvent` for every change. A project can run its own code after one:
@@ -477,6 +509,7 @@ def start(event):
 | `invoice.reopened` | It owed nothing and owes again, for example after a returned payment |
 | `invoice.written_off`, `invoice.voided` | |
 | `credit_note.issued` | `data.credit_note` is its id |
+| `link.created`, `link.revoked` | Staff made a pay link, `data.link` is its id, or stopped every link to the invoice |
 | `payment.started` | An online payment was started. No money yet. |
 | `payment.pending` | Its money is on its way |
 | `payment.failed` | It did not go through, or was canceled on its way. `data.failure_code` says why. |
@@ -511,14 +544,13 @@ Later: `payment.hold_ended`, `refund.succeeded`, `refund.failed`, `dispute.opene
 
 ## Settings
 
-`BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Both are off by default. These come later:
+`BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Both are off by default. [Pay links](#pay-links-and-printed-bills) need `BASE_URL`, a setting of the whole project. This comes later:
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `BILLING_EMAIL_ENABLED` | `False` | Send customer email |
-| `BILLING_GUEST_LINK_DAYS` | `30` | Life of a pay-by-link |
+| `BILLING_EMAIL_ENABLED` | `False` | Send customer email (#14836) |
 
-All are read from the settings file only, not from database settings. Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
+The `BILLING_` settings are read from the settings file only, not from database settings. Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
 
 ## Later calls
 
@@ -530,13 +562,12 @@ All are read from the settings file only, not from database settings. Business c
 |---|---|
 | `refund(payment, amount, reason, key, credit_note=None)` | Return unused money (#14833) |
 
-| Plans, accounts and links | What it does |
+| Plans and accounts | What it does |
 |---|---|
 | `change(subscription, plan=None, quantity=None, custom_unit_amount=None, force=False, preview=False, expected_revision=None, key=None)` | Change a plan. `preview=True` returns the cost and date and saves nothing. (#14835) |
 | `cancel_change(subscription, expected_revision)` | Drop a waiting change (#14835) |
 | `hold(account, reason)`, `release_hold(account)` | Put an account on hold (#14837) |
 | `submit_exemption(account, region, reason, certificate_number, certificate_file, starts_on, expires_on)`, `review_exemption(exemption, approved, reason)` | Tax certificates (#14832) |
-| `create_link(invoice, recipient)`, `revoke_links(invoice)` | Pay-by-link (#14836) |
 | `disconnect_accounting(connection, expected_revision)` | Accounting (#14838) |
 
 - Later calls follow the built ones: `key`, `expected_revision` and `request` mean the same, and each locks the account first.

@@ -2,11 +2,11 @@
 
 One shared billing app for any django-mojo project. `mojo.apps.billing` holds accounts, plans, subscriptions, invoices, discounts, credit notes, payments, online payment and account credit, with numbering, an audit trail and safe retries.
 
-**Built now:** issuers, accounts, monthly and yearly plans with prices that can change on a future day, subscriptions, an hourly [billing run](calls.md#the-billing-run) that makes their invoices, sign-ups that start when the first invoice is paid, [autopay](calls.md#autopay) with the customer's consent, a project's own usage lines, draft and issued invoices, discounts, charges for the next invoice, shipping options, credit notes, payments recorded by staff or an integration, account credit, goodwill, returned payments, write-offs, a second person for large amounts, customer pages where people see and pay their bills, use autopay and end a plan, online payment and saved methods through a [provider](providers.md), and events sent to the project's own code.
+**Built now:** issuers, accounts, monthly and yearly plans with prices that can change on a future day, subscriptions, an hourly [billing run](calls.md#the-billing-run) that makes their invoices, sign-ups that start when the first invoice is paid, [autopay](calls.md#autopay) with the customer's consent, a project's own usage lines, draft and issued invoices, discounts, charges for the next invoice, shipping options, credit notes, payments recorded by staff or an integration, account credit, goodwill, returned payments, write-offs, a second person for large amounts, customer pages where people see and pay their bills, use autopay and end a plan, online payment and saved methods through a [provider](providers.md), [pay links](calls.md#pay-links-and-printed-bills) with invoices and receipts to print, and events sent to the project's own code.
 
 The only provider so far is a fake one for tests, so no real card or bank account can be charged yet.
 
-**Not built yet:** everything else on these pages, such as a real provider, tax, changing a plan or its quantity, refunds, email, reminders and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
+**Not built yet:** everything else on these pages, such as a real provider, tax, changing a plan or its quantity, refunds, emails to customers, reminders and accounting sync. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
 
 ## Turn it on
 
@@ -17,7 +17,8 @@ The only provider so far is a fake one for tests, so no real card or bank accoun
 5. Create an issuer, the company that sends the invoices, with `POST /api/billing/issuer`.
 6. If large amounts need a second person, set the issuer's `second_approval_amount` and give `approve_money` to whoever may approve. See [Second approval](access.md#second-approval).
 7. If customers pay online, add a [provider](providers.md#turn-it-on).
-8. For subscriptions, make sure jobs and scheduled tasks run. Set the issuer's `auto_issue_days`, or staff must issue every invoice. To let customers end a plan themselves, set `customer_can_cancel` and give them `change_account_plan`.
+8. For [pay links](calls.md#pay-links-and-printed-bills) and printing, set `BASE_URL` to the public address of this server, and the issuer's `logo_url`, `brand_color` and `footer` as you like.
+9. For subscriptions, make sure jobs and scheduled tasks run. Set the issuer's `auto_issue_days`, or staff must issue every invoice. To let customers end a plan themselves, set `customer_can_cancel` and give them `change_account_plan`.
 
 ## Use it
 
@@ -66,7 +67,7 @@ See [Events for projects](calls.md#events-for-projects).
 |---|---|
 | [pricing.md](pricing.md) | Order of calculation, rounding, discounts, shipping, part periods, plan changes, worked examples |
 | [records.md](records.md) | Every record and field, and payment and invoice states |
-| [calls.md](calls.md) | Python calls with examples, sign-ups, your own lines, the billing run, autopay, events for projects, settings, then the later calls |
+| [calls.md](calls.md) | Python calls with examples, sign-ups, your own lines, the billing run, autopay, pay links and printed bills, events for projects, settings, then the later calls |
 | [providers.md](providers.md) | Online payment: setup, keys, webhooks, what each attempt status means, charging without the customer, saved methods, the fake provider, adding a provider |
 | [access.md](access.md) | Who can see and do what, second approval, parent and child groups, security rules |
 | [accounting.md](accounting.md) | QuickBooks sync, annual income, and the defaults a business can change |
