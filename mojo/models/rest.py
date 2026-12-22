@@ -13,7 +13,7 @@ import datetime
 import decimal
 from mojo.helpers import dates, logit
 from mojo.helpers.safe_text import (
-    is_not_finite, is_too_deep, unstorable_reason, TOO_DEEP_REFUSED)
+    is_not_finite, is_too_deep, sent_too_deep, unstorable_reason, TOO_DEEP_REFUSED)
 from mojo.helpers.request import (
     is_request_user, is_key_backed_session, is_override_user_session,
     restricted_identity)
@@ -2979,7 +2979,7 @@ class MojoModel:
                     if not isinstance(value, (datetime.datetime, datetime.date)):
                         try:
                             value = dates.parse_datetime(value)
-                        except (TypeError, OverflowError, OSError):
+                        except (TypeError, ValueError, OverflowError, OSError):
                             # No date at all, or one past the range of a date.
                             if not _is_within(getattr(request, "DATA", None), value):
                                 raise
@@ -3226,16 +3226,20 @@ class MojoModel:
             try:
                 field_value = json.loads(field_value)
             except RecursionError:
+                if not sent_too_deep(getattr(request, "DATA", None)):
+                    raise
                 raise me.ValueException(TOO_DEEP_REFUSED) from None
             except (json.JSONDecodeError, ValueError):
                 pass
-            if is_too_deep(field_value):
-                raise me.ValueException(TOO_DEEP_REFUSED)
             # JSON sent as text hides a NUL or a lone surrogate as an escape
             # until it is parsed.
             reason = unstorable_reason(field_value)
             if reason:
                 raise me.ValueException(reason)
+        # A model may have unpacked the text itself, so this judges any value.
+        # No read of the row would work once it is saved.
+        if is_too_deep(field_value) and sent_too_deep(getattr(request, "DATA", None)):
+            raise me.ValueException(TOO_DEEP_REFUSED)
         existing_value = getattr(self, field_name, {}) or {}
         if isinstance(field_value, dict) and isinstance(existing_value, dict):
             # Check for replace mode: RestMeta.JSON_REPLACE_FIELDS or __replace signal

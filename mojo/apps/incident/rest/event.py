@@ -1,11 +1,10 @@
-import json
-
 from django.db import transaction
 
 from mojo import decorators as md
 from mojo import errors as merrors
 from mojo import JsonResponse
 from mojo.apps.incident.models import Incident, IncidentHistory, Event, RuleSet, Rule
+from mojo.helpers.request_parser import parse_json_text
 
 
 def _compatibility_audit(request, action, object_type, object_id):
@@ -31,7 +30,7 @@ def _create_compatibility_ruleset(request):
     metadata = request.DATA.get("metadata", {})
     if isinstance(metadata, str):
         try:
-            metadata = json.loads(metadata)
+            metadata = parse_json_text(metadata)
         except (TypeError, ValueError):
             metadata = None
     if not isinstance(metadata, dict):

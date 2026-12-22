@@ -19,6 +19,7 @@ NOT_FINITE_REFUSED = "Numbers must be finite"
 # such JSON could not be read again.
 MAX_DEPTH = 200
 TOO_DEEP_REFUSED = f"JSON cannot be nested more than {MAX_DEPTH} levels deep"
+TOO_MANY_DIGITS_REFUSED = "A number has too many digits"
 
 # The characters PostgreSQL stores in neither a text nor a JSON column. A lone
 # surrogate is half of a pair: JSON can escape one ("\ud800") and Python keeps
@@ -113,6 +114,29 @@ def is_too_deep(value):
                  for child in (item.values() if isinstance(item, dict) else item)
                  if isinstance(child, (dict, list, tuple))]
     return bool(level)
+
+
+def sent_too_deep(value):
+    """True when text in a request is, as a whole, JSON that nests too deeply.
+    Brackets inside a text that is not JSON do not count."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            try:
+                item = json.loads(item)
+            except RecursionError:
+                return True
+            except ValueError:
+                continue
+            if is_too_deep(item):
+                return True
+            pending.append(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return False
 
 
 def unstorable_reason(value):

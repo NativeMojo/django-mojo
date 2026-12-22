@@ -626,7 +626,7 @@ def test_date_out_of_range(opts):
     group = Group.objects.create(name=f"{PREFIX}date", kind="organization")
     path = f"{URL}/{group.pk}"
     for value in ("1e300", "-1e300", HUGE, f'"{HUGE}"', '"9999-12-31T23:59:59-12:00"',
-                  '"0001-01-01T00:00:00+12:00"', "[1]", '{"a": 1}'):
+                  '"0001-01-01T00:00:00+12:00"', "[1]", '{"a": 1}', "99999999999999", '"junk"', '"99999-01-01"'):
         _assert_400(_post_raw(opts, '{"last_activity": %s}' % value, path=path),
                     "last_activity is not a valid date", value)
     group.refresh_from_db()
@@ -648,7 +648,8 @@ def test_deep_json(opts):
     group = Group.objects.create(name=f"{PREFIX}deep", kind="organization")
     path = f"{URL}/{group.pk}"
     # 1100 is past the parser's own limit, where the whole body used to be dropped and answered 200.
-    for depth in (MAX_DEPTH + 1, 600, 1000, 1100, 3000):
+    # 20000 is past what json.loads can parse, which a model may call before the framework does.
+    for depth in (MAX_DEPTH + 1, 600, 1000, 1100, 3000, 20000):
         for kind in ("list", "dict"):
             deep = _nested(depth, kind)
             label = f"{kind} {depth}"
@@ -665,6 +666,93 @@ def test_deep_json(opts):
     opts.client.logout()
     _assert_400(_post_raw(opts, '{"username": "x", "password": %s}' % _nested(600), path="/api/login"),
                 DEEP_MESSAGE, "outside the model REST path")
+    # This public route refuses bad input inside its own limiter, and files no incident for it.
+    resp = _post_raw(opts, '{"category": "frontend:bi4", "message": "m", "group": %s}' % _nested(600),
+                     path="/api/incident/event/client")
+    assert_eq(resp.status_code, 400, f"a crash report nested too deeply must be refused: {resp.response}")
+    assert_true("category" in str(resp.response.get("error")), f"the route itself must answer: {resp.response}")
+
+
+@th.django_unit_test("deep JSON text a model or a view unpacks itself is a 400 too")
+def test_deep_text_unpacked_elsewhere(opts):
+    from objict import objict
+    from mojo import errors as me
+    from mojo.apps.account.models import Group
+    from mojo.apps.fileman.models import File
+    from mojo.apps.filevault.models import VaultData, VaultFile
+    from mojo.apps.incident.models import RuleSet
+    from mojo.decorators.http import _call_view
+    from mojo.models.rest import ACTIVE_REQUEST
+    _login(opts)
+    for depth in (MAX_DEPTH + 1, 600, 20000):
+        text = '{"b": %s}' % _nested(depth)
+        body = {"name": f"{PREFIX}deep", "category": PREFIX, "metadata": text}
+        _assert_400(opts.client.post("/api/incident/event/ruleset", body), DEEP_MESSAGE, f"rule set {depth}")
+        request = objict(DATA=objict(metadata=text), user=None, group=None)
+
+        def view(request):
+            File()._save_metadata_from_api(request.DATA.metadata)
+
+        token = ACTIVE_REQUEST.set(request)
+        try:
+            _call_view(view, request, (), {})
+            err = None
+        except Exception as raised:
+            err = raised
+        finally:
+            ACTIVE_REQUEST.reset(token)
+        assert_true(isinstance(err, me.ValueException) and DEEP_MESSAGE in err.reason,
+                    f"file metadata {depth} levels deep must be a 400, got {err!r}")
+        body = {"group": opts.bi4_group_id, "name": f"{PREFIX}deep", "data": text}
+        _assert_400(opts.client.post("/api/filevault/data/store", body), DEEP_MESSAGE, f"vault data {depth}")
+        try:
+            VaultFile.create_from_file(None, f"{PREFIX}deep", metadata=text)
+            err = None
+        except Exception as raised:
+            err = raised
+        assert_true(isinstance(err, me.ValueException) and DEEP_MESSAGE in err.reason,
+                    f"vault file metadata {depth} levels deep must be a 400, got {err!r}")
+    assert_eq(RuleSet.objects.filter(name=f"{PREFIX}deep").count(), 0, "a refused rule set must leave no row")
+    assert_eq(VaultData.objects.filter(name=f"{PREFIX}deep").count(), 0, "refused vault data must leave no row")
+
+    def endless(request):
+        return endless(request)
+
+    # Our own deep value or runaway recursion is not the caller's fault.
+    own = 1
+    for _ in range(MAX_DEPTH + 50):
+        own = {"a": own}
+    err = _saved_by(Group(name=f"{PREFIX}own", kind="organization"), {"name": "ok"}, {"metadata": own})
+    assert_eq(err, None, "deep JSON our own code saves must keep working")
+    for data in ({"name": "ok"}, {"name": "[" * 150}, {"name": '"' + "[" * 300 + '"'}, {"name": "[]" * 300}):
+        try:
+            _call_view(endless, objict(DATA=objict(data)), (), {})
+            err = None
+        except Exception as raised:
+            err = raised
+        assert_true(isinstance(err, RecursionError), f"{data}: our own recursion must stay unhandled, got {err!r}")
+
+
+@th.django_unit_test("text full of brackets is only text, and is saved")
+def test_brackets_in_text_saved(opts):
+    _login(opts)
+    book = _new_book(opts, title=f"{PREFIX}brackets")
+    book.save()
+    text = "[" * 5000
+    resp = opts.client.post(f"{BOOK_URL}/{book.pk}", {"description": text, "config": json.dumps({"a": text})})
+    assert_eq(resp.status_code, 200, f"brackets in text must save: {resp.response}")
+    book.refresh_from_db()
+    assert_eq((book.description, dict(book.config)), (text, {"a": text}), "the text must be stored as sent")
+
+
+@th.django_unit_test("a number with too many digits to parse is a 400, not an empty request")
+def test_endless_digits(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    for number in ("9" * 5000, "-" + "9" * 5000):
+        _assert_400(_post_raw(opts, '{"name": "%sdigits", "metadata": {"a": %s}}' % (PREFIX, number)),
+                    "A number has too many digits", "5000 digits")
+    assert_eq(Group.objects.get(pk=opts.bi4_group_id).name, opts.bi4_group_name, "nothing refused may be saved")
 
 
 @th.django_unit_test("JSON nested up to the limit saves, reads back, and may sit in a refused request")
@@ -708,7 +796,9 @@ def test_deep_request_refused(opts):
 
     for depth in (MAX_DEPTH + 1, 1000):
         request = parsed('{"name": "ok", "rows": [1, {"a": 2}], "bad": %s}' % _nested(depth, "dict"))
-        assert_eq(dict(request.DATA), {"name": "ok", "rows": [1, {"a": 2}]}, "only the deep value may be dropped")
+        # The incident copies the request, and this one is filed before any route limit runs.
+        note = {"_json_parse_error": f"JSON cannot be {DEEP_MESSAGE}"}
+        assert_eq(dict(request.DATA), note, "nothing of the body may be kept")
         try:
             _call_view(view, request, (), {})
             err = None
@@ -716,12 +806,12 @@ def test_deep_request_refused(opts):
             err = raised
         assert_true(isinstance(err, me.ValueException) and err.status == 400, f"depth {depth}: got {err!r}")
         # A public route that refuses bad input inside its own limiter keeps doing so.
-        assert_eq(_call_view(own_limiter, request, (), {})["name"], "ok", "a marked route must be called")
+        assert_eq(_call_view(own_limiter, request, (), {}), note, "a marked route must be called")
         category = f"{PREFIX}{_uuid.uuid4().hex[:12]}"
         event = reporter.record_event("deep", category=category, group=None, request_data=request.DATA)
         try:
-            assert_eq(Event.objects.get(pk=event.pk).metadata["request_data"]["name"], "ok",
-                      "the incident must keep the rest of the body")
+            assert_eq(Event.objects.get(pk=event.pk).metadata["request_data"], note,
+                      "the incident must say what was wrong with the body")
         finally:
             Event.objects.filter(category=category).delete()
     fine = parsed('{"a": %s}' % _nested(MAX_DEPTH))

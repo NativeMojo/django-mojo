@@ -197,8 +197,8 @@ directly under the route decorator, the dispatcher instead sets
 `request.invalid_group = True` for all three and calls the route, which must
 refuse it. A
 well-formed id is resolved and confined to a restricted credential exactly as
-before. A value nested more than 200 levels deep is likewise not refused for it:
-the route runs with that value missing from `request.DATA`.
+before. A request whose data was refused, such as JSON nested more than 200 levels
+deep, likewise reaches the route, with `request.DATA` emptied.
 Used by `POST /api/incident/event/client` (#4125).
 
 ```python

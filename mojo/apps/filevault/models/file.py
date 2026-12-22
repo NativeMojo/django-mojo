@@ -158,8 +158,8 @@ class VaultFile(models.Model, MojoModel):
                 metadata = request.DATA.get("metadata", {})
 
         if isinstance(metadata, str):
-            import json
-            metadata = json.loads(metadata)
+            from mojo.helpers.request_parser import parse_json_text
+            metadata = parse_json_text(metadata)
         if metadata is None:
             metadata = {}
 

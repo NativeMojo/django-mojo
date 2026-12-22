@@ -7,7 +7,7 @@ from mojo.helpers import logit
 from mojo.helpers.request import restricted_identity, is_host_sensitive
 from mojo.helpers import error_pages
 from mojo.helpers.safe_text import (
-    sent_not_finite, sent_nul, sent_surrogate, unstorable_reason,
+    sent_not_finite, sent_nul, sent_surrogate, sent_too_deep, unstorable_reason,
     NOT_FINITE_REFUSED, NUL_REFUSED, SURROGATE_REFUSED, TOO_DEEP_REFUSED)
 import mojo.errors
 from django.urls import path, re_path
@@ -256,21 +256,24 @@ def _is_not_finite_refusal(err):
 def _call_view(func, request, args, kwargs):
     """Run the view; a value the database refused is the caller's 400.
 
-    That is a NUL, a lone surrogate, or an infinite number or NaN. Only that
-    refusal, on a request that itself carries the value, is translated. Any
-    other error may be our own bug and stays a 500. `from None`: the database's
-    message quotes the JSON it refused, and the incident keeps the stack trace.
+    That is a NUL, a lone surrogate, or an infinite number or NaN; and so is
+    JSON text too deep for Python to unpack. Only that refusal, on a request
+    that itself carries the value, is translated. Any other error may be our own
+    bug and stays a 500. `from None`: the database's message quotes the JSON it
+    refused, and the incident keeps the stack trace.
 
-    A request the parser found nested too deeply never reaches the view, except
-    a route that refuses bad input itself: that one runs without the value.
+    A request whose data the parser refused never reaches the view, except a
+    route that refuses bad input itself: that one runs without the data.
     """
-    if (getattr(request, "_data_too_deep", False)
-            and not getattr(func, "_mojo_handles_invalid_group", False)):
-        raise mojo.errors.ValueException(TOO_DEEP_REFUSED)
+    refused = getattr(request, "_data_refused", None)
+    if refused and not getattr(func, "_mojo_handles_invalid_group", False):
+        raise mojo.errors.ValueException(refused)
     try:
         return func(request, *args, **kwargs)
-    except (DataError, UnicodeEncodeError, OverflowError) as err:
+    except (DataError, UnicodeEncodeError, OverflowError, RecursionError) as err:
         sent = [request.DATA, args, kwargs]
+        if isinstance(err, RecursionError) and sent_too_deep(sent):
+            raise mojo.errors.ValueException(TOO_DEEP_REFUSED) from None
         if _is_nul_refusal(err) and sent_nul(sent):
             raise mojo.errors.ValueException(NUL_REFUSED) from None
         if _is_surrogate_refusal(err) and sent_surrogate(sent):

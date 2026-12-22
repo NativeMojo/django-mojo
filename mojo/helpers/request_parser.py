@@ -1,8 +1,23 @@
+import json
 import ujson
 from typing import Any, Dict, List
 from django.http import QueryDict
 from objict import objict, nobjict
-from mojo.helpers.safe_text import is_too_deep
+import mojo.errors
+from mojo.helpers.safe_text import (
+    is_too_deep, TOO_DEEP_REFUSED, TOO_MANY_DIGITS_REFUSED)
+
+
+def parse_json_text(text):
+    """`json.loads` for JSON a request sent as text, in a view that unpacks it
+    itself. The depth limit of a request holds for it too."""
+    try:
+        value = json.loads(text)
+    except RecursionError:
+        raise mojo.errors.ValueException(TOO_DEEP_REFUSED) from None
+    if is_too_deep(value):
+        raise mojo.errors.ValueException(TOO_DEEP_REFUSED)
+    return value
 
 
 class RequestDataParser:
@@ -43,21 +58,18 @@ class RequestDataParser:
         self._process_form_data(request, result)
         self._process_json_data(request, result)
         self._process_files(request.FILES, result)
-        self._drop_deep_values(request, result)
+        if any(is_too_deep(value) for value in result.values()):
+            request._data_refused = TOO_DEEP_REFUSED
+
+        refused = getattr(request, "_data_refused", None)
+        if refused:
+            # The dispatcher answers with a 400 and this reason. Nothing else is
+            # kept: the incident for that 400 copies the data, and it is filed
+            # before any rate limit of the route runs.
+            result.clear()
+            result['_json_parse_error'] = refused
 
         return result
-
-    def _drop_deep_values(self, request, target: 'objict') -> None:
-        """Drop what nests too deeply to walk, and mark the request.
-
-        The dispatcher answers a marked request with a 400. The value goes
-        because the incident for that 400 copies the rest.
-        """
-        deep = [key for key, value in target.items() if is_too_deep(value)]
-        for key in deep:
-            del target[key]
-        if deep:
-            request._data_too_deep = True
 
     def _process_query_params(self, query_dict: QueryDict, target: 'objict') -> None:
         """Process GET parameters from QueryDict."""
@@ -107,9 +119,11 @@ class RequestDataParser:
         except Exception as e:
             # Store error info for debugging
             target['_json_parse_error'] = str(e)
+            # ujson itself stops at 1024 levels, and Python at 4300 digits.
             if "depth limit" in str(e):
-                # ujson itself stops at 1024 levels.
-                request._data_too_deep = True
+                request._data_refused = TOO_DEEP_REFUSED
+            elif "integer string conversion" in str(e):
+                request._data_refused = TOO_MANY_DIGITS_REFUSED
 
     def _process_files(self, files_dict, target: 'objict') -> None:
         """Process uploaded files."""
