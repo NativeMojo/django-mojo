@@ -604,3 +604,145 @@ def test_plain_inherited_move(opts):
     finally:
         opts.client.logout()
         world.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 19-22: Brenda's review of 04e1bad0 (verification fail, note 317217).
+# ---------------------------------------------------------------------------
+
+def _stored(row):
+    from mojo.apps.account.models import GroupMember
+    return GroupMember.objects.get(pk=row.pk)
+
+
+def _member_logs(row, kind):
+    from mojo.apps.logit.models import Log
+    return list(Log.objects.filter(kind=kind, model_id=row.pk).order_by("pk"))
+
+
+@th.django_unit_test("#12924 19: a refused move or person change writes nothing, in either field order")
+def test_refused_request_writes_nothing(opts):
+    from mojo.apps.account.models import GroupMember
+    world, actor, source, target, _admin_row = _reported_fixture()
+    try:
+        subject = world.user("subject")
+        other = world.user("other")
+        _login(opts, actor)
+        grant = {"view_reports": True}
+        cases = (
+            ("permissions then group", [("permissions", grant), ("group", target.pk)], 403),
+            ("group then permissions", [("group", target.pk), ("permissions", grant)], 403),
+            ("permissions then user", [("permissions", grant), ("user", actor.pk)], 400),
+            ("user then permissions", [("user", actor.pk), ("permissions", grant)], 400),
+        )
+        for note, pairs, expected in cases:
+            row = world.member(subject if expected == 403 else other, source)
+            assert not _member_logs(row, "member:permissions_changed")
+            before = _stored(row)
+            events = _denied_events(actor)
+            members = GroupMember.objects.filter(group__in=[source, target]).count()
+            status, body = _post(opts, f"/api/group/member/{row.pk}", dict(pairs))
+            assert status == expected, f"{note}: expected {expected}, got {status} {body}"
+            after = _stored(row)
+            for field in ("group_id", "user_id", "permissions", "metadata", "is_active"):
+                assert getattr(after, field) == getattr(before, field), (
+                    f"{note}: {field} changed from {getattr(before, field)!r} "
+                    f"to {getattr(after, field)!r} on a refused request")
+            assert not _member_logs(row, "member:permissions_changed"), \
+                f"{note}: a refused request left a permissions_changed record"
+            assert _moved_logs(row) == 0, f"{note}: a refused request left a member:moved record"
+            assert GroupMember.objects.filter(group__in=[source, target]).count() == members, \
+                f"{note}: a refused request created a membership"
+            if note == "permissions then group":
+                # The group check refuses it. With group first, the permission
+                # setter refuses first: the actor cannot grant in B.
+                assert _denied_events(actor) == events + 1, \
+                    f"{note}: expected one group_move_denied incident"
+            GroupMember.objects.filter(pk=row.pk).delete()
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 20: member:moved names the stored and final groups, whatever aliases the body uses")
+def test_move_audit_fields(opts):
+    world = _World()
+    try:
+        actor = world.user("actor")
+        subject = world.user("subject")
+        source = world.group("a")
+        middle = world.group("m")
+        target = world.group("b")
+        for group in (source, middle, target):
+            world.member(actor, group, MANAGE)
+        _login(opts, actor)
+
+        row = world.member(subject, source)
+        status, body = _post(opts, f"/api/group/member/{row.pk}",
+                             {"group": middle.pk, "group_id": target.pk})
+        assert status == 200, f"two aliases: expected 200, got {status} {body}"
+        assert _group_of(row) == target.pk, "two aliases: the row did not reach the final group"
+        logs = _member_logs(row, "member:moved")
+        assert len(logs) == 1, f"two aliases: expected one member:moved record, got {len(logs)}"
+        import json
+        record = json.loads(logs[0].log)
+        assert record == {
+            "member_id": row.pk,
+            "user_id": subject.pk,
+            "from_group_id": source.pk,
+            "to_group_id": target.pk,
+            "actor_id": actor.pk,
+        }, f"two aliases: wrong audit record {record}"
+
+        back = world.member(world.user("back"), source)
+        status, body = _post(opts, f"/api/group/member/{back.pk}",
+                             {"group": target.pk, "group_id": source.pk})
+        assert status == 200, f"net no-op: expected 200, got {status} {body}"
+        assert _group_of(back) == source.pk, "net no-op: the row moved"
+        assert _moved_logs(back) == 0, "net no-op: a move back to the stored group must not be logged"
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 21: root rights reach the deepest group the hierarchy accepts")
+def test_deepest_valid_depth(opts):
+    from mojo import errors as merrors
+    from mojo.apps.account.services.group_hierarchy import MAX_ANCESTOR_DEPTH
+    world = _World()
+    try:
+        actor = world.user("actor")
+        # The deepest valid child has MAX_ANCESTOR_DEPTH groups above it.
+        root, bottom = _deep_chain(world, MAX_ANCESTOR_DEPTH)
+        refused = False
+        try:
+            world.group("too_deep", parent=bottom)
+        except merrors.ValueException:
+            refused = True
+        assert refused, "one level below the deepest valid child must be refused"
+        world.member(actor, root, MANAGE)
+        _login(opts, actor)
+        status, body = _ordinary_update(opts, bottom, world, "21")
+        assert status == 200, (
+            f"21: an update in the deepest valid group expected 200, got {status} {body}")
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
+@th.django_unit_test("#12924 22: sending the row's own person unchanged is not a person change")
+def test_unchanged_person_saves(opts):
+    world, actor, source, _target, _admin_row = _reported_fixture()
+    try:
+        subject = world.user("subject")
+        row = world.member(subject, source)
+        _login(opts, actor)
+        for key in ("user", "user_id"):
+            status, body = _post(opts, f"/api/group/member/{row.pk}",
+                                 {key: subject.pk, "metadata": {"note": key}})
+            assert status == 200, f"unchanged {key}: expected 200, got {status} {body}"
+            assert (_stored(row).metadata or {}).get("note") == key, \
+                f"unchanged {key}: metadata was not saved"
+    finally:
+        opts.client.logout()
+        world.cleanup()
