@@ -5,6 +5,8 @@ import uuid
 from objict import objict
 
 STAFF = ["view_billing", "manage_billing", "record_payments"]
+PAGE = "https://shop.example.com/billing"      # where a customer comes back to
+JOBS = "mojo.apps.billing.asyncjobs."
 
 
 def new_key():
@@ -19,9 +21,9 @@ def reset(name):
     """Delete a test's rows. Every link is PROTECT, so the order matters."""
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
-        ApprovalRequest, BillingAccount, BillingEvent, CreditNote, CreditNoteLine, Discount,
-        Invoice, InvoiceLine, IssuerProfile, NumberSequence, Payment, PaymentAllocation,
-        PendingItem, ShippingOption)
+        ApprovalRequest, BillingAccount, BillingEvent, BillingProvider, CreditNote, CreditNoteLine,
+        Discount, Invoice, InvoiceLine, IssuerProfile, NumberSequence, Payment, PaymentAllocation,
+        PaymentAttempt, PaymentMethod, PendingItem, ProviderCustomer, ProviderEvent, ShippingOption)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
     BillingEvent.objects.filter(issuer__in=issuers).delete()
@@ -34,7 +36,12 @@ def reset(name):
     PaymentAllocation.objects.filter(payment__account__in=accounts).delete()
     InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
     Payment.objects.filter(account__in=accounts).delete()
+    PaymentAttempt.objects.filter(account__in=accounts).delete()
     Invoice.objects.filter(account__in=accounts).delete()
+    PaymentMethod.objects.filter(account__in=accounts).delete()
+    ProviderCustomer.objects.filter(account__in=accounts).delete()
+    ProviderEvent.objects.filter(provider__issuer__in=issuers).delete()
+    BillingProvider.objects.filter(issuer__in=issuers).delete()
     accounts.delete()
     NumberSequence.objects.filter(issuer__in=issuers).delete()
     issuers.delete()
@@ -114,6 +121,27 @@ class World:
         payer = {"user": user} if user else {"group": group or self.group()}
         fields = {"name": "Customer", "email": "ap@example.com", **fields}
         return accounts.get_account(issuer=issuer or self.issuer, create=True, **payer, **fields)
+
+    def provider(self, issuer=None):
+        """An active fake provider for an issuer's test money. Returns its sandbox,
+        with the stored `row` and its webhook `secret`."""
+        from mojo.apps.billing.models import BillingProvider, IssuerProfile
+        from mojo.apps.billing.services import keys
+        from mojo.apps.billing.services.providers import fake
+        issuer = issuer or self.issuer
+        IssuerProfile.objects.filter(pk=issuer.pk).update(return_origins=["https://shop.example.com"])
+        issuer.refresh_from_db()
+        made = fake.new_account()
+        row = BillingProvider.objects.create(issuer=issuer, kind="fake", mode="test")
+        sandbox = fake.Sandbox(made.account_ref)
+        sandbox.secret = made.webhook_secret
+        sandbox.row = keys.set_keys(row, api_key=made.api_key, webhook_secret=made.webhook_secret)
+        return sandbox
+
+    def start(self, invoice, **fields):
+        """Start an online payment, as a customer's request does."""
+        from mojo.apps.billing.services import attempts
+        return attempts.start_payment(invoice, PAGE, **{"key": new_key(), **fields})
 
     def draft(self, account, amount=100, **fields):
         from mojo.apps.billing.services import invoices
@@ -197,8 +225,13 @@ def at_once(count, call):
 def assert_books(account):
     """Recompute every balance on the account from its allocation rows."""
     from django.db.models import Sum
-    from mojo.apps.billing.models import Invoice, Payment
+    from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt
     account, credit = fresh(account), 0
+    invoice_attempts = PaymentAttempt.objects.filter(account=account)
+    for attempt in invoice_attempts:
+        paid = [(p.amount, p.currency) for p in Payment.objects.filter(attempt=attempt)]
+        expected = [(attempt.amount, attempt.currency)] if attempt.status == "succeeded" else []
+        assert paid == expected, f"a {attempt.status} attempt has the payments {paid}"
     for payment in Payment.objects.filter(account=account):
         rows = payment.allocations.values("invoice", "kind").annotate(net=Sum("amount"))
         assert all(row["net"] >= 0 for row in rows), \
@@ -231,6 +264,10 @@ def assert_books(account):
             credited += note.total_amount
         assert invoice.credited_amount == credited, \
             f"invoice {invoice.pk} says {invoice.credited_amount} was credited, its notes {credited}"
+        pending = invoice_attempts.filter(invoice=invoice, status="submitted").aggregate(
+            pending=Sum("amount"))["pending"] or 0
+        assert invoice.pending_amount == pending, \
+            f"invoice {invoice.pk} waits for {invoice.pending_amount}, its attempts say {pending}"
         expected = invoice.total_amount - credited - net if invoice.state == "issued" else 0
         owed = invoice.balance_amount + invoice.written_off_amount
         assert owed == expected, f"invoice {invoice.pk} owes {owed}, rows say {expected}"

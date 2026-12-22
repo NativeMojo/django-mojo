@@ -11,7 +11,7 @@ PROVIDERS = {
 
 
 def find_class(kind):
-    if kind not in PROVIDERS:
+    if not isinstance(kind, str) or kind not in PROVIDERS:
         raise BillingError("invalid_field", "kind is not a known provider")
     return import_string(PROVIDERS[kind])
 

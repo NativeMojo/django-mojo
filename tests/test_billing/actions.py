@@ -170,8 +170,9 @@ def test_record_payment(opts):
     assert bt.answer(clerk.post("payment", {**good, "amount": 99})) == (409, "idempotency_conflict"), \
         "the same request ID with another amount is refused"
     event = _events(account).first()
-    assert _events(account).count() == before + 1 and event.user_id == person.pk, \
-        "one event names the person"
+    assert (event.kind, event.user_id) == ("payment.cleared", person.pk), "one event names the person"
+    assert _events(account).count() == before + 2 and _events(account)[1].kind == "invoice.paid", \
+        "and one says that the invoice is paid"
     by_key = w.key(account.group, "record_payments").post(
         "payment", {**bt.payment_body(account, 5), "group": account.group_id})
     event = _events(account).first()

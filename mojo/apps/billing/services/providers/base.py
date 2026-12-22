@@ -85,13 +85,13 @@ class BillingProviderBase:
         if name in STARTS and self.mode == "live" and not self.live_enabled:
             raise BillingError("not_supported", "Live payments are switched off")
 
-    def call(self, name, *args, **kwargs):
+    def call(self, name, /, *args, **kwargs):
         if connection.in_atomic_block:
             raise RuntimeError("A payment provider was called inside a database transaction")
         self.check(name)
         return self._send(name, *args, **kwargs)
 
-    def _send(self, name, *args, **kwargs):
+    def _send(self, name, /, *args, **kwargs):
         return getattr(self, name)(*args, **kwargs)
 
     def check_connection(self):

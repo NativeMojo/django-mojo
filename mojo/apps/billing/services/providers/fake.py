@@ -11,7 +11,7 @@ import time
 from objict import objict
 
 from mojo.helpers import dates
-from mojo.helpers.crypto import sign
+from mojo.helpers.crypto.sign import generate_signature, verify_signature
 from mojo.helpers.redis import get_connection
 from .base import (
     FAILURES, BillingProviderBase, ProviderRefused, ProviderUnavailable, WebhookRefused,
@@ -162,7 +162,7 @@ class Sandbox:
             "object_kind": object_kind, "object_ref": object_ref,
             "account": self.account_ref, "mode": "test", **values}).encode()
         at = str(int(time.time()) - age)
-        signature = sign.generate_signature(at.encode() + b"." + body, secret)
+        signature = generate_signature(at.encode() + b"." + body, secret)
         return body, {SIGNATURE: f"t={at},v1={signature}"}
 
 
@@ -177,7 +177,7 @@ class FakeProvider(BillingProviderBase):
         self.key_mode = parts[1] if len(parts) == 4 and parts[0] == "fk" else None
         self.sandbox = Sandbox(f"facct_{parts[2]}" if self.key_mode else "")
 
-    def _send(self, name, *args, **kwargs):
+    def _send(self, name, /, *args, **kwargs):
         self.sandbox.note_call(name)
         how = self.sandbox.failure(name)
         if how == "timeout_before":
@@ -299,7 +299,7 @@ class FakeProvider(BillingProviderBase):
         except (KeyError, ValueError):
             raise WebhookRefused()
         if not (fresh and self.webhook_secret and signature.isascii()
-                and sign.verify_signature(signed, signature, self.webhook_secret)):
+                and verify_signature(signed, signature, self.webhook_secret)):
             raise WebhookRefused()
         data = json.loads(body)
         return objict(event_ref=data["id"], kind=data["type"], object_kind=data["object_kind"],

@@ -1,0 +1,221 @@
+"""What a customer may pay and save, over REST."""
+from testit import helpers as th
+from tests.test_billing import _helpers as bt
+
+SEE, PAY = "view_account_billing", "pay_account_billing"
+
+
+def _body(**values):
+    return {"return_url": bt.PAGE, "idempotency_key": bt.new_key(), **values}
+
+
+def _saved(sandbox, account, kind="card"):
+    from mojo.apps.billing.models import PaymentMethod
+    from mojo.apps.billing.services import methods
+    customer = methods.customer(account, sandbox.row)
+    ref = sandbox.add_method(customer.provider_ref, kind)
+    methods.sync(customer)
+    return PaymentMethod.objects.get(provider_ref=ref)
+
+
+@th.django_unit_test("customer pays: who may start a payment, and who may see it")
+def test_who(opts):
+    w = bt.World(opts, "pay-who")
+    w.provider()
+    top = w.group()
+    group = w.group(top)
+    account, person = w.account(group, mode="test"), w.user()
+    personal = w.account(user=person, mode="test")
+    member = w.member(group, SEE, PAY)
+    w.member(group, SEE, PAY, user=person)
+    own, both, look = {"group"}, {"group", "person"}, "look"
+    callers = {
+        "a member who may pay": (w.signed_in(member), own),
+        "a group's key": (w.key(group, SEE, PAY), own),
+        "a key acting as the member": (w.key(group, user=member, override_user=True), own),
+        "a person with their own account": (w.signed_in(person), both),
+        "a group's key linked to that person": (w.key(group, SEE, PAY, user=person), own),
+        "a member who may only look": (w.signed_in(w.member(group, SEE)), look),
+        "a key that may only look": (w.key(group, SEE), look),
+        "a member with staff permissions only": (w.signed_in(w.member(group, *bt.STAFF)), set()),
+        "a parent's member": (w.signed_in(w.member(top, SEE, PAY)), set()),
+        "a parent's key": (w.key(top, SEE, PAY), set()),
+        "another group's member": (w.signed_in(w.member(w.group(), SEE, PAY)), set()),
+        "global staff": (w.staff(), set()),
+    }
+    for who, (caller, reach) in callers.items():
+        for name, payer in (("group", account), ("person", personal)):
+            bill = w.issued(payer)
+            started = w.start(w.issued(payer))
+            pays, sees = name in reach, name in reach or (reach == look and name == "group")
+            got = caller.post(f"my/pay/{bill.uuid}", _body())
+            assert got.status_code == (200 if pays else 404), f"{who} paying for the {name}: {got.status_code} {got.json}"
+            assert pays or bt.answer(got) == (404, "not_found"), f"{who} must not learn that it exists: {got.json}"
+            got = caller.get(f"my/payment/{started.uuid}")
+            assert got.status_code == (200 if sees else 404), f"{who} reading a payment of the {name}: {got.json}"
+            got = caller.get("my/methods", account=payer.uuid)
+            assert got.status_code == (200 if sees else 404), f"{who} listing methods of the {name}: {got.json}"
+            got = caller.post("my/save_method", {"account": payer.uuid, "return_url": bt.PAGE})
+            assert got.status_code == (200 if pays else 404), f"{who} saving a method for the {name}: {got.json}"
+    nobody = bt.Caller(opts.client, "nope")
+    assert nobody.post(f"my/pay/{w.issued(account).uuid}", _body()).status_code in (401, 403), "signed in only"
+
+
+@th.django_unit_test("customer pays: the answer, the wait, and the receipt")
+def test_whole_way(opts):
+    from mojo.apps.billing.models import PaymentAttempt
+    w = bt.World(opts, "pay-way")
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    bill, caller = w.issued(account), w.signed_in(w.member(group, SEE, PAY))
+    assert caller.get(f"my/invoice/{bill.uuid}").json["data"]["can_pay_online"] is True, "there is a pay button"
+    body = _body(expected_revision=bt.fresh(bill).revision)
+    got = caller.post(f"my/pay/{bill.uuid}", body).json["data"]
+    assert set(got) == {"payment", "redirect_url"} and set(got["payment"]) == {
+        "uuid", "status", "amount", "currency"}, f"nothing more than this: {got}"
+    assert (got["payment"]["status"], got["payment"]["amount"]) == ("waiting", 100), f"{got}"
+    again = caller.post(f"my/pay/{bill.uuid}", body).json["data"]
+    assert again == got, f"a double click gets the same page: {again}"
+    attempt = PaymentAttempt.objects.get(uuid=got["payment"]["uuid"])
+    assert got["redirect_url"].endswith(attempt.provider_ref), "the provider's page"
+    path = f"my/payment/{attempt.uuid}"
+
+    def status():
+        PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
+        answer = caller.get(path)
+        assert set(answer.json["data"]) == {"uuid", "status", "amount", "currency"}, f"{answer.json}"
+        return answer.json["data"]["status"]
+    assert status() == "waiting", "coming back proves nothing"
+    sandbox.complete(attempt.provider_ref, "submitted")
+    assert status() == "pending", "a bank debit is on its way"
+    shown = caller.get(f"my/invoice/{bill.uuid}").json["data"]
+    assert (shown["status"], shown["can_pay_online"]) == ("processing", False), f"no second payment: {shown['status']}"
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    reads = sandbox.calls().count("get_payment")
+    PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
+    sandbox.fail_next("get_payment", "timeout_before")
+    assert caller.get(path).json["data"]["status"] == "pending", "when the provider is down, what is stored"
+    assert caller.get(path).json["data"]["status"] == "pending", "asked again at once"
+    assert sandbox.calls().count("get_payment") == reads + 1, "it reads the provider every few seconds, not each time"
+    assert status() == "cleared", "then it is there"
+    shown = caller.get(f"my/invoice/{bill.uuid}").json["data"]
+    assert (shown["status"], shown["can_pay_online"], shown["payments"][0]["method_kind"]) == ("paid", False, "card"), \
+        f"and on the receipt: {shown}"
+    sandbox.complete(attempt.provider_ref, "returned")
+    from mojo.apps.billing.services import attempts
+    attempts.sync(attempt)
+    assert caller.get(path).json["data"]["status"] == "returned", "and when the bank takes it back"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("customer pays: where they are sent back to is on the issuer's list")
+def test_return_url(opts):
+    from mojo.apps.billing.models import PaymentAttempt
+    w = bt.World(opts, "pay-url")
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    bill, caller = w.issued(account), w.signed_in(w.member(group, SEE, PAY))
+    for bad in (None, "", 5, "https://evil.example.com/x", "https://shop.example.com.evil.net/x",
+                "http://shop.example.com/x", "//shop.example.com/x", "javascript:alert(1)",
+                "https://shop.example.com@evil.net/", "https://shop.example.com:444/x"):
+        for path, body in ((f"my/pay/{bill.uuid}", _body(return_url=bad)),
+                           ("my/save_method", {"account": account.uuid, "return_url": bad})):
+            assert bt.answer(caller.post(path, body)) == (400, "invalid_field"), f"{path} with {bad!r}"
+    assert not PaymentAttempt.objects.filter(account=account).exists(), "a refused one leaves nothing"
+    assert not {"start_payment", "start_save_method"} & set(sandbox.calls()), "and calls nobody"
+
+
+@th.django_unit_test("customer pays: refusals have a code the page can use")
+def test_refusals(opts):
+    w = bt.World(opts, "pay-refuse")
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    bill, live = w.issued(account), w.issued(w.account(group))
+    caller = w.signed_in(w.member(group, SEE, PAY))
+    path = f"my/pay/{bill.uuid}"
+    assert caller.get(f"my/invoice/{live.uuid}").json["data"]["can_pay_online"] is False, "nobody takes live money"
+    for why, sent, expected in (
+            ("no request ID", (path, {"return_url": bt.PAGE}), (400, "idempotency_key_required")),
+            ("a field nobody knows", (path, _body(ammount=5)), (400, "invalid_field")),
+            ("more than is owed", (path, _body(amount=101)), (422, "over_limit")),
+            ("text for an amount", (path, _body(amount="5")), (400, "invalid_field")),
+            ("an old copy", (path, _body(expected_revision=0)), (409, "record_changed")),
+            ("no provider", (f"my/pay/{live.uuid}", _body()), (400, "not_supported")),
+            ("a draft", (f"my/pay/{w.draft(account).uuid}", _body()), (404, "not_found")),
+            ("a method nobody has", (path, _body(method="0" * 32)), (404, "not_found")),
+            ("a list for a method", (path, _body(method=["x"])), (404, "not_found"))):
+        got = caller.post(*sent)
+        assert bt.answer(got) == expected, f"{why}: {got.status_code} {got.json}"
+    sandbox.fail_next("start_payment", "insufficient_funds")
+    got = caller.post(path, _body())
+    assert bt.answer(got) == (422, "payment_refused") and "money" in got.json["error"], f"our own words: {got.json}"
+    sandbox.fail_next("start_payment", "timeout_before")
+    assert bt.answer(caller.post(path, _body())) == (503, "provider_unavailable"), "try again"
+
+
+@th.django_unit_test("customer pays: saved methods are listed, chosen and removed by who may pay")
+def test_methods(opts):
+    from mojo.apps.billing.models import BillingEvent
+    w = bt.World(opts, "pay-methods")
+    sandbox, group = w.provider(), w.group()
+    account, other = w.account(group, mode="test"), w.account(mode="test")
+    person = w.member(group, SEE, PAY)
+    caller, looker = w.signed_in(person), w.signed_in(w.member(group, SEE))
+    empty = caller.get("my/methods", account=account.uuid).json
+    assert empty["data"] == [] and empty["can_save"] is True, f"none yet: {empty}"
+    page = caller.post("my/save_method", {"account": account.uuid, "return_url": bt.PAGE,
+                                          "idempotency_key": bt.new_key()}).json["data"]
+    assert set(page) == {"redirect_url"} and page["redirect_url"].startswith("https://"), f"{page}"
+    from mojo.apps.billing.services import methods
+    customer = methods.find_customer(account.pk, sandbox.row.pk)
+    card = sandbox.add_method(customer.provider_ref)
+    assert caller.get("my/methods", account=account.uuid).json["data"] == [], "not read by itself"
+    rows = caller.get("my/methods", account=account.uuid, refresh=1).json["data"]
+    assert [set(row) for row in rows] == [{
+        "uuid", "kind", "brand", "last4", "exp_month", "exp_year", "is_default", "needs_action"}], f"{rows}"
+    assert rows[0]["is_default"] is True and card not in str(rows), "the first is the default, by our own id"
+    bank, theirs = _saved(sandbox, account, "bank"), _saved(sandbox, other)
+    old = w.signed_in(person, age=1000)
+    for name in ("default_method", "remove_method"):
+        path = f"my/{name}/{bank.uuid}"
+        assert old.post(path, {}).status_code == 440, f"{name} needs a recent login"
+        assert bt.answer(looker.post(path, {})) == (404, "not_found"), f"{name} is not for who may only look"
+        assert bt.answer(caller.post(f"my/{name}/{theirs.uuid}", {})) == (404, "not_found"), f"{name}: theirs"
+        assert bt.answer(caller.post(path, {"x": 1})) == (400, "invalid_field"), f"{name} takes no fields"
+    assert old.post("my/save_method", {"account": account.uuid, "return_url": bt.PAGE}).status_code == 440, \
+        "and so does saving one"
+    got = caller.post(f"my/default_method/{bank.uuid}", {"idempotency_key": bt.new_key()})
+    assert got.json["data"]["is_default"] is True and bt.fresh(account).default_payment_method_id == bank.pk, \
+        f"the bank account is the default now: {got.json}"
+    sandbox.fail_next("remove_method", "timeout_before")
+    assert bt.answer(caller.post(f"my/remove_method/{bank.uuid}", {})) == (503, "provider_unavailable"), "no answer"
+    assert bt.fresh(bank).status == "active", "so it is still there"
+    assert w.key(group, PAY).post(f"my/remove_method/{bank.uuid}", {}).status_code == 200, "a key may do it"
+    assert bt.fresh(account).default_payment_method_id is None, "no default is left"
+    assert not sandbox.find("methods", ref=bank.provider_ref), "and the provider let go of it"
+    left = caller.get("my/methods", account=account.uuid).json["data"]
+    assert [row["kind"] for row in left] == ["card"], f"a removed one is not listed: {left}"
+    assert bt.answer(caller.post(f"my/default_method/{bank.uuid}", {})) == (404, "not_found"), "it is gone"
+    kinds = list(BillingEvent.objects.filter(account=account, kind__startswith="method.")
+                 .order_by("pk").values_list("kind", flat=True))
+    assert kinds == ["method.saved", "method.saved", "method.default_changed", "method.removed"], f"{kinds}"
+    live = w.account(group)
+    none = caller.get("my/methods", account=live.uuid).json
+    assert none["data"] == [] and none["can_save"] is False, f"an account nobody can pay online: {none}"
+    assert bt.fresh(theirs).status == "active", "another customer's method was never touched"
+
+
+@th.django_unit_test("customer pays: a provider that is switched off takes nothing new")
+def test_switched_off(opts):
+    from mojo.apps.billing.services import attempts
+    w = bt.World(opts, "pay-off")
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    bill, caller = w.issued(account), w.signed_in(w.member(group, SEE, PAY))
+    attempt = w.start(bill)
+    type(sandbox.row).objects.filter(pk=sandbox.row.pk).update(is_active=False)
+    assert bt.answer(caller.post(f"my/pay/{w.issued(account).uuid}", _body())) == (400, "not_supported"), "nothing new"
+    assert caller.get(f"my/invoice/{bill.uuid}").json["data"]["can_pay_online"] is False, "and no button"
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    assert attempts.sync(attempt).status == "succeeded", "but money that was on its way is not lost"
+    bt.assert_books(account)

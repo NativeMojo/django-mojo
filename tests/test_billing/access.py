@@ -10,12 +10,15 @@ DECIDE = "approve_money"
 
 def _rows(w, account):
     """One of each record on an account, enough to try every request once."""
-    from mojo.apps.billing.models import ApprovalRequest
+    from mojo.apps.billing.models import ApprovalRequest, BillingProvider, PaymentAttempt
     from mojo.apps.billing.services import credits, discounts, pending
     from mojo.helpers import dates
     w.pay(account, 50)
     third = w.issued(account)
+    provider, _ = BillingProvider.objects.get_or_create(issuer_id=account.issuer_id, kind="fake", mode="test")
     return dict(
+        attempt=PaymentAttempt.objects.create(account=account, invoice=third, provider=provider, amount=5,
+                                              currency="USD", status="failed", expires_at=dates.utcnow()),
         draft=w.draft(account), bill=w.issued(account), second=w.issued(account), third=third,
         payment=w.pay(account, 10), note=credits.credit(third, "x", [{"line": third.lines.get().pk, "amount": 5}]),
         discount=discounts.add_discount(account, name="Off", fixed_amount=1, starts_on="2099-01-01", reason="x"),
@@ -31,6 +34,7 @@ def _requests(account, rows, group):
     yield "read account", f"account/{account.pk}", None
     yield "read invoice", f"invoice/{bill.pk}", None
     yield "read payment", f"payment/{payment.pk}", None
+    yield "read attempt", f"attempt/{rows['attempt'].pk}", None
     yield "read discount", f"discount/{rows['discount'].pk}", None
     yield "read charge", f"pending_item/{rows['charge'].pk}", None
     yield "read credit note", f"credit_note/{rows['note'].pk}", None
@@ -142,7 +146,7 @@ def test_lists(opts):
         return {names.get(row["id" if path == "account" else "account_id"]) for row in rows}
     for who, caller in _callers(w, groups["own"]).items():
         for path in ("account", "invoice", "payment", "event", "discount", "pending_item", "credit_note",
-                     "approval"):
+                     "approval", "attempt"):
             mine = seen(caller, path)
             assert "own" in mine and mine <= {"own", "child"}, f"{who} listing {path} saw {mine}"
             assert seen(caller, path, group=groups["child"].pk) == {"child"}, \
@@ -150,7 +154,7 @@ def test_lists(opts):
             for name, group in groups.items():
                 found = seen(caller, path, group=group.pk)
                 assert found <= {"own", "child"}, f"{who} listing {path} for {name} saw {found}"
-        for path in ("issuer", "shipping_option"):
+        for path in ("issuer", "shipping_option", "provider", "provider_event"):
             hidden = caller.get(path)
             assert hidden.status_code == 403 or not hidden.json["data"], f"{who} must not list {path}"
         assert caller.get(f"issuer/{w.issuer.pk}").status_code == 403, f"{who} must not read an issuer"
@@ -190,7 +194,7 @@ def test_each_permission(opts):
     group = w.group()
     account = w.account(group)
     rows = _rows(w, account)
-    reads = {"read account", "read invoice", "read payment", "read approval"}
+    reads = {"read account", "read invoice", "read payment", "read approval", "read attempt"}
     office = reads | {"read discount", "read charge", "read credit note"}
     money_in = {"record payment", "return_payment"}
     before = _stored(account)

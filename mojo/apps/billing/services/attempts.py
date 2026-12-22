@@ -21,7 +21,7 @@ EXPIRES = datetime.timedelta(minutes=30)
 RETRY = datetime.timedelta(minutes=5)       # nobody knows yet, or it has expired
 WAIT = datetime.timedelta(hours=6)          # a bank debit takes days
 POLL = datetime.timedelta(seconds=3)
-TRIES = 3
+TRIES = 6                   # several requests may read one attempt at once
 MAX_DUE = 200
 
 
