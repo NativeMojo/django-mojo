@@ -1,6 +1,6 @@
 """Input PostgreSQL cannot store or count with is a 400, never a 500.
 
-Six kinds of bad input used to come back as an unhandled error, a 500 with a
+Nine kinds of bad input used to come back as an unhandled error, a 500 with a
 severe incident:
 
   * a NUL character (``\\u0000``) in a posted value or a filter;
@@ -8,14 +8,18 @@ severe incident:
   * text longer than its column;
   * an infinite number (``1e309``, too large for a float) or a NaN;
   * the id of a related record that does not exist;
+  * a number past the range of its column;
+  * a date past the range of a date, or one that is not a date at all;
+  * JSON nested deeper than the framework can walk. Sent as text it was saved,
+    and then no request could read the row;
   * a paging number past the bigint range (``?start=99999999999999999999``).
 
 All answer 400 with a plain message. The incident a 400 files copies the
 request body, so its own save must survive the bad value too: before the fix
 that second failure escaped the error handler and no incident was kept.
 
-Host model: ``account.Group`` (a text ``name``, a JSON ``metadata``, a list
-with filters and search).
+Host models: ``account.Group`` (a text ``name``, a JSON ``metadata``, a list
+with filters and search) and ``docit.Book`` (a whole number).
 """
 import json
 import uuid as _uuid
@@ -33,11 +37,18 @@ NUL_MESSAGE = "NUL character"
 SURROGATE = "\ud800"
 SURROGATE_MESSAGE = "lone surrogate"
 FINITE_MESSAGE = "finite"
+BOOK_URL = "/api/docit/book"
+INT_RANGE = "order_priority must be between -2147483648 and 2147483647"
+DEEP_MESSAGE = "nested more than 200 levels deep"
+MAX_DEPTH = 200
 NO_SUCH_ID = 2000000011
 
 
 def _clear():
     from mojo.apps.account.models import User, Group
+    from mojo.apps.docit.models import Book
+    # A book protects its author from being deleted.
+    Book.objects.filter(title__startswith=PREFIX).delete()
     Group.objects.filter(name__startswith=PREFIX).delete()
     User.objects.filter(username__startswith=PREFIX).delete()
 
@@ -54,9 +65,16 @@ def setup_bad_input_400(opts):
     user.save_password(PWORD)
     user.save()
     opts.bi4_username = user.username
+    opts.bi4_user_id = user.pk
     group = Group.objects.create(name=f"{PREFIX}group_{tag}", kind="organization")
     opts.bi4_group_id = group.pk
     opts.bi4_group_name = group.name
+
+
+def _new_book(opts, **kwargs):
+    from mojo.apps.docit.models import Book
+    return Book(**{"title": f"{PREFIX}book", "group_id": opts.bi4_group_id,
+                   "created_by_id": opts.bi4_user_id, **kwargs})
 
 
 def _login(opts):
@@ -500,6 +518,214 @@ def test_infinite_refusal_needs_the_request(opts):
                 "an infinite number elsewhere in the request must not hide another overflow")
     assert_true(isinstance(raised(insert("\ud800"), {"a": inf}), DataError),
                 "an infinite number elsewhere in the request must not hide another refusal")
+
+
+@th.django_unit_test("a number past the range of its column is a 400 naming the field and the range")
+def test_number_out_of_range(opts):
+    from mojo.apps.docit.models import Book
+    _login(opts)
+    book = _new_book(opts, title=f"{PREFIX}range", order_priority=7)
+    book.save()
+    for number in ("2147483648", "-2147483649", "99999999999", HUGE, '"99999999999"', "1e300", '"-2147483649"'):
+        for path in (f"{BOOK_URL}/{book.pk}", BOOK_URL):
+            body = '{"title": "%snew", "group": %s, "order_priority": %s}' % (PREFIX, opts.bi4_group_id, number)
+            resp = _post_raw(opts, body, path=path)
+            _assert_400(resp, INT_RANGE, f"{path} {number}")
+            assert_true(number.strip('"-') not in resp.response.get("error").replace("2147483648", ""),
+                        f"the error must not quote the number sent: {resp.response}")
+    book.refresh_from_db()
+    assert_eq((book.title, book.order_priority), (f"{PREFIX}range", 7), "nothing refused may be saved")
+    assert_eq(Book.objects.filter(title__startswith=PREFIX).count(), 1, "a refused create must leave no row")
+    for number in (2147483647, -2147483648, 0):
+        resp = opts.client.post(f"{BOOK_URL}/{book.pk}", {"order_priority": number})
+        assert_eq(resp.status_code, 200, f"{number} fits and must save: {resp.response}")
+        book.refresh_from_db()
+        assert_eq(book.order_priority, number, "a number at the end of the range must be stored as sent")
+
+
+@th.django_unit_test("the range a 400 reports is the one PostgreSQL enforces")
+def test_range_matches_database(opts):
+    from django.db import DataError, connection, models as dm
+    from mojo.models.rest import _out_of_range_reason
+
+    def refused(kind, value):
+        with connection.cursor() as cursor:
+            try:
+                cursor.execute(f"SELECT CAST(%s AS {kind})", [str(value)])
+            except DataError:
+                return True
+        return False
+
+    money = dm.DecimalField(max_digits=5, decimal_places=2)
+    whole = dm.DecimalField(max_digits=3, decimal_places=0)
+    for field, kind, values in (
+            (dm.SmallIntegerField(), "smallint", (32767, 32768, -32768, -32769)),
+            (dm.IntegerField(), "integer", (2 ** 31 - 1, 2 ** 31, -2 ** 31, -2 ** 31 - 1)),
+            (dm.BigIntegerField(), "bigint", (2 ** 63 - 1, 2 ** 63, -2 ** 63, -2 ** 63 - 1)),
+            (money, "numeric(5,2)", ("999.99", "999.994", "999.995", 1000, -1000, "-999.995", "1e400", 0)),
+            (whole, "numeric(3,0)", (999, "999.4", "999.5", 1000))):
+        for value in values:
+            assert_eq(_out_of_range_reason(field, value) is not None, refused(kind, value),
+                      f"{kind} {value}: the reason must agree with the database")
+    for field, value in ((dm.PositiveIntegerField(), -1), (dm.PositiveSmallIntegerField(), 32768)):
+        assert_true(_out_of_range_reason(field, value), f"{field.get_internal_type()} {value} must be out of range")
+    for field, value in ((dm.PositiveIntegerField(), 0), (dm.IntegerField(), "abc"), (dm.IntegerField(), None),
+                         (dm.IntegerField(), [1]), (dm.CharField(max_length=5), 10 ** 40), (money, "abc"),
+                         (dm.FloatField(), 1e300), (None, 10 ** 40)):
+        assert_eq(_out_of_range_reason(field, value), None, f"{field!r} {value!r} has no range to be outside of")
+
+
+@th.django_unit_test("a decimal or a negative number its column refuses is a 400 too")
+def test_decimal_and_positive_out_of_range(opts):
+    from mojo import errors as me
+    from mojo.apps.account.models import GeoLocatedIP
+    from mojo.apps.dnsman.models import DomainPurchase
+
+    def writable(model):
+        # Neither model lets REST write the column; the save path is the same.
+        model.get_no_save_fields = lambda: []
+        return model
+
+    for model, data, reason in (
+            (DomainPurchase(), {"price": 10 ** 8}, "price cannot have more than 7 digits before the decimal point"),
+            (GeoLocatedIP(ip_address="203.0.113.78"), {"firewall_generation": -1},
+             "firewall_generation must be between 0 and 9223372036854775807")):
+        err = _saved_by(writable(model), data)
+        assert_true(isinstance(err, me.ValueException) and err.status == 400,
+                    f"{data} must be a 400, got {err!r}")
+        assert_eq(err.reason, reason, "the error must name the field and its range")
+        assert_true(err.__suppress_context__, "the database's message must not reach the stack trace")
+
+
+@th.django_unit_test("a number or a date our own code supplied is not the caller's fault")
+def test_own_range_and_dates_stay(opts):
+    from django.db import DataError
+    from mojo import errors as me
+    from mojo.apps.account.models import Group
+    from mojo.apps.docit.models import Book
+
+    big = 2 ** 31
+    for body in ({"title": "ok"}, {"qty": big}, {"order_priority": 5}):
+        err = _saved_by(_new_book(opts), body, {"order_priority": big})
+        assert_true(isinstance(err, DataError), f"{body}: our own number must stay unhandled, got {err!r}")
+    err = _saved_by(_new_book(opts), {"order_priority": big})
+    assert_true(isinstance(err, me.ValueException), f"the number the request sent must be a 400, got {err!r}")
+    capped = _new_book(opts, title=f"{PREFIX}capped")
+    capped.set_order_priority = lambda number: setattr(capped, "order_priority", min(number, 100))
+    assert_eq(_saved_by(capped, {"order_priority": big}), None, "a number the model caps itself must still save")
+    assert_eq(Book.objects.get(pk=capped.pk).order_priority, 100, "the capped number must be stored")
+    for value, kind in ((1e300, OverflowError), ([1], TypeError)):
+        err = _saved_by(Group(name=f"{PREFIX}own", kind="organization"), {"name": "ok"}, {"last_activity": value})
+        assert_true(isinstance(err, kind), f"our own date {value!r} must stay unhandled, got {err!r}")
+
+
+@th.django_unit_test("a date out of range, or a value that is no date, is a 400 naming the field")
+def test_date_out_of_range(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    group = Group.objects.create(name=f"{PREFIX}date", kind="organization")
+    path = f"{URL}/{group.pk}"
+    for value in ("1e300", "-1e300", HUGE, f'"{HUGE}"', '"9999-12-31T23:59:59-12:00"',
+                  '"0001-01-01T00:00:00+12:00"', "[1]", '{"a": 1}'):
+        _assert_400(_post_raw(opts, '{"last_activity": %s}' % value, path=path),
+                    "last_activity is not a valid date", value)
+    group.refresh_from_db()
+    assert_eq(group.last_activity, None, "a refused date must not be saved")
+    for value in ("253402300799", '"0001-01-02T00:00:00Z"', '"2026-12-22"'):
+        resp = _post_raw(opts, '{"last_activity": %s}' % value, path=path)
+        assert_eq(resp.status_code, 200, f"{value} is a date and must save: {resp.response}")
+
+
+def _nested(depth, kind="list"):
+    return "[" * depth + "1" + "]" * depth if kind == "list" else '{"a": ' * depth + "1" + "}" * depth
+
+
+@th.django_unit_test("JSON nested past the limit is a 400 and saves nothing, sent as JSON or as text")
+def test_deep_json(opts):
+    from mojo.apps.account.models import Group
+    from mojo.decorators.limits import clear_rate_limits
+    _login(opts)
+    group = Group.objects.create(name=f"{PREFIX}deep", kind="organization")
+    path = f"{URL}/{group.pk}"
+    # 1100 is past the parser's own limit, where the whole body used to be dropped and answered 200.
+    for depth in (MAX_DEPTH + 1, 600, 1000, 1100, 3000):
+        for kind in ("list", "dict"):
+            deep = _nested(depth, kind)
+            label = f"{kind} {depth}"
+            _assert_400(_post_raw(opts, '{"name": "%sx", "metadata": {"b": %s}}' % (PREFIX, deep), path=path),
+                        DEEP_MESSAGE, f"{label} as JSON")
+            _assert_400(opts.client.post(path, {"name": f"{PREFIX}x", "metadata": '{"b": %s}' % deep}),
+                        DEEP_MESSAGE, f"{label} as text")
+            _assert_400(_post_raw(opts, '{"unknown": %s}' % deep, path=path), DEEP_MESSAGE, f"{label} unknown field")
+    group.refresh_from_db()
+    assert_eq((group.name, group.metadata), (f"{PREFIX}deep", {}), "nothing refused may be saved")
+    _assert_400(_post_raw(opts, _nested(MAX_DEPTH + 1), path=path), DEEP_MESSAGE, "the body itself")
+    _assert_400(opts.client.get(path, params={".".join(["a"] * (MAX_DEPTH + 2)): "1"}), DEEP_MESSAGE, "dotted name")
+    clear_rate_limits(ip=IP, key="login")
+    opts.client.logout()
+    _assert_400(_post_raw(opts, '{"username": "x", "password": %s}' % _nested(600), path="/api/login"),
+                DEEP_MESSAGE, "outside the model REST path")
+
+
+@th.django_unit_test("JSON nested up to the limit saves, reads back, and may sit in a refused request")
+def test_deepest_json_allowed(opts):
+    from mojo.apps.account.models import Group
+    _login(opts)
+    group = Group.objects.create(name=f"{PREFIX}deepest", kind="organization")
+    path = f"{URL}/{group.pk}"
+    for kind in ("list", "dict"):
+        metadata = '{"b": %s}' % _nested(MAX_DEPTH - 1, kind)
+        for label, resp in (("JSON", _post_raw(opts, '{"metadata": %s}' % metadata, path=path)),
+                            ("text", opts.client.post(path, {"metadata": metadata})),
+                            ("read", opts.client.get(path)),
+                            ("list", opts.client.get(URL, params={"name": group.name}))):
+            assert_eq(resp.status_code, 200, f"{kind} {label}: the deepest JSON allowed must work: {resp.response}")
+        group.refresh_from_db()
+        assert_eq(group.metadata, json.loads(metadata), f"{kind}: it must be stored as sent")
+        _assert_400(_post_raw(opts, '{"graph": "nope", "metadata": %s}' % metadata, path=path), "Unknown graph", kind)
+
+
+@th.django_unit_test("a request nested too deeply never reaches the view, and its incident can be saved")
+def test_deep_request_refused(opts):
+    from django.test import RequestFactory
+    from mojo import errors as me
+    from mojo.apps.incident import reporter
+    from mojo.apps.incident.models import Event
+    from mojo.decorators.http import _call_view, handles_invalid_group
+    from mojo.helpers.request_parser import parse_request_data
+
+    def view(request):
+        return dict(request.DATA)
+
+    @handles_invalid_group
+    def own_limiter(request):
+        return dict(request.DATA)
+
+    def parsed(body):
+        request = RequestFactory().post("/x", data=body, content_type="application/json")
+        request.DATA = parse_request_data(request)
+        return request
+
+    for depth in (MAX_DEPTH + 1, 1000):
+        request = parsed('{"name": "ok", "rows": [1, {"a": 2}], "bad": %s}' % _nested(depth, "dict"))
+        assert_eq(dict(request.DATA), {"name": "ok", "rows": [1, {"a": 2}]}, "only the deep value may be dropped")
+        try:
+            _call_view(view, request, (), {})
+            err = None
+        except Exception as raised:
+            err = raised
+        assert_true(isinstance(err, me.ValueException) and err.status == 400, f"depth {depth}: got {err!r}")
+        # A public route that refuses bad input inside its own limiter keeps doing so.
+        assert_eq(_call_view(own_limiter, request, (), {})["name"], "ok", "a marked route must be called")
+        category = f"{PREFIX}{_uuid.uuid4().hex[:12]}"
+        event = reporter.record_event("deep", category=category, group=None, request_data=request.DATA)
+        try:
+            assert_eq(Event.objects.get(pk=event.pk).metadata["request_data"]["name"], "ok",
+                      "the incident must keep the rest of the body")
+        finally:
+            Event.objects.filter(category=category).delete()
+    fine = parsed('{"a": %s}' % _nested(MAX_DEPTH))
+    assert_true("a" in _call_view(view, fine, (), {}), "a value at the limit must reach the view")
 
 
 @th.django_unit_test("only a refused character the request sent becomes a 400; other database errors stay")

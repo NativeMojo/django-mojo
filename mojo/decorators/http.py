@@ -8,7 +8,7 @@ from mojo.helpers.request import restricted_identity, is_host_sensitive
 from mojo.helpers import error_pages
 from mojo.helpers.safe_text import (
     sent_not_finite, sent_nul, sent_surrogate, unstorable_reason,
-    NOT_FINITE_REFUSED, NUL_REFUSED, SURROGATE_REFUSED)
+    NOT_FINITE_REFUSED, NUL_REFUSED, SURROGATE_REFUSED, TOO_DEEP_REFUSED)
 import mojo.errors
 from django.urls import path, re_path
 # from django.http import JsonResponse
@@ -260,7 +260,13 @@ def _call_view(func, request, args, kwargs):
     refusal, on a request that itself carries the value, is translated. Any
     other error may be our own bug and stays a 500. `from None`: the database's
     message quotes the JSON it refused, and the incident keeps the stack trace.
+
+    A request the parser found nested too deeply never reaches the view, except
+    a route that refuses bad input itself: that one runs without the value.
     """
+    if (getattr(request, "_data_too_deep", False)
+            and not getattr(func, "_mojo_handles_invalid_group", False)):
+        raise mojo.errors.ValueException(TOO_DEEP_REFUSED)
     try:
         return func(request, *args, **kwargs)
     except (DataError, UnicodeEncodeError, OverflowError) as err:

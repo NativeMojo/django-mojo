@@ -2,6 +2,7 @@ import ujson
 from typing import Any, Dict, List
 from django.http import QueryDict
 from objict import objict, nobjict
+from mojo.helpers.safe_text import is_too_deep
 
 
 class RequestDataParser:
@@ -42,8 +43,21 @@ class RequestDataParser:
         self._process_form_data(request, result)
         self._process_json_data(request, result)
         self._process_files(request.FILES, result)
+        self._drop_deep_values(request, result)
 
         return result
+
+    def _drop_deep_values(self, request, target: 'objict') -> None:
+        """Drop what nests too deeply to walk, and mark the request.
+
+        The dispatcher answers a marked request with a 400. The value goes
+        because the incident for that 400 copies the rest.
+        """
+        deep = [key for key, value in target.items() if is_too_deep(value)]
+        for key in deep:
+            del target[key]
+        if deep:
+            request._data_too_deep = True
 
     def _process_query_params(self, query_dict: QueryDict, target: 'objict') -> None:
         """Process GET parameters from QueryDict."""
@@ -93,6 +107,9 @@ class RequestDataParser:
         except Exception as e:
             # Store error info for debugging
             target['_json_parse_error'] = str(e)
+            if "depth limit" in str(e):
+                # ujson itself stops at 1024 levels.
+                request._data_too_deep = True
 
     def _process_files(self, files_dict, target: 'objict') -> None:
         """Process uploaded files."""

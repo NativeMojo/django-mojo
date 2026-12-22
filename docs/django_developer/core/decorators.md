@@ -197,7 +197,9 @@ directly under the route decorator, the dispatcher instead sets
 `request.invalid_group = True` for all three and calls the route, which must
 refuse it. A
 well-formed id is resolved and confined to a restricted credential exactly as
-before. Used by `POST /api/incident/event/client` (#4125).
+before. A value nested more than 200 levels deep is likewise not refused for it:
+the route runs with that value missing from `request.DATA`.
+Used by `POST /api/incident/event/client` (#4125).
 
 ```python
 @md.POST('event/client')

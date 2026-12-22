@@ -632,9 +632,25 @@ The id of a related record that does not exist is a 400 that names the field:
 [FK Assignment During Save](../rest/permissions.md#fk-assignment-during-save) for a
 record the caller may not view.
 
-Any other `DataError` is still a 500: a too-long value your own code wrote, and
-too-long text that a view, a setter, a hook or an action saves itself instead of
+A number sent for an integer or decimal column that is past the column's range is a
+400 that names the field and the range:
+`"order_priority must be between -2147483648 and 2147483647"`. Like the text length,
+this is decided only after the database refuses the save, so a setter,
+`on_rest_pre_save` or `save()` may still cap the number first. A value sent for a date
+field that is past the range of a date, or is a list or an object, is the 400
+`"last_activity is not a valid date"`.
+
+Any other `DataError` is still a 500: a value your own code wrote that does not fit its
+column, and one that a view, a setter, a hook or an action saves itself instead of
 leaving it to the REST save.
+
+Lists and objects may nest 200 levels deep in each value of a request
+(`mojo.helpers.safe_text.MAX_DEPTH`). A deeper value is dropped from `request.DATA` and
+the request is a 400 before the view runs: `"JSON cannot be nested more than 200 levels
+deep"`. The same limit holds for JSON sent as text for a `JSONField`; without it such a
+row was saved and could then not be read. A route marked `@md.handles_invalid_group`
+still runs, without the value. A plain Django view that is not a MOJO route also runs
+without it, and can check `request._data_too_deep`.
 
 ```python
 # Return just the data — framework wraps it

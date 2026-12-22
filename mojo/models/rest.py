@@ -5,13 +5,15 @@ from mojo.serializers import get_serializer_manager
 from mojo.helpers.settings import settings
 from mojo import errors as me
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import DataError, transaction, models as dm
+from django.db import DataError, IntegrityError, connection, transaction, models as dm
 from django.db.models import ForeignObjectRel
 import json
 import objict
 import datetime
+import decimal
 from mojo.helpers import dates, logit
-from mojo.helpers.safe_text import is_not_finite, unstorable_reason
+from mojo.helpers.safe_text import (
+    is_not_finite, is_too_deep, unstorable_reason, TOO_DEEP_REFUSED)
 from mojo.helpers.request import (
     is_request_user, is_key_backed_session, is_override_user_session,
     restricted_identity)
@@ -375,14 +377,42 @@ def _paging_number(request, names, default):
 _VARCHAR_TYPES = ("CharField", "SlugField", "FileField", "FilePathField")
 
 
-def _is_too_long(field, value):
-    """True when the text `field` would store for `value` does not fit its column.
+def _too_long_reason(field, value):
+    """Why the text `field` would store for `value` does not fit its column, or None.
 
     PostgreSQL drops spaces past the end of a varchar, so they do not count.
     """
     if field is None or field.get_internal_type() not in _VARCHAR_TYPES or not field.max_length:
-        return False
-    return value is not None and len(str(value).rstrip(" ")) > field.max_length
+        return None
+    if value is None or len(str(value).rstrip(" ")) <= field.max_length:
+        return None
+    return f"cannot be longer than {field.max_length} characters"
+
+
+def _out_of_range_reason(field, value):
+    """Why the number `field` would store for `value` does not fit its column, or None."""
+    kind = field.get_internal_type() if field is not None else None
+    try:
+        if kind == "DecimalField":
+            digits = field.max_digits - field.decimal_places
+            # PostgreSQL rounds to the column's places first, half away from zero.
+            limit = 10 ** digits - decimal.Decimal(5).scaleb(-field.decimal_places - 1)
+            if abs(decimal.Decimal(str(value))) >= limit:
+                return f"cannot have more than {digits} digits before the decimal point"
+        elif kind in connection.ops.integer_field_ranges:
+            low, high = connection.ops.integer_field_range(kind)
+            if not low <= int(value) <= high:
+                return f"must be between {low} and {high}"
+    except (TypeError, ValueError, ArithmeticError):
+        pass  # not a number at all
+    return None
+
+
+# What PostgreSQL's refusal of a value means: string_data_right_truncation,
+# numeric_value_out_of_range, and check_violation, which is how it refuses a
+# negative number in a Positive*IntegerField.
+_MISFIT_REASONS = {
+    "22001": _too_long_reason, "22003": _out_of_range_reason, "23514": _out_of_range_reason}
 
 
 def _is_not_finite_for(field, value):
@@ -416,7 +446,7 @@ def _is_within(data, value):
 def _was_sent(data, keys, value):
     """True when a request holds `value` under one of `keys`, at any depth.
 
-    For an id, which is often small: the same number under another name is a
+    For an id or a number, often small: the same one under another name is a
     coincidence, and so is a true, which Python counts as equal to 1.
     """
     pending = [data]
@@ -2870,8 +2900,8 @@ class MojoModel:
                 self.on_rest_save_files(data_dict["files"])
             try:
                 self.atomic_save()
-            except DataError as err:
-                self._refuse_too_long_text(err, request, field_data)
+            except (DataError, IntegrityError) as err:
+                self._refuse_misfit(err, request, field_data)
                 raise
             self.on_rest_saved(self.__changed_fields__, created)
         for key, value in post_save_data.items():
@@ -2884,25 +2914,31 @@ class MojoModel:
             self.log(kind="model:changed", log=self.get_changes(data_dict))
         return action_resp
 
-    def _refuse_too_long_text(self, err, request, field_data):
-        """Answer 400, naming the field, for text the caller sent that its
-        column has no room for. Returns when that is not why the save failed.
+    def _refuse_misfit(self, err, request, field_data):
+        """Answer 400, naming the field, for text or a number the caller sent
+        that its column has no room for. Returns when that is not why the save
+        failed.
 
         Asked only once the database has refused the save: a setter,
-        on_rest_pre_save or save() may shorten the text, and that still saves.
-        The text must have come with the request and still be too long on the
-        row. Any other too-long value was written by our own code, so the
+        on_rest_pre_save or save() may shorten the text or cap the number, and
+        that still saves. The value must have come with the request and still not
+        fit on the row. Any other misfit was written by our own code, so the
         caller re-raises and it stays a 500.
         """
-        if getattr(err.__cause__, "sqlstate", None) != "22001":
+        state = getattr(err.__cause__, "sqlstate", None)
+        reason_for = _MISFIT_REASONS.get(state)
+        if reason_for is None:
             return
+        data = getattr(request, "DATA", None)
         for key, value in field_data.items():
             field = self.get_model_field(key)
-            if (_is_too_long(field, value)
-                    and _is_too_long(field, getattr(self, key, None))
-                    and _is_within(getattr(request, "DATA", None), value)):
-                raise me.ValueException(
-                    f"{key} cannot be longer than {field.max_length} characters") from None
+            reason = reason_for(field, value)
+            if reason is None or reason_for(field, getattr(self, key, None)) is None:
+                continue
+            # Long text is the caller's wherever it stands in the request; a
+            # number, which may be as small as -1, only under the same name.
+            if (_is_within(data, value) if state == "22001" else _was_sent(data, (key,), value)):
+                raise me.ValueException(f"{key} {reason}") from None
 
     def on_rest_save_field(self, key, value, request):
         # First check for custom setter method
@@ -2941,7 +2977,13 @@ class MojoModel:
             elif value is not None:
                 if field.get_internal_type() in ["DateTimeField", "DateField"]:
                     if not isinstance(value, (datetime.datetime, datetime.date)):
-                        value = dates.parse_datetime(value)
+                        try:
+                            value = dates.parse_datetime(value)
+                        except (TypeError, OverflowError, OSError):
+                            # No date at all, or one past the range of a date.
+                            if not _is_within(getattr(request, "DATA", None), value):
+                                raise
+                            raise me.ValueException(f"{key} is not a valid date") from None
                 elif value == "" and field.get_internal_type() in ["IntegerField", "FloatField", "BigIntegerField"]:
                     value = 0
             self._set_field_change(key, getattr(self, key, None), value)
@@ -3183,8 +3225,12 @@ class MojoModel:
         if isinstance(field_value, str):
             try:
                 field_value = json.loads(field_value)
+            except RecursionError:
+                raise me.ValueException(TOO_DEEP_REFUSED) from None
             except (json.JSONDecodeError, ValueError):
                 pass
+            if is_too_deep(field_value):
+                raise me.ValueException(TOO_DEEP_REFUSED)
             # JSON sent as text hides a NUL or a lone surrogate as an escape
             # until it is parsed.
             reason = unstorable_reason(field_value)

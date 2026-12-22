@@ -13,6 +13,13 @@ NUL_REFUSED = "Text cannot contain a NUL character"
 SURROGATE_REFUSED = "Text cannot contain a lone surrogate"
 NOT_FINITE_REFUSED = "Numbers must be finite"
 
+# How deep the lists and objects of one request value may nest. Python stops at
+# 1000 nested calls, and a value is walked by code that uses two for each level:
+# past about 450 levels an incident could not be built, and a row that stored
+# such JSON could not be read again.
+MAX_DEPTH = 200
+TOO_DEEP_REFUSED = f"JSON cannot be nested more than {MAX_DEPTH} levels deep"
+
 # The characters PostgreSQL stores in neither a text nor a JSON column. A lone
 # surrogate is half of a pair: JSON can escape one ("\ud800") and Python keeps
 # it, but UTF-8 has no bytes for it. A whole pair is parsed to one character.
@@ -94,6 +101,18 @@ def sent_not_finite(value):
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
     return False
+
+
+def is_too_deep(value):
+    """True when lists and objects nest more than MAX_DEPTH levels in a value."""
+    level = [value] if isinstance(value, (dict, list, tuple)) else []
+    for _ in range(MAX_DEPTH):
+        if not level:
+            return False
+        level = [child for item in level
+                 for child in (item.values() if isinstance(item, dict) else item)
+                 if isinstance(child, (dict, list, tuple))]
+    return bool(level)
 
 
 def unstorable_reason(value):
