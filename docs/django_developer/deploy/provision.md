@@ -753,7 +753,9 @@ converge step recovers once, inside the same 30-minute deadline:
 1. It polls every 15 s until this boot is ready. Each file is checked and
    read on its own, `/run/mojo-stage1/pinned` first: both must be owned by
    root, `pinned` must be exactly two lines (a version, then 32 lowercase hex
-   digits), `run` exactly one such nonce line, the two nonces equal, and
+   digits), `run` exactly one such nonce line, counted after the SSH runner
+   trims whitespace around each file's output (so a blank line inside a file
+   is never ready), the two nonces equal, and
    root's system Python, run exactly as the repair runs (`sudo
    /usr/bin/python3 -E -P -s`), must import `mojo.deploy.os_python` from
    exactly that installed django-mojo. The version running `configure` plays

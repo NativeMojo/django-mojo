@@ -480,6 +480,27 @@ def test_stripped_runner_output_is_ready(opts):
     th.assert_eq(node.count("os_python repair"), 1, "exactly one repair")
 
 
+@th.django_unit_test("#14765 315387 info: line counts apply after the runner trims outside whitespace")
+def test_outer_whitespace_ready_inner_blank_not(opts):
+    from mojo.deploy.provision import remote
+    padded = {"pinned": f"\n  {APPLY_PIN}\n{NONCE}  \n\n", "run": f"\n {NONCE} \n\n",
+              "installed": APPLY_PIN}
+    node = Node([padded], stripped=True)
+    ok, findings = _wait(node)
+    th.assert_true(ok, f"outside whitespace around a good pair is ready once trimmed: {findings}")
+    th.assert_eq(node.count("os_python repair"), 1, "exactly one repair")
+    inner = {"pinned": f"{APPLY_PIN}\n\n{NONCE}\n", "run": f"{NONCE}\n", "installed": APPLY_PIN}
+    for stripped in (False, True):
+        node = Node([inner], stripped=stripped)
+        ok, findings = _wait(node)
+        th.assert_true(not ok, f"an internal blank line is never ready (stripped={stripped})")
+        th.assert_eq(node.count("os_python repair"), 0, f"zero repairs: {node.calls}")
+        node = Node([inner], stripped=stripped)
+        remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
+        th.assert_eq(node.count("os_python repair"), 0, "converge makes zero repairs")
+        th.assert_eq(node.count("config_sync"), 0, "and zero syncs")
+
+
 @th.django_unit_test("#14765 315327 #2/#3: each file is read on its own, pinned before run")
 def test_pinned_is_read_before_run(opts):
     node = Node([(True, APPLY_PIN, APPLY_PIN)])
