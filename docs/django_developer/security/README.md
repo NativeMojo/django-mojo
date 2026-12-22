@@ -1397,7 +1397,14 @@ the next deploy files nothing). `ok`, `not_applicable`, `undone` (level 1) and
 an incident. `refused`, `unknown` (level 6) and `failed` (level 7) are
 published: with the RuleSet they become a ticket pushed to Maestro, without it
 (or without `MAESTRO_API_KEY`) they stay local. A first boot has no Django
-settings yet, so its outcome is reported at the first activation. Files an
+settings yet, so its outcome is reported at the first activation: the record
+keeps up to 10 records it replaced in `history`, and the report files those
+(oldest first) before the current one, each once, so the activation's own
+repair does not hide a boot failure. If the old record was unreadable
+(`history_dropped`), one level-6 `unknown` event says earlier outcomes were
+lost. The check and insert hold a transaction-level advisory lock on the
+fingerprint (`advisory_locks.OS_PYTHON_REPORT`), so overlapping reports file
+one event. An `outcome` that is not a known string is `unknown`. Files an
 `undo` left aside (the record's `kept_aside`) are listed in the event, up to
 20, for the operator to restore or remove. Reporting is warn-only and never
 stops a deploy.

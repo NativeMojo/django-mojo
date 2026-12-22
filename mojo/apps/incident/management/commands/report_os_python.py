@@ -15,7 +15,16 @@ files one incident Event for it:
 Each distinct outcome is reported once: its fingerprint (outcome, action,
 items, problems and this server's hostname, never the timestamp) is kept in the
 event's metadata, and an existing event with the same fingerprint means the
-outcome was already reported. The record itself is never written here.
+outcome was already reported. The check and the insert run inside one
+transaction holding a Postgres transaction-level advisory lock keyed on the
+fingerprint (namespace ``advisory_locks.OS_PYTHON_REPORT``), so two overlapping
+reports of one outcome file one event. The record itself is never written here.
+
+The record keeps the records it replaced in ``history`` (#14764, newest
+first). They are reported oldest first, then the current record, each once, so
+a first-boot failure survives the activation repair that replaced it. A record
+with ``history_dropped`` adds one level-6 ``unknown`` event saying earlier
+outcomes were lost.
 
 Run by post_deploy.sh after ``manage.py check``; a failure there only warns.
 """
@@ -24,6 +33,9 @@ import json
 import socket
 
 from django.core.management.base import BaseCommand
+from django.db import connections, router, transaction
+
+from mojo.helpers import advisory_locks
 
 # Event category and RuleSet category (matched through the event's scope).
 # Deliberately outside system:health: so it can never satisfy the incident
@@ -49,7 +61,13 @@ QUIET_BELOW = 5
 
 def level_for(outcome):
     """Level for an outcome; anything the repair never records is unknown (6)."""
-    return LEVELS.get(outcome, LEVELS["unknown"])
+    return LEVELS[_outcome(outcome)]
+
+
+def _outcome(value):
+    """The recorded outcome when it is one the repair writes, else unknown.
+    A non-string (a list, an object, a number) is unknown, never an error."""
+    return value if isinstance(value, str) and value in LEVELS else "unknown"
 
 
 def _read(path):
@@ -111,26 +129,74 @@ def _kept_aside(record):
     return [str(v) for v in value] if isinstance(value, list) else []
 
 
-def report(path=DEFAULT_RECORD):
-    """Report the record at ``path`` once. Returns a small result dict."""
-    from mojo.apps.incident import reporter
-    from mojo.apps.incident.models import Event
+def _entries(record):
+    """The records to report, oldest first: the history (#14764 keeps it newest
+    first, capped), a lost-history marker when ``history_dropped``, then the
+    current record. A history entry that is not an object is skipped."""
+    history = record.get("history") if isinstance(record.get("history"), list) else []
+    entries = [entry for entry in reversed(history) if isinstance(entry, dict)]
+    if record.get("history_dropped") is True:
+        # Keyed on the record that dropped them, so each loss is reported once.
+        entries.append({"schema": 1, "action": record.get("action"), "outcome": "unknown",
+                        "problems": ["earlier OS Python outcome records were lost: the record "
+                                     f"replaced at {record.get('at')} was not a JSON object"]})
+    entries.append(record)
+    return entries
 
+
+def _lock_id(digest):
+    """A signed 32-bit key from the fingerprint, for the two-key advisory lock."""
+    return int.from_bytes(bytes.fromhex(digest[:8]), "big", signed=True)
+
+
+def report(path=DEFAULT_RECORD):
+    """Report the record at ``path`` (and the history it keeps), each distinct
+    outcome once. Returns a small result dict for the current record, plus
+    ``reported_history``: how many earlier records were reported now."""
     record, problem = _read(path)
     if record is None and problem is None:
         return {"reported": False, "reason": "no record"}
     if record is None:
         record = {"schema": 1, "action": "report", "outcome": "unknown", "problems": [problem]}
 
-    outcome = record.get("outcome")
-    if outcome not in LEVELS:
-        outcome = "unknown"
-    level = level_for(outcome)
     server = socket.gethostname()
-    digest = fingerprint(record, server)
-    if Event.objects.filter(category=CATEGORY, metadata__os_python_hash=digest).exists():
-        return {"reported": False, "reason": "already reported", "outcome": outcome, "level": level}
+    entries = _entries(record)
+    earlier = sum(_report_one(entry, server) for entry in entries[:-1])
+    outcome = _outcome(record.get("outcome"))
+    level = level_for(outcome)
+    if not _report_one(record, server):
+        return {"reported": earlier > 0, "reason": "already reported", "outcome": outcome,
+                "level": level, "reported_history": earlier}
+    return {"reported": True, "outcome": outcome, "level": level, "reported_history": earlier}
 
+
+def _report_one(record, server):
+    """File one event for ``record`` unless its fingerprint is already
+    recorded. True when an event was filed."""
+    from mojo.apps.incident import reporter
+    from mojo.apps.incident.models import Event
+
+    outcome = _outcome(record.get("outcome"))
+    level = level_for(outcome)
+    digest = fingerprint(record, server)
+    alias = router.db_for_write(Event)
+    with transaction.atomic(using=alias):
+        if connections[alias].vendor == "postgresql":
+            with connections[alias].cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)",
+                               [advisory_locks.OS_PYTHON_REPORT, _lock_id(digest)])
+        if Event.objects.filter(category=CATEGORY, metadata__os_python_hash=digest).exists():
+            return False
+        event = _insert(reporter, outcome, level, digest, record)
+    if level >= QUIET_BELOW:
+        # Published after the commit: the rules engine (ticket, Maestro push)
+        # never runs for an event another report could still roll back.
+        event.publish()
+    return True
+
+
+def _insert(reporter, outcome, level, digest, record):
+    """Save the event (no rules engine yet) with the fingerprint in its metadata."""
     metadata = {
         "os_python_hash": digest,
         "outcome": outcome,
@@ -144,10 +210,10 @@ def report(path=DEFAULT_RECORD):
         metadata["kept_aside"] = _kept_aside(record)[:LIST_LIMIT]
     common = dict(title=_title(outcome, record), category=CATEGORY, level=level, group=None, **metadata)
     if level < QUIET_BELOW:
-        reporter.record_event(_details(outcome, record), **common)
-    else:
-        reporter.report_event(_details(outcome, record), scope=CATEGORY, **common)
-    return {"reported": True, "outcome": outcome, "level": level}
+        return reporter.record_event(_details(outcome, record), **common)
+    # Saved here and published by the caller after the commit; the scope is
+    # what the opt-in RuleSet matches.
+    return reporter.record_event(_details(outcome, record), scope=CATEGORY, **common)
 
 
 class Command(BaseCommand):
@@ -159,7 +225,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         result = report(options["record"])
-        if result["reported"]:
+        if result.get("reported_history"):
+            self.stdout.write(f"OS Python earlier outcomes reported: {result['reported_history']}")
+        if result["reported"] and "reason" not in result:
             self.stdout.write(f"OS Python outcome reported: {result['outcome']} (level {result['level']})")
         else:
             self.stdout.write(f"OS Python outcome not reported: {result['reason']}")
