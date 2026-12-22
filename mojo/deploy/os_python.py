@@ -145,9 +145,14 @@ def _read_text(path, limit=65536):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        regular = False
+    if not regular:  # checked before os.fdopen, which raises on a directory
+        os.close(fd)
+        return None
     with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            return None
         return handle.read(limit).decode("utf-8", "replace")
 
 
@@ -398,17 +403,25 @@ def _atomic_write(full, content, mode):
 def _remove_checked(full, content, rename=None, remove=None):
     """Delete ``full`` only if it is the file that was checked.
 
-    The file is opened without following links, and its type and bytes are
-    checked on that handle. The name is then moved to a private name in the
-    same directory, and that name is deleted only if its (st_dev, st_ino) is
-    the handle's. Anything else that was moved aside is linked back to
-    ``full`` (link() never replaces an existing name) and kept.
+    The file is opened without following links, and its type (on the raw
+    descriptor) and bytes are checked on that handle. The name is then moved
+    to a private name in the same directory, and that name is deleted only
+    if its (st_dev, st_ino) is the handle's AND the file, re-read from offset
+    0 through the checked handle, still holds exactly ``content`` at exactly
+    its size: an in-place edit keeps the inode, so identity alone is not
+    enough. Anything else that was moved aside is linked back to ``full``
+    (link() never replaces an existing name) and kept.
+
+    Accepted residual: a writer that already holds the file open can still
+    write between that final read and the unlink. After the move no new
+    opener can reach the file by its public name.
 
     Returns (state, leftover): state is "absent", "foreign" (not ours, never
-    touched), "removed" or "changed" (something else was at the name by the
-    time it was moved; nothing of it is deleted). ``leftover`` is the private
-    name when the other file could not be put back because ``full`` was taken
-    again. ``rename`` and ``remove`` are seams for fixture tests."""
+    touched: a symlink, a directory or other non-regular file, or other
+    bytes), "removed" or "changed" (what was moved aside was not exactly
+    ours by then; nothing of it is deleted). ``leftover`` is the private
+    name when it could not be put back because ``full`` was taken again.
+    ``rename`` and ``remove`` are seams for fixture tests."""
     rename = rename or os.rename
     remove = remove or os.unlink
     try:
@@ -417,10 +430,19 @@ def _remove_checked(full, content, rename=None, remove=None):
         return "absent", None
     except OSError:
         return "foreign", None  # a symlink (ELOOP), or not openable
+    # The type is checked on the raw descriptor: os.fdopen raises on a
+    # directory, and that must not stop undo for the other destinations.
+    try:
+        checked = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        return "foreign", None
+    if not stat.S_ISREG(checked.st_mode):
+        os.close(fd)
+        return "foreign", None
+    expected = content.encode()
     with os.fdopen(fd, "rb") as handle:
-        checked = os.fstat(handle.fileno())
-        data = handle.read(len(content.encode()) + 2)
-        if not stat.S_ISREG(checked.st_mode) or data != content.encode():
+        if _read_upto(handle.fileno(), len(expected) + 1) != expected:
             return "foreign", None
         tmp = os.path.join(os.path.dirname(full),
                            f".os-python-undo-{os.getpid()}-{os.urandom(6).hex()}")
@@ -429,7 +451,9 @@ def _remove_checked(full, content, rename=None, remove=None):
         except FileNotFoundError:
             return "changed", None  # gone meanwhile: nothing of ours to delete
         moved = os.lstat(tmp)
-        if (moved.st_dev, moved.st_ino) == (checked.st_dev, checked.st_ino):
+        same_file = (moved.st_dev, moved.st_ino) == (checked.st_dev, checked.st_ino)
+        if same_file and os.fstat(handle.fileno()).st_size == len(expected) \
+                and _read_upto(handle.fileno(), len(expected) + 1) == expected:
             try:
                 remove(tmp)
             except OSError:
@@ -439,7 +463,9 @@ def _remove_checked(full, content, rename=None, remove=None):
                     os.unlink(tmp)
                 raise
             return "removed", None
-    # Another writer's file was at the name: put it back, never over a newer one.
+    # Not exactly ours any more (another file, or ours edited in place): put
+    # it back, never over a newer name, and drop the private name only after
+    # the link succeeded.
     try:
         os.link(tmp, full, follow_symlinks=False)
     except OSError:
@@ -447,6 +473,20 @@ def _remove_checked(full, content, rename=None, remove=None):
     with contextlib.suppress(OSError):
         os.unlink(tmp)
     return "changed", None
+
+
+def _read_upto(fd, limit):
+    """Up to ``limit`` bytes from offset 0 through ``fd`` (pread: the shared
+    offset is never used). Reading one byte past the expected length makes a
+    longer file compare unequal."""
+    chunks, offset = [], 0
+    while offset < limit:
+        chunk = os.pread(fd, limit - offset, offset)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        offset += len(chunk)
+    return b"".join(chunks)
 
 
 def _safe_dir(path, owner_uid):
@@ -739,7 +779,10 @@ def undo(root="", run=default_run, reload=True, owner_uid=0, remove=None, rename
                         kept.append(path)
         except OSError as err:
             problems.append(f"remove failed after {len(removed)} file(s): {err}")
-        reload_problems, extra = _systemd(run, reload, dropins_removed, pending, units=[])
+        # The same three units as repair: reset-failed on a unit whose drop-in
+        # is gone is harmless, and a pending check clears only when both
+        # daemon-reload and reset-failed succeed.
+        reload_problems, extra = _systemd(run, reload, dropins_removed, pending)
         problems += reload_problems
         extra["removed"] = removed
         result = _result("undo", "failed" if problems else "undone", context, items, problems, **extra)

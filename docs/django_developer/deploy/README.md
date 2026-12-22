@@ -814,8 +814,12 @@ keeps `deferred` set, through further `--no-reload` runs and failures, until
 a run completes both the reload and the reset.
 `undo` removes only files that still hold exactly what `repair` wrote, and
 only the file it checked: it moves the name aside and deletes it only if it is
-the same file. A file swapped in meanwhile is put back (never over a newer
-one), and that tool is `failed` (`changed_during_undo`). On a
+the same file and, read again after the move, still holds exactly those bytes.
+A file swapped in or edited in place meanwhile is put back (never over a newer
+one), and that tool is `failed` (`changed_during_undo`). A directory, symlink
+or other non-regular file at a destination is kept, and `undo` carries on
+with the other destinations. Like `repair`, `undo` keeps a deferred unit check
+until both `daemon-reload` and `reset-failed` succeed. On a
 host where Maestro's `pin_cloud_init.sh` wrote the cloud-init files, `undo`
 removes those too, because the bytes are identical. Each `repair` and `undo`
 records its outcome in `/var/lib/mojo/os_python.json`: only the action,
