@@ -100,7 +100,8 @@ sed -e "s|/usr/bin/python3\.9|$STUB/python3.9|g" \
     -e "s|/usr/bin/dnf|$STUB/dnf|g" \
     -e "s|/run/mojo-stage1|$RUNDIR|g" "$SHIPPED" > "$STAGE1"
 for path in /usr/bin/python3 /usr/bin/dnf /run/mojo-stage1; do
-    if grep -qF -- "$path" "$STAGE1"; then
+    # The temp dir itself ends in /run/mojo-stage1; only other mentions count.
+    if grep -F -- "$path" "$STAGE1" | grep -qvF -- "$RUNDIR"; then
         echo "FATAL: the harness copy still names $path"
         exit 1
     fi
@@ -166,7 +167,7 @@ setup_stubs() {
     rm -rf "$STUB"
     mkdir -p "$STUB"
     : > "$CALLLOG"
-    rm -f "$CALLLOG".fail_* "$CALLLOG.repair_rc"
+    rm -f "$CALLLOG".fail_* "$CALLLOG.repair_rc" "$CALLLOG.framework_fail"
 
     # The pin marker's directory (#14765): records its flags, and makes the
     # directory without a real chown. $CALLLOG.fail_dir fails the step;

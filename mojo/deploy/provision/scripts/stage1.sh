@@ -20,6 +20,10 @@
 #      environment — AFTER bootstrap, precisely so it overwrites bootstrap's
 #      unpinned install. Reversed, the unpinned install wins and the node runs
 #      a different framework release than the one that built it.
+#   3b. publish this boot's pin to /run/mojo-stage1/pinned (warning-only), and
+#      repair the OS tools left on the wrong Python (#14765, warning-only,
+#      never a systemd reload mid-boot). AFTER the pin, because bootstrap can
+#      switch the system python3 and installs an unpinned framework first.
 #   4. render the JUST-INSTALLED framework's cron/systemd templates into
 #      var/deploy. A fresh node has no previous post-deploy render to inherit.
 #   5. ec2_deploy.sh — the project: nginx vhosts, systemd units, var/ layout.
@@ -162,6 +166,34 @@ until pip install "${pin_args[@]}" --upgrade "django-mojo==${DJANGO_MOJO_VERSION
     sleep "$DJANGO_MOJO_RETRY_DELAY"
 done
 
+# ── 3b. this boot's pin, and the OS Python repair (#14765) ───────────────────
+# The marker tells `provision configure` that THIS boot has the framework apply
+# pinned, so its one remote repair never runs an older helper. It lives on
+# /run (tmpfs: this boot only, never in an image), root-owned, written to a
+# temp file and renamed so a partial marker is never published. Publishing it
+# is guarded as ONE call: inside a `||` list neither `set -e` nor the ERR trap
+# fires, so each step ends in `|| return 1`, and a failure only warns —
+# remote recovery then stays off for this boot. A failed pin above already
+# exited, so no marker is ever written for it.
+publish_pin_marker() {
+    local dir=/run/mojo-stage1 tmp
+    install -d -m 0755 -o root -g root "$dir" || return 1
+    tmp="$(mktemp "$dir/.pinned.XXXXXX")" || return 1
+    printf '%s\n' "$DJANGO_MOJO_VERSION" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 0644 "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$dir/pinned" || { rm -f "$tmp"; return 1; }
+}
+publish_pin_marker || warn "could not publish the boot pin marker; remote cloud-init recovery stays off for this boot"
+
+# AL2023's cloud-init, dnf and aws are packaged for Python 3.9 and break when
+# the system python3 is newer. The just-pinned framework shadows them (see
+# mojo/deploy/os_python.py). Warn-only: a refused or failed repair leaves the
+# node as it was, and check_node's os_tools section reports it. --no-reload:
+# this runs inside cloud-final, where a daemon-reload is not ours to make.
+log "checking the OS tools' Python"
+/usr/bin/python3 -E -P -m mojo.deploy.os_python repair --no-reload --json || warn \
+    "OS Python repair did not complete; run \`sudo python3 -m mojo.deploy.os_python check\` on this node"
+
 # ── 4. the installed node contract ───────────────────────────────────────────
 
 # ec2_deploy.sh converges systemd from this rendered contract. Render with the
@@ -199,13 +231,24 @@ chmod 640 "${PROJ_PATH}/var/profile"
 # provision/identity.py). This only points the agent at them.
 
 log "configuring the CloudWatch agent"
+# dnf is packaged for Python 3.9; call it through 3.9 when that exists, so a
+# newer system python3 cannot break the install (#14765).
+cw_agent_install() {
+    if [ -x /usr/bin/python3.9 ] && [ -x /usr/bin/dnf ]; then
+        /usr/bin/python3.9 /usr/bin/dnf install -y amazon-cloudwatch-agent
+    else
+        dnf install -y amazon-cloudwatch-agent
+    fi
+}
 if command -v amazon-cloudwatch-agent-ctl >/dev/null 2>&1; then
     log "  amazon-cloudwatch-agent is already installed"
-elif dnf install -y amazon-cloudwatch-agent; then
+elif cw_agent_install; then
     log "  installed amazon-cloudwatch-agent"
 else
-    warn "could not install amazon-cloudwatch-agent — continuing without it; \
-re-run stage1 once the node can reach the package repositories"
+    warn "could not install amazon-cloudwatch-agent — continuing without it. \
+If dnf failed with \"No module named 'dnf'\", the system python3 is newer than \
+the 3.9 dnf is packaged for: run \`sudo python3 -m mojo.deploy.os_python check\`. \
+Otherwise re-run stage1 once the node can reach the package repositories"
 fi
 
 if command -v amazon-cloudwatch-agent-ctl >/dev/null 2>&1; then

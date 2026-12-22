@@ -22,9 +22,12 @@ looks completely healthy from the outside — nginx serves, the app responds,
 checked explicitly and FAILS loudly with the remedy named.
 """
 
+import json
+import re
 import subprocess
 import time
 
+from mojo.deploy import os_python
 from mojo.deploy.provision import report
 
 
@@ -40,6 +43,22 @@ SSH_USER = "ec2-user"
 # cloud-init on a fresh AL2023 node plus the whole of stage 1 — the OS packages,
 # certbot's own venv, pip, nginx — is minutes, not seconds.
 CLOUD_INIT_TIMEOUT = 1800
+
+# #14765: the one recovery a fresh build makes when cloud-init fails with the
+# known OS Python error (AL2023's cloud-init run under a newer system python3).
+# stage1 writes apply's pin to this per-boot, root-owned marker after its own
+# successful pin; the node is "ready" for the repair only when the installed
+# framework imports the repair helper at exactly that version. The configure
+# CLI's own version plays no part: apply and configure are separate runs.
+CLOUD_INIT_SIGNATURES = os_python.TOOLS["cloud-init"]["signatures"]
+PIN_MARKER = "/run/mojo-stage1/pinned"
+READY_POLL = 15
+VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+!_-]{0,63}$")
+READY_VERSION = ("/usr/bin/python3 -E -P -c \"import importlib.metadata as m, "
+                 "mojo.deploy.os_python; print(m.version('django-mojo'))\"")
+OS_PYTHON_REPAIR = ("sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python "
+                    "repair --no-reload --json")
+SHADOWED_STATUS = "/usr/local/bin/cloud-init status --wait"
 COMMAND_TIMEOUT = 900
 MIGRATE_TIMEOUT = 1800
 
@@ -94,23 +113,108 @@ def _fail(findings, code, message, remedy):
     return findings
 
 
-def wait_for_cloud_init(run, host, findings):
+def _tail(text, lines=5, limit=500):
+    """The last few non-empty lines of a command's output, bounded."""
+    kept = [line for line in (text or "").splitlines() if line.strip()][-lines:]
+    return "\n".join(kept)[-limit:]
+
+
+def _cloud_init_failed(findings, host, detail):
+    _fail(findings, "cloud_init.failed",
+          f"{host}: cloud-init did not finish cleanly ({detail})",
+          f"ssh in and read /var/log/mojo-stage0.log and "
+          f"/var/log/mojo-stage1.log — stage 1 logs every step it ran")
+    return False
+
+
+def _pinned_helper_ready(run):
+    """This boot's pin marker, root-owned and well formed, matches the
+    framework the system Python imports the repair helper from."""
+    rc, _, _ = run(f"sudo test -O {PIN_MARKER}", timeout=30)
+    if rc != 0:
+        return False
+    rc, marker, _ = run(f"sudo cat {PIN_MARKER}", timeout=30)
+    marker = marker if rc == 0 else ""
+    if "\n" in marker.strip() or not VERSION_RE.match(marker.strip()):
+        return False
+    rc, installed, _ = run(READY_VERSION, timeout=60)
+    return rc == 0 and installed.strip() == marker.strip()
+
+
+def _repair_outcome(out):
+    try:
+        return json.loads(out or "").get("outcome")
+    except (ValueError, AttributeError):
+        return None
+
+
+def wait_for_cloud_init(run, host, findings, sleeper=time.sleep,
+                        clock=time.monotonic):
     """Block until stage 0 and stage 1 have finished, or say why they have not.
 
     `cloud-init status --wait` is the only honest way to ask: it returns when
     the boot pipeline is done, whatever that took. Anything else is a sleep with
     a number somebody guessed.
+
+    One recovery (#14765), on the known OS Python error only: wait (inside the
+    same deadline) until this boot has the framework apply pinned, run its
+    repair once without a systemd reload, and ask once more through the
+    shadowed cloud-init. Anything else, or any step of that failing, stays
+    BLIND, and converge stops before config sync.
     """
+    deadline = clock() + CLOUD_INIT_TIMEOUT
     rc, out, err = run("cloud-init status --wait", timeout=CLOUD_INIT_TIMEOUT)
     if rc == 0:
         findings.append(report.existing(
             STEP, "cloud_init.done", f"{host}: cloud-init finished"))
         return True
-    _fail(findings, "cloud_init.failed",
-          f"{host}: cloud-init did not finish cleanly ({out or err})",
-          f"ssh in and read /var/log/mojo-stage0.log and "
-          f"/var/log/mojo-stage1.log — stage 1 logs every step it ran")
-    return False
+    known = rc not in (124, 255) and any(
+        sig in f"{out}\n{err}" for sig in CLOUD_INIT_SIGNATURES)
+    if not known:
+        return _cloud_init_failed(findings, host, _tail(err) or _tail(out) or f"exit {rc}")
+
+    ready = False
+    while True:
+        if _pinned_helper_ready(run):
+            ready = True
+            break
+        remaining = deadline - clock()
+        if remaining <= READY_POLL:
+            break
+        sleeper(READY_POLL)
+    if not ready:
+        return _cloud_init_failed(
+            findings, host,
+            f"the OS Python error, and the pinned repair helper not ready: "
+            f"no root-owned {PIN_MARKER} matching the installed django-mojo "
+            f"before the deadline")
+
+    remaining = max(1, int(deadline - clock()))
+    rc, out, err = run(OS_PYTHON_REPAIR, timeout=min(COMMAND_TIMEOUT, remaining))
+    outcome = _repair_outcome(out)
+    if rc != 0 or outcome not in ("ok", "repaired"):
+        return _cloud_init_failed(
+            findings, host,
+            f"the OS Python error; the repair outcome was {outcome or 'unknown'} "
+            f"(exit {rc}): {_tail(err) or _tail(out)}")
+
+    remaining = int(deadline - clock())
+    if remaining <= 0:
+        return _cloud_init_failed(
+            findings, host, "the OS Python error was repaired, but no time "
+            "was left to wait for cloud-init again")
+    rc, out, err = run(SHADOWED_STATUS, timeout=remaining)
+    if rc != 0:
+        return _cloud_init_failed(
+            findings, host,
+            f"the OS Python error was repaired ({outcome}), but cloud-init "
+            f"still did not finish: {_tail(err) or _tail(out) or f'exit {rc}'}")
+    findings.append(report.existing(
+        STEP, "cloud_init.repaired",
+        f"{host}: repaired OS-python mismatch ({outcome}); cloud-init then finished"))
+    findings.append(report.existing(
+        STEP, "cloud_init.done", f"{host}: cloud-init finished"))
+    return True
 
 
 def sync_config(run, host, findings):
@@ -214,7 +318,8 @@ def check_profile(run, host, findings):
     return False
 
 
-def converge_node(host, primary=False, runner=None, sleeper=time.sleep):
+def converge_node(host, primary=False, runner=None, sleeper=time.sleep,
+                  clock=time.monotonic):
     """Take one node from "running" to "proven serving". Returns findings.
 
     Ordered, and it stops at the first failure: every later step reads
@@ -224,7 +329,7 @@ def converge_node(host, primary=False, runner=None, sleeper=time.sleep):
     findings = []
     run = runner or build_runner(host)
 
-    if not wait_for_cloud_init(run, host, findings):
+    if not wait_for_cloud_init(run, host, findings, sleeper=sleeper, clock=clock):
         return findings
     if not sync_config(run, host, findings):
         return findings

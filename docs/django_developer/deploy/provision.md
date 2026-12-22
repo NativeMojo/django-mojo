@@ -746,6 +746,24 @@ It does four things, in this order:
 4. **Adds the node's deploy key** to the GitHub repo, best effort — on failure
    it prints the public key and the settings URL rather than failing the run.
 
+**When cloud-init fails with the OS Python error** (AL2023's cloud-init run
+under a newer system `python3`: `PackageNotFoundError … cloud-init`), the
+converge step recovers once, inside the same 30-minute deadline:
+
+1. It polls every 15 s until this boot is ready: `/run/mojo-stage1/pinned`
+   exists, is owned by root and holds one version, and the system Python
+   imports `mojo.deploy.os_python` from exactly that installed django-mojo.
+   The version running `configure` plays no part (`apply` and `configure` can
+   be different releases).
+2. It runs `sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python repair
+   --no-reload --json` once.
+3. It waits once more with `/usr/local/bin/cloud-init status --wait`.
+
+If the node is never ready, the repair is refused or fails, or the second wait
+fails, the node stays BLIND (`cloud_init.failed`, with the outcome and the
+last lines of output) and no `config_sync` runs. Any other cloud-init error,
+a timeout (exit 124) or an SSH failure (exit 255) gets no repair at all.
+
 `--dry-run` stops before the first byte is published and before the first SSH
 connection is opened. `--skip-certificate` converges the nodes and leaves the
 node on its self-signed placeholder, for the run where DNS has not moved yet.
@@ -806,10 +824,11 @@ published to the config bucket with the version pin substituted, and logged to
 | 1 | untar the app tarball into `/opt/api` | `ec2_bootstrap.sh` and `ec2_deploy.sh` are files **inside** it |
 | 2 | `aws/ec2_bootstrap.sh` | the OS: users, packages, nginx, certbot, and an **unpinned** `pip install django-mojo` |
 | 3 | `pip install --upgrade "django-mojo==<version>"`, converged with bounded retries (`--no-cache-dir` after the first attempt) | **after** step 2, precisely so it overwrites that unpinned install; a freshly published version can lag pip's Simple-index caches, and a fresh node has nothing to fall back on, so exhaustion stays fatal here |
+| 3b | publish the pin to `/run/mojo-stage1/pinned`, then `/usr/bin/python3 -E -P -m mojo.deploy.os_python repair --no-reload --json` | both **warn-only**. The marker (root-owned, on tmpfs, so this boot only) tells `configure` this boot has apply's pinned framework; it is written only after a successful pin. The repair shadows AL2023's cloud-init, dnf and aws onto Python 3.9 ([OS Python repair](README.md#os-python-repair-mojodeployos_python)), never reloading systemd mid-boot. After step 3, because bootstrap can switch `python3` and installs an unpinned framework first |
 | 4 | `python3 -m mojo.deploy render --dest /opt/api/var/deploy …` | materializes the JUST-PINNED package's cron/systemd templates before the project tries to converge them; a fresh node has no earlier post-deploy render to inherit |
 | 5 | `echo prod > var/profile`, then `aws/ec2_deploy.sh` | the project: nginx vhosts, systemd units, `var/` ownership. The profile goes first because this script starts the config-sync timer and the jobs cron |
 | 6 | `echo prod > var/profile` again, chown `ec2-user:www`, chmod 640 | after step 5's ownership sweep, which changes the owner and mode; before step 8's restart |
-| 7 | CloudWatch agent | installed if absent, configured, enabled — before the restart, so the app's first minutes are logged |
+| 7 | CloudWatch agent | installed if absent (dnf is run as `/usr/bin/python3.9 /usr/bin/dnf` when 3.9 exists), configured, enabled — before the restart, so the app's first minutes are logged |
 | 8 | `python3 -m mojo.deploy.config_sync` | last: it installs `django.conf` and restarts `mojo-asgi` |
 
 The whole script is `set -euo pipefail` and idempotent — a resumed bootstrap
