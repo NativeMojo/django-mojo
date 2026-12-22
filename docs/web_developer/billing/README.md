@@ -436,7 +436,7 @@ POST /api/billing/invoice/56
 
 ### Second approval
 
-When the issuer has a `second_approval_amount`, these can wait for someone else: recording or returning a payment, goodwill, `credit`, `issue`, creating a discount or a waiting charge, and raising the limit itself. The [exact rules](../../django_developer/billing/access.md#second-approval) are in the developer pages. The reply is then:
+When the issuer has a `second_approval_amount`, these can wait for someone else: recording or returning a payment, goodwill, `credit`, `issue`, creating a discount or a waiting charge, and raising the limit itself. For `issue`, all discounts and `charge` lines entered on that invoice count together, so splitting one does not avoid the limit. The [exact rules](../../django_developer/billing/access.md#second-approval) are in the developer pages. The reply is then:
 
 ```json
 {"status": true, "data": {"approval": {

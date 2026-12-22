@@ -134,7 +134,7 @@ This is a rule for the REST endpoints. A project's own Python calls, and its own
 | `credit_note` | Its total |
 | `discount` | Its `fixed_amount`. A percent has no amount yet, so it always waits. |
 | `pending_item` | Quantity x unit amount |
-| `invoice_issue` | What was given to that invoice alone, when it was created or later: what those discounts take off, plus the full price of its `charge` lines. Not the account's own discounts or waiting charges, which had their own check. `item` and `subscription` lines and a quoted shipping price do not count, at any amount. |
+| `invoice_issue` | What was entered on that invoice, when it was created or later: everything its discounts take off, added together, plus the full price of its `charge` lines. Not the account's own discounts or waiting charges, which had their own check. `item` and `subscription` lines and a quoted shipping price do not count, at any amount. |
 | `limit_change` | Raising or removing the limit always waits. Setting the first one, or lowering it, does not. |
 
 - The limit is one plain number, compared in the smallest unit of each account's own currency. An amount of zero never waits.

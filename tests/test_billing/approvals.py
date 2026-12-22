@@ -199,6 +199,47 @@ def test_issue(opts):
         "whoever decided an earlier request may approve the next one"
 
 
+@th.django_unit_test("approval: discounts entered on an invoice count together, however they are split")
+def test_hand_discounts(opts):
+    from mojo.apps.billing.models import Invoice
+    from mojo.apps.billing.services import discounts
+    w, account, asker, boss = _world(opts, "appr-hand")
+
+    def draft(payer, *amounts):
+        """A draft made over REST with these discounts on it."""
+        got = asker.post("invoice", {
+            "account": payer.pk, "idempotency_key": bt.new_key(), "lines": bt.lines(9000),
+            "discounts": [{"name": f"Off {i}", "fixed_amount": amount, "reason": "x"}
+                          for i, amount in enumerate(amounts)]})
+        return Invoice.objects.get(pk=got.json["data"]["id"])
+
+    def add(row, **terms):
+        got = asker.post(f"invoice/{row.pk}", {"add_discount": bt.action(
+            bt.fresh(row), name="More", reason="x", **terms)})
+        assert got.status_code == 200, f"{got.json}"
+
+    def issue(row):
+        row = bt.fresh(row)
+        return _waiting(asker.post(f"invoice/{row.pk}", {"issue": bt.action(row)}))
+    split = draft(account, 400, 300)
+    add(split, fixed_amount=300)
+    row = issue(split)
+    assert row and row.amount == 1000, f"400 + 300 + 300 is the limit, so it waits: {row and row.amount}"
+    assert bt.answer(_decide(asker, row)) == (403, "own_request"), "and not one person alone"
+    assert _decide(boss, row).json["data"]["status"] == "approved", "someone else can approve it"
+    mixed = draft(w.account(w.group()), 550)
+    add(mixed, percent_bps=500)
+    row = issue(mixed)
+    assert row and row.amount == 1000, f"a percent counts for what it takes off: {row and row.amount}"
+    other = w.account(w.group())
+    assert issue(draft(other, 500, 499)) is None, "999 in all is below the limit"
+    row = issue(draft(other, 1))
+    assert row and row.amount == 1, "1 more on the next invoice reaches it"
+    kept = w.account(w.group())
+    discounts.add_discount(kept, name="Standing", fixed_amount=5000, reason="Deal")
+    assert issue(draft(kept, 999)) is None, "the account's own discount had its own check"
+
+
 @th.django_unit_test("approval: what cannot work is refused at once, and what stops working fails")
 def test_failures(opts):
     from mojo.apps.billing.models import ApprovalRequest, CreditNote
