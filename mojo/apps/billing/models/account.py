@@ -63,6 +63,7 @@ class BillingAccount(Revisioned, MojoModel):
         NO_SAVE_FIELDS = ["modified", "revision", "issuer", "group", "user", "currency", "mode",
                           "credit_amount", "default_payment_method"]
         GRAPHS = {
+            "name": {"fields": ["id", "uuid", "name"]},
             "basic": {"fields": [
                 "id", "uuid", "revision", "issuer_id", "group_id", "user_id", "name", "email", "currency",
                 "mode", "terms_days", "po_number", "credit_amount"]},

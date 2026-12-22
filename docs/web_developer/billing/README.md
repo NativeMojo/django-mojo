@@ -198,7 +198,7 @@ An unknown field is refused.
 | `pay_invoice` | The `uuid` of the invoice that starts it, while that is not paid. Send the customer to [`my/pay`](#pay-an-invoice-online) with it. |
 
 - There is no sign-up endpoint here. The project has its own, and [starts the plan](../../django_developer/billing/calls.md#a-sign-up) on its server.
-- `my/cancel` needs `idempotency_key`, and takes `expected_revision` and a `reason`. It asks a signed-in person for a login within the last 15 minutes (440). It returns the subscription. Service goes on until the paid period ends, so show `ends_on`. A sign-up that is not paid ends at once.
+- `my/cancel` needs `idempotency_key`, and takes `expected_revision` and a `reason`. It asks a signed-in person for a login within the last 15 minutes (440). It returns the subscription. Service goes on until the paid period ends, so show `ends_on`. An earlier end that staff set stays. When nothing has been billed yet it ends at once, and the days it ran are still billed. A sign-up that is not paid ends at once.
 - Show a cancel button only when the account's `can.cancel` is `true`. Many businesses keep it off.
 
 ### Autopay
@@ -376,7 +376,7 @@ Edits count for what is billed afterwards. A draft that exists keeps its lines.
 
 | Action | Value | Result |
 |---|---|---|
-| `cancel` | Optional `reason` and `ends_on` | It ends on that day. Without one, when the paid period ends, or at once when nothing was billed. A day that has come ends it at once. The day can be moved until then. A sign-up that is not paid ends at once, and its invoice is voided. |
+| `cancel` | Optional `reason` and `ends_on` | It ends on that day. Without one, when the paid period ends, or at once when that is over or nothing was billed. An earlier end that is already set stays. A day that has come ends it at once. The day can be moved until then. A sign-up that is not paid ends at once, and its invoice is voided. When a part of that invoice was paid or credited, `credit` the rest first. |
 | `undo_cancel` | Optional `reason` | It goes on. Only until it has ended. |
 
 Ending one gives no money back. Credit the days that were billed with a [credit note](#credit-notes), if that is what was agreed.

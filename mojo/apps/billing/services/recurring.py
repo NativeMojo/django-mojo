@@ -182,8 +182,9 @@ def _again(line):
         raise BillingError("wrong_state", "A period of this invoice is billed already")
     if row.ends_on and row.ends_on <= line.period_start:
         return None
-    made = subscriptions.make_line(row, line.period_start, min(line.period_end, row.period_end))
-    if made.period_start == row.period_start and made.period_end < row.period_end:
+    until = min(line.period_end, row.period_end)
+    made = subscriptions.make_line(row, line.period_start, until)
+    if made.period_start == row.period_start and made.period_end < until:
         row.period_end = made.period_end
         ledger.recount_subscription(row)
     return made

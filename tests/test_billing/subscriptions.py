@@ -206,7 +206,7 @@ def test_pay_first(opts):
 
 @th.django_unit_test("sign-up: closed unpaid it is never billed, paid in time it stays")
 def test_close_signup(opts):
-    from mojo.apps.billing.services import attempts, invoices, subscriptions
+    from mojo.apps.billing.services import attempts, credits, invoices, subscriptions
     w = bt.World(opts, "sub-close")
     sandbox, account = w.provider(), w.account(mode="test")
     plan = _calendar(w)
@@ -229,6 +229,41 @@ def test_close_signup(opts):
     got = bt.refusal(attempts.run, lambda: subscriptions.cancel(row, expected_revision=row.revision))
     assert got == "record_changed", f"the customer paid while it was being closed: {got}"
     assert (bt.fresh(row).state, bt.fresh(bill).shown_status()) == ("active", "paid"), "so nothing is voided"
+
+    row, bill = _signup(w, account)
+    page = w.start(bill, amount=100)
+    sandbox.complete(page.provider_ref, "succeeded")
+    attempts.sync(page)
+    assert bt.refusal(subscriptions.cancel, row) == "wrong_state", "a part was paid online, so it cannot be voided"
+    credits.credit(bill, "Never started", [{"line": bill.lines.get().pk, "amount": 5000}])
+    assert bt.refusal(subscriptions.cancel, row) == "wrong_state", "nor when a part was credited"
+    credits.credit(bill, "Never started")
+    row = subscriptions.cancel(row)
+    assert (row.state, row.bills_on, bt.fresh(bill).shown_status(), bt.fresh(account).credit_amount) == \
+        ("ended", None, "credited", 100), f"all of it credited, it ends, and the money is their credit: {row.__dict__}"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("sign-up: paid after its first period, the days before that are not billed")
+def test_paid_late(opts):
+    from mojo.apps.billing.services import invoices, payments, pricing, recurring, subscriptions
+    w = bt.World(opts, "sub-late")
+    today = w.issuer.local_day()
+    first = today - datetime.timedelta(days=40)
+    end = pricing.anchors(first, 1, first)[1]
+    account = w.account()
+    w.pay(account, 9900)
+    row, bill = _signup(w, account)
+    for rows in (type(row).objects.filter(pk=row.pk), row.lines.all()):      # as if it was made 40 days ago
+        rows.update(period_start=first, period_end=end)
+    type(row).objects.filter(pk=row.pk).update(starts_on=first)
+    payments.use_credit(bill)
+    row = bt.fresh(row)
+    assert (row.state, row.period_end, row.bills_on) == ("active", today, today), \
+        f"it is next billed from the day it starts: {row.__dict__}"
+    assert subscriptions.unbilled(row, today)[0].period_start == today, "and for no day before"
+    recurring.rebill(invoices.void(bill, "Wrong address"))
+    assert bt.fresh(row).period_end == today, "also when its first bill is made again"
     bt.assert_books(account)
 
 
@@ -262,6 +297,19 @@ def test_cancel(opts):
         "a day already reached ends it"
     for call in (subscriptions.cancel, subscriptions.undo_cancel):
         assert bt.refusal(call, row) == "wrong_state", f"{call.__name__}: what has ended stays ended"
+
+    row = w.subscribe(account, plan, "2027-03-01")
+    subscriptions.bill(account, [row], day("2027-03-01"))
+    cancel(row, "2027-03-10", "2027-03-15")
+    assert cancel(row, "2027-03-12")[:2] == ("active", "2027-03-15"), "without a day, an end that is set never moves later"
+    row = w.subscribe(account, plan, "2027-03-01")
+    subscriptions.cancel(row, ends_on="2027-03-15", today=day("2027-03-01"))
+    row = bt.fresh(row)
+    subscriptions.bill(account, [row], day("2027-03-01"))
+    subscriptions.undo_cancel(row)
+    assert cancel(row, "2027-03-25")[:3] == ("ended", "2027-03-25", "2027-04-01"), \
+        "the paid days are over: it ends today, and the days since are still billed"
+    assert _lines(bt.fresh(row), "2027-04-01") == [("2027-03-15", "2027-03-25", 3194)], "10 of 31 days"
 
     late = w.subscribe(account, plan, "2027-01-10", today=day("2027-02-20"))
     assert cancel(late, "2027-02-21")[:3] == ("ended", "2027-02-21", "2027-03-01"), \

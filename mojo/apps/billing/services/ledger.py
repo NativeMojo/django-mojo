@@ -224,6 +224,8 @@ def recount_subscription(row, today=None):
 
 
 def start_subscription(row, request=None):
+    if row.is_unpaid_signup():      # paid late, the days until now are not billed
+        row.period_end = max(row.period_end, row.account.issuer.local_day())
     row.state = "active"
     recount_subscription(row)
     record(request, issuer_id=row.account.issuer_id, account_id=row.account_id,

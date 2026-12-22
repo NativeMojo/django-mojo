@@ -22,7 +22,7 @@ The billing app protects its own records. The framework knows nothing about bill
 | `refund_payments` | Later, #14833: send money back |
 
 - `billing` alone opens nothing here. Some projects already give it to group members for their own pages, so it must not open staff records when billing is switched on. This is a deliberate exception to the usual rule that a model accepts its category permission.
-- Today, whoever can write can read what they write. So `manage_billing` reads everything `view_billing` does, `record_payments` reads accounts, invoices, payments, online payment attempts and approval requests, `configure_billing` reads issuers, providers and provider events, and `approve_money` reads approval requests. Someone who approves should also get `view_billing`, to see the invoice behind the request.
+- Today, whoever can write can read what they write. So `manage_billing` reads everything `view_billing` does, `record_payments` reads accounts, invoices, payments, online payment attempts and approval requests, `configure_billing` reads issuers, providers and provider events, and `approve_money` reads approval requests, with the name of the account. Someone who approves should also get `view_billing`, to see the invoice behind the request.
 - `manage_billing` cannot record or return a payment, and `record_payments` cannot create or change an invoice.
 
 ### Who can grant them
@@ -66,8 +66,8 @@ There is no endpoint for totals. The standard lists add up: `GET /api/billing/in
 - `RestMeta.GRAPHS` decides what is returned. `list`, `basic` and `default` hold only what the read permissions may see. Anything more sensitive goes in a separately named graph with `GRAPH_PERMISSIONS`.
 - A spreadsheet export uses the `basic` graph, so `basic` holds plain columns and never notes or addresses.
 - Lists and exports carry foreign keys as numbers, such as `issuer_id`. A list nests only `account`, and the subscription list also `plan`. Beside those numbers, some lists send one value of the linked row, such as `invoice_number` or `requested_by_name`. All of it is loaded with the page, so a list costs the same number of queries for one row or a hundred.
-- Names of people are never stored in billing. `actor_name`, `requested_by_name` and `decided_by_name` are read from the person each time, so they go when the person is erased. Only staff see them.
-- The request ID and fingerprint on an event and on an approval request are in `SENSITIVE_FIELDS`, so they can be neither read nor searched, and no graph lists them. Later, token hashes, consent addresses and certificate numbers go in both `NO_SHOW_FIELDS` and `SENSITIVE_FIELDS`.
+- The name of whoever did something is never stored. `actor_name`, `requested_by_name` and `decided_by_name` are read from the person each time, so they go when the person is erased. Only staff see them.
+- The request ID and fingerprint on an event and on an approval request are in `SENSITIVE_FIELDS`, so they can be neither read nor searched, and no graph lists them. Later, token hashes and certificate numbers go in both `NO_SHOW_FIELDS` and `SENSITIVE_FIELDS`. An autopay consent, with the address it came from, has no REST access at all.
 - `NO_SAVE_FIELDS` lists every field that is not meant to be edited, including `group`, `account`, `mode`, `state`, `revision` and all money fields. A test fails when a model field is neither on that list nor on the short list of editable fields, so a new field is never editable by accident.
 - The framework calls a `set_<name>` method for any matching key in the request, so a billing model has one only for an editable field, and for `expected_revision`. `BillingProvider` uses `MojoSecrets` and inherits `set_secret` and `set_secrets`, so it lists `secret`, `secrets` and `mojo_secrets` in `NO_SAVE_FIELDS`. Its keys change only through the `set_keys` action, and a reply shows only `has_keys`.
 

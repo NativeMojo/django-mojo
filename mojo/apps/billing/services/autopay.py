@@ -67,7 +67,9 @@ def turn_on(account, version, max_amount=None, key=None, request=None, today=Non
     if old:
         _end(old)
     consent = AutopayConsent(
-        account=account, text=words, user=_resolve_stamp_actor(request),
+        account=account, text=words,
+        # A key can be linked to a person, who did not read this.
+        user=None if getattr(request, "api_key", None) else _resolve_stamp_actor(request),
         max_amount=None if max_amount is None else inputs.amount(max_amount, "max_amount"),
         starts_on=old.starts_on if old else today or account.issuer.local_day(),
         ip=request.ip if request else None)
@@ -76,7 +78,7 @@ def turn_on(account, version, max_amount=None, key=None, request=None, today=Non
     ledger.save(account)
     ledger.finish(account, "autopay.turned_on", fingerprint, key, request,
                   consent=consent.pk, max_amount=consent.max_amount)
-    for invoice in _covered("", "held").filter(account=account):
+    for invoice in _covered("", "held").filter(account=account).order_by("pk"):
         review(account, invoice)
     return consent
 
@@ -141,10 +143,11 @@ def _is_unusual(account, invoice):
     subscription on it, or of each other one of the account when all of these are new.
 
     Those count at full price, without part periods and discounts. A new subscription is
-    left out when it costs no more than the largest one the account already pays for."""
+    left out when it costs no more than the largest one the account already pays for.
+    A bill that still waits for approval says nothing about what is usual."""
     billed = InvoiceLine.objects.filter(
         invoice__account=account, invoice__state="issued", subscription__isnull=False
-    ).exclude(invoice=invoice)
+    ).exclude(invoice=invoice).exclude(invoice__autopay_state="held", invoice__balance_amount__gt=0)
     before = billed.filter(
         subscription=OuterRef("subscription"), period_start__lt=OuterRef("period_start")
     ).order_by("-period_start").values("invoice")[:1]

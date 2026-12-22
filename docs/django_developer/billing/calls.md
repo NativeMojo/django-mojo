@@ -67,7 +67,7 @@ Each one prices the draft again and returns it.
 | `subscriptions` | What it does |
 |---|---|
 | `subscribe(account, plan, quantity=1, starts_on=None, custom_unit_amount=None, pay_first=False, reference="", detail=None, key=None, request=None, today=None)` | Start a plan. `plan` is a `Plan`, or its slug at the account's issuer. It starts today, or on `starts_on`. Without a `custom_unit_amount` the plan needs a price in the account's currency on that day. With `pay_first` it starts when the first invoice is paid. See [A sign-up](#a-sign-up). |
-| `cancel(subscription, reason="", ends_on=None, today=None, key=None, expected_revision=None, request=None)` | End it on `ends_on`, the first day without service. Without one it ends when the paid period does, or now when nothing was billed. A day that has come ends it at once. The day can be moved until then. An unpaid sign-up ends at once, and its invoice is voided. Call it through [`attempts.run`](#an-open-online-payment). |
+| `cancel(subscription, reason="", ends_on=None, today=None, key=None, expected_revision=None, request=None)` | End it on `ends_on`, the first day without service. Without one it ends when the paid period does, or now when that is over or nothing was billed. An earlier end that is already set stays. A day that has come ends it at once. The day can be moved until then. An unpaid sign-up ends at once, and its invoice is voided. When a part of that invoice was paid or credited, [credit](records.md#credit-notes) the rest first. Call it through [`attempts.run`](#an-open-online-payment). |
 | `undo_cancel(subscription, reason="", key=None, expected_revision=None, request=None)` | Let it go on without an end. Only until it has ended. |
 
 | `recurring` | What it does |
@@ -274,8 +274,8 @@ def on_sign_up(request):
 
 - With `pay_first` it starts today. The first period is billed at once, due today, and the state stays `pending`.
 - `pay_invoice` is the invoice's `uuid`. The page sends it to [`my/pay`](../../web_developer/billing/README.md#pay-an-invoice-online). It is `None` when nothing is owed, and then service has started.
-- **Turn service on when `subscription.started` arrives.** It is sent when the invoice is paid, however that happened. When it was paid by bank, that is when the money has arrived. The days before are not given back.
-- A sign-up that is not paid within 3 days is closed: its invoice is voided and it ends, with `subscription.ended`. It stays open while money is on its way, or when a part was paid or credited.
+- **Turn service on when `subscription.started` arrives.** It is sent when the invoice is paid, however that happened. When it was paid by bank, that is when the money has arrived. The days before are not given back. When the first period is over by then, the next one starts on that day.
+- A sign-up that is not paid within 3 days is closed: its invoice is voided and it ends, with `subscription.ended`. It stays open while money is on its way, or when a part was paid or credited. Then a person decides: take the rest of the money, or credit the invoice in full and `cancel` the sign-up.
 - A sign-up's invoice takes the account's discounts, but no waiting charges and no lines of your own.
 
 ### Your own lines
@@ -409,7 +409,7 @@ It charges only what the customer agreed to:
 
 **A charge that is too large waits.** The invoice becomes `held`, with the event `autopay.held`, until the customer approves it. The reason is `limit` when what it owes is over `max_amount`, and `unusual` when it is more than twice what is usual:
 
-- What is usual is the largest full price among the last invoice of each subscription on this one. When all of them are new, it is the last invoice of each other subscription of the account. Without any, only the limit counts.
+- What is usual is the largest full price among the last invoice of each subscription on this one. When all of them are new, it is the last invoice of each other subscription of the account. Without any, only the limit counts. An invoice that still waits for approval does not count, so the same mistake waits again the next time.
 - Full price means without part months and discounts. So the first full month after a short or a free one is not unusual.
 - The first bill of an added subscription does not count, as long as it costs no more than the largest one the account already pays for. So a second kiosk is not unusual. A plan ten times as expensive is.
 
@@ -426,7 +426,7 @@ A held invoice stays held when credit brings it under the limit. When the custom
 | The bank wants the customer to confirm | Closes the try and gives up. It sends `payment.action_required`. |
 | No answer | Tries nothing else for 24 hours, or until the [sweep](providers.md#the-sweep) finds out. When nothing was charged by then, it charges again. |
 
-- **Giving up** sets the invoice to `failed` and sends `autopay.failed`. That comes with the first run after the last try. It also gives up when there is no usable default method (`no_method`), and when a payment on the invoice was taken back (`returned`).
+- **Giving up** sets the invoice to `failed` and sends `autopay.failed`. After `payment.action_required` it sends no second event. Giving up comes with the first run after the last try. It also gives up when there is no usable default method (`no_method`), and when a payment on the invoice was taken back (`returned`).
 - After that the invoice is not charged again, also not when the customer turns autopay off and on. They can pay it themselves. The next invoice is charged as usual.
 - **Billing never stops service.** Listen for `autopay.failed` and `payment.action_required`, and decide.
 - A customer who turns it off stops every charge that has not been started.

@@ -124,7 +124,7 @@ def test_consent(opts):
 
 @th.django_unit_test("autopay: a bill over the limit or much larger than usual waits")
 def test_too_large(opts):
-    from mojo.apps.billing.services import discounts, pending, subscriptions
+    from mojo.apps.billing.services import autopay, discounts, pending, subscriptions
     w, sandbox = _world(opts, "auto-large")
     monthly = w.plan(calendar_month=True)
     rising, yearly = w.plan(9900, (10900, "2037-03-01"), calendar_month=True), w.plan(120000, interval="year")
@@ -183,17 +183,40 @@ def test_too_large(opts):
         assert held == ([{"amount": total, "why": waits}] if waits else []), f"{why}: told once: {held}"
         assert bt.fresh(bill).is_held() is bool(waits), f"{why}: and the customer is asked"
 
+    for why, settle, then in (("approved", lambda bill: autopay.approve(bill), ""),
+                              ("paid by hand", lambda bill: w.pay(bill.account, 120000, bill), ""),
+                              ("still waiting", lambda bill: None, "held")):
+        account = w.account(mode="test")
+        w.save_method(sandbox, account)
+        w.agree(account)
+        kiosk = w.subscribe(account, monthly, "2037-02-01")
+        w.run(account, "2037-02-01")
+        subscriptions.cancel(kiosk, today=day("2037-02-02"))
+        w.subscribe(account, yearly, "2037-02-15")
+        w.run(account, "2037-02-15")
+        first = _bills(account)[1]
+        assert (first.total_amount, first.autopay_state) == (120000, "held"), f"{why}: a first yearly bill waits"
+        settle(first)
+        w.run(account, "2038-02-15")
+        second = _bills(account)[2]
+        assert (second.total_amount, second.autopay_state) == (120000, then), \
+            f"{why}: the next one is as usual only when the customer accepted the first: {second.autopay_state!r}"
+
     account = w.account(mode="test")
     w.save_method(sandbox, account)
     w.agree(account)
-    kiosk = w.subscribe(account, monthly, "2037-02-01")
+    usual()(account)
     w.run(account, "2037-02-01")
-    subscriptions.cancel(kiosk, today=day("2037-02-02"))
-    w.subscribe(account, yearly, "2037-02-15")
-    w.run(account, "2037-02-15", "2038-02-15")
-    first, second = _bills(account)[1:]
-    assert (first.total_amount, first.autopay_state, second.total_amount, second.autopay_state) == \
-        (120000, "held", 120000, ""), "a first yearly bill waits, the next one is as usual"
+    more(100)(account)
+    w.run(account, "2037-04-01")
+    april, march = _bills(account)[:0:-1]
+    assert [(bill.total_amount, bill.autopay_state) for bill in (march, april)] == [(1671686, "held"), (999900, "held")], \
+        "a wrong quantity that nobody accepted never becomes usual"
+    autopay.turn_off(account)
+    bt.fresh(march).save()          # stored last, so the database would give it last
+    w.agree(account)
+    assert [bt.fresh(bill).autopay_state for bill in (march, april)] == ["held", "held"], \
+        "nor when autopay is turned on again: the oldest bill is looked at first"
 
 
 @th.django_unit_test("autopay, case 10: a bill that waits is charged on its due date once it is approved")

@@ -109,8 +109,9 @@ def subscribe(account, plan, quantity=1, starts_on=None, custom_unit_amount=None
 def cancel(subscription, reason="", ends_on=None, today=None, key=None, expected_revision=None,
            request=None):
     """End it on `ends_on`, its first day without service. By default that is when the
-    paid period ends. A day already reached ends it now. An unpaid sign-up always ends
-    now, and its invoice is voided. Call it through `attempts.run`."""
+    paid period ends, or an earlier end that is set. A day already reached ends it now. An
+    unpaid sign-up always ends now, and its invoice is voided, unless all of it was
+    credited. Call it through `attempts.run`."""
     account, event, fingerprint = ledger.begin(
         subscription.account_id, "subscription.end_set", key,
         {"subscription": subscription.pk, "reason": reason, "ends_on": ends_on})
@@ -121,10 +122,12 @@ def cancel(subscription, reason="", ends_on=None, today=None, key=None, expected
     today = today or account.issuer.local_day()
     if row.is_unpaid_signup():
         for invoice in Invoice.objects.filter(lines__subscription=row).exclude(state="void"):
-            invoices.void(invoice, reason=reason or "The sign-up ended unpaid", request=request)
+            if invoice.shown_status() != "credited":
+                invoices.void(invoice, reason=reason or "The sign-up ended unpaid", request=request)
         row.ends_on = row.starts_on
     elif ends_on is None:
-        row.ends_on = row.period_end or today
+        paid_until = max(row.period_end or today, today)
+        row.ends_on = min(row.ends_on or paid_until, paid_until)
     else:
         row.ends_on = inputs.day(ends_on, "ends_on")
     if row.ends_on <= today:

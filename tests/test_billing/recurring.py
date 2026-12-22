@@ -290,7 +290,8 @@ def test_rebill_cut(opts):
     bt.assert_books(account)
 
     account, row, bill = march("2037-03-01")
-    assert (row.state, bt.refusal(recurring.rebill, bill)) == ("active", "wrong_state"), "nothing is left before that end"
+    assert (bt.fresh(row).state, bt.refusal(recurring.rebill, bill)) == ("ended", "wrong_state"), \
+        "nothing is left before that end"
 
 
 @th.django_unit_test("run, case 6: a new price counts from the first period that starts on its day")

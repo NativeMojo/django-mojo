@@ -72,7 +72,7 @@
 
 - `custom_unit_amount` is an agreed price, in place of the plan's. It also counts in a part month, and stays when the plan's price goes up.
 - `ends_on` is the first day without service. Empty means it goes on.
-- `period_start` and `period_end` are the last period billed. A period runs from its first day up to, not including, its `period_end`. See [Part periods](pricing.md#part-periods).
+- `period_start` and `period_end` are the last period billed. For a sign-up that was paid after its first period, `period_end` is the day it started. A period runs from its first day up to, not including, its `period_end`. See [Part periods](pricing.md#part-periods).
 - `bills_on` is the day the next period is billed. Billing works it out, and it is all the billing run looks at.
 - `reference` is the project's own name for it, such as an asset tag. Customers see it, also on the invoice line. `detail` is a small object, up to 4 KB, copied to the line. Customers see it there.
 - Only `custom_unit_amount`, `reference` and `detail` can be edited. They count for what is billed afterwards.

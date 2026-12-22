@@ -195,11 +195,12 @@ def test_autopay(opts):
     assert post(old, enabled=False).status_code == 200, "and can be said twice"
     assert w.staff().get(f"account/{account.pk}").json["data"]["autopay"] is None, "staff see that too"
 
-    key = w.key(group, PAY)
-    assert post(key, enabled=True, version=version).json["data"]["enabled"] is True, "a key may agree"
-    event = BillingEvent.objects.filter(account=account, kind="autopay.turned_on").latest("pk")
-    assert (autopay.find(account).user_id, event.user_id) == (None, None) and event.actor.get("api_key_id"), \
-        f"then no person did, and the event names the key: {event.actor}"
+    for whose in ({"user": person, "override_user": True}, {"user": person}, {}):
+        key = w.key(group, PAY, **whose)
+        assert post(key, enabled=True, version=version).json["data"]["enabled"] is True, f"a key may agree: {whose}"
+        event = BillingEvent.objects.filter(account=account, kind="autopay.turned_on").latest("pk")
+        assert autopay.find(account).user_id is None and event.actor.get("api_key_id"), \
+            f"then no person did, also not the one it is linked to, and the event names the key: {whose} {event.actor}"
     post(enabled=True, version=version, max_amount=100)
     bill = _held(w, account)
     done = key.post(f"my/approve_charge/{bill.uuid}", _body())

@@ -85,7 +85,7 @@ class ApprovalRequest(Revisioned, MojoModel):
                            "requested_by_id", "decided_by_id", "decided_at"],
                 "extra": [("shown_status", "status"), ("bill_number", "invoice_number"),
                           ("asked_by", "requested_by_name"), ("settled_by", "decided_by_name")],
-                "graphs": {"account": "basic"}},
+                "graphs": {"account": "name"}},      # `approve_money` reads no accounts
             "default": {
                 "fields": ["id", "revision", "created", "modified", "account_id", "invoice_id",
                            "payment_id", "kind", "values", "amount", "currency", "reason",

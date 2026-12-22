@@ -239,6 +239,9 @@ def test_each_permission(opts):
                 continue
             got = _send(caller, path, body, group)
             assert got.status_code in (403, 404), f"{perms} must not {what}: {got.status_code}"
+    listed = w.signed_in(w.member(group, DECIDE)).get("approval", group=group.pk).json["data"]
+    assert [row["account"] for row in listed] == [{"id": account.pk, "uuid": account.uuid, "name": account.name}], \
+        f"who approves sees whose it is, and no more of the account: {listed}"
     assert _stored(account) == before, "a refused request changed something"
     nobody = opts.client.get(f"/api/billing/account/{account.pk}", headers={"Authorization": ""})
     assert nobody.status_code in (401, 403), f"a signed-out caller must be refused: {nobody.status_code}"
