@@ -83,7 +83,15 @@ Every response is wrapped in a standard envelope.
 
 A nested object sent for a related record that does not exist yet on the reverse side of a one-to-one — for example `{"push_config": {"name": "x"}}` on a group with no push config — is refused with `400` and an `error` that names the field (`"push_config has no record to update"`); the record you addressed is not saved, though nested fields processed earlier in the same request may be. Create the related record through its own endpoint first.
 
-Stored text cannot hold a NUL character (`\u0000`). A value to save or a filter with one is refused with `400` and `"Text cannot contain a NUL character"`. The text of a submitted incident event is the exception: the character is dropped and the event is kept.
+Stored text cannot hold a NUL character (`\u0000`) or a lone surrogate (half of a pair, such as `\ud800` with no `\udc00`–`\udfff` after it; text cut in the middle of an emoji ends with one). A value to save or a filter with one is refused with `400` and `"Text cannot contain a NUL character"` or `"Text cannot contain a lone surrogate"`. The `title` and `details` of a submitted incident event are the exception: the character is dropped and the event is kept.
+
+Text longer than its field allows is refused with `400` and an `error` that names the field and its limit (`"name cannot be longer than 200 characters"`); the record you addressed is not saved.
+
+Numbers must be finite. A number too large for a float (`1e309`), `Infinity` and `NaN` are refused with `400` and `"priority must be a finite number"`, or `"Numbers must be finite"` when the number is inside a JSON field. A number past the range of its field is refused with `400` and an `error` that names the field and the range (`"order_priority must be between -2147483648 and 2147483647"`, `"price cannot have more than 7 digits before the decimal point"`). A value that is not a number, such as a list, an object or `"abc"`, is refused with `400` and `"order_priority must be a whole number"`, or `"latitude must be a number"` for a field that takes decimals. A number sent as text (`"12"`) is accepted.
+
+A date field refuses a value that is not a date or is past the range of a date (the years 1 to 9999, in UTC) with `400`, for example `"last_activity is not a valid date"`.
+
+Lists and objects may nest at most 200 levels deep in each value you send. A deeper one is refused with `400` and `"JSON cannot be nested more than 200 levels deep"`, on every endpoint, and the record you addressed is not saved. JSON you send as text for a JSON field has the same limit. A whole number of more than 4300 digits, sent as a JSON number, is refused with `400` and `"A number has too many digits"`.
 
 ## HTTP Status Codes
 
@@ -158,6 +166,8 @@ To set a foreign key, send the integer ID:
 ```json
 {"author": 5}
 ```
+
+An id that names no record is refused with `400` and an `error` that names the field (`"author is not the id of an existing record"`); the record you addressed is not saved. A record that exists but that you may not view is not attached: for most models the response is still `200`, with the field unchanged, so check the field in the response.
 
 To clear a foreign key:
 

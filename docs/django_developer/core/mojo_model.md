@@ -608,9 +608,59 @@ ceilings.
 | `raise ValueError("bad input")` | `{"status": false, "error": "bad input", "code": 400}` |
 | `raise PermissionError("denied")` | `{"status": false, "error": "denied", "code": 403}` |
 
-PostgreSQL cannot store a NUL character (`\u0000`). When it refuses one that
-came with the request, the client gets a 400. Any other `DataError` is still a 500.
-Incident events drop the character instead, so the event is always kept.
+PostgreSQL cannot store a NUL character (`\u0000`) or a lone surrogate (half of a
+pair, such as `\ud800`). When it refuses one that came with the request, the client
+gets a 400. The incident the framework files for an error drops the character
+instead, so it is still kept.
+
+A number too large for a float (`1e309`) is parsed as infinity, and the words
+`Infinity` and `NaN` are parsed as numbers too. One sent for a model field is a 400
+that names the field: `"priority must be a finite number"`. A `set_<field>` method gets
+the number as it was sent and must check it itself. One inside a JSON field, or an
+infinity that a view or setter passes to `int()`, is the 400 `"Numbers must be finite"`.
+The incident keeps it as text. An infinite number your own code computed is not
+blamed on the caller: a JSON or integer column refuses it, which is a 500, but a
+float column stores it.
+
+Text sent for a `CharField`, `SlugField` or `FileField` that is longer than its
+`max_length` is a 400 that names the field: `"name cannot be longer than 200 characters"`.
+This is decided only after the database refuses the save, so a setter,
+`on_rest_pre_save` or `save()` may still shorten the text first.
+
+The id of a related record that does not exist is a 400 that names the field:
+`"parent is not the id of an existing record"`. See
+[FK Assignment During Save](../rest/permissions.md#fk-assignment-during-save) for a
+record the caller may not view.
+
+A number sent for an integer or decimal column that is past the column's range is a
+400 that names the field and the range:
+`"order_priority must be between -2147483648 and 2147483647"`, or for a decimal
+`"price cannot have more than 7 digits before the decimal point"`. Like the text length,
+this is decided only after the database refuses the save, so a setter,
+`on_rest_pre_save` or `save()` may still cap the number first. A value such a column
+cannot read as a number at all (a list, an object, or text like `"abc"`) is likewise
+refused only once the save has failed, so the same places may convert it:
+`"order_priority must be a whole number"`, or `"latitude must be a number"` for a float
+or decimal column. A value sent for a date
+field that is not a date, or is past the range of a date, is the 400
+`"last_activity is not a valid date"`.
+
+Any other `DataError` is still a 500: a value your own code wrote that does not fit its
+column, and one that a view, a setter, a hook or an action saves itself instead of
+leaving it to the REST save.
+
+Lists and objects may nest 200 levels deep in each value of a request
+(`mojo.helpers.safe_text.MAX_DEPTH`). A request with a deeper value is a 400 before the
+view runs: `"JSON cannot be nested more than 200 levels deep"`. So is one with a JSON
+number of more than 4300 digits: `"A number has too many digits"`. `request.DATA` is then
+emptied, so the incident holds nothing of the body. A route marked
+`@md.handles_invalid_group` still runs, with that empty data. So does a plain Django view
+that is not a MOJO route; it can read the reason from `request._data_refused`.
+
+The depth limit holds for JSON sent as text too, when the REST save or your setter hands
+it to `on_rest_update_jsonfield`; without it such a row was saved and could then not be
+read. A view or a setter that unpacks such text and stores it itself should call
+`mojo.helpers.request_parser.parse_json_text(text)` in place of `json.loads`.
 
 ```python
 # Return just the data — framework wraps it

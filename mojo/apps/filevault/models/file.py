@@ -143,6 +143,8 @@ class VaultFile(models.Model, MojoModel):
             except Exception:
                 request = None
 
+        import json
+        unpack = json.loads
         group_from_request = False
         if request is not None:
             if user is None:
@@ -155,11 +157,12 @@ class VaultFile(models.Model, MojoModel):
             if description is None and hasattr(request, "DATA"):
                 description = request.DATA.get("description", None)
             if metadata is None and hasattr(request, "DATA"):
+                from mojo.helpers.request_parser import parse_json_text
                 metadata = request.DATA.get("metadata", {})
+                unpack = parse_json_text
 
         if isinstance(metadata, str):
-            import json
-            metadata = json.loads(metadata)
+            metadata = unpack(metadata)
         if metadata is None:
             metadata = {}
 

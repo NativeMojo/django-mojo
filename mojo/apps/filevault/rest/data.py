@@ -1,5 +1,6 @@
 import mojo.decorators as md
 import mojo.errors as me
+from mojo.helpers.request_parser import parse_json_text
 from mojo.apps.filevault.models import VaultData, VaultAccessLog
 from mojo.apps.filevault.services import vault as vault_service
 
@@ -27,8 +28,7 @@ def on_vault_data_store(request):
     metadata = request.DATA.get("metadata", {})
 
     if isinstance(data, str):
-        import json
-        data = json.loads(data)
+        data = parse_json_text(data)
 
     vault_data = vault_service.store_data(
         group=group,

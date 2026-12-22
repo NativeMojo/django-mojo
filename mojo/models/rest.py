@@ -4,14 +4,16 @@ from mojo.middleware.mojo import ANONYMOUS_USER
 from mojo.serializers import get_serializer_manager
 from mojo.helpers.settings import settings
 from mojo import errors as me
-from django.core.exceptions import ObjectDoesNotExist
-from django.db import transaction, models as dm
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.db import DataError, IntegrityError, connection, transaction, models as dm
 from django.db.models import ForeignObjectRel
 import json
 import objict
 import datetime
+import decimal
 from mojo.helpers import dates, logit
-from mojo.helpers.safe_text import has_nul, NUL_REFUSED
+from mojo.helpers.safe_text import (
+    is_not_finite, is_too_deep, sent_too_deep, unstorable_reason, TOO_DEEP_REFUSED)
 from mojo.helpers.request import (
     is_request_user, is_key_backed_session, is_override_user_session,
     restricted_identity)
@@ -368,6 +370,119 @@ def _paging_number(request, names, default):
         raise me.ValueException(
             f"Invalid {name}: must be between 0 and {dm.BigIntegerField.MAX_BIGINT}")
     return value
+
+
+# The field types whose max_length PostgreSQL enforces, as a varchar column. A
+# TextField's max_length is a form hint only.
+_VARCHAR_TYPES = ("CharField", "SlugField", "FileField", "FilePathField")
+
+
+def _too_long_reason(field, value):
+    """Why the text `field` would store for `value` does not fit its column, or None.
+
+    PostgreSQL drops spaces past the end of a varchar, so they do not count.
+    """
+    if field is None or field.get_internal_type() not in _VARCHAR_TYPES or not field.max_length:
+        return None
+    if value is None or len(str(value).rstrip(" ")) <= field.max_length:
+        return None
+    return f"cannot be longer than {field.max_length} characters"
+
+
+# The most decimal places PostgreSQL reads in a number, before it rounds.
+_DECIMAL_PLACES = 16383
+
+
+def _out_of_range_reason(field, value):
+    """Why the number `field` would store for `value` does not fit its column, or None."""
+    kind = field.get_internal_type() if field is not None else None
+    try:
+        if kind == "DecimalField":
+            digits = field.max_digits - field.decimal_places
+            # PostgreSQL rounds to the column's places first, half away from zero.
+            limit = 10 ** digits - decimal.Decimal(5).scaleb(-field.decimal_places - 1)
+            number = field.get_prep_value(value)
+            if abs(number) >= limit:
+                return f"cannot have more than {digits} digits before the decimal point"
+            if number.as_tuple().exponent < -_DECIMAL_PLACES:
+                return f"cannot have more than {_DECIMAL_PLACES} decimal places"
+        elif kind in connection.ops.integer_field_ranges:
+            low, high = connection.ops.integer_field_range(kind)
+            if not low <= int(value) <= high:
+                return f"must be between {low} and {high}"
+    except (TypeError, ValueError, ArithmeticError, ValidationError):
+        pass  # not a number at all
+    return None
+
+
+def _no_number_reason(field, value):
+    """Why the number column of `field` cannot read `value`, or None."""
+    kind = field.get_internal_type() if field is not None else None
+    whole = kind in connection.ops.integer_field_ranges
+    if not whole and kind not in ("FloatField", "DecimalField"):
+        return None
+    if hasattr(value, "resolve_expression"):
+        return None  # an F() and the like: the database makes the number
+    try:
+        field.get_prep_value(value)
+    except (TypeError, ValueError, ValidationError):
+        return "must be a whole number" if whole else "must be a number"
+    return None
+
+
+# What PostgreSQL's refusal of a value means: string_data_right_truncation,
+# numeric_value_out_of_range, and check_violation, which is how it refuses a
+# negative number in a Positive*IntegerField.
+_MISFIT_REASONS = {
+    "22001": _too_long_reason, "22003": _out_of_range_reason, "23514": _out_of_range_reason}
+
+
+def _is_not_finite_for(field, value):
+    """True when `value` is an infinite number or a NaN, or text or digits a
+    float or decimal column would read as one."""
+    if (isinstance(value, (str, int)) and not field.is_relation
+            and field.get_internal_type() in ("FloatField", "DecimalField")):
+        try:
+            value = float(value)
+        except OverflowError:
+            return True
+        except ValueError:
+            return False
+    return is_not_finite(value)
+
+
+def _is_within(data, value):
+    """True when `value` is `data` itself or anywhere inside it."""
+    pending = [data]
+    while pending:
+        item = pending.pop()
+        if item is value or item == value:
+            return True
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return False
+
+
+def _was_sent(data, keys, value):
+    """True when a request holds `value` under one of `keys`, at any depth.
+
+    For an id or a number, often small: the same one under another name is a
+    coincidence, and so is a true, which Python counts as equal to 1.
+    """
+    pending = [data]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            for key in keys:
+                sent = item.get(key)
+                if type(sent) is type(value) and sent == value:
+                    return True
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return False
 
 
 def _split_in_value(value):
@@ -2692,6 +2807,7 @@ class MojoModel:
         no_save_fields = self.get_no_save_fields()
         post_save_actions = self.get_rest_meta_prop("POST_SAVE_ACTIONS", ['action'])
         post_save_data = {}
+        field_data = {}
         action_resp = None  # an action may have a specific response
         actions_only = True  # track if request contains only post_save_actions (no real field data)
         # The field loop runs an FK-attach VIEW check per related field, and
@@ -2729,6 +2845,7 @@ class MojoModel:
                 post_save_data[key] = value
                 continue
             actions_only = False
+            field_data[key] = value
             # Related-model permission evaluation may bind request.group to the
             # candidate's tenant (including None). Restore after EVERY field,
             # including exception paths, so one relation cannot influence a
@@ -2803,7 +2920,11 @@ class MojoModel:
             self.on_rest_pre_save(self.__changed_fields__, created)
             if "files" in data_dict:
                 self.on_rest_save_files(data_dict["files"])
-            self.atomic_save()
+            try:
+                self.atomic_save()
+            except (DataError, IntegrityError, TypeError, ValueError, ValidationError) as err:
+                self._refuse_misfit(err, request, field_data)
+                raise
             self.on_rest_saved(self.__changed_fields__, created)
         for key, value in post_save_data.items():
             # post save fields can only be called via on_action_
@@ -2814,6 +2935,34 @@ class MojoModel:
         if self.get_rest_meta_prop("LOG_CHANGES", False) and self.has_changed():
             self.log(kind="model:changed", log=self.get_changes(data_dict))
         return action_resp
+
+    def _refuse_misfit(self, err, request, field_data):
+        """Answer 400, naming the field, for text or a number the caller sent
+        that its column has no room for, or a value that is no number at all.
+        Returns when that is not why the save failed.
+
+        Asked only once the save has failed: a setter, on_rest_pre_save or
+        save() may shorten the text, or cap or convert the number, and that
+        still saves. The value must have come with the request and still not fit
+        on the row. Any other misfit was written by our own code, so the caller
+        re-raises it.
+        """
+        state = getattr(err.__cause__, "sqlstate", None)
+        # Django itself refuses what is no number, before the database sees it.
+        reason_for = (_MISFIT_REASONS.get(state) if isinstance(err, (DataError, IntegrityError))
+                      else _no_number_reason)
+        if reason_for is None:
+            return
+        data = getattr(request, "DATA", None)
+        for key, value in field_data.items():
+            field = self.get_model_field(key)
+            reason = reason_for(field, value)
+            if reason is None or reason_for(field, getattr(self, key, None)) is None:
+                continue
+            # Long text is the caller's wherever it stands in the request; a
+            # number, which may be as small as -1, only under the same name.
+            if (_is_within(data, value) if state == "22001" else _was_sent(data, (key,), value)):
+                raise me.ValueException(f"{key} {reason}") from None
 
     def on_rest_save_field(self, key, value, request):
         # First check for custom setter method
@@ -2832,6 +2981,9 @@ class MojoModel:
         field = self.get_model_field(key)
         if field is None:
             return
+        if _is_not_finite_for(field, value) and _is_within(getattr(request, "DATA", None), value):
+            # A float column would store it, and then no read of the row is JSON.
+            raise me.ValueException(f"{key} must be a finite number")
         if field.is_relation:
             self.on_rest_save_related_field(field, value, request)
         elif field.get_internal_type() == "JSONField":
@@ -2849,7 +3001,13 @@ class MojoModel:
             elif value is not None:
                 if field.get_internal_type() in ["DateTimeField", "DateField"]:
                     if not isinstance(value, (datetime.datetime, datetime.date)):
-                        value = dates.parse_datetime(value)
+                        try:
+                            value = dates.parse_datetime(value)
+                        except (TypeError, ValueError, OverflowError, OSError):
+                            # No date at all, or one past the range of a date.
+                            if not _is_within(getattr(request, "DATA", None), value):
+                                raise
+                            raise me.ValueException(f"{key} is not a valid date") from None
                 elif value == "" and field.get_internal_type() in ["IntegerField", "FloatField", "BigIntegerField"]:
                     value = 0
             self._set_field_change(key, getattr(self, key, None), value)
@@ -2954,6 +3112,19 @@ class MojoModel:
             # Audit reporting must never block a save flow.
             pass
 
+    def _get_related_by_id(self, field, pk, field_value, request):
+        """The record `pk` names for a relation, or a 400 naming the field when
+        there is none. `field_value` is the id as it was sent: an id that did
+        not come with the request is our own mistake and stays unhandled.
+        """
+        try:
+            return field.related_model.objects.get(pk=pk)
+        except field.related_model.DoesNotExist:
+            names = (field.name, getattr(field, "attname", field.name))
+            if not _was_sent(getattr(request, "DATA", None), names, field_value):
+                raise
+        raise me.ValueException(f"{field.name} is not the id of an existing record")
+
     def on_rest_save_related_field(self, field, field_value, request):
         # Explicit null always means detach. This must precede custom-related
         # dispatch: File's legacy hook accepts only strings/integers and used
@@ -3011,7 +3182,7 @@ class MojoModel:
             if isinstance(field_value, int):
                 no_fk_check = self.get_rest_meta_prop("NO_FK_VIEW_CHECK_FIELDS", [])
                 if field.name not in no_fk_check and hasattr(field.related_model, "rest_check_permission"):
-                    target = field.related_model.objects.get(pk=field_value)
+                    target = self._get_related_by_id(field, field_value, field_value, request)
                     if not field.related_model.rest_check_permission(request, "VIEW_PERMS", target):
                         self._report_fk_attach_denied(field, target, request, branch="related_save_pk_assign")
                         return
@@ -3027,6 +3198,7 @@ class MojoModel:
                 self._set_field_change(field.name, old_value, None)
                 setattr(self, field.name, None)
                 return
+            sent_value = field_value
             field_value = int(field_value)
             if not bool(field_value):
                 # None, 0 will set it to None
@@ -3038,7 +3210,7 @@ class MojoModel:
             if field.related_model == type(self) and self.pk == field_value:
                 self.debug("Skipping self-reference")
                 return
-            related_instance = field.related_model.objects.get(pk=field_value)
+            related_instance = self._get_related_by_id(field, field_value, sent_value, request)
             # Gate the assignment by VIEW_PERMS on the related instance —
             # otherwise a user with SAVE_PERMS on this model could attach FKs
             # to records they cannot otherwise see. Mirrors the dict-value
@@ -3077,11 +3249,21 @@ class MojoModel:
         if isinstance(field_value, str):
             try:
                 field_value = json.loads(field_value)
+            except RecursionError:
+                if not sent_too_deep(getattr(request, "DATA", None)):
+                    raise
+                raise me.ValueException(TOO_DEEP_REFUSED) from None
             except (json.JSONDecodeError, ValueError):
                 pass
-            # JSON sent as text hides a NUL as an escape until it is parsed.
-            if has_nul(field_value):
-                raise me.ValueException(NUL_REFUSED)
+            # JSON sent as text hides a NUL or a lone surrogate as an escape
+            # until it is parsed.
+            reason = unstorable_reason(field_value)
+            if reason:
+                raise me.ValueException(reason)
+        # A model may have unpacked the text itself, so this judges any value.
+        # No read of the row would work once it is saved.
+        if is_too_deep(field_value) and sent_too_deep(getattr(request, "DATA", None)):
+            raise me.ValueException(TOO_DEEP_REFUSED)
         existing_value = getattr(self, field_name, {}) or {}
         if isinstance(field_value, dict) and isinstance(existing_value, dict):
             # Check for replace mode: RestMeta.JSON_REPLACE_FIELDS or __replace signal

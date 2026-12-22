@@ -149,10 +149,11 @@ until that work is made faster. Raise or lower it only from measured quiet runs.
 
 ## Diagnostics
 
-Any test that runs longer than `TESTIT_SLOW_DUMP_SECS` (default 15) triggers a
-dump of every thread's stack into the agent report (`slow_stacks`) and
-`testit.log` — the tool for finding what a hung or pathologically slow test is
-blocked on under the parallel suite.
+Any test or setup function that runs longer than `TESTIT_SLOW_DUMP_SECS`
+(default 15) triggers a dump of every thread's stack into the agent report
+(`slow_stacks`) and `testit.log` — the tool for finding what a hung or
+pathologically slow test is blocked on under the parallel suite. When the whole
+run stops moving it ends itself: see *A stuck run* in `Overview.md`.
 
 The agent report also carries the selected `preset`, each module's `tier`, and
 `budget_violations`. Each preset reports to maestro as its own suite identity so

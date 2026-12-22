@@ -2,6 +2,7 @@ import mojo.decorators as md
 import mojo.errors as me
 from mojo.helpers import logit
 from mojo.helpers.request import get_remote_ip
+from mojo.helpers.request_parser import parse_json_text
 from mojo.helpers.crypto import vault as crypto_vault
 from mojo.apps.filevault.models import VaultFile, VaultAccessLog
 from mojo.apps.filevault.services import vault as vault_service
@@ -26,8 +27,7 @@ def on_vault_file_upload(request):
     name = request.DATA.get("name", uploaded.name)
     metadata = request.DATA.get("metadata", {})
     if isinstance(metadata, str):
-        import json
-        metadata = json.loads(metadata)
+        metadata = parse_json_text(metadata)
 
     group = request.group
     if not group:
