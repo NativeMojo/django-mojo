@@ -155,6 +155,11 @@ threads from retaining idle database connections across modules. Tests must
 not carry cursors, transactions, or connection-local state across decorated
 functions.
 
+The runner also clears that thread's Django query log before each test. Django
+keeps only the last 9,000 queries, and a full log makes `CaptureQueriesContext`
+count none. A test that runs thousands of queries itself must call
+`django.db.reset_queries()` before it starts counting.
+
 ### Rich Progress UI
 
 When `rich` is installed and `-j` is greater than 1, the runner shows a live per-module progress table. Use `--plain` to disable it (useful in CI environments that do not handle ANSI codes, or when piping output):

@@ -1090,6 +1090,18 @@ def _adjust_count(delta):
         _emit_extra(delta)
 
 
+def _clear_query_log():
+    """Forget the queries earlier tests ran on this thread.
+
+    Django keeps only the last 9,000. Once that log is full, a test that counts
+    its queries sees none.
+    """
+    from django.apps import apps
+    if apps.ready:
+        from django.db import reset_queries
+        reset_queries()
+
+
 def run_test(opts, module, func_name, module_name, test_name):
     """Run a specific test function inside a module.
 
@@ -1107,6 +1119,7 @@ def run_test(opts, module, func_name, module_name, test_name):
     is_step = bool(getattr(func, "_is_setup", False))
     base = 1 if _counted_here(module, func, func_name) else 0
     helpers._reset_outcomes()
+    _clear_query_log()
     try:
         func(opts)
     except helpers.TestitSkip as skip:
