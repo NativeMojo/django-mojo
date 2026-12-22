@@ -191,7 +191,9 @@ on that instance for later reads.
 A `Setting` row never changes scope. `Setting.save()` and the `/api/settings`
 REST surface both refuse a write that changes `group` on an existing row —
 clearing it, or pointing it at another group — with a `ValueException` (`400`
-over REST), for every caller including a superuser. A global row overrides the
+over REST), for every caller including a superuser. Over REST a caller without
+save permission on the destination scope is refused first by the framework's
+group-move check, with `403` (#12924); either way nothing changes. A global row overrides the
 settings file for every tenant and a row on a parent group governs its
 children, so a move would let a writer authorized in one scope publish into
 another.

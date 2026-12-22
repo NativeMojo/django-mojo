@@ -197,16 +197,21 @@ def test_manager_of_one_branch_cannot_move_into_another(opts):
         opts.client.logout()
 
 
-@th.django_unit_test("#6364: a tenant manager with a plain member row on the branch is refused")
-def test_tenant_manager_with_a_plain_row_on_a_branch_is_refused(opts):
-    # The nearest member row decides, and on A that row carries no grant.
+@th.django_unit_test("#6364/#12924: a tenant manager's rights carry through a plain member row on the branch")
+def test_tenant_manager_with_a_plain_row_on_a_branch_is_allowed(opts):
+    # Until #12924 the nearest member row decided, and on A that row carries no
+    # grant, so this was refused. Ian's rule (#12924, 313776 / 313778): rights
+    # held in a parent group apply in every descendant, and a closer, weaker
+    # membership does not hide them. The tenant manager manages A and B.
     _restore(opts)
     s, b = opts.ids["s"], opts.ids["b"]
     _login(opts, "shadowed")
     try:
-        _refused(opts, s, {"parent": b}, "a tenant manager whose own row on the old branch holds no grant")
+        _moved(opts, s, {"parent": b}, b,
+               "a tenant manager whose own row on the old branch holds no grant")
     finally:
         opts.client.logout()
+        _restore(opts)
 
 
 @th.django_unit_test("#6364: manage_group on the user row is not rights on a parent")

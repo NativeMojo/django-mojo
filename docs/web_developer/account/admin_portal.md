@@ -829,7 +829,9 @@ moves, and preserves the generic endpoint's supported group-scoped rows.
 
 **A setting's group is fixed when it is created.** `POST /api/settings/<id>`
 with a `group` or `group_id` that differs from the row's own — null, blank,
-zero or another group — returns `400` and changes nothing, for every caller.
+zero or another group — is refused and changes nothing, for every caller:
+`403` when the caller has no save permission on the destination (including
+platform-wide), else `400`.
 To move a setting, create it in the new scope; a secret value has to be
 entered again because the API never returns it. A create sent with `group`
 (or `group_uuid`) lands in that group only: a body that also names a different

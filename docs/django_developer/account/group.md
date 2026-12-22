@@ -323,7 +323,8 @@ from mojo.apps.account.models import GroupMember
 # Get a user's membership in a group
 member = group.get_member_for_user(user, check_parents=True)
 
-# Check permission within group context
+# Check permission within group context: any active membership in this
+# group or any ancestor that holds the permission counts (#12924)
 has_perm = group.user_has_permission(user, ["manage_members"])
 
 # Invite a user by email
@@ -482,6 +483,30 @@ managers cannot read these records.
 Queryset `.update()`, `bulk_update` and raw SQL bypass `save()` and write no
 record; write member permissions through `save()`. If a host routes `Log` to
 another database, the record and the member save are not in one transaction.
+
+### Membership moves and the fixed person (#12924)
+
+Over REST a membership's **person never changes**: an update that sets `user`
+or `user_id` to someone else is refused with 400, whoever asks. Its **group**
+can change, but only for a caller with manage rights on both groups, held
+directly or through any ancestor (see
+[REST permissions](../rest/permissions.md#moving-a-row-to-another-group)).
+Without rights on the destination the update gets 403 and a
+`group_move_denied` incident, and the row stays. An allowed move writes one
+`Log` record, kind `member:moved`, after the save: `member_id`, `user_id`,
+`from_group_id`, `to_group_id`, `actor_id`. The two group ids are the group
+the row was stored in and the group it ends in, whichever of `group` and
+`group_id` the body used; a body that ends where it started logs nothing.
+
+A refused request writes nothing. During a REST save `set_permissions` leaves
+its write to the framework's single save, which runs only after the move,
+person and create checks pass. Called from server code it still saves at
+once.
+
+A REST create lands in `request.group` only; a body `group` that differs is
+refused with 403, the same rule as `Setting`. Server code that saves a
+`GroupMember` directly (support tools moving a member) is not checked and adds
+no query.
 
 ### Membership Tiers: `member` vs `full_member`
 

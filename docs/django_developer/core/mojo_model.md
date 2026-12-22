@@ -688,6 +688,7 @@ The REST dispatcher in `mojo/decorators/http.py` is the **single emission site**
 | `feature_disabled` | 403 | `CAN_UPDATE/CAN_DELETE/CAN_CREATE/CAN_BATCH = False`. Per-row batch drops (`CAN_UPDATE`/`CAN_CREATE` false on an individual batch row) are the n/a exception — no HTTP error, batch response still 200 (see [Batch Operations](#batch-operations)) |
 | `fk_attach_denied` | n/a | FK save silently skipped — field unchanged, no HTTP error |
 | `batch_row_denied` | n/a | Batch row dropped by per-row instance permission check — no HTTP error (see [Batch Operations](#batch-operations)) |
+| `group_move_denied` | 403 | An update would move the row to another group without save permission there; nothing is saved (see [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)) |
 
 **Recovery paths emit no events.** When a list endpoint returns HTTP 200 with a scoped or empty result (Group list fallback, owner/group-filtered list, `MOJO_REST_LIST_PERM_DENY=False`), no denial event is recorded — the request succeeded.
 
