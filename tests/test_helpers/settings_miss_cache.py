@@ -93,6 +93,7 @@ def test_unset_key_second_read_issues_no_sql(opts):
     from mojo.apps.account.models.setting import Setting
     from mojo.helpers.settings import settings
 
+    connection.queries_log.clear()   # a full log (9000 queries) captures nothing
     with CaptureQueriesContext(connection) as first:
         value = settings.get(UNSET_KEY, "fallback")
     assert value == "fallback", f"an unset key did not return its default: {value!r}"
@@ -220,6 +221,7 @@ def test_redis_down_reads_the_database(opts):
     child = Group.objects.get(pk=opts.child_id)
     try:
         Setting.set(DOWN_KEY, "from-db")
+        connection.queries_log.clear()   # a full log (9000 queries) captures nothing
         with CaptureQueriesContext(connection) as no_client:
             value = Setting.resolve(DOWN_KEY, group=child, default="none", redis=None)
         assert value == "from-db", \
