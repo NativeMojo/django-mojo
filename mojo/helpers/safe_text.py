@@ -41,8 +41,10 @@ def strip_nul(value):
         return value.replace("\x00", "")
     if isinstance(value, dict):
         return {strip_nul(k): strip_nul(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
         return [strip_nul(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(strip_nul(item) for item in value)
     return value
 
 

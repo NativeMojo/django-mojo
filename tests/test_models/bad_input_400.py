@@ -196,12 +196,14 @@ def test_incident_with_nul_saved(opts):
     event = reporter.record_event(
         "bad\u0000details", category=category, group=None,
         request_data={"name": "a\u0000b", "k\u0000": ["x\u0000", {"y": "\u0000"}],
-                      "password\u0000": "bi4-secret"})
+                      "password\u0000": "bi4-secret"},
+        pair=("a\u0000", "b"))
     try:
         saved = Event.objects.get(pk=event.pk)
         assert_true("\u0000" not in repr(saved.metadata) and "\\x00" not in repr(saved.metadata),
                     f"no NUL may be stored: {saved.metadata}")
         assert_eq(saved.metadata["request_data"]["name"], "ab", "the rest of the value must be kept")
+        assert_eq(saved.metadata["pair"], str(("a", "b")), "a tuple must be stored the way it always was")
         assert_true("bi4-secret" not in repr(saved.metadata),
                     "a NUL in a sensitive key must not get its value past the redaction")
     finally:
