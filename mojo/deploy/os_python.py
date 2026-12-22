@@ -433,7 +433,6 @@ def _record_value(result):
         if key in result:
             value[key] = list(result[key])
     value["deferred"] = bool(result.get("deferred"))
-    value["problems"] = len(result.get("problems", []))
     value["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     return value
 
