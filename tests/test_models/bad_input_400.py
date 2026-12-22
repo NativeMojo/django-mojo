@@ -322,11 +322,36 @@ def test_other_data_errors_stay(opts):
         assert_true(err.__suppress_context__, "the refused text must not reach the stack trace")
         assert_true(not isinstance(raised(cause, clean), me.ValueException),
                     f"{cause!r} the request did not cause must not be blamed on it")
-    for cause in (too_long, nul_text, database_error("SELECT %s::uuid", "zz")):
+    nan = database_error("SELECT %s::jsonb", json.dumps({"a": float("nan")}))
+    for cause in (too_long, nul_text, nan, database_error("SELECT %s::uuid", "json")):
         assert_true(isinstance(raised(cause, broken), DataError),
                     f"a surrogate elsewhere in the request must not hide {cause!r}")
+    too_late = pg.DataError("timestamp too large (after year 10K)")
+    assert_true(isinstance(raised(too_late, dirty), DataError),
+                "a NUL elsewhere in the request must not hide another error the driver raised")
+
+    # A setter or a view may parse JSON sent as text; the request then holds only the escape.
+    for cause, text_sent in ((nul_json, {"a": "\u0000"}), (in_json, {"a": SURROGATE}), (in_json, {"a": "\ude00\ud83d"})):
+        err = raised(cause, {"metadata": json.dumps(text_sent)})
+        assert_true(isinstance(err, me.ValueException),
+                    f"{cause!r} from JSON sent as text {text_sent!a} must be a 400, got {err!r}")
+    whole = {"metadata": json.dumps({"a": "\U0001f600"})}
+    assert_true(isinstance(raised(in_json, whole), DataError),
+                "the escapes of a whole pair are not a lone surrogate, so the request is not at fault")
     other = encode_error("\u00e9", "ascii")
     assert_true(raised(other, broken) is other, "another encoding error must be left alone")
+
+
+@th.django_unit_test("bad text is found however deep the request nests it")
+def test_deeply_nested(opts):
+    from mojo.helpers.safe_text import NUL_REFUSED, SURROGATE_REFUSED, unstorable_reason
+    from mojo.models.rest import _is_within
+    for text, reason in (("a\u0000", NUL_REFUSED), (SURROGATE, SURROGATE_REFUSED), ("ok", None)):
+        value = text
+        for _ in range(3000):
+            value = [{"a": value}]
+        assert_eq(unstorable_reason(value), reason, f"wrong reason for {text!a} nested 6000 levels deep")
+        assert_true(_is_within(value, text), "a value nested 6000 levels deep must be found")
 
 
 @th.django_unit_test("a paging number past the bigint range is a 400 naming the parameter")

@@ -17,6 +17,14 @@ _NUL = re.compile("\x00")
 _SURROGATE = re.compile("[\ud800-\udfff]")
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 
+# The same, or its JSON escape: a view or a setter may parse JSON sent as text.
+# Two escapes that make a whole pair are not a lone surrogate.
+_HIGH = r"\\u[dD][89abAB][0-9a-fA-F]{2}"
+_LOW = r"\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+_NUL_SENT = re.compile("\x00|" + r"\\u0000")
+_SURROGATE_SENT = re.compile(
+    f"[\ud800-\udfff]|{_HIGH}(?!{_LOW})|(?<!{_HIGH}){_LOW}")
+
 _AWS_KEY = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _PEM = re.compile(r"-----BEGIN [^-]*(?:PRIVATE KEY|CREDENTIAL)[^-]*-----", re.I)
@@ -30,30 +38,40 @@ _URL = re.compile(r"https?://[^\s<>'\"]+", re.I)
 
 
 def _holds(pattern, value):
-    if isinstance(value, str):
-        return pattern.search(value) is not None
-    if isinstance(value, dict):
-        return any(_holds(pattern, k) or _holds(pattern, v) for k, v in value.items())
-    if isinstance(value, (list, tuple)):
-        return any(_holds(pattern, item) for item in value)
+    """True when `pattern` is in text anywhere in a JSON-like value, keys included.
+
+    A loop, not recursion: a request body may nest deeper than Python's stack.
+    """
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if pattern.search(item):
+                return True
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
     return False
 
 
-def has_nul(value):
-    """True when text anywhere in a JSON-like value, keys included, holds a NUL."""
-    return _holds(_NUL, value)
+def sent_nul(value):
+    """True when text in a request holds a NUL, or its escape in JSON sent as text."""
+    return _holds(_NUL_SENT, value)
 
 
-def has_surrogate(value):
-    """True when text anywhere in a JSON-like value, keys included, holds a lone surrogate."""
-    return _holds(_SURROGATE, value)
+def sent_surrogate(value):
+    """True when text in a request holds a lone surrogate, or its escape in JSON
+    sent as text."""
+    return _holds(_SURROGATE_SENT, value)
 
 
 def unstorable_reason(value):
     """The message for text in a JSON-like value the database cannot store, or None."""
-    if has_nul(value):
+    if _holds(_NUL, value):
         return NUL_REFUSED
-    if has_surrogate(value):
+    if _holds(_SURROGATE, value):
         return SURROGATE_REFUSED
     return None
 

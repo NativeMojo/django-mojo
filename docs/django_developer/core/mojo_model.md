@@ -610,7 +610,8 @@ ceilings.
 
 PostgreSQL cannot store a NUL character (`\u0000`) or a lone surrogate (half of a
 pair, such as `\ud800`). When it refuses one that came with the request, the client
-gets a 400. Incident events drop the character instead, so the event is always kept.
+gets a 400. The incident the framework files for an error drops the character
+instead, so it is still kept.
 
 Text sent for a `CharField`, `SlugField` or `FileField` that is longer than its
 `max_length` is a 400 that names the field: `"name cannot be longer than 200 characters"`.
@@ -618,7 +619,8 @@ This is decided only after the database refuses the save, so a setter,
 `on_rest_pre_save` or `save()` may still shorten the text first.
 
 Any other `DataError` is still a 500: a too-long value your own code wrote, and
-too-long text in a view that saves a model itself instead of through the REST save.
+too-long text that a view, a setter, a hook or an action saves itself instead of
+leaving it to the REST save.
 
 ```python
 # Return just the data — framework wraps it

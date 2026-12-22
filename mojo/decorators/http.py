@@ -6,7 +6,7 @@ from mojo.helpers import logit
 from mojo.helpers.request import restricted_identity, is_host_sensitive
 from mojo.helpers import error_pages
 from mojo.helpers.safe_text import (
-    has_nul, has_surrogate, unstorable_reason, NUL_REFUSED, SURROGATE_REFUSED)
+    sent_nul, sent_surrogate, unstorable_reason, NUL_REFUSED, SURROGATE_REFUSED)
 import mojo.errors
 from django.urls import path, re_path
 # from django.http import JsonResponse
@@ -222,25 +222,24 @@ def dispatcher(request, *args, **kwargs):
         request, {"error": "Endpoint not found", "code": 404}, 404)
 
 
-# How the database refuses a NUL: the driver itself for plain text, with no
-# SQLSTATE, and PostgreSQL for JSON, as untranslatable_character.
-_NUL_SQLSTATES = (None, "22P05")
+def _is_nul_refusal(err):
+    """How a NUL is refused: by the driver for plain text, with no SQLSTATE, and
+    by PostgreSQL for JSON, as untranslatable_character."""
+    cause = err.__cause__
+    state = getattr(cause, "sqlstate", None)
+    return state == "22P05" or (state is None and "NUL" in str(cause))
 
 
 def _is_surrogate_refusal(err):
     """How a lone surrogate is refused: by UTF-8 encoding for plain text, and by
-    PostgreSQL for JSON, as invalid_text_representation. Other types share that
-    SQLSTATE; "json" is the type's name, so it is there in every language."""
+    PostgreSQL for JSON, as invalid_text_representation. Any malformed value has
+    that SQLSTATE, a NaN in JSON included; only the detail tells them apart, and
+    it says "Unicode" in every language."""
     if isinstance(err, UnicodeEncodeError):
         return err.reason == "surrogates not allowed"
     cause = err.__cause__
-    message = getattr(getattr(cause, "diag", None), "message_primary", None) or ""
-    return getattr(cause, "sqlstate", None) == "22P02" and "json" in message
-
-
-def _is_nul_refusal(err):
-    return (isinstance(err, DataError)
-            and getattr(err.__cause__, "sqlstate", None) in _NUL_SQLSTATES)
+    detail = getattr(getattr(cause, "diag", None), "message_detail", None) or ""
+    return getattr(cause, "sqlstate", None) == "22P02" and "unicode" in detail.lower()
 
 
 def _call_view(func, request, args, kwargs):
@@ -255,9 +254,9 @@ def _call_view(func, request, args, kwargs):
         return func(request, *args, **kwargs)
     except (DataError, UnicodeEncodeError) as err:
         sent = [request.DATA, args, kwargs]
-        if _is_nul_refusal(err) and has_nul(sent):
+        if _is_nul_refusal(err) and sent_nul(sent):
             raise mojo.errors.ValueException(NUL_REFUSED) from None
-        if _is_surrogate_refusal(err) and has_surrogate(sent):
+        if _is_surrogate_refusal(err) and sent_surrogate(sent):
             raise mojo.errors.ValueException(SURROGATE_REFUSED) from None
         raise
 

@@ -387,12 +387,15 @@ def _is_too_long(field, value):
 
 def _is_within(data, value):
     """True when `value` is `data` itself or anywhere inside it."""
-    if data is value or data == value:
-        return True
-    if isinstance(data, dict):
-        return any(_is_within(item, value) for item in data.values())
-    if isinstance(data, (list, tuple)):
-        return any(_is_within(item, value) for item in data)
+    pending = [data]
+    while pending:
+        item = pending.pop()
+        if item is value or item == value:
+            return True
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
     return False
 
 
