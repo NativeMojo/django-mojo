@@ -642,3 +642,211 @@ def test_undo_fails_after_first_removal(opts):
         assert record["outcome"] == "failed", record
     finally:
         shutil.rmtree(root)
+
+
+# ── review 315216 (Brenda), Lead decisions 315221 ──
+
+def _swap_in(root, path, text):
+    """Another writer replaces ``path`` with a new file (a new inode)."""
+    full = root + path
+    tmp = full + ".operator-new"
+    with open(tmp, "w") as handle:
+        handle.write(text)
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, full)
+
+
+@th.django_unit_test("#14764 review 315216 #1: undo never deletes a file swapped in after its check")
+def test_undo_swap_after_check(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    operator = "#!/bin/sh\n# operator's own dnf\nexec /opt/dnf \"$@\"\n"
+    try:
+        _repair(root, _broken_runner())
+
+        def swapping_rename(src, dst):
+            if src.endswith("/usr/local/bin/dnf"):
+                _swap_in(root, "/usr/local/bin/dnf", operator)
+            os.rename(src, dst)
+
+        run = FakeRunner()
+        try:
+            result = os_python.undo(root=root, run=run, owner_uid=os.geteuid(), rename=swapping_rename)
+        except TypeError:
+            # 92cf4d61 has no rename seam: swap through its remove seam instead,
+            # right after its check (Brenda's reproduction).
+            def swapping_remove(full):
+                if full.endswith("/usr/local/bin/dnf"):
+                    _swap_in(root, "/usr/local/bin/dnf", operator)
+                os.unlink(full)
+
+            result = os_python.undo(root=root, run=run, owner_uid=os.geteuid(), remove=swapping_remove)
+        assert os.path.exists(root + "/usr/local/bin/dnf"), "the operator's dnf was deleted"
+        assert _read(root, "/usr/local/bin/dnf") == operator, "the operator's bytes survive"
+        assert "/usr/local/bin/dnf" not in result.get("removed", []), result
+        dnf = result["items"]["dnf"]
+        assert dnf["status"] == "failed" and dnf["reason"] == "changed_during_undo", dnf
+        assert "/usr/local/bin/dnf" in dnf["kept"], dnf
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert _destinations(root) == ["/usr/local/bin/dnf"], f"only the operator's file is left: {_destinations(root)}"
+        leftovers = [n for n in os.listdir(root + "/usr/local/bin") if n.startswith(".os-python")]
+        assert not leftovers, leftovers
+        record = json.loads(_read(root, "/var/lib/mojo/os_python.json"))
+        assert record["items"]["dnf"] == {"status": "failed", "reason": "changed_during_undo"}, record
+        assert "/usr/local/bin/dnf" not in record["removed"], record
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315216 #1: undo puts a swapped-in file back but never over a newer one")
+def test_undo_swap_name_taken_again(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    first = "#!/bin/sh\n# first operator file\n"
+    second = "#!/bin/sh\n# second operator file\n"
+    try:
+        _repair(root, _broken_runner())
+
+        def racing_rename(src, dst):
+            if src.endswith("/usr/local/bin/dnf"):
+                _swap_in(root, "/usr/local/bin/dnf", first)
+                os.rename(src, dst)
+                _write(root, "/usr/local/bin/dnf", second, 0o755)
+                return
+            os.rename(src, dst)
+
+        try:
+            result = os_python.undo(root=root, run=FakeRunner(), owner_uid=os.geteuid(), rename=racing_rename)
+        except TypeError as err:
+            result = {"outcome": "no rename seam", "error": str(err)}
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert _read(root, "/usr/local/bin/dnf") == second, "the newer file is never overwritten"
+        kept = [n for n in os.listdir(root + "/usr/local/bin") if n.startswith(".os-python-undo-")]
+        assert len(kept) == 1 and _read(root, "/usr/local/bin/" + kept[0]) == first, kept
+        assert kept[0] in json.dumps(result["problems"]), "the kept name is reported"
+        assert result["items"]["dnf"]["reason"] == "changed_during_undo", result["items"]
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315216 #2: a hard-linked destination never gets its mode fixed")
+def test_fix_mode_refuses_hard_link(opts):
+    root = _node()
+    try:
+        wrapper = MAESTRO_WRAPPER.format(name="dnf")
+        _write(root, "/opt/operator/bin/dnf", wrapper, 0o600)
+        os.makedirs(root + "/usr/local/bin", exist_ok=True)
+        os.link(root + "/opt/operator/bin/dnf", root + "/usr/local/bin/dnf")
+        result = _repair(root, _broken_runner())
+        for path in ("/opt/operator/bin/dnf", "/usr/local/bin/dnf"):
+            mode = stat.S_IMODE(os.stat(root + path).st_mode)
+            assert mode == 0o600, f"{path} keeps 0600, got {oct(mode)}"
+        assert "/usr/local/bin/dnf" not in result.get("written", []), result
+        assert result["items"]["dnf"]["status"] == "refused", result["items"]
+        assert "hard-linked" in result["items"]["dnf"].get("detail", ""), result["items"]["dnf"]
+        assert result["items"]["cloud-init"]["status"] == "repaired", result["items"]
+        assert result["outcome"] == "refused" and result["exit"] == 3, result
+    finally:
+        shutil.rmtree(root)
+
+
+def _record_of(root):
+    return json.loads(_read(root, "/var/lib/mojo/os_python.json"))
+
+
+@th.django_unit_test("#14764 review 315216 #3: a deferred unit check survives a second --no-reload run and clears only on a reload")
+def test_deferral_carried_until_reload(opts):
+    root = _node()
+    try:
+        first = _repair(root, _broken_runner(), reload=False)
+        assert first["outcome"] == "repaired" and first.get("deferred"), first
+        assert _record_of(root)["deferred"] is True
+
+        run = _broken_runner()
+        second = _repair(root, run, reload=False)
+        assert second["outcome"] == "ok", second
+        assert second.get("deferred"), f"the earlier deferral is still reported: {second}"
+        assert _record_of(root)["deferred"] is True, "the record keeps the deferral"
+        verbs = [c for c in run.commands if c.startswith("systemctl")]
+        assert all(c.startswith(("systemctl cat", "systemctl list-units")) for c in verbs), verbs
+
+        run = _broken_runner()
+        third = _repair(root, run)
+        assert [c for c in run.commands if c == "systemctl daemon-reload"], f"a pending deferral reloads: {run.commands}"
+        assert [c for c in run.commands if c.startswith("systemctl reset-failed")], run.commands
+        assert third["outcome"] == "ok" and not third.get("deferred"), third
+        assert _record_of(root)["deferred"] is False, "a completed reload clears it"
+
+        run = _broken_runner()
+        _repair(root, run)
+        assert not [c for c in run.commands if "daemon-reload" in c], "once cleared, nothing reloads"
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315216 #3: a failed reload keeps the deferral")
+def test_deferral_kept_on_failed_reload(opts):
+    root = _node()
+    try:
+        _repair(root, _broken_runner(), reload=False)
+        run = _broken_runner([("systemctl daemon-reload", (1, "", "Access denied"))])
+        result = _repair(root, run)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert result.get("deferred"), result
+        assert _record_of(root)["deferred"] is True, _record_of(root)
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315216 #3: a partial write under --no-reload reports and records the deferral")
+def test_deferral_on_partial_write(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    real = _creator(os_python)
+    calls = []
+
+    def flaky(full, content, mode):
+        calls.append(full)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        return real(full, content, mode)
+
+    try:
+        run = _broken_runner()
+        result = os_python.repair(root=root, run=run, reload=False, owner_uid=os.geteuid(), write=flaky)
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert len(result["written"]) == 1 and result["written"][0].endswith(".conf"), result
+        assert result.get("deferred"), f"the changed drop-in's unit check is deferred: {result}"
+        assert _record_of(root)["deferred"] is True, _record_of(root)
+        assert not [c for c in run.commands if "daemon-reload" in c or "reset-failed" in c], run.commands
+    finally:
+        shutil.rmtree(root)
+
+
+@th.django_unit_test("#14764 review 315216 warning: a later write error is added to earlier problems")
+def test_problems_appended(opts):
+    from mojo.deploy import os_python
+    root = _node()
+    real = _creator(os_python)
+    operator = "#!/bin/sh\n# operator's own dnf\n"
+    calls = []
+
+    def racing(full, content, mode):
+        calls.append(full)
+        if len(calls) == 1:
+            _write(root, "/usr/local/bin/dnf", operator, 0o755)
+        if full.endswith("/usr/local/bin/aws"):
+            raise OSError(28, "No space left on device")
+        return real(full, content, mode)
+
+    try:
+        result = os_python.repair(root=root, run=_broken_runner(), owner_uid=os.geteuid(), write=racing)
+        text = json.dumps(result["problems"])
+        assert "/usr/local/bin/dnf" in text, f"the dnf refusal is kept: {result['problems']}"
+        assert "No space left on device" in text, f"the write error is added: {result['problems']}"
+        assert result["items"]["dnf"]["status"] == "refused", result["items"]
+        assert result["outcome"] == "failed" and result["exit"] == 1, result
+        assert _read(root, "/usr/local/bin/dnf") == operator
+        assert "No space" not in _read(root, "/var/lib/mojo/os_python.json"), "the record keeps no raw errors"
+    finally:
+        shutil.rmtree(root)
