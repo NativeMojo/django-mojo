@@ -1397,8 +1397,10 @@ the next deploy files nothing). `ok`, `not_applicable`, `undone` (level 1) and
 an incident. `refused`, `unknown` (level 6) and `failed` (level 7) are
 published: with the RuleSet they become a ticket pushed to Maestro, without it
 (or without `MAESTRO_API_KEY`) they stay local. A first boot has no Django
-settings yet, so its outcome is reported at the first activation. Reporting is
-warn-only and never stops a deploy.
+settings yet, so its outcome is reported at the first activation. Files an
+`undo` left aside (the record's `kept_aside`) are listed in the event, up to
+20, for the operator to restore or remove. Reporting is warn-only and never
+stops a deploy.
 
 Infrastructure Drift is **notify only** — no `ticket://`. Drift is a one-minute
 reconciliation in System Setup, and on an externally-managed estate it recurs
