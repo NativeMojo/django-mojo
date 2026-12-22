@@ -1,3 +1,5 @@
+from django.db.models import BigIntegerField
+
 import mojo.decorators as md
 from mojo.apps.billing.errors import billing_errors
 from mojo.apps.billing.models import BillingAccount, Invoice
@@ -5,7 +7,7 @@ from mojo.apps.billing.services.customer import accounts, find, invoices
 
 
 def _page(request, rows, model):
-    start = max(request.DATA.get_typed("start", 0, int), 0)
+    start = min(max(request.DATA.get_typed("start", 0, int), 0), BigIntegerField.MAX_BIGINT)
     size = min(max(request.DATA.get_typed("size", 10, int), 1), 100)
     return {"status": True, "count": rows.count(), "start": start, "size": size,
             "data": model.queryset_to_dict(rows.order_by("-id")[start:start + size], "customer")}

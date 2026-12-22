@@ -215,3 +215,7 @@ def test_paging(opts):
     for size, used in ((1000, 100), (0, 1), (-5, 1), ("abc", 10)):
         assert caller.get("my/invoices", size=size).json["size"] == used, f"size={size} must become {used}"
     assert caller.get("my/invoices", start=-3).status_code == 200, "a negative start is the first page"
+    for path in ("my/accounts", "my/invoices"):
+        far = caller.get(path, start=10 ** 30)
+        assert far.status_code == 200, f"{path}: a huge start must not fail: {far.status_code}"
+        assert far.json["data"] == [], f"{path}: a start past the last row is an empty page"
