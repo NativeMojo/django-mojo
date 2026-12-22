@@ -31,7 +31,7 @@ def connect(row, api_key=None, live_enabled=None, fake_allowed=None):
                                or not _on("BILLING_ALLOW_FAKE_PROVIDER", fake_allowed)):
         raise BillingError("not_supported", "The fake provider is only for tests")
     return cls(mode=row.mode, api_key=api_key, webhook_secret=row.get_secret("webhook_secret"),
-               live_enabled=_on("BILLING_LIVE_ENABLED", live_enabled))
+               live_enabled=_on("BILLING_LIVE_ENABLED", live_enabled), account_ref=row.account_ref)
 
 
 def find_active(account):

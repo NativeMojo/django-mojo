@@ -118,7 +118,10 @@ def start(attempt, return_url=None):
             state = provider.call(
                 "charge_saved_method", method_ref=attempt.payment_method.provider_ref, **values)
         else:
-            state = provider.call("start_payment", expires_at=attempt.expires_at,
+            # Billing cannot follow a bank transfer yet, so no page offers one.
+            offers = [name for name in provider.offers(attempt.amount, attempt.currency)
+                      if name != "bank_transfer"]
+            state = provider.call("start_payment", expires_at=attempt.expires_at, methods=offers,
                                   guest=attempt.source == GUEST, **values)
     except (ProviderRefused, ProviderUnavailable) as err:
         if _no_answer(attempt, getattr(err, "failure_code", None)):
@@ -154,7 +157,10 @@ def _read(attempt):
     provider = providers.connect(attempt.provider)
     if attempt.provider_ref:
         return provider.call("get_payment", attempt.provider_ref)
-    return provider.call("find_payment", attempt.uuid)
+    customer = methods.find_customer(attempt.account_id, attempt.provider_id)
+    if customer is None:
+        return None             # nothing was asked for: a payment needs the customer first
+    return provider.call("find_payment", attempt.uuid, customer.provider_ref, attempt.created)
 
 
 def sync(attempt):

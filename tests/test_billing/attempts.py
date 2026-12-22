@@ -194,7 +194,7 @@ def test_late_answer(opts):
         state = providers.connect(sandbox.row).call(
             "start_payment", reference=old.uuid, amount=100, currency="USD", description="x",
             customer_ref=methods.customer(account, sandbox.row).provider_ref, return_url=bt.PAGE,
-            expires_at=old.expires_at)
+            expires_at=old.expires_at, methods=["card"])
         sandbox.complete(state.ref, "succeeded")
         assert attempts.sync(old).status == "succeeded", "the webhook settles it"
         if how:
@@ -503,7 +503,7 @@ def test_contradictions(opts):
     bill, attempt = started("succeeded")
     sandbox.complete(attempt.provider_ref, "returned")
     attempts.sync(attempt)
-    sandbox.change(attempt.provider_ref, returned_amount=0)
+    sandbox.change(attempt.provider_ref, disputes=[])
     assert attempts.sync(attempt)._problem == "return_reversed", "a return that is undone needs a person"
     assert _money(bill) == ("open", 100, 0), "and the invoice stays owed"
     bill, attempt = started()
