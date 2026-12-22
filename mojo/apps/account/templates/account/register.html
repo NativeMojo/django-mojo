@@ -477,6 +477,8 @@ Already have an account? <a href="{{ auth_url|default:'/auth' }}">Log in</a>
         }
         if (cfg.groupUuid) payload.group_uuid = cfg.groupUuid;
 
+        // A held provider begin must not carry the page off mid-registration.
+        m.abandonAttempt();
         var btn = $("btn-register"); m.setLoading(btn, true); m.hideMessage();
         MojoAuth.register(payload)
             .then(function (result) { finishRegister(result, btn); })
@@ -486,23 +488,23 @@ Already have an account? <a href="{{ auth_url|default:'/auth' }}">Log in</a>
     function on(id, evt, fn) { var el = $(id); if (el) el.addEventListener(evt, fn); }
 
     on("btn-google", "click", function () {
-        m.setLoading($("btn-google"), true);
-        MojoAuth.startGoogleLogin(undefined, { group_uuid: cfg.groupUuid }).catch(function (err) { m.setLoading($("btn-google"), false); m.showMessage(MojoAuth.getError(err) || "Could not start Google sign-up.", "error"); });
+        m.hideMessage();
+        m.startProvider("google", { btn: $("btn-google"), verb: "sign-up" });
     });
 
     on("btn-apple", "click", function () {
-        m.setLoading($("btn-apple"), true);
-        MojoAuth.startAppleLogin(undefined, { group_uuid: cfg.groupUuid }).catch(function (err) { m.setLoading($("btn-apple"), false); m.showMessage(MojoAuth.getError(err) || "Could not start Apple sign-up.", "error"); });
+        m.hideMessage();
+        m.startProvider("apple", { btn: $("btn-apple"), verb: "sign-up" });
     });
 
     on("btn-github", "click", function () {
-        m.setLoading($("btn-github"), true);
-        MojoAuth.startGitHubLogin(undefined, { group_uuid: cfg.groupUuid }).catch(function (err) { m.setLoading($("btn-github"), false); m.showMessage(MojoAuth.getError(err) || "Could not start GitHub sign-up.", "error"); });
+        m.hideMessage();
+        m.startProvider("github", { btn: $("btn-github"), verb: "sign-up" });
     });
 
     on("btn-microsoft", "click", function () {
-        m.setLoading($("btn-microsoft"), true);
-        MojoAuth.startMicrosoftLogin(undefined, { group_uuid: cfg.groupUuid }).catch(function (err) { m.setLoading($("btn-microsoft"), false); m.showMessage(MojoAuth.getError(err) || "Could not start Microsoft sign-up.", "error"); });
+        m.hideMessage();
+        m.startProvider("microsoft", { btn: $("btn-microsoft"), verb: "sign-up" });
     });
 })();
 </script>

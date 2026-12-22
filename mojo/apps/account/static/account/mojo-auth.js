@@ -978,7 +978,6 @@
             // carried off to the provider.
             var signal = options && options.signal;
             if (signal && signal.aborted) return Promise.reject(_abortError());
-            sessionStorage.setItem('oauth_provider', provider);
             // Preserve the page's query string (e.g. ?redirect=) so the user
             // returns to the right place after the provider round-trip. Drop
             // code/state, which are stale completion params from a prior attempt.
@@ -995,6 +994,10 @@
                     _live(signal);
                     var d = resp.data || resp;
                     if (!d.auth_url) throw new Error('No auth_url in OAuth begin response');
+                    // Stored only by the begin that navigates, so the
+                    // callback always completes with the provider the
+                    // person was sent to, never an abandoned one.
+                    sessionStorage.setItem('oauth_provider', provider);
                     window.location.href = d.auth_url;
                 });
         },

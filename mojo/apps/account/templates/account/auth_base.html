@@ -329,6 +329,12 @@
             // Start a sign-in attempt; a later one makes this one's answers
             // late (see beginAttempt below). Page scripts use it around login().
             beginAttempt: function () { return beginAttempt(); },
+            // Choosing another sign-in method ends the live attempt: a held
+            // provider begin then never navigates (#13060 review 314884).
+            abandonAttempt: function () { abandonAttempt(); },
+            // Every hosted provider start goes through here, so a newer
+            // choice of any kind cancels the older begin.
+            startProvider: function (provider, opts) { return startProvider(provider, opts || {}); },
             onAuthSuccess: function (data, origin) {
                 // An authenticator challenge (#13060) comes first: no session
                 // exists yet, and none of the success paths below may run.
@@ -653,6 +659,35 @@
             beginAttempt();
         }
 
+        // A provider begin is an attempt like any other: a newer sign-in,
+        // another provider, another method or leaving the page aborts it,
+        // and its late answer neither navigates nor shows an error.
+        function startProvider(provider, opts) {
+            var attempt = beginAttempt();
+            var btn = opts.btn || null;
+            if (btn) {
+                btn._mojoProviderGen = attempt.gen;
+                window._mat.setLoading(btn, true);
+            }
+            var begun;
+            try {
+                begun = MojoAuth.startOAuthLogin(provider, undefined,
+                    { group_uuid: GROUP_UUID, signal: attempt.signal });
+            } catch (e) { begun = Promise.reject(e); }
+            Promise.resolve(begun).catch(function (err) {
+                // The button's spinner ends with its own begin, unless a
+                // newer begin from the same button owns it now.
+                if (btn && btn._mojoProviderGen === attempt.gen) window._mat.setLoading(btn, false);
+                if (!attempt.live()) return;
+                var msg = MojoAuth.getError(err) || "Could not start "
+                    + (PROVIDER_LABELS[provider] || "provider") + " " + (opts.verb || "sign-in") + ".";
+                if (opts.onError) { opts.onError(msg); return; }
+                window._mat.showMessage(msg, "error");
+                focusForm();
+            });
+            return attempt;
+        }
+
         function makeEl(tag, cls, text) {
             var el = document.createElement(tag);
             if (cls) el.className = cls;
@@ -715,21 +750,7 @@
             window._mat.hideOverlay();
             window._mat.hideMessage();
             if (old && old.origin === "oauth" && old.provider) {
-                // The provider begin is an attempt like any other: a newer
-                // sign-in or leaving the page aborts it, and a late answer
-                // neither navigates nor shows an error (#13060 review).
-                var restart = beginAttempt();
-                var begun;
-                try {
-                    begun = MojoAuth.startOAuthLogin(old.provider, undefined,
-                        { group_uuid: GROUP_UUID, signal: restart.signal });
-                } catch (e) { begun = Promise.reject(e); }
-                Promise.resolve(begun).catch(function (err) {
-                    if (!restart.live()) return;
-                    window._mat.showMessage(MojoAuth.getError(err)
-                        || "Could not start " + (PROVIDER_LABELS[old.provider] || "provider") + " sign-in.", "error");
-                    focusForm();
-                });
+                startProvider(old.provider, {});
                 return;
             }
             focusForm();
@@ -1207,23 +1228,20 @@
                 var retryBtn = $("mat-pending-retry");
                 retryBtn.addEventListener("click", function () {
                     if (!pending.retryProvider || retryBtn.disabled) return;
-                    window._mat.setLoading(retryBtn, true);
-                    var retryAttempt = beginAttempt();
-                    var begun;
-                    try {
-                        begun = MojoAuth.startOAuthLogin(pending.retryProvider, undefined,
-                            { group_uuid: GROUP_UUID, signal: retryAttempt.signal });
-                    } catch (e) { begun = Promise.reject(e); }
-                    Promise.resolve(begun).catch(function (err) {
-                        if (!retryAttempt.live()) return;
-                        window._mat.setLoading(retryBtn, false);
-                        pending.lastError = MojoAuth.getError(err)
-                            || "Could not start " + PROVIDER_LABELS[pending.retryProvider] + " sign-in.";
-                        setPendingState("failure", null, pending.lastError);
-                        retryBtn.focus();
+                    startProvider(pending.retryProvider, {
+                        btn: retryBtn,
+                        onError: function (msg) {
+                            pending.lastError = msg;
+                            setPendingState("failure", null, msg);
+                            retryBtn.focus();
+                        },
                     });
                 });
                 $("mat-pending-other").addEventListener("click", function () {
+                    // Another method: a held Try again (or a completion
+                    // still in flight) is abandoned, never navigates.
+                    abandonAttempt();
+                    window._mat.setLoading(retryBtn, false);
                     endPending();
                     if (pending.lastError) window._mat.showMessage(pending.lastError, "error");
                     var view = document.querySelector(".mat-view.is-active") || $("mat-page");
