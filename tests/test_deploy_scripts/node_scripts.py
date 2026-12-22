@@ -57,7 +57,7 @@ def test_stage1_sh_harness(opts):
 
 # ── #14765: post_deploy repairs the OS Python tools on every activation ──────
 
-_REPAIR = "/usr/bin/python3 -E -P -m mojo.deploy.os_python repair"
+_REPAIR = "/usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair"
 
 
 class _PostDeploy:
@@ -135,7 +135,7 @@ def test_post_deploy_root_activation_repairs(opts):
         done, repairs, commands = h.run("--activate")
         th.assert_eq(done.returncode, 0, done.stderr)
         th.assert_eq(repairs, 1, f"one repair per activation: {commands}")
-        th.assert_true("python3 -E -P -m mojo.deploy.os_python repair --json" in commands,
+        th.assert_true("python3 -E -P -s -m mojo.deploy.os_python repair --json" in commands,
                        f"a running node reloads systemd, so no --no-reload: {commands}")
 
 
@@ -149,6 +149,8 @@ def test_post_deploy_repair_failure_is_warn_only(opts):
         th.assert_eq(repairs, 1, "it was attempted once")
         output = done.stdout + done.stderr
         th.assert_true("OS Python repair did not complete" in output, output)
+        th.assert_true("python3 -E -P -s -m mojo.deploy.os_python check" in output,
+                       f"the warning names the documented check command: {output}")
         th.assert_true(output.index("OS Python repair did not complete")
                        < output.index("Code-only deployment complete"),
                        "the warning comes before the activation, which still runs")

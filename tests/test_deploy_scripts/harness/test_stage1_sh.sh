@@ -108,7 +108,8 @@ for path in /usr/bin/python3 /usr/bin/dnf /run/mojo-stage1; do
 done
 REAL_MV="$(command -v mv)"
 REAL_CHMOD="$(command -v chmod)"
-export REAL_MV REAL_CHMOD
+REAL_RM="$(command -v rm)"
+export REAL_MV REAL_CHMOD REAL_RM
 
 # The agent config the CLI would publish, plus the three log-group names it
 # must carry — both derived from spec.names(), the same source
@@ -191,6 +192,13 @@ EOF
 #!/bin/bash
 case "$*" in *mojo-stage1*) echo "CMD mv $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_mv" ] && exit 1 ;; esac
 exec "$REAL_MV" "$@"
+EOF
+    # rm passes through; removing the published marker itself is logged, and
+    # fails (leaving it in place) when told to (315158 #1).
+    cat > "$STUB/rm" <<'EOF'
+#!/bin/bash
+case "$*" in *mojo-stage1/pinned) echo "CMD rm $*" >> "$CALLLOG"; [ -f "$CALLLOG.fail_rm" ] && exit 1 ;; esac
+exec "$REAL_RM" "$@"
 EOF
     # /usr/bin/python3.9, rewritten: runs the dnf it is handed.
     cat > "$STUB/python3.9" <<'EOF'
@@ -428,12 +436,16 @@ assert_has "$OUT" "not published yet" "and the log says why it went on without i
 
 # ── Group D: the OS Python repair and the boot pin marker (#14765) ───────────
 
-REPAIR_CALL="CMD python3 -E -P -m mojo.deploy.os_python repair --no-reload --json"
+REPAIR_CALL="CMD python3 -E -P -s -m mojo.deploy.os_python repair --no-reload --json"
+CLEAR_CALL="CMD rm -f $RUNDIR/pinned"
+CLEAR_WARN="could not remove the previous boot pin marker"
+OLD_PIN="1.40.2"
+seed_old_marker() { mkdir -p "$RUNDIR" && echo "$OLD_PIN" > "$RUNDIR/pinned"; }
 MARKER_WARN="could not publish the boot pin marker"
 INSTALL_CALL="CMD install -d -m 0755 -o root -g root $RUNDIR"
 
 echo "stage1.sh: the shipped script"
-assert_has "$SHIPPED" "/usr/bin/python3 -E -P -m mojo.deploy.os_python repair --no-reload --json || warn" \
+assert_has "$SHIPPED" "/usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair --no-reload --json || warn" \
     "the repair is warn-only and never reloads systemd mid-boot"
 assert_has "$SHIPPED" "publish_pin_marker || warn" "the marker publication is guarded as one call"
 
@@ -461,16 +473,42 @@ run_stage1; rc=$?
 assert_eq "$rc" 0 "a re-run exits 0"
 assert_eq "$(cat "$RUNDIR/pinned" 2>/dev/null)" "$VERSION" "the old marker is replaced"
 
+echo "stage1.sh: a rerun clears the previous marker before bootstrap (315158 #1)"
+setup_tree
+setup_stubs
+seed_old_marker
+run_stage1; rc=$?
+assert_eq "$rc" 0 "a re-run exits 0"
+assert_before "$CLEAR_CALL" "CMD ec2_bootstrap.sh" "the old marker is removed before bootstrap"
+assert_before "$CLEAR_CALL" "CMD pip install --upgrade django-mojo==${VERSION}" "and before the pin"
+assert_eq "$(cat "$RUNDIR/pinned" 2>/dev/null)" "$VERSION" "then this run's pin is published"
+
+echo "stage1.sh: a marker that cannot be removed is never refreshed (315158 #1)"
+setup_tree
+setup_stubs
+seed_old_marker
+: > "$OUT"
+touch "$CALLLOG.fail_rm"
+run_stage1; rc=$?
+assert_eq "$rc" 0 "a failed removal never fails stage 1"
+assert_eq "$(grep -cF -- "$CLEAR_WARN" "$OUT")" "1" "it warns once"
+assert_lacks "$CALLLOG" "CMD install -d" "no new marker is published this run"
+assert_lacks "$CALLLOG" "CMD mv " "nothing is renamed over it"
+assert_has "$OUT" "remote cloud-init recovery stays off" "and says remote recovery is off"
+assert_has "$CALLLOG" "$REPAIR_CALL" "the repair is still reached"
+assert_has "$CALLLOG" "$RENDER_CALL" "the render is still reached"
+
 echo "stage1.sh: a failed pin is still fatal and publishes nothing"
 setup_tree
 setup_stubs
+seed_old_marker
 echo 99 > "$CALLLOG.framework_fail"
 ( env -u DJANGO_SETTINGS_MODULE PATH="$STUB:$PATH" PROJ_PATH="$PROJ" \
     BOOTSTRAP_CONF="$PROJ/var/bootstrap.conf" STAGE1_LOG="$OUT" \
     CW_AGENT_ETC="$CWETC" CALLLOG="$CALLLOG" \
     DJANGO_MOJO_RETRIES=1 DJANGO_MOJO_RETRY_DELAY=0 bash "$STAGE1" ); rc=$?
 if [ "$rc" -ne 0 ]; then ok "a pin that never resolves exits non-zero"; else fail "a failed pin was tolerated"; fi
-if [ -e "$RUNDIR/pinned" ]; then fail "a failed pin published a marker"; else ok "no marker after a failed pin"; fi
+if [ -e "$RUNDIR/pinned" ]; then fail "a marker survived a failed pin: $(cat "$RUNDIR/pinned")"; else ok "no marker after a failed pin, not even the previous run's"; fi
 assert_lacks "$CALLLOG" "CMD install -d" "the marker step never started"
 assert_lacks "$CALLLOG" "mojo.deploy.os_python" "and no repair ran"
 
@@ -478,12 +516,13 @@ for step in dir write chmod mv; do
     echo "stage1.sh: a failing marker step ($step) warns once and boot goes on"
     setup_tree
     setup_stubs
+    seed_old_marker
     : > "$OUT"
     touch "$CALLLOG.fail_$step"
     run_stage1; rc=$?
     assert_eq "$rc" 0 "$step: the marker step never fails stage 1"
     assert_eq "$(grep -cF -- "$MARKER_WARN" "$OUT")" "1" "$step: exactly one warning"
-    if [ -e "$RUNDIR/pinned" ]; then fail "$step: a marker was published"; else ok "$step: no published marker"; fi
+    if [ -e "$RUNDIR/pinned" ]; then fail "$step: a marker remains: $(cat "$RUNDIR/pinned")"; else ok "$step: no marker, not even the previous run's"; fi
     leftovers="$(ls -A "$RUNDIR" 2>/dev/null | tr '\n' ' ')"
     assert_eq "$leftovers" "" "$step: no partial or temporary marker left"
     assert_has "$CALLLOG" "$REPAIR_CALL" "$step: the repair is still reached"
@@ -498,6 +537,7 @@ echo 3 > "$CALLLOG.repair_rc"
 run_stage1; rc=$?
 assert_eq "$rc" 0 "a refused repair never fails stage 1"
 assert_has "$OUT" "OS Python repair did not complete" "the log says so"
+assert_has "$OUT" "python3 -E -P -s -m mojo.deploy.os_python check" "and names the documented check command"
 assert_has "$CALLLOG" "$RENDER_CALL" "the render still runs"
 
 echo "stage1.sh: dnf runs under Python 3.9 when it is present"

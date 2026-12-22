@@ -36,8 +36,12 @@ class Node:
     """
 
     def __init__(self, states, first=(1, "", SIGNATURE), repair=(0, REPAIRED, ""),
-                 second=(0, "status: done", ""), first_cost=60):
+                 second=(0, "status: done", ""), first_cost=60, root_installed=None):
         self.states = list(states)
+        # The version root's interpreter imports, when it differs from what
+        # the SSH account's would (user site-packages; Brenda 315158 #2).
+        self.root_installed = root_installed
+        self.starts = []
         self.first = first
         self.repair = repair
         self.second = second
@@ -60,6 +64,7 @@ class Node:
     def run(self, cmd, timeout=900):
         self.calls.append(cmd)
         self.timeouts.append((cmd, timeout))
+        self.starts.append((cmd, self.now - 1000.0))
         self.now += 1
         if cmd == "cloud-init status --wait":
             self.now += self.first_cost
@@ -71,8 +76,11 @@ class Node:
         if cmd.startswith("sudo cat "):
             _, marker, _ = self._state()
             return (0, marker, "") if marker is not None else (1, "", "No such file")
-        if cmd.startswith("/usr/bin/python3 -E -P -c "):
+        if cmd.startswith(("/usr/bin/python3 -E -P", "sudo /usr/bin/python3 -E -P")) \
+                and " -c " in cmd:
             _, _, installed = self._state()
+            if cmd.startswith("sudo ") and self.root_installed is not None:
+                installed = self.root_installed
             if installed is None:
                 return 1, "", "ModuleNotFoundError: No module named 'mojo.deploy.os_python'"
             return 0, installed, ""
@@ -105,7 +113,8 @@ def _blind(findings):
     return [f for f in findings if f.status == report.BLIND]
 
 
-REPAIR = "sudo /usr/bin/python3 -E -P -m mojo.deploy.os_python repair --no-reload --json"
+REPAIR = "sudo /usr/bin/python3 -E -P -s -m mojo.deploy.os_python repair --no-reload --json"
+DEADLINE = 1800
 SECOND = "/usr/local/bin/cloud-init status --wait"
 
 
@@ -213,7 +222,8 @@ def test_one_deadline(opts):
     node = Node([(False, None, None)], first_cost=1790)
     ok, findings = _wait(node)
     th.assert_true(not ok, "never ready")
-    th.assert_true(node.now - 1000.0 <= 1800 + 20, f"bounded by one deadline: {node.now - 1000.0}")
+    th.assert_true(node.now - 1000.0 <= DEADLINE, f"bounded by one deadline: {node.now - 1000.0}")
+    _assert_nothing_starts_late(node, "never ready")
     node = Node([(True, APPLY_PIN, APPLY_PIN)], first_cost=1700)
     ok, _ = _wait(node)
     th.assert_true(ok, "ready within the deadline")
@@ -236,3 +246,78 @@ def test_converge_stops_before_config_sync(opts):
     node = Node([(True, APPLY_PIN, APPLY_PIN)])
     remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
     th.assert_eq(node.count("config_sync"), 1, "a recovered node goes on to config sync")
+
+
+def _assert_nothing_starts_late(node, label):
+    late = [(c, at) for c, at in node.starts if at >= DEADLINE]
+    th.assert_eq(late, [], f"{label}: no command starts once the deadline has passed")
+    for (cmd, timeout), (_, at) in zip(node.timeouts, node.starts):
+        if cmd == "cloud-init status --wait":
+            continue
+        th.assert_true(timeout >= 1 and at + timeout <= DEADLINE + 1,
+                       f"{label}: {cmd!r} at {at}s may run {timeout}s, past the deadline")
+
+
+@th.django_unit_test("#14765 315158 #3: no probe or repair starts after the deadline")
+def test_nothing_starts_after_the_deadline(opts):
+    for label, first_cost, states in (
+            ("ready at 1797", 1797, [(True, APPLY_PIN, APPLY_PIN)]),
+            ("ready on poll two at 1782", 1782,
+             [(False, None, None), (True, APPLY_PIN, APPLY_PIN)])):
+        node = Node(states, first_cost=first_cost)
+        ok, findings = _wait(node)
+        th.assert_true(not ok, f"{label}: out of time must not pass: {node.starts}")
+        th.assert_eq(node.count("os_python repair"), 0, f"{label}: no repair: {node.starts}")
+        th.assert_eq(node.count(SECOND), 0, f"{label}: no second wait")
+        th.assert_true(_blind(findings), f"{label}: stays BLIND")
+        _assert_nothing_starts_late(node, label)
+
+
+@th.django_unit_test("#14765 315158 #3: converge stops before sync when time runs out")
+def test_late_readiness_stops_converge(opts):
+    from mojo.deploy.provision import remote
+    node = Node([(True, APPLY_PIN, APPLY_PIN)], first_cost=1797)
+    remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
+    th.assert_eq(node.count("os_python repair"), 0, f"no repair: {node.calls}")
+    th.assert_eq(node.count("config_sync"), 0, "no config_sync")
+
+
+@th.django_unit_test("#14765 315158 #2: readiness is checked as root, exactly as the repair runs")
+def test_split_account_is_not_ready(opts):
+    from mojo.deploy.provision import remote
+    node = Node([(True, APPLY_PIN, APPLY_PIN)], root_installed="2.0.0")
+    remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
+    th.assert_eq(node.count("os_python repair"), 0, f"no repair when root imports another version: {node.calls}")
+    th.assert_eq(node.count("config_sync"), 0, "no config_sync")
+    probes = [c for c in node.calls if " -c " in c and "importlib.metadata" in c]
+    th.assert_true(probes and all(c.startswith("sudo /usr/bin/python3 -E -P -s -c ") for c in probes),
+                   f"the version probe runs as root with -E -P -s: {probes}")
+    th.assert_eq(remote.OS_PYTHON_REPAIR, REPAIR, "the repair runs with the same flags")
+
+
+@th.django_unit_test("#14765 315158 #4: an unrelated missing package is not the cloud-init error")
+def test_unrelated_package_error_is_left_alone(opts):
+    from mojo.deploy.provision import remote
+    first = (1, "", "Traceback (most recent call last):\n"
+             "importlib.metadata.PackageNotFoundError: "
+             "No package metadata was found for unrelated-fixture")
+    node = Node([(True, APPLY_PIN, APPLY_PIN)], first=first)
+    ok, findings = _wait(node)
+    th.assert_true(not ok, "must not pass")
+    th.assert_eq(node.calls, ["cloud-init status --wait"], f"the first wait is the only call: {node.calls}")
+    th.assert_true(_blind(findings), "stays BLIND")
+    node = Node([(True, APPLY_PIN, APPLY_PIN)], first=first)
+    remote.converge_node("node-1", runner=node.run, sleeper=node.sleeper, clock=node.clock)
+    th.assert_eq(node.count("config_sync"), 0, "no config_sync")
+
+
+@th.django_unit_test("#14765 315158 #1: an old marker removed by a rerun is never ready")
+def test_removed_old_marker_is_not_ready(opts):
+    # stage1 removes /run/mojo-stage1/pinned before bootstrap (Rick 315173 #1),
+    # so a rerun whose pin or publication failed leaves no marker at all, even
+    # though the previous install (1.40.2) is still in place.
+    node = Node([(False, None, APPLY_PIN)])
+    ok, findings = _wait(node)
+    th.assert_true(not ok, "no marker must not pass")
+    th.assert_eq(node.count("os_python repair"), 0, "no repair")
+    th.assert_true(_blind(findings), "stays BLIND")
