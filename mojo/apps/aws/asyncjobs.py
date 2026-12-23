@@ -224,7 +224,7 @@ def capacity_batch(job):
 
 
 def read_costs(job, *, settings_get=None, clients=None):
-    """Read the AWS bill once and save it.
+    """Read the AWS bill once and save it, and the past year's when that is due.
 
     Published max_retries=0, because every request costs money. A failed read
     is saved with its reason and the page says so; tomorrow's run tries again.
@@ -241,6 +241,15 @@ def read_costs(job, *, settings_get=None, clients=None):
     if not row.ok:
         logger.warning(message)
     job.add_log(message)
+    if row.ok:
+        history = costs.read_history(clients=clients)
+        if history is not None:
+            message = (f"AWS statements for the past year "
+                       f"{'saved' if history.ok else f'failed ({history.reason})'} "
+                       f"with {history.requests} paid request(s)")
+            if not history.ok:
+                logger.warning(message)
+            job.add_log(message)
     return outcome
 
 

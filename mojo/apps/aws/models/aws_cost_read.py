@@ -14,6 +14,9 @@ class AWSCostRead(models.Model, MojoModel):
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
     modified = models.DateTimeField(auto_now=True, db_index=True)
 
+    # "daily" or "history". A history read fills older AWSCostMonth rows, so its
+    # own `months` stays empty and it never stands in for a daily read.
+    kind = models.CharField(max_length=8, default="daily", db_index=True)
     account_id = models.CharField(max_length=12, blank=True, default="")
     ok = models.BooleanField(default=False)
     reason = models.CharField(max_length=32, blank=True, default="")

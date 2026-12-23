@@ -12,6 +12,7 @@ from .cloudwatch_alarm import CloudWatchAlarm
 from .cloudwatch_alarm_transition import CloudWatchAlarmTransition
 from .guardduty_finding import GuardDutyFinding
 from .aws_cost_read import AWSCostRead
+from .aws_cost_month import AWSCostMonth
 
 __all__ = [
     "EmailDomain",
@@ -24,4 +25,5 @@ __all__ = [
     "CloudWatchAlarmTransition",
     "GuardDutyFinding",
     "AWSCostRead",
+    "AWSCostMonth",
 ]
