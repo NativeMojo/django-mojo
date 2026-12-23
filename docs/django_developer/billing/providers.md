@@ -2,7 +2,10 @@
 
 > Everything here is built, except the last section, [Later](#later). See [README.md](README.md).
 
-A provider is the company that takes a card or bank payment. Billing talks to it through one interface, so nothing else in the app knows which one it is. The only one today is `fake`. It moves no money and is for tests and for trying things out. The first real one is #14833.
+A provider is the company that takes a card or bank payment. Billing talks to it through one interface, so nothing else in the app knows which one it is. There are two:
+
+- `fake` moves no money. It is for tests and for trying things out.
+- `stripe` is Stripe, with each business's own account. Its provider module is written and passes the [shared checks](#run-the-shared-checks) against a stand-in for Stripe. The rest of billing does not use all of it yet, so do not turn it on before the other parts of #14833 are here. See [Later](#later).
 
 ## How a payment works
 
@@ -85,7 +88,7 @@ A repeat is the same `ProviderEvent`. It is handled again unless it is `done` or
 | `unknown` | Yes | The provider did not answer. Nobody knows whether it happened. | Only a read settles it |
 | `held` | Yes | The provider's record does not match ours. No money moved. | See [below](#when-a-person-is-needed) |
 | `succeeded` | No | The money arrived, and there is a `Payment` | |
-| `failed` | No | It did not go through. `failure_code` is `declined`, `insufficient_funds`, `expired_card`, `canceled` or `other`. | |
+| `failed` | No | It did not go through. `failure_code` is `declined`, `insufficient_funds`, `expired_card`, `method_unusable`, `canceled` or `other`. `method_unusable` is a card or bank account that can never be charged again, such as a closed account or a stolen card. Autopay does not try it again. | |
 | `canceled` | No | Closed without taking money. An autopay try whose bank wanted the customer has the `failure_code` `action_required`. | |
 
 - An invoice has at most one open attempt. The database enforces it.
@@ -207,6 +210,7 @@ The page it gives is not a real address. `Sandbox` does what the customer or the
 | `complete(ref, outcome)` | From | What it plays |
 |---|---|---|
 | `declined` | An open page | A declined card. The page stays open. |
+| `transfer` | An open page | The customer chose a bank transfer, and it is waited for |
 | `submitted` | An open page | A bank debit on its way |
 | `succeeded` | An open page, or on its way | Paid |
 | `failed` | An open page, or on its way | It can never be paid now |
@@ -214,6 +218,9 @@ The page it gives is not a real address. `Sandbox` does what the customer or the
 | `returned`, `refunded` | Paid | Money back, by the bank or by the business. `amount` for a part. |
 
 - `bank.add_method(methods.customer(account, row).provider_ref, "bank")` saves a method. A card is charged at once. A bank account is `submitted`. With `confirm=True` its bank wants the customer to confirm every charge.
+- `bank.dispute(ref)` takes a card payment back, and `is_question=True` only asks about it. `bank.settle_dispute(dispute_ref, "won")` ends it. `bank.settle_refund(refund_ref, "failed")` brings a refund back.
+- `bank.fund(customer_ref, 5000)` is a bank transfer that arrives, `bank.take_back(customer_ref, 5000)` one that the bank takes back, and `bank.keep(customer_ref)` moves unused money to the business.
+- `bank.pay_out()` pays out what is waiting, and `bank.take_fee(500)` is a fee of its own.
 - `bank.fail_next("start_payment", "timeout_after")` makes the next such call time out after it took effect. `timeout_before` is before, and a failure code such as `"declined"` is a refusal.
 - `bank.webhook(made.webhook_secret, "payment", attempt.provider_ref)` gives a signed body and its headers, to post to `webhook_path` as JSON.
 - Its state is in Redis for one day, so web, job and test processes see the same payments. After that its payments are gone.
@@ -227,30 +234,34 @@ The page it gives is not a real address. `Sandbox` does what the customer or the
 
 Keep the provider's own names, words and error text inside its module. A test checks that no name in `PROVIDERS` appears in a billing field, choice, graph or error code.
 
-`providers.connect(row)` makes the object, with `mode`, `api_key`, `webhook_secret` and `live_enabled`. It is the only way to reach a provider. Every call then goes through `provider.call("<method>", ...)`.
+`providers.connect(row)` makes the object, with `mode`, `api_key`, `webhook_secret`, `live_enabled` and the stored `account_ref`, for a provider whose answers do not name the account. It is the only way to reach a provider. Every call then goes through `provider.call("<method>", ...)`.
 
 | Capability | Method | Returns |
 |---|---|---|
 | Required | `check_connection()` | `account_ref` and `mode` of the key |
-| Required | `create_customer(reference, name, email)` | The customer's reference |
-| Required | `get_payment(ref)`, `find_payment(reference)` | A payment state, or `None`. `ref` is the payment's `ref` or `payment_ref`. `reference` is ours. |
+| Required | `create_customer(reference, name, email)` | The customer's reference. `name` and `email` may be empty. |
+| Required | `offers(amount, currency)` | Which of `card`, `bank_debit` and `bank_transfer` can take this much. It asks nobody, so call it directly, without `call`. |
+| Required | `get_payment(ref)` | A payment state, or `None`. `ref` is the payment's `ref` or `payment_ref`. |
+| Required | `find_payment(reference, customer_ref, since)` | The same, by our `reference`. The other two say where to look: the customer it was started for, and when. |
 | Required | `cancel_payment(ref)` | Nothing. Refused when it is too late. Billing reads again either way. |
 | Required | `verify_webhook(body, headers)` | `event_ref`, `kind`, `object_kind`, `object_ref`, `account_ref`, `mode` |
-| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at, guest=False)` | A payment state |
+| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at, methods, guest=False)` | A payment state. `methods` is some of what `offers` says. |
 | `charge_saved_method` | `charge_saved_method(reference, customer_ref, method_ref, amount, currency, description, return_url)` | A payment state |
 | `save_method` | `start_save_method(customer_ref, return_url)` | The address of the page |
 | `save_method` | `list_methods(customer_ref)` | Rows of `ref`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `needs_action` |
 | `save_method` | `remove_method(ref)` | Nothing. No error when it is already gone. |
-| `refund` | `refund(reference, payment_ref, amount, currency)`, `get_refund(ref=None, reference=None)` | A refund state |
-| `transactions` | `list_transactions(since, until)` | Rows with `gross`, `fee` and `net` |
-| `payouts` | `list_payouts(since)`, `get_payout_items(ref)` | Payouts, and the transactions in one |
+| `refund` | `refund(reference, payment_ref, amount, currency, email)` | Nothing. No error means accepted. `get_payment` says what became of it. |
+| `bank_transfer` | `get_funds(customer_ref, currency)` | Money sent by bank transfer: `unused_amount`, which no payment has taken; `reversals`, taken back by the bank after a payment had used it; `kept`, moved to the business unused |
+| `bank_transfer` | `charge_funds(reference, customer_ref, amount, currency, description)` | A payment state, paid from that unused money. With less than `amount` it takes nothing: `insufficient_funds`. |
+| `transactions` | `list_transactions(since, until)` | What moved the balance: rows with `kind`, `gross`, `fee` and `net` |
+| `payouts` | `list_payouts(since)`, `get_payout_items(ref)` | Payouts, and the transactions in one. `contents` is `ready`, `waiting`, or `not_listed` when they can never be read. |
 
-- A method outside `capabilities` is refused with `not_supported` before it is called. Billing does not use the last three capabilities yet. See [Later](#later).
-- The same `reference` never makes a second customer, payment, charge or refund. It returns the first one.
-- `guest=True` means that whoever pays came by a [pay link](access.md#pay-by-link) and is not signed in. The page must not show, use or save a payment method of this customer, and must not show their email. The payment still belongs to `customer_ref`.
+- A method outside `capabilities` is refused with `not_supported` before it is called. Billing does not use the last four capabilities yet. See [Later](#later).
+- The same `reference` never makes a second customer, payment, charge or refund. It returns the first one. A provider may forget a refund's after a day, so look for it in `get_payment(...).refunds` before sending one again.
+- `guest=True` means that whoever pays came by a [pay link](access.md#pay-by-link) and is not signed in. The page must not show, use or save a payment method of this customer, and must not show an email. `customer_ref` must then be a customer made only for guests, without a name, an email or a saved method, because a provider can write what a guest types onto it.
 - `charge_saved_method` without a `return_url` means the customer is not there. When the bank wants them, return the state `action_required`, not a refusal.
 - Raise `ProviderRefused(failure_code)` for a definite no. Raise `ProviderUnavailable()` whenever the outcome is not known, such as a timeout. Raise `WebhookRefused()` for a signature that is wrong or too old. When a read is refused, billing treats it as no answer, because it says nothing about the payment.
-- `object_kind` is `payment`, or `methods` with the customer as `object_ref`. Any other is stored as `ignored`. Report a bank return as `payment`.
+- `object_kind` is `payment`, or `methods` or `funds` with the customer as `object_ref`. `funds` means that their bank transfers changed. Billing does not use it yet, and stores it as `ignored`, like any other. Report a refund, a dispute and a bank return as `payment`.
 
 `payment_state(...)` in `providers/base.py` builds a payment state:
 
@@ -261,7 +272,11 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | `account_ref`, `mode`, `customer_ref`, `amount`, `currency` | Compared with the attempt |
 | `method_kind` | `card`, `bank` or `other`. Any other word becomes `other`. |
 | `payment_ref` | What a refund or a payout names, when it is not `ref` |
-| `returned_amount`, `refunded_amount` | Taken back by the bank, and given back by the business. Never mix them. |
+| `transaction_ref` | Its row in `list_transactions`, empty while there is none |
+| `refunds` | Each refund: `ref`, `reference` (ours, or empty), `amount`, `status`, `failure_code`. A `succeeded` one can still become `failed`. |
+| `disputes` | Each dispute, and each bank debit that was taken back (`kind` `return`): `ref`, `amount`, `taken_amount` (gone now, 0 again after a win), `reason`, `status`, `due_at`, `opened_at`, `closed_at` |
+| `returned_amount`, `refunded_amount` | Taken back by the bank, and given back by the business. Worked out from those two lists. Never mix them. |
+| `instructions_url`, `received_amount` | For a bank transfer that is waited for (`action_required`, without a `redirect_url`): the page that says where to send it, and how much has arrived |
 | `failure_code` | One of the codes [above](#what-an-attempts-status-means). Any other word becomes `other`. |
 | `redirect_url` | The page to send the customer to, or `None` |
 | `cleared_at` | When the money arrived. Its day in the issuer's time zone is the payment's `received_on`. |
@@ -279,14 +294,15 @@ class Driver:
     def __init__(self):
         self.provider = ...                     # your class, with test keys
 
-    def complete(self, ref, outcome): ...       # play the customer or the bank. False when it cannot happen
+    def complete(self, ref, outcome, amount=None): ...
+                                                # play the customer or the bank. False when it cannot happen
     def add_method(self, customer, kind, confirm=False): ...
                                                 # save a "card" or a "bank", returns its reference.
                                                 # With confirm its bank wants the customer every time
     def webhook(self, object_ref, age=0, object_kind="payment"): ...
                                                 # a signed webhook, `age` seconds old: body, headers
-    def pay_out(self): ...                      # pay out what is waiting, returns its reference
     def guest_page(self, ref): ...              # True when the page of this payment is one for a guest
+    ...                                         # and for refunds, disputes, bank transfers and payouts
 
 
 @th.django_unit_test("my provider: every shared provider check")
@@ -295,11 +311,11 @@ def test_suite(opts):
         check(Driver())
 ```
 
-`outcome` is one from the [table above](#try-it-with-the-fake-provider). A check is skipped when the provider does not have the capability. `tests/test_billing/fake_provider.py` is the example to copy. Run one file with `bin/run_tests --agent -t test_billing.fake_provider`.
+`outcome` is one from the [table above](#try-it-with-the-fake-provider). A check is skipped when the provider does not have the capability. The top of `_provider_suite.py` lists every method of a driver. `tests/test_billing/fake_provider.py` is the example to copy, and `stripe_adapter.py` the one for a provider with an API of its own. Run one file with `bin/run_tests --agent -t test_billing.fake_provider`.
 
 ## Later
 
-- **#14833**: a real provider, refunds, disputes, part returns and their reversal, payouts, fees, and a daily check of recent payments, refunds, disputes and payouts against ours. The fake provider and the shared checks already cover refunds, transactions and payouts. `get_dispute` is still to be added.
+- **#14833**: refunds, disputes, part returns and their reversal, bank transfers, payouts, fees, and a daily check of recent payments, refunds, disputes and payouts against ours. The interface, both providers and the shared checks already cover all of it. Until billing does, no payment page offers a bank transfer.
 
 A later webhook is matched by what it names:
 

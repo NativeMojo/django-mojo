@@ -660,7 +660,7 @@ When the issuer has a `second_approval_amount`, these can wait for someone else:
 | `status` | Open: `created`, `action_required`, `submitted`, `unknown`, `held`. Closed: `succeeded`, `failed`, `canceled`. See [what each means](../../django_developer/billing/providers.md#what-an-attempts-status-means). |
 | `account_id`, `invoice_id`, `provider_id` | |
 | `amount`, `currency` | |
-| `failure_code` | `declined`, `insufficient_funds`, `expired_card`, `canceled`, `other`, or empty. `action_required` when the customer's bank stopped an automatic charge. |
+| `failure_code` | `declined`, `insufficient_funds`, `expired_card`, `method_unusable` (this card or bank account can never be charged again), `canceled`, `other`, or empty. `action_required` when the customer's bank stopped an automatic charge. |
 | `source` | `autopay` for an automatic charge, `guest` for one from a [pay link](#pay-by-link), otherwise empty |
 | `provider_ref` | What the provider calls it |
 | `expires_at`, `checked_at` | When its page ends, and when the provider was last asked |
