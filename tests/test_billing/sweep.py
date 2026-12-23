@@ -40,6 +40,7 @@ PERMS = {   # who may read, who may write, and who may create when that differs
     "Payment": (MONEY, {"record_payments", "refund_payments"}, {"record_payments"}),
     "PaymentAllocation": (READ, {"manage_billing"}),
     "Refund": (MONEY, {"refund_payments"}),
+    "CreditRefund": (OFFICE | {"refund_payments"}, {"manage_billing", "refund_payments"}, {"manage_billing"}),
     "Dispute": (MONEY, {"record_payments"}),
     "Payout": (OFFICE, {"manage_billing"}),
     "PayoutItem": (OFFICE, {"manage_billing"}),
@@ -143,8 +144,8 @@ def test_list_queries(opts):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
     from mojo.apps.billing.models import (
-        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, Dispute, Notice, PaymentAttempt,
-        PaymentMethod, Payout, PayoutItem, ProviderEvent, Refund, ShippingOption, TaxExemption, TaxRecord)
+        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, CreditRefund, Dispute, Notice,
+        PaymentAttempt, PaymentMethod, Payout, PayoutItem, ProviderEvent, Refund, ShippingOption, TaxExemption, TaxRecord)
     from mojo.apps.billing.services import credits, discounts, pending
     from mojo.helpers import dates
     from tests.test_billing import _helpers as bt
@@ -153,7 +154,7 @@ def test_list_queries(opts):
         account = w.account(issuer=w.new_issuer())
         bill = w.issued(account)
         paid = w.pay(account, 100, bill)
-        credits.credit(bill, "x")
+        note = credits.credit(bill, "x")
         discounts.add_discount(account, name="x", percent_bps=1, reason="x")
         pending.add_pending(account, "x", 5, reason="x")
         ShippingOption.objects.create(issuer=account.issuer, slug="x", name="x", currency="USD")
@@ -173,7 +174,9 @@ def test_list_queries(opts):
             currency="USD", status="failed", expires_at=dates.utcnow())
         TaxExemption.objects.create(account=account, region="US-TX", reason="x", starts_on="2026-01-01")
         TaxRecord.objects.create(invoice=bill, provider=provider, part="goods", kind="sale", reference=bt.new_key())
-        Refund.objects.create(account=account, payment=paid, amount=5, currency="USD")
+        both = CreditRefund.objects.create(account=account, invoice=bill, currency="USD", reason="x",
+                                           state="credited", credit_note=note)
+        Refund.objects.create(account=account, payment=paid, amount=5, currency="USD", credit_refund=both)
         Dispute.objects.create(account=account, payment=paid, provider=provider, provider_ref="x", kind="dispute",
                                amount=5, currency="USD")
         payout = Payout.objects.create(provider=provider, provider_ref="x", amount=5, currency="USD",
@@ -196,8 +199,8 @@ def test_list_queries(opts):
         return len(queries)
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
                  "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
-                 "notice", "accounting", "accounting_link", "refund", "dispute", "payout", "payout_item",
-                 "tax_exemption", "tax_record"):
+                 "notice", "accounting", "accounting_link", "refund", "credit_refund", "dispute", "payout",
+                 "payout_item", "tax_exemption", "tax_record"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())

@@ -13,7 +13,8 @@ from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import ApprovalNeeded, BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import ApprovalRequest, BillingEvent
 from mojo.apps.billing.services import (
-    credits, discounts, drafts, inputs, invoices, ledger, payments, pending, refunds)
+    credit_refunds, credits, discounts, drafts, inputs, invoices, ledger, payments, pending,
+    refunds)
 
 EXPIRES_DAYS = 7
 WINDOW = datetime.timedelta(hours=24)
@@ -25,11 +26,16 @@ CALLS = {
     "payment_return": (payments.return_payment, "payment", lambda r: r.amount),
     "refund": (refunds.create, "payment", lambda r: r.amount),
     "credit_note": (credits.credit, "invoice", lambda r: r.total_amount),
+    "credit_refund": (credit_refunds.start, "invoice", lambda r: r.credit_amount),
     # A percent discount has no amount yet, so it always needs a second person.
     "discount": (discounts.add_discount, "account", lambda r: r.fixed_amount),
     "pending_item": (pending.add_pending, "account", pending.amount),
     "invoice_issue": (invoices.issue, "invoice", drafts.manual_amount),
 }
+
+
+# A credit with its refund counts as each of them, or asking in turns would get round the limit.
+SHARED = (("credit_note.issued", "credit_refund.asked"), ("refund.started", "credit_refund.asked"))
 
 
 class _Undo(Exception):
@@ -45,9 +51,16 @@ def _note(event, **found):
 def _recent(event):
     """What went through without a second person in the last 24 hours, of the
     same kind as this event."""
-    return sum(BillingEvent.objects.filter(
-        account=event.account_id, kind=event.kind, created__gte=dates.utcnow() - WINDOW,
+    groups = [kinds for kinds in SHARED if event.kind in kinds] or [(event.kind,)]
+    return max(sum(BillingEvent.objects.filter(
+        account=event.account_id, kind__in=kinds, created__gte=dates.utcnow() - WINDOW,
         data__has_key="limit_amount").values_list("data__limit_amount", flat=True))
+        for kinds in groups)
+
+
+def _refund_of(result):
+    """What a credit with its refund sends back. Other calls have one amount only."""
+    return getattr(result, "refund_amount", None)
 
 
 def _person(request):
@@ -107,7 +120,7 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
                 # A trial run checks everything and gives the amount.
                 with transaction.atomic():
                     result = run()
-                    amount = amount_of(result)
+                    amount, refund_amount = amount_of(result), _refund_of(result)
                     if amount == 0:
                         return result
                     event = BillingEvent.objects.get(account=account, request_key=key)
@@ -122,6 +135,7 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
             waiting = _save_request(
                 request, account.issuer, kind, values, values.get("reason") or "", account=account,
                 amount=amount, currency=account.currency, request_key=key, fingerprint=fingerprint,
+                refund_amount=refund_amount,
                 **({} if link == "account" else {link: target}))
     raise ApprovalNeeded(waiting)
 
@@ -150,7 +164,7 @@ def _decide(row, state, request, reason="", **found):
 def _run_saved(row, request):
     call, link, amount_of = CALLS[row.kind]
     result = call(getattr(row, link), key=row.request_key, request=request, **row.values)
-    if amount_of(result) != row.amount:
+    if (amount_of(result), _refund_of(result)) != (row.amount, row.refund_amount):
         raise BillingError("record_changed", "The amount changed since this was asked for")
     _note(BillingEvent.objects.get(account=row.account, request_key=row.request_key),
           approval=row.pk)

@@ -13,8 +13,8 @@ def _rows(w, account):
     """One of each record on an account, enough to try every request once."""
     from mojo.apps.billing.models import (
         AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
-        BillingProvider, Dispute, GuestLink, Notice, PaymentAttempt, Payout, PayoutItem, Refund, TaxExemption,
-        TaxRecord)
+        BillingProvider, CreditRefund, Dispute, GuestLink, Notice, PaymentAttempt, Payout, PayoutItem, Refund,
+        TaxExemption, TaxRecord)
     from mojo.apps.billing.services import credits, discounts, invoices, pending, subscriptions
     from mojo.helpers import dates
     paid, now = w.pay(account, 50), dates.utcnow()
@@ -35,6 +35,8 @@ def _rows(w, account):
                                       reference=bt.new_key(), status="failed"),
         # Neither moved any money of the payment.
         refund=Refund.objects.create(account=account, payment=paid, amount=5, currency="USD", status="failed"),
+        both=CreditRefund.objects.create(account=account, invoice=third, currency="USD", reason="x", credit_amount=5,
+                                         refund_amount=5),
         dispute=Dispute.objects.create(account=account, payment=paid, provider=provider, amount=5, currency="USD",
                                        provider_ref=bt.new_key(), kind="dispute", status="won"),
         item=PayoutItem.objects.create(payout=payout, provider_ref=bt.new_key(), kind="payment", payment=paid,
@@ -73,6 +75,7 @@ def _requests(account, rows, group):
     yield "read tax record", f"tax_record/{told.pk}", None
     yield "read refund", f"refund/{rows['refund'].pk}", None
     yield "read dispute", f"dispute/{rows['dispute'].pk}", None
+    yield "read credit refund", f"credit_refund/{rows['both'].pk}", None
     new = {**where, "account": account.pk, "reason": "x"}
     yield "create exemption", "tax_exemption", {**new, "region": "US-TX", "starts_on": "2020-01-01"}
     yield "edit exemption", f"tax_exemption/{exemption.pk}", {
@@ -125,6 +128,11 @@ def _online_requests(rows, group):
     where = {"group": group.pk} if group else {}
     bill, payment, dispute = rows["bill"], rows["payment"], rows["dispute"]
     yield "refund", f"payment/{payment.pk}", {**where, "refund": bt.action(payment, reason="x")}
+    both = rows["both"]
+    yield "credit and refund", f"invoice/{bill.pk}", {**where, "credit_refund": bt.action(bill, reason="x")}
+    yield "go_ahead", f"credit_refund/{both.pk}", {**where, "go_ahead": bt.action(both)}
+    yield "retry refund", f"credit_refund/{both.pk}", {**where, "retry": bt.action(both)}
+    yield "cancel refund", f"credit_refund/{both.pk}", {**where, "cancel": bt.action(both, reason="x")}
     yield "set_payment", f"dispute/{dispute.pk}", {**where, "set_payment": bt.action(dispute, payment=payment.pk)}
     yield "use_transfer", f"invoice/{bill.pk}", {**where, "use_transfer": bt.action(bill)}
 
@@ -137,15 +145,16 @@ def _send(caller, path, body, group):
 
 def _stored(account):
     from mojo.apps.billing.models import (
-        AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, CreditNote, Discount,
-        Dispute, GuestLink, Invoice, Notice, Payment, PendingItem, Refund, Subscription, TaxExemption, TaxRecord)
+        AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, CreditNote, CreditRefund,
+        Discount, Dispute, GuestLink, Invoice, Notice, Payment, PendingItem, Refund, Subscription, TaxExemption,
+        TaxRecord)
     return [list(BillingAccount.objects.filter(pk=account.pk).values()),
             list(AccountingLink.objects.filter(event__account=account).order_by("pk").values()),
             list(TaxRecord.objects.filter(invoice__account=account).order_by("pk").values()),
             list(GuestLink.objects.filter(invoice__account=account).order_by("pk").values())] + [
         list(model.objects.filter(account=account).order_by("pk").values())
         for model in (Invoice, Payment, BillingEvent, Discount, PendingItem, CreditNote, ApprovalRequest,
-                      Subscription, AutopayConsent, Notice, Refund, Dispute, TaxExemption)]
+                      Subscription, AutopayConsent, Notice, Refund, CreditRefund, Dispute, TaxExemption)]
 
 
 def _family(w):
@@ -216,8 +225,8 @@ def test_lists(opts):
             row["invoice"] if path == "tax_record" else row)["account_id"]) for row in rows}
     for who, caller in _callers(w, groups["own"]).items():
         for path in ("account", "invoice", "payment", "event", "discount", "pending_item", "credit_note",
-                     "approval", "attempt", "subscription", "notice", "refund", "dispute", "tax_exemption",
-                     "tax_record"):
+                     "approval", "attempt", "subscription", "notice", "refund", "credit_refund", "dispute",
+                     "tax_exemption", "tax_record"):
             mine = seen(caller, path)
             assert "own" in mine and mine <= {"own", "child"}, f"{who} listing {path} saw {mine}"
             assert seen(caller, path, group=groups["child"].pk) == {"child"}, \
@@ -274,18 +283,19 @@ def test_each_permission(opts):
     back = {"read payment", "read approval", "read refund", "read dispute"}
     reads = back | {"read account", "read invoice", "read attempt"}
     office = reads | {"read discount", "read charge", "read credit note", "read subscription", "read notice",
-                      "read exemption", "read tax record"}
+                      "read exemption", "read tax record", "read credit refund"}
+    needs_both = {"credit and refund", "go_ahead"}
     money_in = {"record payment", "return_payment", "set_payment"}
     before = _stored(account)
     for perms, allowed in ((["view_billing"], office), (["record_payments"], reads | money_in),
-                           (["refund_payments"], back | {"refund"}),
+                           (["refund_payments"], back | {"refund", "read credit refund", "retry refund"}),
                            ([DECIDE], {"read approval", "reject"}),
                            (["manage_billing"], None), (["billing"], set()),
                            (["view_account_billing"], set()), ([], set())):
         caller = w.signed_in(w.member(group, *perms))
         for what, path, body in itertools.chain(_requests(account, rows, group), _online_requests(rows, group)):
             if allowed is None:
-                if what not in money_in | {"reject", "refund"}:
+                if what not in money_in | needs_both | {"reject", "refund", "retry refund"}:
                     continue
             elif what in allowed:
                 if body is None:
@@ -316,7 +326,7 @@ def test_no_delete(opts):
                  f"approval/{rows['ask'].pk}", f"notice/{rows['notice'].pk}", f"shipping_option/{w.option().pk}",
                  f"plan/{rows['subscription'].plan_id}", f"subscription/{rows['subscription'].pk}",
                  f"accounting/{rows['books'].pk}", f"accounting_link/{rows['sent'].pk}",
-                 f"refund/{rows['refund'].pk}", f"dispute/{rows['dispute'].pk}",
+                 f"refund/{rows['refund'].pk}", f"credit_refund/{rows['both'].pk}", f"dispute/{rows['dispute'].pk}",
                  f"payout/{rows['item'].payout_id}", f"payout_item/{rows['item'].pk}",
                  f"tax_exemption/{rows['exemption'].pk}", f"tax_record/{rows['told'].pk}"):
         assert boss.delete(path).status_code in (403, 404, 405), f"DELETE {path} must be refused"
@@ -330,8 +340,8 @@ def test_no_delete(opts):
         "and is never edited"
     assert boss.post("tax_record", {"invoice": rows["third"].pk, "kind": "sale", "reference": "x"}
                      ).status_code in (403, 404, 405), "a tax record is made by its invoice only"
-    for path in ("notice", f"notice/{rows['notice'].pk}", "accounting_link", "refund", "dispute", "payout",
-                 "payout_item", f"refund/{rows['refund'].pk}", f"payout/{rows['item'].payout_id}"):
+    for path in ("notice", f"notice/{rows['notice'].pk}", "accounting_link", "refund", "credit_refund", "dispute",
+                 "payout", "payout_item", f"refund/{rows['refund'].pk}", f"payout/{rows['item'].payout_id}"):
         got = boss.post(path, {"account": account.pk, "recipient": "x@example.com", "sent_at": "2026-12-01T00:00Z"})
         assert got.status_code in (403, 404, 405), f"only billing writes a {path}: {got.status_code}"
     assert _stored(account) == before, "a refused request changed something"

@@ -33,6 +33,9 @@ class Refund(Revisioned, MojoModel):
     status = models.CharField(max_length=16, choices=STATUSES, default="created", db_index=True)
     provider_ref = models.CharField(max_length=255, blank=True, default="", db_index=True)
     failure_code = models.CharField(max_length=20, blank=True, default="")
+    # Only on one that was made together with a credit note.
+    credit_refund = models.ForeignKey("billing.CreditRefund", null=True, blank=True,
+                                      on_delete=models.PROTECT, related_name="refunds")
 
     class Meta:
         constraints = [
@@ -54,20 +57,24 @@ class Refund(Revisioned, MojoModel):
         SEARCH_FIELDS = ["provider_ref", "reason", "account__name"]
         FILTER_RELATED = ["account__mode"]      # to leave out test money
         NO_SAVE_FIELDS = ["modified", "revision", "account", "payment", "amount", "currency",
-                          "reason", "source", "status", "provider_ref", "failure_code"]
+                          "reason", "source", "status", "provider_ref", "failure_code",
+                          "credit_refund"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "uuid", "revision", "created", "account_id", "payment_id", "amount",
-                "currency", "reason", "source", "status", "provider_ref", "failure_code"]},
+                "currency", "reason", "source", "status", "provider_ref", "failure_code",
+                "credit_refund_id"]},
             "list": {
                 "fields": [
                     "id", "uuid", "revision", "created", "account_id", "payment_id", "amount",
-                    "currency", "reason", "source", "status", "provider_ref", "failure_code"],
+                    "currency", "reason", "source", "status", "provider_ref", "failure_code",
+                    "credit_refund_id"],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "amount", "currency",
-                    "reason", "source", "status", "provider_ref", "failure_code"],
+                    "reason", "source", "status", "provider_ref", "failure_code",
+                    "credit_refund_id"],
                 "graphs": {"account": "basic", "payment": "basic"}},
         }
 

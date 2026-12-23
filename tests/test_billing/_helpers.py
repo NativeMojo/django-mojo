@@ -29,7 +29,7 @@ def reset(name):
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
         AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
-        BillingProvider, CreditNote, CreditNoteLine, Discount, Dispute, GuestLink, Invoice, InvoiceLine,
+        BillingProvider, CreditNote, CreditNoteLine, CreditRefund, Discount, Dispute, GuestLink, Invoice, InvoiceLine,
         IssuerProfile, Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod,
         Payout, PayoutItem, PendingItem, Plan, PlanPrice, ProviderCustomer, ProviderEvent, Refund,
         ShippingOption, Subscription, TaxExemption, TaxRecord)
@@ -41,8 +41,6 @@ def reset(name):
     AccountingLink.objects.filter(connection__issuer__in=issuers).delete()
     BillingEvent.objects.filter(issuer__in=issuers).delete()
     ApprovalRequest.objects.filter(issuer__in=issuers).delete()
-    CreditNoteLine.objects.filter(credit_note__account__in=accounts).delete()
-    CreditNote.objects.filter(account__in=accounts).delete()
     PendingItem.objects.filter(account__in=accounts).delete()
     Discount.objects.filter(account__in=accounts).delete()
     ShippingOption.objects.filter(issuer__in=issuers).delete()
@@ -50,6 +48,9 @@ def reset(name):
     PayoutItem.objects.filter(payout__provider__issuer__in=issuers).delete()
     Payout.objects.filter(provider__issuer__in=issuers).delete()
     Refund.objects.filter(account__in=accounts).delete()
+    CreditRefund.objects.filter(account__in=accounts).delete()
+    CreditNoteLine.objects.filter(credit_note__account__in=accounts).delete()
+    CreditNote.objects.filter(account__in=accounts).delete()
     Dispute.objects.filter(account__in=accounts).delete()
     InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
     Subscription.objects.filter(account__in=accounts).delete()

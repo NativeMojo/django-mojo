@@ -11,6 +11,7 @@ from .revisioned import CURRENCY, Revisioned
 KINDS = [
     ("manual_payment", "Manual payment"), ("goodwill", "Goodwill credit"),
     ("payment_return", "Returned payment"), ("refund", "Refund"), ("credit_note", "Credit note"),
+    ("credit_refund", "Credit and refund"),
     ("discount", "Discount"), ("pending_item", "Charge for the next invoice"),
     ("invoice_issue", "Issue an invoice"), ("limit_change", "Approval limit"),
 ]
@@ -36,6 +37,7 @@ class ApprovalRequest(Revisioned, MojoModel):
     kind = models.CharField(max_length=20, choices=KINDS, db_index=True)
     values = models.JSONField(blank=True, default=dict)
     amount = models.BigIntegerField(null=True, blank=True)
+    refund_amount = models.BigIntegerField(null=True, blank=True)     # of a `credit_refund`
     currency = models.CharField(max_length=3, blank=True, default="", validators=CURRENCY)
     reason = models.CharField(max_length=500, blank=True, default="")
     state = models.CharField(max_length=8, choices=STATES, default="waiting", db_index=True)
@@ -72,24 +74,27 @@ class ApprovalRequest(Revisioned, MojoModel):
         SENSITIVE_FIELDS = ["request_key", "fingerprint"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "issuer", "account", "invoice", "payment", "kind", "values",
-            "amount", "currency", "reason", "state", "expires_at", "requested_by",
+            "amount", "refund_amount", "currency", "reason", "state", "expires_at", "requested_by",
             "requested_actor", "decided_by", "decided_actor", "decided_at", "decision_reason",
             "error", "result_id", "request_key", "fingerprint"]
         GRAPHS = {
             "basic": {
                 "fields": ["id", "revision", "issuer_id", "account_id", "invoice_id", "payment_id",
-                           "kind", "amount", "currency", "expires_at", "requested_by_id"],
+                           "kind", "amount", "refund_amount", "currency", "expires_at",
+                           "requested_by_id"],
                 "extra": [("shown_status", "status")]},
             "list": {
                 "fields": ["id", "revision", "created", "issuer_id", "account_id", "invoice_id",
-                           "payment_id", "kind", "amount", "currency", "reason", "expires_at",
+                           "payment_id", "kind", "amount", "refund_amount", "currency", "reason",
+                           "expires_at",
                            "requested_by_id", "decided_by_id", "decided_at"],
                 "extra": [("shown_status", "status"), ("bill_number", "invoice_number"),
                           ("asked_by", "requested_by_name"), ("settled_by", "decided_by_name")],
                 "graphs": {"account": "name"}},      # `approve_money` reads no accounts
             "default": {
                 "fields": ["id", "revision", "created", "modified", "account_id", "invoice_id",
-                           "payment_id", "kind", "values", "amount", "currency", "reason",
+                           "payment_id", "kind", "values", "amount", "refund_amount", "currency",
+                           "reason",
                            "expires_at", "requested_by_id", "requested_actor", "decided_by_id",
                            "decided_actor", "decided_at", "decision_reason", "error", "result_id"],
                 "extra": [("shown_status", "status"), ("bill_number", "invoice_number"),

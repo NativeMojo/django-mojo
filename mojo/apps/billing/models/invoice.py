@@ -1,6 +1,7 @@
 from django.db import models
 from django.db.models import F, Q
 
+from mojo.apps.account.services import fresh_auth
 from mojo.helpers import dates
 from mojo.models import MojoModel
 from mojo.apps.billing.errors import BillingError
@@ -110,11 +111,12 @@ class Invoice(Revisioned, MojoModel):
         VIEW_PERMS = ["view_billing", "manage_billing", "record_payments"]
         CREATE_PERMS = ["manage_billing"]
         SAVE_PERMS = ["manage_billing"]
+        REFUND_PERMS = ["refund_payments"]      # `credit_refund` needs this one too
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = [
-            "issue", "void", "use_credit", "write_off", "credit", "add_line", "remove_line",
-            "add_discount", "remove_discount", "set_shipping", "rebill", "create_link",
+            "issue", "void", "use_credit", "write_off", "credit", "credit_refund",
+            "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping", "rebill", "create_link",
             "revoke_links", "send", "use_transfer", "calculate_tax"]
         SEARCH_FIELDS = ["number", "reference", "po_number", "account__name"]
         NO_SAVE_FIELDS = [
@@ -277,11 +279,14 @@ class Invoice(Revisioned, MojoModel):
                 for p, net in sorted(paid, key=lambda x: (x[0].received_on, x[0].pk)) if net > 0]
 
     def sent_back(self):
-        """Refunds of the online payments started for this invoice. Sent as `refunds`."""
+        """Refunds that were made with a credit note of this invoice, and others of the online
+        payments that were started for it. Sent as `refunds`."""
         from mojo.apps.billing.models import Refund
         return [{"amount": row.amount, "currency": row.currency, "status": row.status,
                  "created": row.created.isoformat()}
-                for row in Refund.objects.filter(payment__attempt__invoice=self).order_by("pk")]
+                for row in Refund.objects.filter(
+                    Q(credit_refund__invoice=self)
+                    | Q(credit_refund=None, payment__attempt__invoice=self)).order_by("pk")]
 
     def waiting_transfer(self):
         """The bank transfer it waits for, or None. Sent as `transfer`."""
@@ -329,6 +334,16 @@ class Invoice(Revisioned, MojoModel):
 
     def on_action_credit(self, value):
         self._ask("credit_note", value, "reason", "lines", "customer_note")
+
+    def on_action_credit_refund(self, value):
+        """Credit it and send the money back. The answer is the new record, not this invoice."""
+        from mojo.apps.billing.services import approvals, attempts, inputs
+        self.rest_check_permission_or_raise(self.active_request, "REFUND_PERMS", self)
+        fresh_auth.require_fresh(self.active_request, 900)
+        values = inputs.action(value, "reason", "lines", "customer_note", "wait")
+        row = attempts.run(lambda: approvals.run_or_ask(
+            self.active_request, "credit_refund", self, **values))
+        return {"status": True, "data": row.to_dict("default")}
 
     def on_action_add_line(self, value):
         from mojo.apps.billing.services import drafts

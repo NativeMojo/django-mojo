@@ -23,6 +23,7 @@ from .pending_item import PendingItem
 from .shipping_option import ShippingOption
 from .credit_note import CreditNote
 from .credit_note_line import CreditNoteLine
+from .credit_refund import CreditRefund
 from .approval import ApprovalRequest
 from .event import BillingEvent
 from .guest_link import GuestLink

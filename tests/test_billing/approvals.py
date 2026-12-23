@@ -3,6 +3,7 @@ import datetime
 
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
+from tests.test_billing.refunds import _paid
 
 DECIDE = "approve_money"
 
@@ -112,10 +113,12 @@ def test_zero(opts):
 @th.django_unit_test("approval: every kind of money call is covered")
 def test_every_kind(opts):
     from mojo.apps.billing.models import (
-        ApprovalRequest, CreditNote, Discount, Invoice, Payment, PendingItem, Refund)
+        ApprovalRequest, CreditNote, CreditRefund, Discount, Invoice, Payment, PendingItem, Refund)
     w, _, _, boss = _world(opts, "appr-kinds")
     asker, account = w.staff(*bt.STAFF, "refund_payments"), w.account(w.group(), mode="test")
-    online = _online(w, w.provider(), account, 1000)
+    sandbox = w.provider()
+    online, sold = _online(w, sandbox, account, 1000), w.issued(account, 1000)
+    _paid(w, sandbox, sold)
     paid, bill, draft = w.pay(account, 1000), w.issued(account, 1000), w.draft(account, 5000)
     asker.post(f"invoice/{draft.pk}", {"add_discount": bt.action(
         draft, name="Big", fixed_amount=1000, reason="x")})
@@ -129,25 +132,26 @@ def test_every_kind(opts):
                                           "unit_amount": 500, "quantity": 2}),
         "invoice_issue": (f"invoice/{draft.pk}", {"issue": bt.action(draft)}),
         "refund": (f"payment/{online.pk}", {"refund": bt.action(online, reason="x")}),
+        "credit_refund": (f"invoice/{sold.pk}", {"credit_refund": bt.action(sold, reason="x")}),
     }
 
     def stored():
         return [list(model.objects.filter(account=account).order_by("pk").values())
-                for model in (Payment, Invoice, CreditNote, Discount, PendingItem, Refund)]
+                for model in (Payment, Invoice, CreditNote, Discount, PendingItem, Refund, CreditRefund)]
     before, rows = stored(), {}
     for kind, (path, body) in calls.items():
         rows[kind] = _waiting(asker.post(path, body))
         assert rows[kind] and rows[kind].kind == kind, f"{kind} must wait"
         assert stored() == before, f"{kind} changed something while it waits"
     assert rows["discount"].amount is None, "a percent discount has no amount yet, so it always waits"
-    assert [rows[k].amount for k in rows if k != "discount"] == [1000] * 6, "each says what it moves"
+    assert [rows[k].amount for k in rows if k != "discount"] == [1000] * 7, "each says what it moves"
     for kind, row in rows.items():
         done = _decide(boss, row)
         assert done.json["data"]["status"] == "approved" and done.json["data"]["result_id"], f"{kind}: {done.json}"
-    assert [_count(model, account) for model in (CreditNote, Discount, PendingItem, Refund)] == [2, 1, 1, 1], \
+    assert [_count(model, account) for model in (CreditNote, Discount, PendingItem, Refund)] == [3, 1, 1, 2], \
         "all are done"
     assert (bt.fresh(draft).state, bt.fresh(paid).state) == ("issued", "returned"), "and the actions too"
-    assert ApprovalRequest.objects.filter(account=account, state="approved").count() == 7, "seven requests"
+    assert ApprovalRequest.objects.filter(account=account, state="approved").count() == 8, "eight requests"
     bt.assert_books(account)
 
 

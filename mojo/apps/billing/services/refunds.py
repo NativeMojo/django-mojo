@@ -24,11 +24,13 @@ MAX_DUE = 200
 
 
 @transaction.atomic
-def create(payment, reason=None, key=None, amount=None, expected_revision=None, request=None):
+def create(payment, reason=None, key=None, amount=None, expected_revision=None, request=None,
+           credit_refund=None):
     """Send back what an online payment has left, or `amount` of it. A job asks the
     provider after the commit. To refund a part of a paid invoice, credit that part first.
 
-    The same `key` returns the same refund, and never sends the money twice."""
+    The same `key` returns the same refund, and never sends the money twice.
+    `credit_refund` is for services.credit_refunds, which does both in one step."""
     account, event, fingerprint = ledger.begin(
         payment.account_id, "refund.started", key,
         {"payment": payment.pk, "reason": reason, "amount": amount})
@@ -52,7 +54,8 @@ def create(payment, reason=None, key=None, amount=None, expected_revision=None, 
     amount = limit if amount is None else inputs.amount(amount)
     if not 0 < amount <= limit:
         raise BillingError("over_limit", "More than what is left of this payment")
-    refund = Refund(account=account, payment=row, amount=amount, currency=row.currency, reason=reason)
+    refund = Refund(account=account, payment=row, amount=amount, currency=row.currency, reason=reason,
+                    credit_refund=credit_refund)
     inputs.clean(refund)
     refund.save()
     ledger.recount_payment(row)
@@ -157,9 +160,12 @@ def apply(account, payment, found):
 
 
 def note(account, row, kind, fingerprint="", key=None, request=None):
+    """The invoice is the one that was credited with it, or else the one that was paid."""
+    about, invoice = row.credit_refund, row.payment.attempt.invoice
+    more = {"credit_refund": about.pk} if about else {}
     ledger.finish(account, kind, fingerprint, key, request, reason=row.reason,
-                  invoice=row.payment.attempt.invoice, payment=row.payment, amount=row.amount,
-                  refund=row.uuid, source=row.source)
+                  invoice=about.invoice if about else invoice, payment=row.payment,
+                  amount=row.amount, refund=row.uuid, source=row.source, **more)
 
 
 def _incident(category, row, details, window=3600):
