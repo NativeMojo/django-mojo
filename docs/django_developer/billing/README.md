@@ -6,7 +6,7 @@ One shared billing app for any django-mojo project. `mojo.apps.billing` holds ac
 
 Online payment has been tried in test mode only. Do not use it with live money yet: see [the providers](providers.md). The only accounting system is a fake one.
 
-**Not built yet:** everything else on these pages, such as tax, changing a plan or its quantity, refunds, reminders and QuickBooks. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
+**Not built yet:** everything else on these pages, such as tax, changing a plan or its quantity, payouts, reminders and QuickBooks. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
 
 ## Turn it on
 
@@ -29,7 +29,7 @@ Billing sends nothing until you do this:
 2. Set up a mailbox that can send, as in [Email](../email/README.md) and [Admin email](../aws/admin_email.md). Billing sends from the one with the issuer's `email`, or else from the default one.
 3. Set `BILLING_EMAIL_ENABLED = True` in the settings file of every process.
 
-From then on each new invoice, payment and failed payment is emailed. Nothing from before is. What is sent, and when it is not, is in [Customer emails](calls.md#customer-emails).
+From then on each new invoice, payment, failed payment and refund is emailed. Nothing from before is. What is sent, and when it is not, is in [Customer emails](calls.md#customer-emails).
 
 ## Use it
 
@@ -47,10 +47,10 @@ payments.record_payment(
     account, 50000, "check", "2026-12-01", key=str(uuid.uuid4()), invoices=[{"invoice": invoice.pk}])
 
 if invoices.status(invoice).funds_cleared:
-    ...                                         # ship the goods
+    ...                                         # ship the goods. Ask again right before they leave
 ```
 
-Ask that again right before the goods leave, in the same step that hands them over, and never store the answer. Money can go back at any time. See [Has it been paid?](calls.md#has-it-been-paid).
+Money can go back at any time, so never store that answer. When to ask, and why it can be no, is in [Has it been paid?](calls.md#has-it-been-paid).
 
 Amounts are whole numbers in the currency's smallest unit: `50000` is 500.00 US dollars, and 50,000 yen, because yen has no smaller unit. See [Money and currency](records.md#money-and-currency). Discounts, shipping, credit notes and the rest have their own [examples](calls.md#examples).
 

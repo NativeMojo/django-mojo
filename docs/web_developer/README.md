@@ -36,7 +36,7 @@ Companion track for framework developers: [docs/django_developer/README.md](../d
 | [realtime/](realtime/README.md) | WebSocket pub/sub protocol |
 | [security/](security/README.md) | Security operations — incidents, events, firewall, bouncer, logs |
 | [phonehub/](phonehub/README.md) | Phone and device management |
-| [billing/](billing/README.md) | Billing accounts, plans, subscriptions, invoices, discounts, credit notes and payments for staff and integrations, a spreadsheet for accounting, the customer pages, where people see their bills and plans, pay online, use autopay and manage saved methods, and pay links that open one bill without signing in. Later endpoints are marked |
+| [billing/](billing/README.md) | Billing accounts, plans, subscriptions, invoices, discounts, credit notes, payments and refunds for staff and integrations, a spreadsheet for accounting, the customer pages, where people see their bills and plans, pay online, use autopay and manage saved methods, and pay links that open one bill without signing in. Later endpoints are marked |
 | [shortlink/](shortlink/README.md) | Short URL creation, redirect behavior, OG previews |
 | [aws/cloudwatch](aws/cloudwatch.md) | Live AWS infrastructure metrics (EC2, RDS, ElastiCache) |
 | [aws/guardduty](aws/guardduty.md) | Public AWS SNS endpoint that receives signed GuardDuty findings |

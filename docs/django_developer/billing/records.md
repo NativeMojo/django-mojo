@@ -244,7 +244,7 @@ Credit is the money left on an account's payments after their invoices are paid.
 
 Taking money back uses what the payment has left, then its allocations, newest first. What is missing after that is the shortfall. When a dispute is won, each invoice gets back what that dispute took from it, as far as it still owes that or it was written off. The rest comes off the shortfall, and then it is credit.
 
-**Refund**, money sent back from an online payment: `uuid`, `account`, `payment`, `amount`, `currency`, `reason`, `source` (`staff`, `provider`), `status`, `provider_ref`, `failure_code`, `revision`. Today only refunds [made at the provider](providers.md#money-sent-back-at-the-provider) are here. Sending one from billing comes with #14833.
+**Refund**, money sent back from an online payment: `uuid`, `account`, `payment`, `amount`, `currency`, `reason`, `source` (`staff`, `provider`), `status`, `provider_ref`, `failure_code`, `revision`. `source` says whether it was [sent from billing](providers.md#refunds) or [made at the provider](providers.md#money-sent-back-at-the-provider). Our `uuid` goes to the provider with it, so a refund is known again even when our own call got no answer. One without it was made there.
 
 | `status` | Meaning |
 |---|---|
@@ -269,12 +269,12 @@ The money is off the payment in every status but `failed`.
 
 **ApprovalRequest**, a call that waits for a second person: `issuer`, `account` (empty for a limit change), `invoice` or `payment` when the call is about one, `kind`, `values`, `amount`, `currency`, `reason`, `state`, `expires_at`, `requested_by`, `requested_actor`, `decided_by`, `decided_actor`, `decided_at`, `decision_reason`, `error`, `result_id`, `request_key`, `fingerprint`, `revision`.
 
-- `kind` is `manual_payment`, `goodwill`, `payment_return`, `credit_note`, `discount`, `pending_item`, `invoice_issue` or `limit_change`. [Second approval](access.md#second-approval) says when each one waits.
+- `kind` is `manual_payment`, `goodwill`, `payment_return`, `refund`, `credit_note`, `discount`, `pending_item`, `invoice_issue` or `limit_change`. [Second approval](access.md#second-approval) says when each one waits.
 - `values` is the input of the call. Nothing has moved and no money record exists yet. Approving runs the call again with this input, and checks everything again.
 - `amount` is empty for a percent discount and a limit change.
-- `result_id` is the id of what the call made or changed: a payment, credit note, discount, waiting charge, invoice or issuer.
+- `result_id` is the id of what the call made or changed: a payment, refund, credit note, discount, waiting charge, invoice or issuer.
 - `request_key` and `fingerprint` make a retry find the same request. Neither is ever returned or searchable.
-- Later: the kinds `refund` (#14833) and `forced_change` (#14835). A forced change and its credit happen together, priced on the approval day. If that price is higher than the amount approved, a new request is needed.
+- Later: the kind `forced_change` (#14835). A forced change and its credit happen together, priced on the approval day. If that price is higher than the amount approved, a new request is needed.
 
 | `status` | Meaning |
 |---|---|
@@ -333,8 +333,8 @@ The money is off the payment in every status but `failed`.
 **Notice**, one email about one event to one address: `event`, `account`, `invoice`, `recipient`, `sent_at`. Unique on event and recipient. Written before the [email](calls.md#customer-emails) goes out, and only by billing.
 
 - `sent_at` is when the mail service took it. Without it nobody knows whether the email arrived, so it is never sent again by itself. Staff see `status` `sent` or `unknown`.
-- `invoice` is empty on a receipt for several invoices, or for none.
-- `kind` is worked out from the event: `invoice`, `receipt` or `payment_failed`.
+- `invoice` is empty on a receipt for several invoices, or for none, and on a refund when the invoice is void.
+- `kind` is worked out from the event: `invoice`, `receipt`, `payment_failed` or `refund`.
 
 **AccountingConnection**, an issuer's books in one [accounting system](accounting.md#a-connection): `issuer`, `kind` (today only `fake`, for tests), `mode`, `starts_on`, `is_active`, `revision`.
 
