@@ -334,11 +334,10 @@ def test_identity(opts):
             ("a person and a key of nobody", signed_in, first, False),
             ("a person and a key that acts as a colleague", signed_in, colleague_key, True),
             ("a person's session and their linked key", signed_in, linked, False),
-            ("a linked key and its person", linked, signed_in, False),
             ("a key acting as a person and that person", acting, signed_in, False),
             ("a person and a key that only names a colleague", signed_in, theirs, False),
-            ("one key", first, first, False), ("two keys", first, second, False),
-            ("a key of nobody and a person", first, signed_in, True)):
+            ("a key acting as a person and a key of nobody", acting, second, False),
+            ("a key acting as a person and a colleague", acting, colleague, True)):
         row = _waiting(asks.post("payment", {**bt.payment_body(account, 5000), "group": group.pk}))
         got = decides.post(f"approval/{row.pk}", {"approve": bt.action(row), "group": group.pk})
         assert (got.status_code == 200) == allowed, f"{who}: {got.status_code} {got.json}"
@@ -349,6 +348,58 @@ def test_identity(opts):
     boss = w.signed_in(bt.fresh(root))
     row = _waiting(_pay(boss, account, 5000))
     assert bt.answer(_decide(boss, row)) == (403, "own_request"), "a superuser needs a second person too"
+
+
+@th.django_unit_test("approval: above the limit a person asks, and a key of nobody works below it")
+def test_a_person_asks(opts):
+    from mojo.apps.billing.models import ApprovalRequest, BillingEvent, Payment
+    w, account, _, boss = _world(opts, "appr-asks")
+    group, person = account.group, w.user()
+    w.member(group, *bt.STAFF, DECIDE, user=person)
+    draft = w.draft(account, 5000)
+    nobody, linked = w.key(group, *bt.STAFF, DECIDE), w.key(group, *bt.STAFF, DECIDE, user=person)
+    acting = w.key(group, user=person, override_user=True)
+    hand = nobody.post(f"invoice/{draft.pk}", {"add_line": bt.action(
+        draft, description="Rush", quantity=1, unit_amount=1000, reason="x")})
+    assert hand.status_code == 200, f"a draft is not money yet: {hand.json}"
+    percent = {"account": account.pk, "idempotency_key": bt.new_key(), "name": "Any", "percent_bps": 1,
+               "reason": "x"}
+    for who, key in (("a key of nobody", nobody), ("a key that only names a person", linked)):
+        assert _waiting(_pay(key, account, 100)) is None, f"{who}: small amounts go through"
+        events = BillingEvent.objects.filter(account=account).count()
+        for what, path, body in (
+                ("a payment", "payment", bt.payment_body(account, 5000)),
+                ("a percentage", "discount", percent),
+                ("an issue", f"invoice/{draft.pk}", {"issue": bt.action(draft)})):
+            got = key.post(path, body)
+            assert bt.answer(got) == (403, "person_needed"), f"{who}, {what}: {got.status_code} {got.json}"
+            assert "sign in" in got.json["error"].lower(), f"it says what to do: {got.json}"
+        assert BillingEvent.objects.filter(account=account).count() == events, f"{who}: nothing was written"
+    assert not ApprovalRequest.objects.filter(account=account).exists(), "and nothing waits"
+    body = bt.payment_body(account, 5000)
+    assert bt.answer(nobody.post("payment", body)) == (403, "person_needed"), "the key may not ask"
+    row = _waiting(acting.post("payment", body))
+    assert row and row.requested_by_id == person.pk, "the same request by a key that acts as a person waits"
+    assert _decide(boss, row).json["data"]["status"] == "approved", "and someone else approves it"
+    done = nobody.post("payment", body)
+    assert done.json["data"].get("id") == Payment.objects.get(account=account, amount=5000).pk, \
+        f"after that a repeat finds the payment: {done.json}"
+
+
+@th.django_unit_test("approval: what a key of nobody asked for earlier can only be rejected")
+def test_asked_by_nobody(opts):
+    from mojo.apps.billing.models import ApprovalRequest, Payment
+    w, account, asker, boss = _world(opts, "appr-old")
+    before = _count(Payment, account)
+    for who, by in (("a key of nobody", None), ("a key that only named a person", w.user().pk)):
+        row = _waiting(_pay(asker, account, 5000))
+        ApprovalRequest.objects.filter(pk=row.pk).update(requested_by=by, requested_actor={
+            "credential_kind": "api_key", "api_key_id": 1, "group_id": account.group_id})
+        got = _decide(boss, row)
+        assert bt.answer(got) == (403, "person_needed"), f"{who}: {got.status_code} {got.json}"
+        assert bt.fresh(row).state == "waiting" and _count(Payment, account) == before, f"{who}: nothing moved"
+        assert _decide(boss, row, "reject", reason="Ask again").json["data"]["status"] == "rejected", \
+            f"{who}: it can be rejected"
 
 
 @th.django_unit_test("approval: raising the limit needs a second person, lowering it does not")

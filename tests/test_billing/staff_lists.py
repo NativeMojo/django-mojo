@@ -54,11 +54,11 @@ def test_names(opts):
     group = w.group()
     account = w.account(group)
     clerk, boss = w.member(group, *bt.STAFF), w.user("approve_money", "view_billing")
-    caller, key = w.signed_in(clerk), w.key(group, *bt.STAFF)
-    asked = [each.post("payment", bt.payment_body(account, 100, group=group.pk)).json["data"]["approval"]["id"]
-             for each in (caller, key)]
-    row = ApprovalRequest.objects.get(pk=asked[0])
+    caller, key = w.signed_in(clerk), w.key(group, *bt.STAFF, "approve_money")
+    row, other = (ApprovalRequest.objects.get(pk=caller.post("payment", bt.payment_body(
+        account, 100, group=group.pk)).json["data"]["approval"]["id"]) for _ in range(2))
     done = w.signed_in(boss).post(f"approval/{row.pk}", {"approve": bt.action(row)})
+    key.post(f"approval/{other.pk}", {"reject": bt.action(other, reason="No")})
     assert done.json["data"]["decided_by_name"] == boss.display_name, f"the reply names them: {done.json}"
     w.pay(account, 5)
     label = f"API key {ApiKey.objects.get(group=group).pk}"
@@ -71,12 +71,13 @@ def test_names(opts):
                 f"one {path} says the same as the list: {one}"
         return [tuple(row[name] for name in fields) for row in rows]
     asks = names("approval", "requested_by_name", "decided_by_name", "invoice_number")
-    assert asks == [(clerk.display_name, boss.display_name, None), (label, None, None)], f"requests: {asks}"
+    assert asks == [(clerk.display_name, boss.display_name, None), (clerk.display_name, label, None)], \
+        f"requests: {asks}"
     events = names("event", "kind", "actor_name")
     assert events == [
-        ("account.created", None), ("approval.requested", clerk.display_name), ("approval.requested", label),
+        ("account.created", None), *[("approval.requested", clerk.display_name)] * 2,
         ("payment.cleared", boss.display_name), ("approval.approved", boss.display_name),
-        ("payment.cleared", None)], f"a person, a key, and nobody for billing itself: {events}"
+        ("approval.rejected", label), ("payment.cleared", None)], f"a person, a key, and nobody for billing itself: {events}"
     boss.pii_anonymize()
     asks = names("approval", "requested_by_name", "decided_by_name", "decided_by_id")
     assert asks[0] == (clerk.display_name, None, boss.pk), f"an erased person has no name: {asks}"

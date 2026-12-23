@@ -262,7 +262,7 @@ def on_order_cancel(request):
     return {"status": True, "data": {"credit_note": note.number}}
 ```
 
-Below the limit it credits the invoice. Otherwise `billing_errors` answers 200 with `data.approval`, and the credit note is made when another person approves it, over REST or with `approvals.approve(approval, request)`. `attempts.run` closes an online payment that is still open on the invoice.
+Below the limit it credits the invoice. Otherwise `billing_errors` answers 200 with `data.approval`, and the credit note is made when another person approves it, over REST or with `approvals.approve(approval, request)`. A group key that [does not act as a person](access.md#second-approval) gets 403 `person_needed` instead. `attempts.run` closes an online payment that is still open on the invoice.
 
 **Tax**, with a rate that the business types in, here 8.25% on everything sent to one place:
 

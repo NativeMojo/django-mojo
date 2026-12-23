@@ -49,7 +49,17 @@ def _recent(event):
         data__has_key="limit_amount").values_list("data__limit_amount", flat=True))
 
 
+def _person(request):
+    """The person behind a request: signed in, or whom a key acts as. A group key that
+    only names a person, or nobody, has none."""
+    key = getattr(request, "api_key", None)
+    return None if key is not None and not key.override_user else _resolve_stamp_actor(request)
+
+
 def _save_request(request, issuer, kind, values, reason="", **fields):
+    if _person(request) is None:    # or nobody could tell whether someone else approves it
+        raise BillingError("person_needed", "This needs a second person, so a person must ask for "
+                           "it. Sign in, or use an API key that acts as a person")
     row = ApprovalRequest(
         issuer=issuer, kind=kind, values=values, reason=reason,
         requested_by=_resolve_stamp_actor(request), requested_actor=ledger.actor_of(request),
@@ -153,9 +163,11 @@ def approve(approval, request, expected_revision=None):
     if row.shown_status() != "waiting":
         raise BillingError("wrong_state", f"This request is {row.shown_status()}")
     ledger.check(row, expected_revision)
-    # A person decides. A key does so only when it acts as its person.
-    user, key = _resolve_stamp_actor(request), getattr(request, "api_key", None)
-    if user is None or user.pk in _involved(row) or (key is not None and not key.override_user):
+    if row.requested_actor.get("user_id") is None:      # saved before a person had to ask
+        raise BillingError("person_needed", "An API key asked for this, not a person. Reject it, "
+                           "and let a person ask again")
+    user = _person(request)
+    if user is None or user.pk in _involved(row):
         raise BillingError("own_request", "A person who was not part of this must approve it")
     try:
         with transaction.atomic():

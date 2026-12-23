@@ -31,6 +31,7 @@ Everything marked **Later** is a design contract and does not exist yet. Online 
 | 400 | `idempotency_key_required` | Send a request ID |
 | 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On a `live` account, the server is not set up for [live money](../../django_developer/billing/access.md#who-can-grant-them) yet. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider, a pay link or an accounting connection, the server's settings do not allow it. On `send`, email is switched off. `error` says which. |
 | 403 | `own_request` | Another person must approve this request, signed in or with a key that acts as them |
+| 403 | `person_needed` | This amount needs a [second person](#second-approval), so a person must ask for it, signed in or with a key that acts as them. Nothing was saved. On `approve`: a key asked for this one. Reject it, and let a person ask again. |
 | 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On `guest/`, a link that does not work, for whatever reason. On a new subscription, a plan that is not there or takes no new ones. |
 | 409 | `record_changed` | Someone else changed it. Reload. On `my/autopay`, the words changed: show them again. |
 | 409 | `idempotency_conflict` | This request ID was used for something else |
@@ -58,6 +59,7 @@ Give the group's API key the billing permissions the integration needs, and call
 | Read accounts, subscriptions, invoices, payments, online payment attempts, discounts and credit notes | `view_billing` |
 | Create accounts, start and end subscriptions, price, create, issue and email invoices, give discounts, tax exemptions and credit notes | `manage_billing` |
 | Record payments, returns and goodwill | `record_payments` |
+| Do any of this from the business's [approval limit](#second-approval) up | The same, on a key that [acts as a person](../account/api_keys.md) and that this person holds in the group. Another key gets `person_needed`. |
 | Reject what waits for a second person. To approve, use a separate key that [acts as a person](../account/api_keys.md). Then that person's permissions in the group count, not the key's. | `approve_money` |
 | Let customers pay online, use autopay and approve charges from its own pages, through the [`my/` endpoints](#customer-endpoints) | `view_account_billing` and `pay_account_billing` |
 | Let customers end a subscription there | `change_account_plan` |
@@ -850,7 +852,7 @@ When the issuer has a `second_approval_amount`, these can wait for another perso
 - Show that it waits, and keep the request ID. The same call with the same ID returns this request while it waits, and the record itself once it is approved. After it was rejected, failed or expired, the ID still returns that request. Ask again with a new one. An issuer edit has no request ID: the same edit finds the waiting request.
 - To decide, post `{"approve": {...}}` or `{"reject": {..., "reason": "..."}}` to `approval/<id>`, with `idempotency_key` and the request's own `expected_revision`. The reply is the approval, not the money record.
 - **`approve` can answer 200 without doing it.** Read `status`: `approved`, with the new or changed record in `result_id`, or `failed`, with the reason in `error`. Nothing moved when it failed.
-- Whoever asked gets 403 `own_request` on `approve`, and so does anyone who created or changed that draft when it is about an `issue`. So does a group API key, unless it acts as a person (`override_user`). Whoever asked can still `reject` it to take it back, if they have `approve_money`.
+- Whoever asked gets 403 `own_request` on `approve`, and so does anyone who created or changed that draft when it is about an `issue`. So does a group API key, unless it acts as a person (`override_user`). Such a key cannot ask either: it gets 403 `person_needed`, and nothing is saved. Whoever asked can still `reject` it to take it back, if they have `approve_money`.
 - List what waits with `state=waiting`. A request older than 7 days still has that `state`, but shows `status` `expired`.
 
 | Field of `approval` | Notes |
