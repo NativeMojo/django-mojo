@@ -149,8 +149,8 @@ main{max-width:none;padding:0}
   // The bank details are on a page of the payment provider.
   async function waitForTransfer(payment) {
     if (!await load()) return;
-    const digits = new Intl.NumberFormat("en", {style: "currency", currency: payment.currency})
-      .resolvedOptions().maximumFractionDigits;
+    // As many decimals as the server wrote. A browser has other rules for some currencies.
+    const digits = (bill.balance_text.split(".")[1] || "").length;
     const missing = (payment.transfer.missing_amount / 10 ** digits).toLocaleString(
       "en", {minimumFractionDigits: digits, maximumFractionDigits: digits});
     const link = document.createElement("a");

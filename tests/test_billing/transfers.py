@@ -361,6 +361,8 @@ def test_taken_back_unmatched(opts):
     assert (row.payment_id, row.amount) == (None, 7000000), "nobody can tell which one"
     assert _incidents(UNMATCHED, account=account.pk).count() == 1, "so a person is asked, once"
     assert _kinds(account, before) == [] and [_owes(bill)[0] for bill in bills] == ["paid", "paid"], "no bill changes"
+    listed = w.staff("view_billing").get("dispute", account=account.pk, payment__isnull="true").json["data"]
+    assert [each["id"] for each in listed] == [row.pk], f"who looks for work finds it in the list: {listed}"
     other = w.issued(account, 100)
     assert bt.refusal(_use, other) == "wrong_state", "and no other transfer is used until then"
     payments = [bill.allocations.get().payment for bill in bills]
