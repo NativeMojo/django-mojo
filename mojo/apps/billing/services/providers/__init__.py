@@ -7,6 +7,7 @@ from mojo.apps.billing.models import BillingProvider
 
 PROVIDERS = {
     "fake": "mojo.apps.billing.services.providers.fake.FakeProvider",
+    "stripe": "mojo.apps.billing.services.providers.stripe.StripeProvider",
 }
 
 
