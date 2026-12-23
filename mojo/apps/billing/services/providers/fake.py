@@ -402,14 +402,14 @@ class FakeProvider(BillingProviderBase):
                           currency=currency, method_kind="card", methods=methods, guest=guest,
                           form_secret=f"fcs_secret_{secrets.token_hex(24)}" if embedded else "")
 
-    def start_transfer(self, reference, customer_ref, amount, currency, description):
+    def start_transfer(self, reference, customer_ref, amount, currency, description, guest=False):
         with self.sandbox.lock():
             row = self.sandbox.find("payments", reference=reference)
             if row is None:
                 row = self.sandbox.add_payment(
                     "action_required", reference=reference, customer_ref=customer_ref,
                     account_ref=self.sandbox.account_ref, mode=self.mode, amount=amount,
-                    currency=currency, method_kind="bank", is_transfer=True)
+                    currency=currency, method_kind="bank", is_transfer=True, guest=guest)
                 self.sandbox.use_funds(row)
                 self.sandbox.put("payments", row.ref, row)
             return self._state(row)

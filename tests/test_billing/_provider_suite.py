@@ -55,11 +55,11 @@ def _start(driver, customer, amount=1250, reference=None, **values):
         "expires_at": dates.utcnow() + datetime.timedelta(minutes=30), **values})
 
 
-def transfer(driver, customer, reference=None):
+def transfer(driver, customer, reference=None, **values):
     """A bank transfer that billing asks this customer for."""
     return driver.provider.call(
         "start_transfer", reference=reference or uuid.uuid4().hex, customer_ref=customer, amount=1250,
-        currency="USD", description="INV-1")
+        currency="USD", description="INV-1", **values)
 
 
 def _paid(driver, customer=None, *outcomes, **values):

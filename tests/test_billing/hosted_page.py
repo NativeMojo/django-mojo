@@ -94,11 +94,16 @@ def test_transfer(opts):
         assert (shown["buttons"], shown["says"]) == (before, ""), f"{ways}: {shown}"
         if after is None:
             continue
-        shown = _press(opts, "transfer", bill=bill, reply=started, payment=waiting)
-        assert shown["says"] == "Waiting for your bank transfer. Still missing: USD 1,234.50. See the bank details", \
-            f"{ways}: {shown}"
-        assert shown["link"] == [details["url"], "_blank"], f"the details open beside this page: {shown}"
-        assert shown["buttons"] == after and shown["went"] == [], f"{ways}: they can still pay in another way: {shown}"
+        for name, buttons in (("pressed", ["transfer"]), ("the link opened again", [])):
+            shown = _press(opts, *buttons, bill=bill, reply=started, payment=waiting)
+            assert shown["says"] == "Waiting for your bank transfer. Still missing: USD 1,234.50. See the bank details", \
+                f"{ways}, {name}: {shown}"
+            assert shown["link"] == [details["url"], "_blank"], f"the details open beside this page: {shown}"
+            assert shown["buttons"] == after and shown["went"] == [], \
+                f"{ways}, {name}: they can still pay in another way: {shown}"
+    for status in ("canceled", "failed", "cleared", "waiting"):
+        shown = _press(opts, bill=bill, payment={**waiting, "status": status, "transfer": None})
+        assert (shown["says"], shown["buttons"]) == ("", ["transfer"]), f"opened after one that is {status}: {shown}"
     lost = [500, {}]
     sent = _press(opts, "transfer", "transfer", "pay", "transfer", bill=bill | {"pay_with": ["card", "bank_transfer"]},
                   reply=lost)["sent"]

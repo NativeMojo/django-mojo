@@ -526,8 +526,13 @@ def test_guest_customer_is_emptied(opts):
     assert stripe.shows(stripe.objects[page.ref]) == (None, []), "the next page shows nothing of it"
     left = {name: stripe.objects[guest][name] for name in ("name", "email", "phone", "address")}
     assert not any(left.values()), f"because all of it is gone: {left}"
+    stripe.objects[guest].update(name="Second Guest", email="second@example.com")
+    suite.transfer(driver, guest, guest=True)
+    left = {name: stripe.objects[guest][name] for name in left}
+    assert not any(left.values()), f"and before the next bank transfer: {left}"
     own = driver.customer()
     driver.start(own)
+    suite.transfer(driver, own)
     assert stripe.objects[own]["email"] == "ap@example.com", "the account's own customer keeps theirs"
 
 

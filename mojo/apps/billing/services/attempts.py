@@ -165,7 +165,7 @@ def start(attempt, return_url=None, embedded=False, transfer=False):
         if attempt.source == STAFF:
             state = provider.call("charge_funds", **values)
         elif transfer:
-            state = provider.call("start_transfer", **values)
+            state = provider.call("start_transfer", guest=attempt.source == GUEST, **values)
         elif attempt.payment_method_id:
             state = provider.call(
                 "charge_saved_method", method_ref=attempt.payment_method.provider_ref,

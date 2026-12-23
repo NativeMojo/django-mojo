@@ -1,7 +1,8 @@
 // Runs the pay page's own script against a small stand-in for a browser. The page is on
 // stdin. The first argument says which buttons to `press`, what the server has to `reply` to
-// that, how the `payment` is doing then, and what the `bill` has besides. With `gone` the server
-// knows the link no more after the first one. Prints what the customer sees after that.
+// that, how the `payment` is doing then, or from the start when nothing is pressed, and what the
+// `bill` has besides. With `gone` the server knows the link no more after the first one. Prints
+// what the customer sees after that. A button they cannot press is `off`.
 const vm = require("node:vm");
 const page = require("node:fs").readFileSync(0, "utf8");
 const script = page.match(/<script nonce="[^"]*">([\s\S]*?)<\/script>/)[1];
@@ -32,7 +33,9 @@ vm.runInNewContext(script, {
   fetch: async (path, {body}) => {
     if (path === "pay") sent.push(JSON.parse(body));
     if (path === "pay" || (gone && pressed)) return answer(...reply);
-    return answer(200, {status: true, data: path === "payment" ? payment : bill});
+    if (path === "invoice") return answer(200, {status: true, data: bill});
+    if (payment && (pressed || !press.length)) return answer(200, {status: true, data: payment});
+    return answer(404, {status: false, error_code: "not_found"});
   },
 });
 
@@ -46,6 +49,6 @@ vm.runInNewContext(script, {
   const back = !at("bar").hidden && !at("back").hidden;
   console.log(JSON.stringify({
     says: at("say").textContent, link, sent, went,
-    buttons: ["pay", "transfer"].filter((id) => !at(id).hidden && !at(id).disabled),
+    buttons: ["pay", "transfer"].filter((id) => !at(id).hidden).map((id) => id + (at(id).disabled ? " off" : "")),
     back: back ? [at("back").href, at("back_label").textContent] : null}));
 })();

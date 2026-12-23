@@ -169,9 +169,10 @@ class BillingProviderBase:
         project's own page: `form_secret` and no `redirect_url`."""
         raise NotImplementedError
 
-    def start_transfer(self, reference, customer_ref, amount, currency, description):
+    def start_transfer(self, reference, customer_ref, amount, currency, description, guest=False):
         """Ask for a bank transfer. It waits with an `instructions_url`, or is paid at once
-        from money this customer sent earlier. The same `reference` never asks twice."""
+        from money this customer sent earlier. The same `reference` never asks twice. A `guest`
+        is as in `start_payment`."""
         raise NotImplementedError
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,

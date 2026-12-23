@@ -234,7 +234,11 @@ main{max-width:none;padding:0}
 
   async function start() {
     if (!token) return say("Open the link in your email again.", true);
-    if (await load() && keep.get(TRIED)) follow();
+    if (!await load()) return;
+    if (keep.get(TRIED)) return follow();
+    // A transfer from a link takes days, so this may be another tab or device.
+    const payment = await post(paths.payment).catch(() => null);
+    if (payment && payment.status === "awaiting_transfer") waitForTransfer(payment);
   }
 
   at("invoice").addEventListener("click", () => show("invoice"));

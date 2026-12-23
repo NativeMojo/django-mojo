@@ -150,12 +150,16 @@ class StripeProvider(BillingProviderBase):
             payment_method_options={name: OPTIONS[name] for name in types if name in OPTIONS},
             wallet_options={"link": {"display": "never"}}, **back, **values)
 
+    def _empty(self, customer_ref):
+        """Take off what an earlier guest typed on a page."""
+        self.api.post(f"customers/{customer_ref}", name="", email="", address="", phone="")
+
     def start_payment(self, reference, customer_ref, amount, currency, description, return_url,
                       expires_at, methods, guest=False, embedded=False):
         if not methods:         # Stripe would choose them itself
             raise ProviderRefused()
-        if guest:       # what an earlier guest typed on a page
-            self.api.post(f"customers/{customer_ref}", name="", email="", address="", phone="")
+        if guest:
+            self._empty(customer_ref)
         ours = {REFERENCE: reference}
         page = self._page(
             reference, [TYPES[name] for name in methods], return_url, embedded, mode="payment",
@@ -199,7 +203,9 @@ class StripeProvider(BillingProviderBase):
             raise ProviderRefused(state.failure_code)
         return state
 
-    def start_transfer(self, reference, customer_ref, amount, currency, description):
+    def start_transfer(self, reference, customer_ref, amount, currency, description, guest=False):
+        if guest:       # Stripe can email the bank details to this customer
+            self._empty(customer_ref)
         return self._charge(
             reference, customer_ref, amount, currency, description, TRANSFER,
             payment_method_data={"type": TRANSFER},

@@ -34,7 +34,7 @@ Each business decides on its [issuer](records.md#who-is-billing-and-who-pays) wh
 | `transfer_wait_days` | 14 | How long after its due date a bill waits for a bank transfer |
 
 - They count when a payment starts or arrives, also for bills that are out already. What the provider cannot take is left out too. `attempts.allowed(invoice, amount)` lists what is left: `card`, `bank_debit`, `bank_transfer`.
-- `invoice.ways_to_pay()` lists what can pay its balance now. Customers get it as `pay_with`, so that their page shows the right buttons: one for a card or a bank debit, and one for a bank transfer.
+- `invoice.ways_to_pay()` lists what can pay its balance now. Customers get it as `pay_with`, so that their page shows the right buttons: one for a card or a bank debit, and one for a bank transfer. While a bank transfer is waited for, they show its details instead of that second button.
 - When nothing is left, `can_pay_online` is false and `start_payment` is refused with `over_limit`. So is a saved method over its limit, and a page or a form when only a bank transfer is left. For autopay it counts as having no method.
 
 ### Bank transfers
@@ -410,7 +410,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | `save_method` | `list_methods(customer_ref)` | Rows of `ref`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `needs_action` |
 | `save_method` | `remove_method(ref)` | Nothing. No error when it is already gone. |
 | `refund` | `refund(reference, payment_ref, amount, currency, email)` | Nothing. No error means accepted. `get_payment` says what became of it. |
-| `bank_transfer` | `start_transfer(reference, customer_ref, amount, currency, description)` | A payment state. It waits with an `instructions_url`, or has `succeeded` when money that this customer sent earlier covers it. |
+| `bank_transfer` | `start_transfer(reference, customer_ref, amount, currency, description, guest=False)` | A payment state. It waits with an `instructions_url`, or has `succeeded` when money that this customer sent earlier covers it. |
 | `bank_transfer` | `get_funds(customer_ref, currency)` | Money sent by bank transfer: `unused_amount`, which no payment has taken; `reversals`, taken back by the bank after a payment had used it; `kept`, moved to the business unused |
 | `bank_transfer` | `charge_funds(reference, customer_ref, amount, currency, description)` | A payment state, paid from that unused money. With less than `amount` it takes nothing: `insufficient_funds`. |
 | `transactions` | `list_transactions(since, until)` | What moved the balance: rows with `kind`, `gross`, `fee` and `net` |
@@ -418,7 +418,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 
 - A method outside `capabilities` is refused with `not_supported` before it is called. The [daily check](#the-daily-check) needs `transactions` and `payouts`.
 - The same `reference` never makes a second customer, payment, charge or refund. It returns the first one. A provider may forget a refund's after a day, so look for it in `get_payment(...).refunds` before sending one again.
-- `guest=True` means that whoever pays came by a [pay link](access.md#pay-by-link) and is not signed in. The page must not show, use or save a payment method of this customer, and must not show an email. `customer_ref` must then be a customer made only for guests, without a name, an email or a saved method, because a provider can write what a guest types onto it.
+- `guest=True` means that whoever pays came by a [pay link](access.md#pay-by-link) and is not signed in. The page must not show, use or save a payment method of this customer, and must not show an email. `customer_ref` must then be a customer made only for guests, without a name, an email or a saved method, because a provider can write what a guest types onto it. Take that off before the next guest's page or bank transfer.
 - `charge_saved_method` without a `return_url` means the customer is not there. When the bank wants them, return the state `action_required`, not a refusal.
 - Raise `ProviderRefused(failure_code)` for a definite no. Raise `ProviderUnavailable()` whenever the outcome is not known, such as a timeout. Raise `WebhookRefused()` for a signature that is wrong or too old. When a read is refused, billing treats it as no answer, because it says nothing about the payment.
 - `object_kind` is `payment`, or `methods` or `funds` with the customer as `object_ref`. `funds` means that their bank transfers changed, and billing reads them again. Any other is stored as `ignored`. Report a refund, a dispute and a bank return as `payment`.

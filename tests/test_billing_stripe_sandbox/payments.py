@@ -91,10 +91,10 @@ class Shop:
             customer, amount, allowed_payment_method_types=[DEBIT], payment_method=method, mandate_data=AGREED,
             setup_future_usage="off_session")["id"], method
 
-    def transfer(self, customer, amount):
+    def transfer(self, customer, amount, guest=False):
         """Billing asks for a bank transfer. Returns it, and the reference the bank is given."""
         values = dict(reference=uuid.uuid4().hex, customer_ref=customer, amount=amount, currency="USD",
-                      description="INV-TEST")
+                      description="INV-TEST", guest=guest)
         state = self.call("start_transfer", **values)
         assert state.status == "action_required" and state.instructions_url, f"it says where to send it: {state}"
         assert self.call("start_transfer", **values).ref == state.ref, "asked twice is one transfer"
@@ -251,6 +251,11 @@ def test_transfer(opts):
     used = shop.call("charge_funds", reference=uuid.uuid4().hex, amount=500, **values)
     assert (used.status, used.amount) == ("succeeded", 500), f"{used}"
     shop.funds(customer, lambda found: found.unused_amount == 0, "all of it is used")
+
+    guest = shop.customer("guest@example.com")
+    ref, _ = shop.transfer(guest, 4000, guest=True)
+    assert not shop.api.get(f"customers/{guest}")["email"], "a guest's transfer has nobody's email"
+    shop.call("cancel_payment", ref)
 
     other = shop.customer()
     ref, code = shop.transfer(other, 4000)

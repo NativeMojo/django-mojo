@@ -283,6 +283,8 @@ def test_transfer(opts):
     assert got["transfer"]["url"].startswith("https://") and set(got["transfer"]) == {
         "url", "waits_until", "missing_amount"}, f"their own has the details: {got}"
     assert (mine.customer.is_guest, theirs.customer.is_guest) == (True, False), "each has its own"
+    assert [sandbox.payment(one.provider_ref).guest for one in (mine, theirs)] == [True, False], \
+        "and the provider is told who is a guest"
     sandbox.fund(mine.customer.provider_ref, 3000)
     _look(mine)
     assert _guest(opts, "payment", token).json["data"]["status"] == "cleared", "then all of it is there"
