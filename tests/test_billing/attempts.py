@@ -238,6 +238,17 @@ def test_at_once(opts):
     bt.assert_books(account)
 
 
+@th.django_unit_test("online payment: ten webhooks for one payment at once are all read to the end")
+def test_burst(opts):
+    from mojo.apps.billing.services import attempts
+    w, sandbox, account = _world(opts, "att-burst")
+    paid = w.start(w.issued(account))
+    sandbox.complete(paid.provider_ref, "succeeded")
+    got = bt.at_once(10, lambda _: attempts.sync(paid).status)
+    assert got == ["succeeded"] * 10, f"none gives up because the others were quicker: {got}"
+    bt.assert_books(account)
+
+
 @th.django_unit_test("online payment: an answer that comes late cannot undo a newer one")
 def test_late_answer(opts):
     from mojo.apps.billing.services import attempts, methods, providers

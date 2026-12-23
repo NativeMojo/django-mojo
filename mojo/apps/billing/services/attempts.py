@@ -21,7 +21,7 @@ EXPIRES = datetime.timedelta(minutes=30)
 RETRY = datetime.timedelta(minutes=5)       # nobody knows yet, or it has expired
 WAIT = datetime.timedelta(hours=6)          # a bank debit or transfer takes days
 POLL = datetime.timedelta(seconds=3)
-TRIES = 6                   # several requests may read one attempt at once
+TRIES = 12                  # a provider sends many webhooks for one payment at once
 LOST = datetime.timedelta(days=14)          # longer than any bank debit takes
 MAX_DUE = 200
 OFFERS = {"card": "card", "bank": "bank_debit"}     # what a saved method is charged as
