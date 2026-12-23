@@ -3,6 +3,7 @@
 import textwrap
 from urllib.parse import urlparse
 
+from mojo.apps.aws.services import costs
 from mojo.apps.aws.services import infra_drift
 from mojo.apps.aws.services import version_drift
 from mojo.apps.aws.services.aws_check import _safe_slug
@@ -220,6 +221,23 @@ def capacity_batch(job):
     result = capacity.run_batch(batch_id)
     job.add_log(f"capacity batch {batch_id} finished: {result}")
     return result
+
+
+def read_costs(job):
+    """Read the AWS bill once and save it.
+
+    Published max_retries=0, because every request costs money. A failed read
+    is saved with its reason and the page says so; tomorrow's run tries again.
+    """
+    row = costs.read_costs()
+    outcome = "saved" if row.ok else f"failed ({row.reason})"
+    message = f"AWS costs read {outcome} with {row.requests} paid request(s)"
+    if row.projection_reason:
+        message += f"; no projection ({row.projection_reason})"
+    if not row.ok:
+        logger.warning(message)
+    job.add_log(message)
+    return outcome
 
 
 def check_version_drift(job):

@@ -11,6 +11,7 @@ from .email_template import EmailTemplate
 from .cloudwatch_alarm import CloudWatchAlarm
 from .cloudwatch_alarm_transition import CloudWatchAlarmTransition
 from .guardduty_finding import GuardDutyFinding
+from .aws_cost_read import AWSCostRead
 
 __all__ = [
     "EmailDomain",
@@ -22,4 +23,5 @@ __all__ = [
     "CloudWatchAlarm",
     "CloudWatchAlarmTransition",
     "GuardDutyFinding",
+    "AWSCostRead",
 ]

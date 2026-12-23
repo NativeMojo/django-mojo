@@ -7,5 +7,6 @@ from .send import *
 from .templates import *
 from .cloudwatch import *
 from .maintenance import *
+from .costs import *
 from .capacity import *
 from .email_admin import *
