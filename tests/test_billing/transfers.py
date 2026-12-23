@@ -345,7 +345,7 @@ def test_taken_back(opts):
 @th.django_unit_test("bank transfer, case 11b and c: staff say which payment a returned one had paid")
 def test_taken_back_unmatched(opts):
     from mojo.apps.billing.models import Dispute
-    from mojo.apps.billing.services import disputes
+    from mojo.apps.billing.services import disputes, invoices
     w, sandbox, account = _world(opts, "trf-which")
     bills = [w.issued(account, amount) for amount in (5000000, 2000000)]
     first = _choose(w, sandbox, bills[0])
@@ -370,6 +370,12 @@ def test_taken_back_unmatched(opts):
     sandbox.complete(card.provider_ref, "succeeded")
     from mojo.apps.billing.services import attempts
     attempts.sync(card)
+
+    def ship():
+        """May the goods leave, and is it because of a dispute: both transfers' bills, then the card's."""
+        found = [invoices.status(bt.fresh(bill)) for bill in (*bills, other)]
+        return [(one.funds_cleared, one.is_disputed) for one in found]
+    assert ship() == [(False, True), (False, True), (True, False)], f"it may be either transfer, never the card: {ship()}"
     stranger = _paid(w, sandbox, w.issued(w.account(mode="test"), 500))
     for wrong in (card.payment, stranger, w.pay(account, 5, method_kind="bank")):
         assert bt.refusal(disputes.set_payment, row, wrong.pk) == "not_found", "only a transfer of this account"
@@ -386,8 +392,10 @@ def test_taken_back_unmatched(opts):
         f"it takes what that one has, and the rest waits: {rest.amount}"
     assert bt.refusal(disputes.set_payment, row, payments[1].pk) == "wrong_state", "that part is settled"
     assert bt.refusal(disputes.set_payment, rest, payments[0].pk) == "wrong_state", "nothing is left of the first"
+    assert ship() == [(False, False), (False, True), (True, False)], f"the other one still may be meant: {ship()}"
     disputes.set_payment(rest, payments[1].pk)
     assert [_owes(bill) for bill in bills] == [("open", 5000000), ("open", 2000000)], "both are owed again"
+    assert ship() == [(False, False), (False, False), (True, False)], f"nothing waits for an answer: {ship()}"
     assert _kinds(account, before).count("payment.returned") == 2, f"{_kinds(account, before)}"
     _news(sandbox, customer)
     assert Dispute.objects.filter(account=account).count() == 2, "and it is not found again"

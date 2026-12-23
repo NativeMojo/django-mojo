@@ -36,6 +36,13 @@ def _owes(bill):
     return row.shown_status(), row.balance_amount
 
 
+def _ship(bill):
+    """May the goods leave, and does a dispute say why not?"""
+    from mojo.apps.billing.services import invoices
+    row = invoices.status(bill)
+    return row.funds_cleared, row.is_disputed
+
+
 @th.django_unit_test("returned debit, case 4: 220.00 comes back on day 3")
 def test_returned_debit(opts):
     from mojo.apps.billing.models import BillingEvent, Dispute
@@ -70,7 +77,7 @@ def test_dispute(opts):
         attempt, before = _paid(w, sandbox, bill), len(_kinds(account))
         ref = sandbox.dispute(attempt.provider_ref)
         assert _read(attempt) == ("returned", 5000, 0) and _owes(bill) == ("open", 5000), "gone from the day it opens"
-        assert bt.fresh(bill).is_disputed is True, "and it says why"
+        assert bt.fresh(bill).is_disputed is True and _ship(bill)[0] is False, "and it says why"
         assert _kinds(account, before) == ["dispute.opened", "payment.returned", "invoice.reopened"], \
             f"{_kinds(account, before)}"
         return account, bill, attempt, ref, before + 3
@@ -88,6 +95,7 @@ def test_dispute(opts):
         f"{_kinds(account, before)}"
     row = bt.fresh(row)
     assert (row.status, row.taken_amount, bt.fresh(bill).is_disputed) == ("won", 0, False) and row.closed_at, "over"
+    assert _ship(bill) == (True, False), "and goods may leave"
     first = next(documents.read(BillingEvent.objects.filter(account=account, kind="payment.cleared")))
     assert (first.total_amount, [line.amount for line in first.lines]) == (-5000, [-5000]), \
         f"accounting still has one payment of 50.00: {first.lines}"
@@ -96,6 +104,7 @@ def test_dispute(opts):
     w.pay(account, 5000, bill)
     sandbox.settle_dispute(ref, "won")
     assert _read(attempt) == ("cleared", 0, 0) and _owes(bill) == ("paid", 0), "paid again meanwhile"
+    assert _ship(bill) == (True, False), "with money that nobody asks for"
     assert bt.fresh(account).credit_amount == 5000, "so it is credit"
 
     account, bill, attempt, ref, _ = opened()
@@ -103,10 +112,12 @@ def test_dispute(opts):
     sandbox.settle_dispute(ref, "won")
     assert _read(attempt) == ("cleared", 0, 0) and _owes(bill) == ("paid", 0), "written off meanwhile"
     assert (bt.fresh(bill).written_off_amount, bt.fresh(account).credit_amount) == (0, 0), "it is paid after all"
+    assert _ship(bill) == (True, False), "so goods may leave"
 
     account, bill, attempt, ref, before = opened()
     sandbox.settle_dispute(ref, "lost")
     assert _read(attempt) == ("returned", 5000, 0) and _owes(bill) == ("open", 5000), "lost: nothing more moves"
+    assert _ship(bill) == (False, False), "it is not paid"
     assert _kinds(account, before) == ["dispute.closed"] and bt.fresh(bill).is_disputed is False, "and it is over"
 
     account = w.account(mode="test")
@@ -118,6 +129,63 @@ def test_dispute(opts):
     sandbox.settle_dispute(ref, "won")
     assert _read(attempt) == ("cleared", 0, 2000) and _owes(bill) == ("paid", 0), \
         "won: the bill first, and what staff sent back is still short"
+    assert _ship(bill) == (False, False) and invoices.status(bill).has_shortfall, "so goods still wait"
+
+
+@th.django_unit_test("dispute, case 6: a part was refunded before, so it takes the other part")
+def test_after_a_refund(opts):
+    from mojo.apps.billing.services import credits, refunds
+    w, sandbox, account = _world(opts, "dis-rest")
+    bill = w.issued(account, 5000)
+    attempt = _paid(w, sandbox, bill)
+    credits.credit(bill, "Late", lines=[{"line": bill.lines.get().pk, "amount": 2000}])
+    refunds.send(refunds.create(attempt.payment, "Late", bt.new_key()))
+    before = len(_kinds(account))
+    ref = sandbox.dispute(attempt.provider_ref, 3000)
+    assert _read(attempt) == ("returned", 3000, 0) and _owes(bill) == ("open", 3000), "20.00 and 30.00 is all of it"
+    assert _kinds(account, before) == ["dispute.opened", "payment.returned", "invoice.reopened"], \
+        f"{_kinds(account, before)}"
+    sandbox.settle_dispute(ref, "won")
+    assert _read(attempt) == ("cleared", 0, 0) and _owes(bill) == ("paid", 0), "won: the 30.00 is back"
+    assert bt.fresh(account).credit_amount == 0 and _ship(bill) == (True, False), "and nothing else moved"
+
+
+@th.django_unit_test("dispute, case 13f and h: goods wait for the money that pays the bill now, not for what paid it once")
+def test_clear_to_ship(opts):
+    from mojo.apps.billing.services import credits, payments
+    w, sandbox, account = _world(opts, "dis-ship")
+    first, second, other = w.issued(account, 5000), w.issued(account, 2000), w.issued(account, 700)
+    attempt = _paid(w, sandbox, first)
+    credits.credit(first, "Late", lines=[{"line": first.lines.get().pk, "amount": 2000}])
+    payments.use_credit(second)
+    _paid(w, sandbox, other)
+    ref = sandbox.dispute(attempt.provider_ref, is_question=True)
+    assert _read(attempt) == ("cleared", 0, 0), "f: only a question"
+    assert (_ship(first), _ship(second)) == ((False, True), (False, True)), "f: also what its credit paid waits"
+    assert _ship(other) == (True, False), "f: and nothing else of this customer"
+    sandbox.settle_dispute(ref, "won")
+    _read(attempt)
+    assert (_ship(first), _ship(second)) == ((True, False), (True, False)), "f: closed in our favour"
+
+    credits.credit(second, "Late", lines=[{"line": second.lines.get().pk, "amount": 2000}])
+    third = w.issued(account, 2000)
+    ref = sandbox.dispute(attempt.provider_ref, is_question=True)
+    _read(attempt)
+    payments.use_credit(third)
+    assert _ship(third) == (False, True), "f: credit from that payment that is used after the question waits too"
+    sandbox.settle_dispute(ref, "won")
+    _read(attempt)
+
+    bill = w.issued(account, 5000)
+    attempt = _paid(w, sandbox, bill)
+    ref = sandbox.dispute(attempt.provider_ref)
+    assert _read(attempt)[0] == "returned" and _ship(bill)[0] is False, "h: the money is gone"
+    _paid(w, sandbox, bill)
+    assert _owes(bill) == ("paid", 0) and bt.fresh(bill).is_disputed is True, "h: they pay again, and autopay still waits"
+    assert _ship(bill) == (True, False), "h: goods may leave, though the dispute is open for months"
+    sandbox.settle_dispute(ref, "lost")
+    _read(attempt)
+    assert _ship(bill) == (True, False), "h: and its end changes nothing"
 
 
 @th.django_unit_test("dispute: a bank's question moves nothing until it takes the money")

@@ -7,7 +7,7 @@ from objict import objict
 from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import Invoice, Payment, PaymentAllocation
+from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAllocation
 from mojo.apps.billing.services import autopay, documents, drafts, inputs, ledger, pricing
 
 
@@ -144,29 +144,36 @@ def write_off(invoice, reason=None, key=None, expected_revision=None, request=No
 def status(invoice):
     """Whether an invoice is paid, and whether goods may leave: `funds_cleared`.
 
-    That is no while a payment on it is held, or is short of money that was sent back,
-    also when it pays other invoices too, and while a dispute is open. Money can go back
-    at any time, so ask again right before the goods leave.
+    Only payments that still pay it count. It is no while one of them is held, is short
+    of money that was sent back, has an open dispute, or may be the bank transfer that a
+    bank took back and nobody has matched yet. That holds for every invoice such a payment
+    pays. Money can go back at any time, so ask again right before the goods leave.
 
     Safe inside a transaction: no lock, no write, no commit. It must stay one
     query. With two, a payment returned between them would be reported as cleared.
     """
-    def paying(**match):
-        return (PaymentAllocation.objects.filter(invoice=OuterRef("pk"), **match)
+    def paying(*asked, **match):
+        return (PaymentAllocation.objects.filter(*asked, invoice=OuterRef("pk"), **match)
                 .values("payment", "payment__hold_until")
                 .annotate(net=Sum("amount")).filter(net__gt=0))
     held = (paying(payment__hold_until__gt=dates.utcnow())
             .order_by("-payment__hold_until").values("payment__hold_until")[:1])
+    unmatched = Dispute.objects.filter(account=OuterRef("payment__account"), payment=None)
     row = Invoice.objects.annotate(
         held_until=Subquery(held),
-        has_shortfall=Exists(paying(payment__shortfall_amount__gt=0))).get(pk=invoice.pk)
-    paid = row.shown_status() == "paid"
+        has_shortfall=Exists(paying(payment__shortfall_amount__gt=0)),
+        # Not the invoice's own is_disputed, which also marks what such a payment paid once.
+        has_dispute=Exists(paying(payment__disputes__status="open")),
+        has_unmatched=Exists(paying(
+            Exists(unmatched), payment__method_kind="bank", payment__attempt__isnull=False)),
+    ).get(pk=invoice.pk)
+    paid, is_disputed = row.shown_status() == "paid", row.has_dispute or row.has_unmatched
     return objict(state=row.state, status=row.shown_status(), mode=row.mode,
                   currency=row.currency, total_amount=row.total_amount,
                   balance_amount=row.balance_amount, credited_amount=row.credited_amount,
                   pending_amount=row.pending_amount,
                   is_paid=paid,
                   funds_cleared=paid and not (
-                      row.held_until or row.has_shortfall or row.is_disputed),
+                      row.held_until or row.has_shortfall or is_disputed),
                   hold_until=row.held_until, has_shortfall=row.has_shortfall,
-                  is_disputed=row.is_disputed)
+                  is_disputed=is_disputed)
