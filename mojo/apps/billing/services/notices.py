@@ -97,13 +97,17 @@ def _about(event):
         # By staff it is often to correct a mistake. In a dispute the customer asked for it.
         if "attempt" not in event.data or event.data.get("dispute_kind") == "dispute":
             return None
-        invoice = payment.attempt.invoice
+        # The bill it was for, or one that its money paid later, as credit.
+        covered = payment.allocations.filter(invoice__balance_amount__gt=0).order_by("pk").first()
+        if covered is None:
+            return None
+        invoice = covered.invoice
     if event.kind == "payment.failed" and PaymentAttempt.objects.filter(
             uuid=event.data["attempt"], source=STAFF).exists():
         return None                         # staff tried it, not the customer
     if event.kind == "autopay.failed" and event.data["failure_code"] != "no_method":
         return None                         # the payment's own event said it
-    if not invoice.balance_amount:
+    if not invoice.balance_amount or invoice.payment_on_its_way():
         return None
     reason = REASONS.get(event.kind) or FAILURES[event.data["failure_code"]]
     return [(invoice, {})], {"reason": reason, "amount": event.data["amount"],

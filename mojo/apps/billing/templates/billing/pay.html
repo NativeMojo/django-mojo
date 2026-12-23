@@ -29,7 +29,7 @@ button:disabled{opacity:.6;cursor:default}
 #again{display:block;margin:0 auto}
 @media (max-width:480px){
 #bar{padding:12px}
-#pay{order:-1;flex:1 0 100%;min-height:52px;font-size:18px}
+#pay{flex:1 0 200px;min-height:52px;font-size:18px}
 #say{margin:0 12px 12px}
 #say.alone{margin:64px 12px 12px}
 }
@@ -210,7 +210,10 @@ main{max-width:none;padding:0}
       // Without an answer the same try is sent again, so it cannot become two.
       if (problem.code) key = null;
       if (problem.code === "record_changed") return load("This bill changed. Check it before you pay.");
-      if (["wrong_state", "not_found", "payment_in_progress"].includes(problem.code)) return load();
+      if (problem.code === "payment_in_progress") {
+        return load("An earlier payment has no result yet. Wait a while before you try again.");
+      }
+      if (["wrong_state", "not_found"].includes(problem.code)) return load();
       payable(true);
       say(explain(problem));
     }

@@ -67,11 +67,10 @@ def find(token):
 def show(link):
     """Everything the page needs, and nothing that names a record."""
     invoice = link.invoice
-    status = "processing" if invoice.payment_on_its_way() else invoice.customer_status()
     html = documents.render(invoice)
     if PaymentAttempt.objects.filter(PaymentAttempt.WAITS_FOR_TRANSFER, invoice=invoice).exists():
         html["invoice"] = EXPECTED + html["invoice"]
-    return {"revision": invoice.revision, "status": status,
+    return {"revision": invoice.revision, "status": invoice.page_status(),
             "can_pay": link.can_pay and invoice.payable_online(own_page=True),
             "balance_text": money.text(invoice.balance_amount, invoice.currency),
             "html": html}
