@@ -16,6 +16,7 @@ A provider is the company that takes a card or bank payment. Billing talks to it
 - The attempt's `uuid` is our reference at the provider. The same reference never charges twice.
 - [Autopay](#charging-without-the-customer) makes attempts too. From step 2 on they are like any other.
 - An answer that was read before the attempt last changed is thrown away and read again.
+- The provider gets the total only. **Never send it the tax, or the calculation of a tax service.** Billing [reports each sale](calls.md#what-the-tax-service-is-told) itself, and a payment that carries its tax would report it a second time.
 - No provider call happens inside a database transaction. `BillingProviderBase.call` raises `RuntimeError` there. With Django's `ATOMIC_REQUESTS` on, every request is a transaction, so online payment does not work.
 
 ## Turn it on
@@ -30,8 +31,8 @@ A provider is the company that takes a card or bank payment. Billing talks to it
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `BILLING_LIVE_ENABLED` | `False` | Allow new live payments. When off, a `live` provider starts nothing: no customer, page, charge, saved method or refund. What was started before can still be read and canceled, and webhooks still work. |
-| `BILLING_ALLOW_FAKE_PROVIDER` | `False` | Allow the `fake` provider, always with test money only. Also allows the [fake accounting connector](accounting.md#a-connection), with test documents only. |
+| `BILLING_LIVE_ENABLED` | `False` | Allow new live payments. When off, a `live` provider starts nothing: no customer, page, charge, saved method or refund. What was started before can still be read and canceled, and webhooks still work. Also covers [tax](calls.md#tax): when off, no tax is asked for or reported with a `live` key. So a copy of a live database never adds a sale to a real tax report. |
+| `BILLING_ALLOW_FAKE_PROVIDER` | `False` | Allow the `fake` provider, always with test money only. Also allows the [fake accounting connector](accounting.md#a-connection) and the fake [tax service](calls.md#tax), with test documents and test invoices only. |
 | `MOJO_SENSITIVE_BODY_PATHS` | `[]` | Must cover the billing path, such as `["/api/billing"]`. Keeps keys and webhook bodies out of logs and incidents. |
 
 All three are read from the settings file only. A database setting cannot turn them on.
@@ -56,6 +57,7 @@ Both need `configure_billing`, held globally, and a login within 15 minutes. Fro
 - To move to another account at the provider, switch this row off and add a new one. `is_active` off only stops new payments. Open ones are still read through the old row.
 - Send one key or both, but the `api_key` first. After a change of `webhook_secret`, a webhook signed with the old one is refused. Nothing is lost: the provider sends it again, and the sweep reads open attempts anyway.
 - Keys are stored encrypted and never sent back. Replies show `has_keys`.
+- [Stripe Tax](README.md#turn-on-tax) uses the key of the issuer's own `stripe` row. That is the active one, or else the newest with a key. A restricted key then also needs write access to tax calculations and transactions, and read access to the tax settings and registrations.
 
 ### Webhooks
 

@@ -12,9 +12,9 @@ Billing never waits for accounting.
 
 | Event | `kind` | `date` | `total_amount` | Lines |
 |---|---|---|---|---|
-| `invoice.issued` | `invoice` | `issued_on` | plus the total | One for each invoice line |
-| `invoice.voided` | `void` | The day it was voided | less the total | Every invoice line, turned round. A draft that is voided was never a bill, and has no document. |
-| `credit_note.issued` | `credit_note` | `issued_on` | less the total | One for each credited line |
+| `invoice.issued` | `invoice` | `issued_on` | plus the total | One for each invoice line, then one for each tax |
+| `invoice.voided` | `void` | The day it was voided | less the total | Every line of the invoice document, turned round. A draft that is voided was never a bill, and has no document. |
+| `credit_note.issued` | `credit_note` | `issued_on` | less the total | One for each credited line, then one for each tax |
 | `payment.cleared` | `payment` | `received_on` | less the amount | One for each invoice it paid when it was recorded, and one for the rest, kept as credit |
 | `payment.returned` | `payment_return` | The day it was returned | plus the amount | One |
 | `credit.granted` | `goodwill` | `received_on` | less the amount | As a payment |
@@ -37,16 +37,18 @@ On every document:
 | `method_kind`, `payment_reference`, `provider_ref` | From the payment. It has a `provider_ref` when it came through a provider. |
 | `reason` | The event's |
 
-On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start`, `period_end` (the first day after it) and `invoice_number`, the invoice that part of a payment went to. The lines of an `invoice` and a `void` also have `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` and `discounts`, a list of names. Amounts are whole numbers, days are ISO text, and `quantity` is text. What does not apply is empty, or `None` for an amount.
+On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start`, `period_end` (the first day after it) and `invoice_number`, the invoice that part of a payment went to. The lines of an `invoice` and a `void` also have `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` and `discounts`, a list of names. For tax there are `tax_name`, `tax_percent`, `taxable_amount` and `zero_tax_reason`. Amounts are whole numbers, days are ISO text, and `quantity` is text. What does not apply is empty, or `None` for an amount.
 
 - `amount = list_amount - discount_amount - waived_amount`. A discount stays on the line it reduces. It is never a line of its own.
 - **A part month.** `list_amount` is the price of the line. For 22 of 31 days at 9900, `quantity` is 1, `unit_amount` 9900 and `list_amount` 7026. When `list_amount` is not `quantity x unit_amount` (without the signs, on a void), a connector sends the amount alone. Sent with quantity and price, the books would show a full month.
 - Shipping is a line of kind `shipping`. When it became free, `waived_amount` is its price and `amount` is 0.
+- **Tax** is never in the amount of an ordinary line. Each `tax_name` and `tax_percent` on the bill is a line of its own at the end, of kind `tax`, such as "Sales tax 8.25%". Its `amount` is the tax and its `taxable_amount` what that was taken from. On a credit note `taxable_amount` is empty, because only the tax it gives back is stored. An ordinary line without tax says why in [`zero_tax_reason`](calls.md#where-a-line-is-taxed).
+- A tax line has no quantity, price, period or accounting code. The tax account is chosen on the connection, later (#14839).
 - A credit can be for a part of a line, so its lines have no quantity and no prices.
 - A void turns `quantity` and every amount but `unit_amount`. The invoice's own document stays, so nothing disappears from the books.
 - Goodwill has its own kinds and is never money received.
 - The lines of a payment have the kinds `applied` and `credit`, and those of a return `returned`. None has an accounting code. Money that moves later does not change the document.
-- Later: tax (#14832), and refunds, fees, disputes, part returns and payouts (#14833).
+- Later: refunds, fees, disputes, part returns and payouts (#14833).
 
 ## Accounting codes
 
@@ -59,7 +61,7 @@ On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start
 
 A line keeps the code it was made with. Changing a plan or a shipping option changes new drafts only. After issue a code cannot be added or changed. Filling in a missing one is later, #14839.
 
-A document whose lines have no code goes out all the same, with an empty one. `GET /api/billing/accounting/missing` lists those lines, so staff can correct the plan or the shipping option they came from.
+A document whose lines have no code goes out all the same, with an empty one. `GET /api/billing/accounting/missing` lists those lines, so staff can correct the plan or the shipping option they came from. Tax is not in that list.
 
 ## The spreadsheet
 
@@ -174,9 +176,14 @@ Billing works with these defaults from the first day. Every business may want so
 | Topic | Default | Where it is changed |
 |---|---|---|
 | Which business invoices a customer | The `issuer` the project gives the account when it makes it | Chosen once per account. For another business, make another account. |
-| Where tax is collected | Where the business is registered with its tax provider | At that provider (#14832) |
-| What is taxable | What the tax provider decides for the `tax_category` | `tax_category` on the plan, the line and the shipping option. Used from #14832 on. |
-| VAT and other tax numbers | None shown | The issuer's own tax numbers, `tax_ids` (#14832) |
+| Who works out the tax | Nobody. No tax is added. | `tax_provider` on the issuer |
+| Where tax is collected, and at which rate | Nowhere | With `fixed`, the issuer's `tax_rates`. With a tax service, where the business is registered there. |
+| What is taxable | What the rates or the tax service say of its `tax_category` | `tax_category` on the plan, the waiting charge, the line and the shipping option, and `default_tax_category` on the issuer |
+| Who pays no tax | Nobody | The account's [tax exemptions](records.md#who-is-billing-and-who-pays) |
+| VAT and other tax numbers | None shown | `tax_ids` on the issuer, and `tax_number` on the account |
+| Where goods are sent from, for the tax | The head office at the tax service | `ships_from` on the issuer |
+| What a bill says when the customer accounts for the tax | "Reverse charge: the customer accounts for the tax." | `reverse_charge_note` on the issuer |
+| Tax in a second currency | Not printed | `tax_exchange_rates` on the issuer |
 | What an invoice must say | Names, addresses, dates, number and lines | The issuer's `footer` |
 | When annual income counts | `at_issue` | `over_period`, for the business or one plan (#14840) |
 | How `over_period` is shared out | By exact days | Fixed rule |

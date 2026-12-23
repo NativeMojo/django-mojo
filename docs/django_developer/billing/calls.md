@@ -13,9 +13,9 @@ Import the module you need from `mojo.apps.billing.services`.
 
 | `invoices` | What it does |
 |---|---|
-| `create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False, reference="", po_number=None, due_on=None, customer_note="", internal_notes="", payment_instructions="", key=None, request=None)` | A priced draft. See [What goes on a draft](#what-goes-on-a-draft). Without `po_number` it takes the account's. |
-| `preview(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False)` | The price of that draft as a plain dict: `currency`, `subtotal_amount`, `discount_amount`, `shipping_amount`, `total_amount`, `discounts`, `shipping`, `ship_to` and `lines`. Takes no lock and saves nothing. |
-| `issue(invoice, due_on=None, key=None, expected_revision=None, request=None)` | Freeze both parties, date it and number it. The amounts stay as they were on the draft. A draft without lines is refused. |
+| `create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False, reference="", po_number=None, due_on=None, supplied_on=None, customer_note="", internal_notes="", payment_instructions="", key=None, request=None)` | A priced draft. See [What goes on a draft](#what-goes-on-a-draft). Without `po_number` it takes the account's. Its [tax](#tax) is added when it is issued, or before that by `taxes.prepare`. |
+| `preview(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False)` | The price of that draft as a plain dict: `currency`, `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `taxes`, `tax_status`, `tax_problem`, `tax_warning`, `total_amount`, `discounts`, `shipping`, `ship_to` and `lines`. Takes no lock and saves nothing. Without an answer from the tax service, `tax_amount` is `None`, `tax_problem` says why, and the total is before tax. |
+| `issue(invoice, due_on=None, key=None, expected_revision=None, request=None)` | Freeze both parties, date it and number it. The amounts stay as they were on the draft, and its [tax](#issue-with-tax) is worked out first when that was not done for today. A draft without lines is refused. |
 | `void(invoice, reason, key=None, expected_revision=None, request=None)` | Cancel a draft or an issued invoice. Refused while payment money is on it, while an [online payment](#an-open-online-payment) is open, or when it has a credit note. Credit used on it goes back. Charges and discounts that were waiting for the next invoice wait again. |
 | `write_off(invoice, reason, key=None, expected_revision=None, request=None)` | Stop expecting the rest of the balance |
 | `status(invoice)` | Whether it is paid and its money has cleared. See [below](#has-it-been-paid). |
@@ -42,7 +42,12 @@ Each one prices the draft again and returns it.
 
 | `credits` | What it does |
 |---|---|
-| `credit(invoice, reason, lines=None, customer_note="", key=None, expected_revision=None, request=None)` | Credit an issued invoice and return the `CreditNote`. `lines` is a list of `{"line": id, "amount": n}`, each line once. Without `amount`, or without `lines`, it takes all that is left. See [Credit notes](records.md#credit-notes). |
+| `credit(invoice, reason, lines=None, customer_note="", key=None, expected_revision=None, request=None)` | Credit an issued invoice and return the `CreditNote`. `lines` is a list of `{"line": id, "amount": n}`, each line once. Without `amount`, or without `lines`, it takes all that is left. An `amount` is before tax, and the tax of it is given back on top. See [Credit notes](records.md#credit-notes). |
+
+| `taxes` | What it does. See [Tax](#tax). |
+|---|---|
+| `prepare(invoice, must=False)` | Work out the tax of a draft, unless that was done for today and for all that is on it now. Returns the draft as it is stored then. Without an answer it is saved as `waiting` or `held`. With `must` it also asks for a `held` one, and raises `tax_unavailable` or `tax_problem`. Any other invoice is left alone. |
+| `confirm_number(account, reason, key=None, expected_revision=None, request=None)` | Staff looked up the account's `tax_number` and it is right. Only from then on can it change the tax. Refused with `wrong_state` when there is no number. |
 
 | `payments` | What it does |
 |---|---|
@@ -54,7 +59,7 @@ Each one prices the draft again and returns it.
 |---|---|
 | `start_payment(invoice, return_url, method=None, amount=None, key=None, expected_revision=None, request=None)` | Start an online payment and return the `PaymentAttempt`. Its `_redirect_url` is the page to send the customer to, or `None` when nothing is left for them to do. `method` is the `uuid` of a saved method, which is charged at once. Without `amount` it pays the balance. An open page for the same invoice is closed first. |
 | `sync(attempt)` | Read the payment at the provider and apply the answer. Returns the attempt as it is now. Safe to repeat. |
-| `run(call)` | Run a money call, and close an open online payment that is in its way. See [below](#an-open-online-payment). |
+| `run(call)` | Run a money call. Close an open online payment that is in its way, and work out the tax of a draft that needs it. See [below](#an-open-online-payment). |
 | `close_open(attempt)` | Close one open attempt at the provider and return it, or raise `PaymentInProgress` |
 
 | `plans` | What it does |
@@ -73,7 +78,7 @@ Each one prices the draft again and returns it.
 | `recurring` | What it does |
 |---|---|
 | `rebill(invoice, key=None, expected_revision=None, request=None)` | Bill the periods of a voided subscription invoice again, on a new draft that staff issue. See [Billing a period again](#billing-a-period-again). |
-| `upcoming(account)` | `(date, estimated total)` of the next invoice from subscriptions, or `None`. It saves nothing. |
+| `upcoming(account)` | `(date, estimated total)` of the next invoice from subscriptions, or `None`. It saves nothing. The estimate is before tax, because no tax service is asked. |
 | `due_accounts(now=None)`, `run_account(account_id, today=None)` | [The billing run](#the-billing-run). Its job calls them. In your own tests, `today` sets the day. |
 
 | `autopay` | What it does |
@@ -132,7 +137,7 @@ Each one prices the draft again and returns it.
 - `expected_revision` refuses the call when the record has moved on. Leave it out when nobody was looking at a page.
 - `request` records who did it. Without one the event says `system`. `approve` and `reject` always need it, because it says who decided.
 - A call returns the record as stored after it. The object you passed in is not updated.
-- A refusal is a `BillingError` with an `error_code`. Nothing has been saved, so the same key can be used again after a fix. The two exceptions come from `start_payment`: after `payment_refused` the attempt is `failed` and needs a new key, and after `provider_unavailable` send the same key again. The codes are in the [REST API](../../web_developer/billing/README.md#basics).
+- A refusal is a `BillingError` with an `error_code`. Nothing has been saved, so the same key can be used again after a fix. The two exceptions come from `start_payment`: after `payment_refused` the attempt is `failed` and needs a new key, and after `provider_unavailable` send the same key again. The tax of a draft is also kept when `issue` is refused after working it out. The codes are in the [REST API](../../web_developer/billing/README.md#basics).
 - Change other fields, such as an account's address, with an ordinary REST edit or `atomic_save()` after `set_expected_revision(row.revision)`. Do not `save()` a loaded row. That writes every column back, including balances that may have moved.
 - Issuers and shipping options are plain records too. Raising or removing an issuer's `second_approval_amount` waits only over REST. Your own `atomic_save()` changes it at once.
 
@@ -140,11 +145,12 @@ Each one prices the draft again and returns it.
 
 `create_invoice` and `preview` take the same input and give the same price.
 
-- `lines`: each has `description`, `quantity`, `unit_amount`, and optionally `kind` (`item`, `subscription` or `charge`), `tax_category`, `accounting_code` and `detail`. `kind` is `item` unless you send another. A negative `unit_amount` is refused. Use a discount.
+- `lines`: each has `description`, `quantity`, `unit_amount`, and optionally `kind` (`item`, `subscription` or `charge`), `tax_category`, `accounting_code` and `detail`. `kind` is `item` unless you send another. It also decides [which address the tax follows](#where-a-line-is-taxed). A negative `unit_amount` is refused. Use a discount.
 - `discounts`: for this invoice only. Each has `name`, `percent_bps` or `fixed_amount`, `reason`, and optionally `covers`. The account's own discounts in force today are always added.
 - `shipping`: `{"option": slug}`. An option priced by weight also needs `weight`, and a quoted one needs `amount`.
 - `ship_to`: an address. With `shipping` and no `ship_to`, the draft takes the account's `shipping_address`, or else its `billing_address`.
 - `include_pending`: also take every waiting charge, and the account's `next_invoice_only` discounts. `lines` may then be empty, as long as a charge is waiting.
+- `supplied_on`, for `create_invoice` only: the day the goods or services were supplied, when that is not the day of issue. It is the tax date that a VAT invoice shows. It does not change the rate.
 
 ### Examples
 
@@ -241,6 +247,23 @@ def on_order_cancel(request):
 
 Below the limit it credits the invoice. Otherwise `billing_errors` answers 200 with `data.approval`, and the credit note is made when someone else approves it, over REST or with `approvals.approve(approval, request)`. `attempts.run` closes an online payment that is still open on the invoice.
 
+**Tax**, with a rate that the business types in, here 8.25% on everything sent to one place:
+
+```python
+from mojo.apps.billing.services import taxes
+
+issuer = account.issuer
+issuer.tax_provider = "fixed"
+issuer.tax_rates = [{"region": "XX-YY", "name": "Sales tax", "percent": "8.25"}]
+issuer.set_expected_revision(issuer.revision)
+issuer.atomic_save()
+
+bill = invoices.create_invoice(account, lines, ship_to=address)     # an address in XX-YY
+bill = taxes.prepare(bill)                      # only to see the total before it is issued
+bill.tax_amount, bill.total_amount              # (990, 12990)
+bill = invoices.issue(bill)
+```
+
 **An online payment**, for an account whose issuer has a [provider](providers.md#turn-it-on):
 
 ```python
@@ -296,6 +319,7 @@ def on_sign_up(request):
 - **Turn service on when `subscription.started` arrives.** It is sent when the invoice is paid, however that happened. When it was paid by bank, that is when the money has arrived. The days before are not given back. When the first period is over by then, the next one starts on that day.
 - A sign-up that is not paid within 3 days is closed: its invoice is voided and it ends, with `subscription.ended`. It stays open while money is on its way, or when a part was paid or credited. Then a person decides: take the rest of the money, or credit the invoice in full and `cancel` the sign-up.
 - A sign-up's invoice takes the account's discounts, but no waiting charges and no lines of your own.
+- With [tax](#tax), `subscribe` asks the tax service while nothing is saved. When there is no answer it raises `tax_unavailable` and nothing exists. Send the same `key` again later. Do not call it inside a transaction of your own: there it can only work with rates the business typed in, and otherwise raises `tax_needed`.
 
 ### Your own lines
 
@@ -369,6 +393,7 @@ attempts.run(cancel_order)
 
 - The function may run more than once. Each earlier try was rolled back, so do nothing in it that a rollback cannot undo.
 - Inside an open transaction `run` closes nothing and lets `payment_in_progress` through. When you cannot wrap the transaction, catch `PaymentInProgress` (from `mojo.apps.billing.errors`) after the rollback and call `attempts.close_open(err.attempt)`. Then try again.
+- `run` does the same for `tax_needed`: it works out the [tax](#issue-with-tax) of the draft, once, and runs the call again.
 - `payment_in_progress` also comes through when the money is already on its way, when nobody can tell yet, or when the attempt is `held`. Then the call has to wait. `provider_unavailable` means that the provider did not answer.
 - The customer may pay just before the page closes. Then the payment is recorded, and your call sees a paid invoice. `close_open` returns the attempt, so look at its `status`.
 - `write_off` ignores an open attempt.
@@ -386,7 +411,133 @@ attempts.run(cancel_order)
 
 - Every call that changes something locks the `BillingAccount` row, and that is the only lock apart from the number sequence, which `issue` and `credit` take after it. A provider's keys lock the provider's own row, and `add_price` the plan's. So two requests for one account wait for each other, and requests for different accounts do not.
 - Work on one account per transaction, and keep it short. Issuing or crediting for several accounts in one outer transaction can deadlock on the number sequence. PostgreSQL then cancels one of them.
-- No lock and no transaction is held while a provider is called.
+- No lock and no transaction is held while a provider or a tax service is called.
+
+## Tax
+
+Each business chooses with `tax_provider` on its issuer how its tax is worked out. Setup is in [Turn on tax](README.md#turn-on-tax).
+
+| `tax_provider` | How |
+|---|---|
+| Empty, the default | No tax is added |
+| `fixed` | With the rates the business types in, in `tax_rates`. Nobody is called, and nothing is reported anywhere. |
+| `stripe` | By Stripe Tax, where the business is registered there. Every sale, credit note and void is reported to it. |
+| `fake` | For tests, with test money only |
+
+Prices never include tax. The tax comes on top of what is left after discounts, and shipping is taxed too. How it is rounded is in [pricing.md](pricing.md#tax).
+
+### Where a line is taxed
+
+| Lines | Address |
+|---|---|
+| `item` and `shipping` | The invoice's `ship_to`, else the account's shipping address, else its billing address |
+| `subscription` and `charge` | The account's billing address, else its shipping address |
+
+- When the two are different places, the invoice has two *parts*. Each is a calculation and a record of its own. A part has at most 100 lines with Stripe, so a very long invoice has more.
+- With `fixed` the address needs a country, and a region where the rates name one. Stripe also needs the state and the postal code where the rate depends on them.
+- **Category.** What is sold decides the rate. A line's `tax_category` counts first, then the one its plan has today, then the issuer's `default_tax_category`. For Stripe it is one of [its tax codes](https://docs.stripe.com/tax/tax-codes), such as `txcd_10103001`, and a line without one is held. For `fixed` it is any word that `tax_rates` uses. Shipping needs none.
+- **`nontaxable`** is billing's own category, for a line that is never taxed. No service is asked about it.
+- **Exemptions.** A [`TaxExemption`](records.md#who-is-billing-and-who-pays) of the place counts from its first to its last day, by the day of issue.
+- **Tax numbers.** A business customer in another country may have to account for the tax itself. That happens only with a `tax_number` that staff [confirmed](access.md#tax), written with its country letters first. Billing does not check it anywhere. With Stripe only UK and EU VAT numbers count. Any other is printed on the bill and never sent.
+
+**When a line has no tax,** its `zero_tax_reason` says why:
+
+| `zero_tax_reason` | Meaning |
+|---|---|
+| `not_registered` | The business collects no tax in that place. Sets `tax_warning` on the invoice, because it may have to. |
+| `not_supported` | The tax service does not know the tax of that place. Also a `tax_warning`. |
+| `no_tax_here` | The place has no such tax |
+| `product_exempt`, `zero_rated` | What is sold is not taxed there, or at 0% |
+| `customer_exempt` | The customer has an exemption |
+| `reverse_charge` | The customer accounts for the tax. The invoice says so. |
+| `nontaxable` | The line's own category says so |
+| `too_small` | The tax comes to nothing after rounding |
+| `no_amount` | The line costs nothing |
+
+### Issue with tax
+
+The tax is worked out on the draft, outside any transaction, and only copied when it is issued.
+
+1. `taxes.prepare` asks for the tax and saves it on the draft, with a fingerprint of what it depends on: the day, the places, the amounts, the categories, the exemptions, a confirmed number, and the service or its rates.
+2. `issue` compares that with today. When anything differs, it asks again first. So a draft of last week gets the rate of today.
+3. If that changes the total, and you sent an `expected_revision`, the answer is `record_changed`. The draft keeps the new total. Show it, and try again.
+4. In the transaction that issues the invoice, billing freezes the tax and writes a [`TaxRecord`](records.md#history-and-accounting) for each part. A job reports it.
+
+After that nothing is worked out again. A credit note and a void give the tax back at the original rate. Nothing else does, a refund included.
+
+**In your own transaction** a tax service cannot be called, so `issue` raises `tax_needed`. Work the tax out before the transaction:
+
+```python
+bill = invoices.create_invoice(account, lines, key=key)
+taxes.prepare(bill, must=True)                  # raises when there is no answer
+with transaction.atomic():
+    invoices.issue(bill)
+    order.confirm()                             # your code
+```
+
+Or wrap all of it in [`attempts.run`](#an-open-online-payment). With `fixed` rates `prepare` also works inside a transaction.
+
+### When there is no answer
+
+**Nothing is ever issued without its tax.** The draft stays, with a `tax_status`:
+
+| `tax_status` | Meaning | What happens |
+|---|---|---|
+| Empty | The business adds no tax | |
+| `needed` | Nobody has asked yet | `prepare` or `issue` asks |
+| `ready` | Worked out, for the day it was asked | It can be issued that day |
+| `waiting` | `tax_problem` is `no_answer`, or `not_set_up`: no key, a key that is refused, no head office at the service, or live money while `BILLING_LIVE_ENABLED` is off | A job asks again every 5 minutes. Then the [billing run](#the-billing-run) issues its own drafts, and staff the others. |
+| `held` | Someone must correct what `tax_problem` names | Once that is done, the next billing run asks again for a draft that it is about to issue. For any other `issue` does, or the action `calculate_tax`. |
+
+| `tax_problem` of a `held` draft | What to correct |
+|---|---|
+| `address_incomplete`, `address_unknown` | The address |
+| `place_mismatch` | The state and the postal code do not belong together |
+| `category_missing`, `category_unknown` | The `tax_category` of the line, the plan or the issuer |
+| `tax_number_invalid` | The customer's `tax_number` |
+| `refused` | Something else that the service does not accept |
+
+An invoice issued after an outage has the date of the day it is issued.
+
+### What the tax service is told
+
+`services/tax_records.py` sends each `TaxRecord`, every 5 minutes, until the service has it.
+
+- **Each is reported once.** Its `reference` is made from the `uuid` of the invoice or credit note, and works only once at the service. When an answer is lost, the same one is sent again and found there.
+- **A sale counts on the moment of issue,** also when it is sent later.
+- **A reversal counts on the day the service receives it,** because it takes no date from us. Mostly that is minutes after the credit note or void. After an outage it can fall in a later month, and so in another tax return.
+- A reversal waits until its sale is there. It goes to the service the sale went to, also when the business has moved to another one.
+- A `failed` one was refused. `error` says why. Staff correct the cause there and use its action `retry`.
+- `fixed` reports nothing, and has no records.
+
+**A Stripe payment must never carry the tax or its calculation.** Stripe would report that sale a second time. Send it the total only.
+
+| Incident category | When |
+|---|---|
+| `billing:tax_waiting` | The service gives no answer, and drafts have waited for over 15 minutes |
+| `billing:tax_held` | Drafts of the [billing run](#the-billing-run) are held |
+| `billing:tax_record_failed` | A sale or a reversal was refused |
+| `billing:tax_record_stuck` | One could not be sent for 3 days. Stripe forgets a calculation after 90. |
+
+Each comes once a day for a business at most, with the number of rows and their ids.
+
+### Tax interface
+
+Tax is a separate interface from the [payment provider](providers.md), so a business can use one company for payments and another for tax. It is in `services/tax/`. `tax.connect(issuer, mode)` is the only way in. `stripe` and `fake` take their key from the issuer's own [`BillingProvider`](records.md#money-through-a-provider) row of that kind and mode, also when it is switched off for payments.
+
+| Method | What it returns |
+|---|---|
+| `calculate(part)` | `ref`, `at`, `region` and `lines`, one for each line of the part: `ref`, `tax`, `taxable`, `name`, `percent`, `reason` and `line_ref`. A line has tax or a `reason`. |
+| `record(reference, calculation_ref, posted_at)` | The service's reference of the sale |
+| `reverse(reference, sale_ref, lines=None)` | `ref`, and `posted_at`, the moment it counts from. Without `lines` it takes the whole sale back. |
+| `registrations()` | The regions where the business collects tax |
+
+To add one, write a class on `TaxProvider` with `_calculate`, `_record`, `_reverse` and `_registrations`, and add it to `TAX_PROVIDERS`.
+
+- The same `reference` must never make a second record.
+- A remote service is never called inside a transaction. The base class raises `RuntimeError`.
+- Raise `TaxUnavailable` when nobody knows, and `TaxProblem` when a person must correct something. Give reasons in billing's words, never the service's.
+- `tests/test_billing/_tax_suite.py` has the checks that every service must pass. `tests/test_billing/tax.py` shows how to run them with a driver of your own.
 
 ## The billing run
 
@@ -396,13 +547,15 @@ A day is a day in the issuer's time zone. An account's run does this, in order:
 
 1. **Start and end.** A subscription whose first day has come becomes `active`. One whose `ends_on` has come becomes `ended`.
 2. **Bill.** Each billing date that has come gets one draft, oldest first, with a line for every period not billed yet. The draft also takes the waiting charges, the discounts in force on the billing date, and the project's [own lines](#your-own-lines). After an outage each missed date gets its own invoice.
-3. **Issue** the drafts that are `auto_issue_days` old. The days count from when the draft was made. When the field is empty, staff issue them.
-4. **Charge** what is due, where the customer agreed to [autopay](#autopay).
-5. **Close sign-ups** that were not paid within 3 days.
+3. **Tax.** Outside any transaction, the [tax](#tax) of the new drafts and of those about to be issued is worked out.
+4. **Issue** the drafts that are `auto_issue_days` old. The days count from when the draft was made. When the field is empty, staff issue them.
+5. **Charge** what is due, where the customer agreed to [autopay](#autopay).
+6. **Close sign-ups** that were not paid within 3 days.
 
 - **No period is billed twice.** The run reads what is due again under the account lock, and the database refuses a second line for one period. Running it again changes nothing.
 - A draft that anybody touched is left to staff, also when they only asked for an approval. So is one from `rebill`.
 - A line that staff take off a draft is not billed again.
+- A draft whose tax is not known yet is left for a later run. That is no failure. Working out the tax does not count as touching a draft.
 - The run never asks for a [second approval](access.md#second-approval), because the plan and the price were already someone's decision.
 - Each invoice is its own transaction. When one fails, the others go on, an incident `billing:run_failed` is filed, at most once a day per account, and the next run tries again.
 - A closed issuer (`is_active` off) has no run.
@@ -429,7 +582,7 @@ It charges only what the customer agreed to:
 **A charge that is too large waits.** The invoice becomes `held`, with the event `autopay.held`, until the customer approves it. The reason is `limit` when what it owes is over `max_amount`, and `unusual` when it is more than twice what is usual:
 
 - What is usual is the largest full price among the last invoice of each subscription on this one. When all of them are new, it is the last invoice of each other subscription of the account. Without any, only the limit counts. An invoice that still waits for approval does not count, so the same mistake waits again the next time.
-- Full price means without part months and discounts. So the first full month after a short or a free one is not unusual.
+- Full price means without part months and discounts. So the first full month after a short or a free one is not unusual. Both sides are before tax. The customer's own `max_amount` is compared with what is owed, tax included.
 - The first bill of an added subscription does not count, as long as it costs no more than the largest one the account already pays for. So a second kiosk is not unusual. A plan ten times as expensive is.
 
 A held invoice stays held when credit brings it under the limit. When the customer agrees again with a new limit, open invoices are looked at again. Without an approval it is never charged, and becomes overdue like any other.
@@ -465,11 +618,13 @@ link, url = links.create(invoice, key=str(uuid.uuid4()))        # put `url` in y
 - The page is billing's own, so the issuer needs no `return_origins` for it. The Pay button shows when the account's provider can open a page.
 - To let a signed-in customer print, use [`my/print`](../../web_developer/billing/README.md#print-an-invoice-or-receipt). There is no PDF file: the page prints on A4 and Letter, and every browser can save that as a PDF.
 
-**The look.** Each business sets its own on its issuer: `legal_name`, `address`, `email`, `logo_url`, `brand_color`, `payment_instructions` and `footer`. Put what the law wants on a bill, such as a company number, in the `footer`. An invoice keeps all of it as it was on the day it was issued. The logo is only an address, so keep old logo files online.
+**The look.** Each business sets its own on its issuer: `legal_name`, `address`, `email`, `tax_ids`, `logo_url`, `brand_color`, `payment_instructions` and `footer`. Put what else the law wants on a bill, such as a company number, in the `footer`. An invoice keeps all of it as it was on the day it was issued. The logo is only an address, so keep old logo files online.
 
-**Your own template.** A project can replace `billing/invoice_v1.html` with a file of the same name in its own templates folder. Do so before the first invoice, or the old ones change with it. It gets the values of `documents.values(invoice)`, and `is_receipt`, which says which of the two pages it is. The pay page needs an outer element with the class `bill` and an `aria-label`, which becomes the page title and the name of a saved PDF. The colours `--brand` and `--on-brand` in its `style` are also those of the Pay button. `{% load billing_text %}` gives the filter `{{ amount|money:currency }}`. Billing prints text with Django's normal escaping, so never mark a value as safe.
+**Tax on the bill.** Each line shows its rate and its tax, and each rate has a row with the amount it is taken from. The bill also has both tax numbers, the tax date when that is not the day of issue, the reverse-charge note, and the tax in a second currency when the issuer's `tax_exchange_rates` ask for it. A credit note shows the tax it gave back. Without tax none of this is there.
 
-**Versions.** An invoice keeps the number of its template in `template_version`. A released template is never edited. A change is a new file, `invoice_v2.html`, and `documents.VERSION = 2`.
+**Your own template.** A project can replace `billing/invoice_v2.html`, the newest, with a file of the same name in its own templates folder. Do so before the first invoice, or the old ones change with it. It gets the values of `documents.values(invoice)`, and `is_receipt`, which says which of the two pages it is. The pay page needs an outer element with the class `bill` and an `aria-label`, which becomes the page title and the name of a saved PDF. The colours `--brand` and `--on-brand` in its `style` are also those of the Pay button. `{% load billing_text %}` gives the filter `{{ amount|money:currency }}`. Billing prints text with Django's normal escaping, so never mark a value as safe.
+
+**Versions.** An invoice keeps the number of its template in `template_version`. A released template is never edited. `invoice_v1.html` stays for the invoices that were issued with it, from before there was tax. The next change is a new file, `invoice_v3.html`, and `documents.VERSION = 3`.
 
 **On test money** the page, the paper and the emails say TEST.
 
@@ -565,6 +720,8 @@ def start(event):
 | `method.saved`, `method.removed` | A saved method. `data.is_default` or `data.was_default` says whether it is or was the default. |
 | `method.default_changed` | Someone chose another default, or a method that needed action became the first usable one |
 | `account.created`, `account.updated` | |
+| `account.tax_number_confirmed` | Staff confirmed the number in `data.tax_number` |
+| `exemption.created`, `exemption.updated` | `data.exemption` is its id |
 | `discount.created`, `discount.ended`, `pending_item.created`, `pending_item.removed` | An account's own discount, or a waiting charge |
 | `approval.requested`, `approval.approved`, `approval.rejected`, `approval.failed` | A [second person](access.md#second-approval). `data.approval` is the request's id. |
 | `issuer.created`, `issuer.updated`, `shipping_option.created`, `shipping_option.updated` | No account |
@@ -581,6 +738,7 @@ def start(event):
 | `payment.action_required` | The bank wants the customer to confirm an autopay charge, and nothing was taken. Ask them to pay the invoice. `data.attempt` and `data.amount`. |
 
 - `invoice.paid` does not say that the money is safe. Before shipping, ask `invoices.status()`, as above. When a payment has a `hold_until`, nothing is sent when it ends (Later, #14833), so look again after `hold_until`.
+- Working out the tax of a draft, and reporting it, send no event.
 - `invoice.paid` and `invoice.reopened` come beside the event of the call that caused them, and name no person.
 - `invoice.created` has `data.recurring_on`, the billing date, when subscriptions made the invoice, and `data.rebill_of` when it bills a voided one again.
 - Every `subscription.` event but the first two has `data.ends_on`, or `null` there.
@@ -591,7 +749,7 @@ Later: `payment.hold_ended`, `refund.succeeded`, `refund.failed`, `dispute.opene
 
 ## Settings
 
-`BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Both are off by default. [Pay links](#pay-links-and-printed-bills) need `BASE_URL`, a setting of the whole project.
+`BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Both are off by default, and both also cover [tax](#tax). [Pay links](#pay-links-and-printed-bills) need `BASE_URL`, a setting of the whole project.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -610,23 +768,10 @@ The `BILLING_` settings are read from the settings file only, not from database 
 | `change(subscription, plan=None, quantity=None, custom_unit_amount=None, force=False, preview=False, expected_revision=None, key=None)` | Change a plan. `preview=True` returns the cost and date and saves nothing. (#14835) |
 | `cancel_change(subscription, expected_revision)` | Drop a waiting change (#14835) |
 | `hold(account, reason)`, `release_hold(account)` | Put an account on hold (#14837) |
-| `submit_exemption(account, region, reason, certificate_number, certificate_file, starts_on, expires_on)`, `review_exemption(exemption, approved, reason)` | Tax certificates (#14832) |
 
 - Later calls follow the built ones: `key`, `expected_revision` and `request` mean the same, and each locks the account first.
-- Plain records, such as accounting connections, are saved with ordinary REST edits and have no call. Secrets can be set, never read.
+- Plain records, such as accounting connections and tax exemptions, are saved with ordinary REST edits and have no call. Secrets can be set, never read.
 - Refunds and forced plan changes will use `run_or_ask` too. See [access.md](access.md#second-approval).
-
-### Issue with tax (#14832)
-
-1. Outside any transaction, get the tax calculation for a fingerprint of the draft.
-2. In one transaction, lock the account, confirm the draft's revision and fingerprint still match, freeze everything, take the number, and write the `invoice.issued` event.
-3. Record the tax transaction with the provider using the invoice's `uuid` as the idempotency key. Confirm first that the invoice is not void. If the call fails, the invoice stays issued with `tax_status = "pending"` and a job tries again.
-
-If tax cannot be calculated, the invoice stays a draft and staff see why. It is never issued with a guessed or zero tax.
-
-### Tax interface (#14832)
-
-Tax is a separate interface from the [payment provider](providers.md), so a payment provider can be used with another tax service: `calculate`, `commit`, `reverse`, `validate_tax_id`. The same rules hold: no transaction during a call, and after a timeout ask by our own reference before doing anything else.
 
 ### Later in the billing run
 

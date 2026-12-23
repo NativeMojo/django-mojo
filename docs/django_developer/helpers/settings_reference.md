@@ -409,8 +409,8 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
 
 ### BILLING
 
-- `BILLING_LIVE_ENABLED` — default `False`. Allow new live payments through a payment provider. **File-only** (`settings.get_static`). See [billing providers](../billing/providers.md#turn-it-on).
-- `BILLING_ALLOW_FAKE_PROVIDER` — default `False`. Allow the `fake` provider and the fake accounting connector, always with test money only. **File-only**.
+- `BILLING_LIVE_ENABLED` — default `False`. Allow new live payments through a payment provider, and a tax service with a live key. **File-only** (`settings.get_static`). See [billing providers](../billing/providers.md#turn-it-on).
+- `BILLING_ALLOW_FAKE_PROVIDER` — default `False`. Allow the `fake` provider, the fake accounting connector and the fake tax service, always with test money only. **File-only**.
 - `BILLING_EMAIL_ENABLED` — default `False`. Email customers their invoices, receipts and failed payments. **File-only**. See [Turn on email](../billing/README.md#turn-on-email).
 
 ### BOUNCER

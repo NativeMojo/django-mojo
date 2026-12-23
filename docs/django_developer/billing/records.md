@@ -6,7 +6,7 @@
 
 - Every record except `NumberSequence` has `id`, `created` and `modified`. Accounts, subscriptions, invoices, credit notes, payments, events, providers, attempts and saved methods also have a random `uuid`. Staff endpoints use `id`. Customers, guests and providers only ever see the `uuid`.
 - `mode` is `test` or `live`. Test and live rows never mix in one account, invoice, payment or number sequence.
-- Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, approval requests, providers, attempts and accounting connections have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
+- Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, tax exemptions, approval requests, providers, attempts and accounting connections have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
 - Foreign keys use `PROTECT`, and nothing is ever deleted except a line taken off a draft. Only links to the person who acted do not protect: `BillingEvent.user`, `AutopayConsent.user`, and `requested_by` and `decided_by` on an approval request. Deleting that person empties them. The stored `actor` still holds the id, for a consent the one on its event. A group or user that has a billing account cannot be deleted either.
 - Provider keys use `MojoSecrets`, and no card or bank number is ever stored.
 - A unique rule over a field that can be empty uses a partial constraint or `nulls_distinct=False`, because PostgreSQL otherwise allows duplicates.
@@ -20,7 +20,7 @@
 
 ## Who is billing, and who pays
 
-**IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `logo_url`, `brand_color`, `footer`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `is_active`, `revision`.
+**IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `logo_url`, `brand_color`, `footer`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `tax_provider`, `tax_rates`, `default_tax_category`, `tax_ids`, `ships_from`, `reverse_charge_note`, `tax_exchange_rates`, `is_active`, `revision`.
 
 - `timezone` decides the issue date, when an invoice becomes overdue, which day it is for the [billing run](calls.md#the-billing-run), and which days are in an [accounting spreadsheet](accounting.md#the-spreadsheet), where it says what to do after a change.
 - `currency` is only the default for new accounts.
@@ -30,19 +30,34 @@
 - `logo_url` (`https` only), `brand_color` (such as `#0f766e`) and `footer` are for the page and the printed bill. Each invoice keeps its own copy.
 - `auto_issue_days` is how many days an invoice made by the billing run stays a draft, counted from the day it was made. `0` issues it in the same run. Empty means staff issue it.
 - `customer_can_cancel` lets customers end their own subscriptions. It is off by default.
-- Later: `tax_ids` (#14832), `card_max_amount`, `ach_hold_days` (#14833), `upgrade_when`, `change_timing` (#14835), `reminder_days` (#14837).
+- Later: `card_max_amount`, `ach_hold_days` (#14833), `upgrade_when`, `change_timing` (#14835), `reminder_days` (#14837).
+
+Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
+
+| Field | What it holds |
+|---|---|
+| `tax_provider` | Empty (no tax), `fixed`, `stripe` or `fake` |
+| `tax_rates` | For `fixed`: up to 300 rows. Each has a `region` (a country or a part of one, such as `XX` or `XX-YY`), a `name` to print and a `percent`, text from `0` to `100` with at most four decimals. Optional: a `category`, and `reverse_charge`, `true` where a customer with a confirmed tax number accounts for the tax. A `percent` of 0 needs a `zero_reason`: `no_tax_here`, `product_exempt` or `zero_rated`. |
+| `default_tax_category` | For a line without one |
+| `tax_ids` | The business's own tax numbers, printed on the bill: up to 5, each with `name` and `value` |
+| `ships_from` | The address goods are sent from. Only Stripe uses it. Empty means its head office there. |
+| `reverse_charge_note` | Printed when the customer accounts for the tax |
+| `tax_exchange_rates` | Up to 50 rows of `country`, `from`, `to` and `rate`. The tax of that country is also printed in the currency `to`. It changes no amount. |
+
+- In `tax_rates` the most exact row counts: region and category, then the region with any category, then the country and category, then the country. Without a row the line has no tax, and `not_registered` says why.
 
 **NumberSequence**: `issuer`, `mode`, `kind` (`invoice`, `credit_note`), `next_number`. Unique on the first three. Locked last, inside the issue transaction, so numbers have no gaps. A number is the issuer's prefix and at least five digits, such as `INV-00001`. Test numbers start with `TEST-`.
 
-**BillingAccount**, who pays one issuer in one currency: `uuid`, `issuer`, `group` or `user` (exactly one), `name`, `email`, `extra_emails`, `billing_address`, `shipping_address`, `currency`, `mode`, `terms_days`, `po_number`, `internal_notes`, `credit_amount`, `default_payment_method`, `revision`.
+**BillingAccount**, who pays one issuer in one currency: `uuid`, `issuer`, `group` or `user` (exactly one), `name`, `email`, `extra_emails`, `billing_address`, `shipping_address`, `currency`, `mode`, `terms_days`, `po_number`, `internal_notes`, `credit_amount`, `tax_number`, `tax_number_confirmed`, `default_payment_method`, `revision`.
 
 - One account per issuer, payer, mode and currency.
 - `extra_emails` holds up to 20 more addresses for billing email. `accounts.recipients(account)` returns them all without repeats.
 - `terms_days` and `po_number` are the defaults for new invoices. Empty `terms_days` uses the issuer's.
 - `shipping_address` is where goods go when an invoice with shipping names no `ship_to`. Without one, `billing_address` is used.
 - `credit_amount` is the unused money on the account's payments. See [Credit](#credit).
+- `tax_number` is the customer's own, with its country letters first. It is printed on every bill from then on. It can change the tax only while `tax_number_confirmed` is on, which staff set with [`confirm_number`](calls.md#built). Changing the number switches that off again.
 - `default_payment_method` is one of its [saved methods](#money-through-a-provider), or empty.
-- Later: `contact_name`, `phone`, `tax_ids` (#14832), `customer_can_change_plan` (#14835), `on_hold`, `hold_reason` (#14837). `allow_parent_access` and `parent_access_group`, the parent the staff member approved, have no task yet.
+- Later: `contact_name`, `phone`, `customer_can_change_plan` (#14835), `on_hold`, `hold_reason` (#14837). `allow_parent_access` and `parent_access_group`, the parent the staff member approved, have no task yet.
 
 **AutopayConsent**, a customer's permission to charge the account's default payment method: `account`, `max_amount`, `text`, `starts_on`, `user`, `ip`, `revoked_at`.
 
@@ -52,7 +67,13 @@
 - `max_amount` is the largest charge that needs no approval. Empty means no limit.
 - It has no endpoint of its own. Staff see `autopay` on the account, and customers use `my/autopay`.
 
-**TaxExemption** (Later, #14832): `account`, `region`, `reason`, `certificate_number`, `certificate_file`, `starts_on`, `expires_on`, `status` (`pending`, `approved`, `rejected`, `expired`), `approved_by`, `approved_at`. Only `approved` rows inside their dates count.
+**TaxExemption**, a customer who pays no tax in one place: `account`, `region`, `reason`, `certificate_number`, `certificate_file`, `starts_on`, `expires_on`, `is_active`, `revision`.
+
+- `region` is a country, or a part of one such as `XX-YY`. One for a country covers all its parts. It cannot be changed later. For another place, add another.
+- It counts for what is issued from `starts_on` to `expires_on`, both included. Empty `expires_on` means it goes on. With `is_active` off it does not count.
+- An issued invoice keeps the tax it had, also when the exemption is added or ends later. Its `tax_facts` name the exemption by its id only, never its number.
+- Staff who save one have checked the certificate. Billing does not, and does not warn before one ends (Later, #14837).
+- `certificate_file` is a [fileman](../fileman/README.md) file. See [who can open it](access.md#tax).
 
 ## What is sold
 
@@ -121,13 +142,13 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 
 ## Invoices
 
-**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `recurring_on`, `autopay_state`, `template_version`, `revision`.
+**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `supplied_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `recurring_on`, `autopay_state`, `template_version`, `tax_status`, `tax_problem`, `tax_warning`, `tax_provider`, `tax_fingerprint`, `tax_tried_at`, `tax_facts`, `revision`.
 
-- `total_amount = subtotal_amount - discount_amount + shipping_amount`. `subtotal_amount` is the full price of every line but shipping, and `discount_amount` is what discounts take off those lines. `shipping_amount` is what shipping costs after its own discount.
+- `total_amount = subtotal_amount - discount_amount + shipping_amount + tax_amount`. `subtotal_amount` is the full price of every line but shipping, and `discount_amount` is what discounts take off those lines. `shipping_amount` is what shipping costs after its own discount.
 - `discounts` and `shipping` are the draft's own copies of each discount and of the shipping option. Each discount has a `key` (its number on this invoice), `discount` (the id of the account's discount, or empty when it was given to this invoice only), `name`, `percent_bps`, `fixed_amount`, `covers` and `reason`. Only staff see these two fields.
 - `ship_to` is where the goods go.
 - `reference` is the project's own name for what was sold, such as an order number. Customers can see it.
-- `bill_to` and `issued_by_profile` are copies of the customer's and the issuer's details, frozen at issue.
+- `bill_to` and `issued_by_profile` are copies of the customer's and the issuer's details, their tax numbers included, frozen at issue.
 - `issued_on` is the date in the issuer's time zone. `due_on` is the date sent with the invoice or with `issue`, or else `issued_on` plus the payment terms.
 - Only `reference`, `po_number`, `customer_note`, `internal_notes` and `payment_instructions` are plain edits. Lines, discounts, shipping and `ship_to` change through [calls](calls.md#built). Both are possible on a draft only.
 - `balance_amount`, `written_off_amount`, `credited_amount` and `pending_amount` are stored, so lists can filter and sort on them.
@@ -135,34 +156,41 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - `recurring_on` is the billing date, on an invoice that subscriptions made. One invoice covers every subscription of the account due that day. It is empty on any other invoice.
 - `autopay_state` says how [autopay](calls.md#autopay) stands: empty (nothing in the way), `held` (waits for the customer's approval), `approved`, or `failed` (no more tries).
 - `template_version` is the [template](calls.md#pay-links-and-printed-bills) it was issued with, so it always prints the same.
-- Later: `voided_at`, `void_reason`, `created_by` (today the `BillingEvent` rows say who, when and why), `tax_amount`, `tax_provider`, `tax_calculation_ref`, `tax_transaction_ref`, `tax_status`, `tax_facts` (#14832).
-- Later, #14832: `tax_facts` holds the business and customer tax numbers, place and date of supply, reverse-charge wording and exchange rate where a country needs them.
+- `tax_status` and `tax_problem` say [how the tax of a draft stands](calls.md#when-there-is-no-answer). An issued invoice has `ready`, or nothing when no tax was added. The database refuses any other.
+- `tax_warning` means that a line has no tax because the business is not registered in that place, or the tax service does not know it. It stays on the issued invoice, for staff only.
+- `supplied_on` is the tax date: what was sent when the draft was made, or else the day of issue.
+- `tax_provider` is the service that worked it out. `tax_fingerprint` is of what it was asked, and `tax_tried_at` when. The last two are in no reply.
+- `tax_facts` holds `parts`, one for each calculation (`key`, `region`, `calculation_ref`, `calculated_at`, and the ids `provider` and `exemption`), `notes` to print, and `converted`, the tax in a second currency (`country`, `currency`, `rate`, `amount`).
+- Later: `voided_at`, `void_reason`, `created_by` (today the `BillingEvent` rows say who, when and why).
 
-**InvoiceLine**: `invoice`, `position`, `kind`, `description`, `quantity` (up to four decimals, above zero), `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `discounts`, `tax_category`, `accounting_code`, `detail`, `subscription`, `period_start`, `period_end`, `is_void`.
+**InvoiceLine**: `invoice`, `position`, `kind`, `description`, `quantity` (up to four decimals, above zero), `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `discounts`, `tax_category`, `tax_amount`, `taxable_amount`, `tax_name`, `tax_percent`, `zero_tax_reason`, `tax_part`, `tax_line_ref`, `accounting_code`, `detail`, `subscription`, `period_start`, `period_end`, `is_void`.
 
 - `kind` is `item` (the default), `subscription`, `charge` or `shipping`. It decides which discounts reach the line. A `shipping` line comes only from a shipping option.
 - `subscription`, `period_start` and `period_end` say which subscription a line is for, and its first day and the first day after it. Only billing fills them in. They are empty on any other line.
 - `is_void` is set when the invoice is voided. The database allows one line per subscription and `period_start` that is not void, so no period is ever billed twice.
-- `list_amount` is `quantity x unit_amount`, rounded once per line with halves up. For a [part period](pricing.md#part-periods) it is the share of that for the days used. `waived_amount` is shipping that became free. `net_amount = list_amount - discount_amount - waived_amount`. The invoice total is the sum of the net amounts.
+- `list_amount` is `quantity x unit_amount`, rounded once per line with halves up. For a [part period](pricing.md#part-periods) it is the share of that for the days used. `waived_amount` is shipping that became free. `net_amount = list_amount - discount_amount - waived_amount`. The invoice total is the sum of the net amounts and the tax.
 - `discounts` says which discount took what: `key`, `name` and `amount`.
-- `tax_category` is free text from the project. Nothing reads it yet (#14832).
+- `tax_category` says what is sold, in the words of the [tax service](calls.md#where-a-line-is-taxed). Empty takes the plan's, or else the issuer's.
+- `tax_amount` comes on top of `net_amount`. `taxable_amount` is the part of `net_amount` that is taxed, and `tax_percent` all rates on it together, as text such as `8.25`. `tax_name` is what the tax is called. A line without tax has a [`zero_tax_reason`](calls.md#where-a-line-is-taxed).
+- `tax_part` and `tax_line_ref` find the line in the calculation of the tax service.
 - `accounting_code` is free text that says where the business books the line. See [where it comes from](accounting.md#accounting-codes). Only staff see it.
 - `detail` is a small frozen copy from the project, such as asset tag, SKU and serial number. Customers can see it, so no secrets or internal notes. Limit 4 KB.
 - Lines never change after issue. On a draft, the shipping line is always the last one and is made again on every change, so its `id` changes.
-- Later: `tax_amount`, `tax_breakdown` (place, name, rate, amount), `zero_tax_reason` (#14832), `income_timing` (`at_issue`, `over_period`), `income_account`, `deferred_account` (#14840).
+- Later: `income_timing` (`at_issue`, `over_period`), `income_account`, `deferred_account` (#14840).
 
 ### Credit notes
 
 A credit note is the only way to reduce an issued invoice. It is never edited.
 
-**CreditNote**: `uuid`, `account`, `issuer`, `invoice`, `mode`, `currency`, `number`, `total_amount`, `reason`, `customer_note`, `issued_on`. **CreditNoteLine**: `credit_note`, `invoice_line`, `net_amount`.
+**CreditNote**: `uuid`, `account`, `issuer`, `invoice`, `mode`, `currency`, `number`, `tax_amount`, `total_amount`, `reason`, `customer_note`, `issued_on`. **CreditNoteLine**: `credit_note`, `invoice_line`, `net_amount`, `tax_amount`.
 
 - It credits part of some lines, or all that is left on every line. No line is credited beyond its `net_amount`.
+- What you ask for is before tax. The tax of it is given back on top, at the [original rate](pricing.md#tax), and `total_amount` is both.
 - `number` comes from its own sequence, such as `CN-00001`. `issued_on` is the date in the issuer's time zone.
 - It first lowers what the invoice still owes, a written-off part included. If more than that was credited, the rest was already paid. That money comes off the invoice and becomes the account's credit: goodwill first, then the newest payment.
 - An invoice with a credit note cannot be voided. Credit the rest instead.
 - Customers see the number, date, amount and `customer_note`. `reason` is for staff.
-- Later: `tax_amount` and `tax_reversal_ref` (#14832), and `period_start` and `period_end` on a line, the days a forced credit covers (#14835).
+- Later: `period_start` and `period_end` on a line, the days a forced credit covers (#14835).
 
 ### Invoice states
 
@@ -262,6 +290,7 @@ Credit is the money left on an account's payments after their invoices are paid.
 - At most one active row per issuer and `mode`. A row has no group.
 - `kind` names a provider billing knows. Today that is only `fake`.
 - `account_ref` is the account the keys belong to at the provider. It is filled in when they are saved.
+- [Tax](calls.md#tax-interface) uses the keys of these rows too, also of one that is switched off.
 
 **ProviderCustomer**, what a provider calls one of our accounts: `account`, `provider`, `provider_ref`, `checked_at`, `revision`. One per account and provider. This row, and never client input, ties a provider's customer to ours. It has no endpoint.
 
@@ -307,7 +336,6 @@ A reversed loss lowers `returned_amount` and puts the money back with new alloca
 - A refund is refused before `hold_until` or while the payment has an open dispute.
 - A part return first takes unused money from that payment, then its allocations, newest first. Anything still missing is recorded as a shortfall.
 - When a loss is reversed, the money first repays the shortfall, then goes back to the invoices the loss reopened, and only then becomes credit.
-- Voiding an invoice also cancels its tax record.
 - An open dispute flags the invoice. A lost dispute returns that amount and reopens the balance.
 
 ## History and accounting
@@ -333,6 +361,12 @@ A reversed loss lowers `returned_amount` and puts the money back with new alloca
 - `sent_at` is when the mail service took it. Without it nobody knows whether the email arrived, so it is never sent again by itself. Staff see `status` `sent` or `unknown`.
 - `invoice` is empty on a receipt for several invoices, or for none.
 - `kind` is worked out from the event: `invoice`, `receipt` or `payment_failed`.
+
+**TaxRecord**, a sale, or a reversal of one, that a [tax service](calls.md#what-the-tax-service-is-told) must be told: `invoice`, `credit_note`, `provider`, `part`, `kind` (`sale`, `reversal`), `reference`, `calculation_ref`, `remote_ref`, `posted_at`, `status` (`waiting`, `recorded`, `failed`), `error`, `tried_at`. `reference` is unique.
+
+- It is written in the transaction that issues, credits or voids the invoice, one for each part. Only billing writes it. A voided invoice has a reversal without a `credit_note`.
+- `posted_at` is when it counts: the moment of issue for a sale, what the service answered for a reversal, and empty until then.
+- `remote_ref` is what the service calls it.
 
 **AccountingConnection**, an issuer's books in one [accounting system](accounting.md#a-connection): `issuer`, `kind` (today only `fake`, for tests), `mode`, `starts_on`, `is_active`, `revision`.
 

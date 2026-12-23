@@ -12,8 +12,8 @@ Every amount is a whole number of the currency's smallest unit (cents for USD). 
 2. **Percent discounts** covering a line are added together, capped at 100%, and applied once to the original line amount.
 3. **Fixed discounts** follow in the order they are listed on the invoice: the account's own first, oldest first, then those given to this invoice. Each is shared across what remains on the lines it covers.
 4. **Shipping** is priced last. A free-shipping threshold is tested against `item` lines after discounts. Reaching it is enough. If shipping is still charged, shipping discounts apply to it now.
-5. **Tax** (Later, #14832) is worked out by the tax provider on each line's net amount. We store its figures and never recompute them.
-6. **Total** = all net amounts + all tax. There is no tax yet.
+5. **Tax** is added to each line's net amount, shipping included. How it is worked out is in [Tax](#tax).
+6. **Total** = all net amounts + all tax.
 7. **Account credit** pays part of the total. It does not change the total or the tax.
 
 Listed prices do not include tax. Tax-inclusive prices are out of scope for the first version.
@@ -43,6 +43,30 @@ A shipping option has a `rule`, a base `amount` and a `unit_amount`:
 
 - `free_over_amount` works with every rule. The price stays on the line as `list_amount`, and `waived_amount` shows what became free.
 - The weight allows four decimal places and has no unit here. The issuer decides whether it means kilograms or pounds.
+
+## Tax
+
+Each business chooses who works its tax out: nobody, its own rates, or a tax service. See [calls.md](calls.md#tax). Whoever it is, these rules hold:
+
+- Tax is taken from what is left of a line after its discounts.
+- The lines that go to one place are worked out together. Goods and shipping follow the delivery address, and services the customer's own.
+- **One rounding for each rate.** With its own rates, all lines of one place with the same rate are added up first, shipping included, and the tax of that sum is rounded once, halves up. It is then shared out over the lines by amount, with the odd-cent rule above. So the tax of a bill is what anyone gets who works it out from the total. A tax service rounds and shares out in its own way, and billing keeps its figures.
+- A line without tax keeps [the reason](calls.md#where-a-line-is-taxed).
+- An issued invoice is never worked out again.
+- **Giving tax back.** A credit is an amount before tax, and its tax comes on top: `tax * credited so far / line net - tax already given back`. So the rate is the one of the bill, and the last credit takes all tax that is left. A void gives back all of it.
+
+**Example: goods and a service in different places.** A reader for 100.00 and software for 50.00, with 10.00 off, and 15.00 for shipping. The reader goes to a place with 8.25% tax. The customer is in a place that does not tax software.
+
+| | Before tax | Tax |
+|---|---|---|
+| Reader | 93.33 | 7.70 |
+| Shipping | 15.00 | 1.24 |
+| Software | 46.67 | 0, because that place does not tax it |
+| **Total** | **155.00** | **8.94** |
+
+The customer pays 163.94. The first two lines are one sale for the tax service, and the third is another.
+
+**Example: a credit for part of a line, then for the rest.** On that bill, 31.11 of the reader is credited. That is a third of 93.33, and it gives back 2.57 of the 7.70. The credit note is 33.68. Later the other 62.22 is credited, with the 5.13 that is left: 67.35. Together that is 101.03, all the customer paid for the reader.
 
 ## Part periods
 
@@ -97,7 +121,7 @@ Later, #14835. These rules are for a downgrade that staff force early. Any other
 - A switch between monthly and annual cannot be forced. It waits for the period end.
 - The credit is taken from waiting charges first, by reducing them, then from the newest difference line, then from the period's own line.
 - A credit is capped at the line's net less earlier credits. A line with nothing left is skipped.
-- Our default tax reversal is `tax * credited so far / line net - tax already reversed`, held between zero and the tax not yet reversed. If the tax provider returns its own reversal, its figure wins within the same limits.
+- The tax that goes with it is given back as for every [credit](#tax).
 
 ## Worked examples
 
