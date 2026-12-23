@@ -1,7 +1,7 @@
 """A tax service that reports to nobody, for tests and for trying billing out.
 
 It works out tax with the business's own rates, as `fixed` does. Its records are in
-Redis for a day, next to the fake payments of the same keys."""
+Redis for a week, next to the fake payments of the same keys."""
 import datetime
 import secrets
 
