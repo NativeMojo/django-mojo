@@ -38,6 +38,14 @@ class IssuerProfile(Revisioned, MojoModel):
     return_origins = models.JSONField(blank=True, default=list)
     auto_issue_days = models.PositiveSmallIntegerField(null=True, blank=True)
     customer_can_cancel = models.BooleanField(default=False)
+    # Which payments may come this way online, in the bill's currency. An empty maximum is
+    # no limit, and 0 never. Without a minimum nobody is offered a bank transfer.
+    card_max_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
+    bank_debit_max_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
+    bank_transfer_min_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
+    # How long goods wait after a bank payment, and a bill for a transfer after its due date.
+    bank_hold_days = models.PositiveSmallIntegerField(default=5)
+    transfer_wait_days = models.PositiveSmallIntegerField(default=14)
     is_active = models.BooleanField(default=True)
 
     class RestMeta:
@@ -58,7 +66,9 @@ class IssuerProfile(Revisioned, MojoModel):
                 "timezone", "currency", "invoice_prefix", "credit_prefix", "terms_days",
                 "payment_instructions", "logo_url", "brand_color", "footer",
                 "second_approval_amount", "return_origins",
-                "auto_issue_days", "customer_can_cancel", "is_active"]},
+                "auto_issue_days", "customer_can_cancel", "card_max_amount",
+                "bank_debit_max_amount", "bank_transfer_min_amount", "bank_hold_days",
+                "transfer_wait_days", "is_active"]},
         }
 
     def local_day(self, now=None):

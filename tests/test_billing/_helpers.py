@@ -22,9 +22,10 @@ def reset(name):
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
         AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
-        BillingProvider, CreditNote, CreditNoteLine, Discount, GuestLink, Invoice, InvoiceLine, IssuerProfile,
-        Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod, PendingItem, Plan,
-        PlanPrice, ProviderCustomer, ProviderEvent, ShippingOption, Subscription)
+        BillingProvider, CreditNote, CreditNoteLine, Discount, Dispute, GuestLink, Invoice, InvoiceLine,
+        IssuerProfile, Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod,
+        Payout, PayoutItem, PendingItem, Plan, PlanPrice, ProviderCustomer, ProviderEvent, Refund,
+        ShippingOption, Subscription)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
     Notice.objects.filter(account__in=accounts).delete()
@@ -37,6 +38,10 @@ def reset(name):
     Discount.objects.filter(account__in=accounts).delete()
     ShippingOption.objects.filter(issuer__in=issuers).delete()
     PaymentAllocation.objects.filter(payment__account__in=accounts).delete()
+    PayoutItem.objects.filter(payout__provider__issuer__in=issuers).delete()
+    Payout.objects.filter(provider__issuer__in=issuers).delete()
+    Refund.objects.filter(account__in=accounts).delete()
+    Dispute.objects.filter(account__in=accounts).delete()
     InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
     Subscription.objects.filter(account__in=accounts).delete()
     PlanPrice.objects.filter(plan__issuer__in=issuers).delete()

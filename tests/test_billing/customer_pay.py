@@ -63,7 +63,7 @@ def test_whole_way(opts):
     body = _body(expected_revision=bt.fresh(bill).revision)
     got = caller.post(f"my/pay/{bill.uuid}", body).json["data"]
     assert set(got) == {"payment", "redirect_url"} and set(got["payment"]) == {
-        "uuid", "status", "amount", "currency"}, f"nothing more than this: {got}"
+        "uuid", "status", "amount", "currency", "transfer"}, f"nothing more than this: {got}"
     assert (got["payment"]["status"], got["payment"]["amount"]) == ("waiting", 100), f"{got}"
     again = caller.post(f"my/pay/{bill.uuid}", body).json["data"]
     assert again == got, f"a double click gets the same page: {again}"

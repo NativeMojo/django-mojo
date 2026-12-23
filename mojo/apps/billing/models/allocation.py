@@ -16,6 +16,9 @@ class PaymentAllocation(models.Model, MojoModel):
                                 related_name="allocations")
     amount = models.BigIntegerField()
     kind = models.CharField(max_length=8, choices=[("payment", "Payment"), ("credit", "Credit")])
+    # Which dispute or bank return moved it. Empty for everything else.
+    dispute = models.ForeignKey("billing.Dispute", null=True, blank=True,
+                                on_delete=models.PROTECT, related_name="+")
 
     class Meta:
         constraints = [models.CheckConstraint(condition=~Q(amount=0),
@@ -32,7 +35,7 @@ class PaymentAllocation(models.Model, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = []
         SEARCH_FIELDS = ["kind"]
-        NO_SAVE_FIELDS = ["modified", "payment", "invoice", "amount", "kind"]
+        NO_SAVE_FIELDS = ["modified", "payment", "invoice", "amount", "kind", "dispute"]
         GRAPHS = {"default": {"fields": ["id", "created", "payment_id", "invoice_id", "amount", "kind"]}}
 
     def __str__(self):

@@ -22,6 +22,7 @@ class Invoice(Revisioned, MojoModel):
     never depends on a record that changed since.
     `recurring_on` is the billing date of an invoice that subscriptions made.
     `template_version` is the page it was issued with, so it always prints the same.
+    `is_disputed` while the customer's bank has an open dispute about a payment on it.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -56,6 +57,7 @@ class Invoice(Revisioned, MojoModel):
     internal_notes = models.TextField(blank=True, default="")
     payment_instructions = models.TextField(blank=True, default="")
     template_version = models.PositiveSmallIntegerField(default=1)
+    is_disputed = models.BooleanField(default=False, db_index=True)
 
     class Meta:
         constraints = [
@@ -100,14 +102,15 @@ class Invoice(Revisioned, MojoModel):
             "balance_amount", "written_off_amount", "credited_amount", "pending_amount",
             "discounts", "shipping",
             "ship_to", "issued_on", "due_on", "recurring_on", "autopay_state", "bill_to",
-            "issued_by_profile", "template_version", "lines", "allocations", "credit_notes"]
+            "issued_by_profile", "template_version", "is_disputed", "lines", "allocations",
+            "credit_notes"]
         GRAPHS = {
             "basic": {
                 "fields": [
                     "id", "uuid", "revision", "account_id", "issuer_id", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
-                    "pending_amount",
+                    "pending_amount", "is_disputed",
                     "issued_on", "due_on", "reference", "po_number"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")]},
             "list": {
@@ -115,7 +118,7 @@ class Invoice(Revisioned, MojoModel):
                     "id", "uuid", "revision", "created", "account_id", "issuer_id", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
-                    "pending_amount",
+                    "pending_amount", "is_disputed",
                     "issued_on", "due_on", "recurring_on", "autopay_state", "reference",
                     "po_number"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],
@@ -125,7 +128,7 @@ class Invoice(Revisioned, MojoModel):
                     "id", "uuid", "revision", "created", "modified", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
-                    "pending_amount",
+                    "pending_amount", "is_disputed",
                     "issued_on", "due_on", "recurring_on", "autopay_state", "reference",
                     "po_number",
                     "bill_to", "ship_to", "discounts", "shipping", "issued_by_profile",
@@ -143,9 +146,10 @@ class Invoice(Revisioned, MojoModel):
                            "balance_amount", "issued_on", "due_on", "revision",
                            "subtotal_amount", "discount_amount", "shipping_amount",
                            "credited_amount", "po_number", "reference", "bill_to", "ship_to",
-                           "customer_note", "payment_instructions"],
+                           "customer_note", "payment_instructions", "is_disputed"],
                 "extra": [("customer_status", "status"), ("applied_amount", "paid_amount"),
                           ("issued_by_profile", "issuer"), ("customer_payments", "payments"),
+                          ("sent_back", "refunds"), ("waiting_transfer", "transfer"),
                           ("shipping_label", "shipping_name"),
                           ("payable_online", "can_pay_online"), ("account_uuid", "account"),
                           ("is_held", "needs_approval"), ("charge_day", "charge_on")],
@@ -218,6 +222,20 @@ class Invoice(Revisioned, MojoModel):
         return [{"uuid": p.uuid, "status": p.state, "amount": net, "currency": p.currency,
                  "method_kind": p.method_kind, "received_on": p.received_on.isoformat()}
                 for p, net in sorted(paid, key=lambda x: (x[0].received_on, x[0].pk)) if net > 0]
+
+    def sent_back(self):
+        """Refunds of the online payments started for this invoice. Sent as `refunds`."""
+        from mojo.apps.billing.models import Refund
+        return [{"amount": row.amount, "currency": row.currency, "status": row.status,
+                 "created": row.created.isoformat()}
+                for row in Refund.objects.filter(payment__attempt__invoice=self).order_by("pk")]
+
+    def waiting_transfer(self):
+        """The bank transfer it waits for, or None. Sent as `transfer`."""
+        from mojo.apps.billing.models import PaymentAttempt
+        attempt = PaymentAttempt.objects.select_related("account__issuer").filter(
+            PaymentAttempt.WAITS_FOR_TRANSFER, invoice=self).first()
+        return attempt and attempt.waiting_transfer()
 
     @classmethod
     def on_rest_list(cls, request, queryset=None):

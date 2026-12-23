@@ -3,7 +3,7 @@ from django.db import models
 from django.db.models import Q
 
 from mojo.models import MojoModel
-from .revisioned import CURRENCY, MAX_AMOUNT, Revisioned, new_uuid
+from .revisioned import CURRENCY, MAX_AMOUNT, MONEY, Revisioned, new_uuid
 
 STATUSES = [
     ("created", "Created"), ("action_required", "Waiting for the customer"),
@@ -13,6 +13,7 @@ STATUSES = [
 OPEN = ("created", "action_required", "submitted", "unknown", "held")
 AUTOPAY = "autopay"         # `source` of a try the customer did not start
 GUEST = "guest"             # `source` of a try from a pay link, by someone not signed in
+STAFF = "staff"             # `source` of one paid with a bank transfer that had arrived already
 SHOWN = {"submitted": "pending", "succeeded": "cleared", "failed": "failed", "canceled": "canceled"}
 
 
@@ -25,6 +26,10 @@ class PaymentAttempt(Revisioned, MojoModel):
     one. Only services.attempts writes it. `source` is empty when a signed-in
     customer started it. `failure_code` is one of a provider's, or `action_required` when
     autopay met a bank that wants the customer.
+
+    With `instructions_url` the customer chose a bank transfer. While that is waited for it
+    is `action_required` until `expires_at`, and `received_amount` is what arrived so far.
+    `customer` is whom the provider was asked to charge.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -35,6 +40,8 @@ class PaymentAttempt(Revisioned, MojoModel):
     provider = models.ForeignKey("billing.BillingProvider", on_delete=models.PROTECT, related_name="+")
     payment_method = models.ForeignKey("billing.PaymentMethod", null=True, blank=True,
                                        on_delete=models.PROTECT, related_name="+")
+    customer = models.ForeignKey("billing.ProviderCustomer", null=True, blank=True,
+                                 on_delete=models.PROTECT, related_name="+")
     amount = models.BigIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(MAX_AMOUNT)])
     currency = models.CharField(max_length=3, validators=CURRENCY)
@@ -44,6 +51,10 @@ class PaymentAttempt(Revisioned, MojoModel):
     source = models.CharField(max_length=8, blank=True, default="")
     expires_at = models.DateTimeField()
     checked_at = models.DateTimeField(null=True, blank=True)
+    instructions_url = models.CharField(max_length=500, blank=True, default="")
+    received_amount = models.BigIntegerField(default=0, validators=MONEY)
+
+    WAITS_FOR_TRANSFER = Q(status="action_required") & ~Q(instructions_url="")
 
     # From the last read, never stored: the page to send the customer to, and
     # why an answer was not used.
@@ -68,7 +79,7 @@ class PaymentAttempt(Revisioned, MojoModel):
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "invoice", "provider", "payment_method", "amount",
             "currency", "status", "provider_ref", "failure_code", "source", "expires_at",
-            "checked_at", "payment"]
+            "checked_at", "customer", "instructions_url", "received_amount", "payment"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "uuid", "revision", "account_id", "invoice_id", "provider_id", "amount",
@@ -78,24 +89,24 @@ class PaymentAttempt(Revisioned, MojoModel):
                     "id", "uuid", "revision", "created", "account_id", "invoice_id",
                     "provider_id", "amount", "currency", "status", "provider_ref",
                     "failure_code", "source", "expires_at", "checked_at"],
-                "extra": [("bill_number", "invoice_number")],
+                "extra": [("bill_number", "invoice_number"), ("waiting_transfer", "transfer")],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "account_id", "invoice_id",
                     "provider_id", "amount", "currency", "status", "provider_ref",
                     "failure_code", "source", "expires_at", "checked_at"],
-                "extra": [("bill_number", "invoice_number")],
+                "extra": [("bill_number", "invoice_number"), ("waiting_transfer", "transfer")],
                 "graphs": {"payment_method": "default"}},
             "customer": {
                 "fields": ["uuid", "amount", "currency"],
-                "extra": [("customer_status", "status")]},
+                "extra": [("customer_status", "status"), ("waiting_transfer", "transfer")]},
         }
 
     @classmethod
     def on_rest_list(cls, request, queryset=None):
         queryset = cls.objects.all() if queryset is None else queryset
-        return super().on_rest_list(request, queryset.select_related("account", "invoice"))
+        return super().on_rest_list(request, queryset.select_related("account__issuer", "invoice"))
 
     def bill_number(self):
         return self.invoice.number
@@ -103,7 +114,21 @@ class PaymentAttempt(Revisioned, MojoModel):
     def is_open(self):
         return self.status in OPEN
 
+    def waits_for_transfer(self):
+        return self.status == "action_required" and self.instructions_url != ""
+
+    def waiting_transfer(self):
+        """Where to send a bank transfer, and what is missing. None when no transfer is
+        waited for. Sent as `transfer`."""
+        if not self.waits_for_transfer():
+            return None
+        return {"url": self.instructions_url,
+                "waits_until": self.account.issuer.local_day(self.expires_at).isoformat(),
+                "missing_amount": self.amount - self.received_amount}
+
     def customer_status(self):
         if self.status == "succeeded" and self.payment.state == "returned":
             return "returned"
+        if self.waits_for_transfer():
+            return "awaiting_transfer"
         return SHOWN.get(self.status, "waiting")
