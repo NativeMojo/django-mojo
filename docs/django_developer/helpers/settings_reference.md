@@ -1076,9 +1076,10 @@ restart. See
   `manage_groups` may assign arbitrary member keys). Example — require a *global*
   `manage_jobs` to grant a member `manage_jobs`:
   `{"manage_jobs": "sys.manage_jobs"}` (the `sys.` prefix escalates the
-  requirement to the granter's global permission). A group API key that manages
-  members answers to the map too, also when it moves a member to another group:
-  it must hold what the map asks, and it never meets a `sys.` requirement. So
+  requirement to the granter's global permission). Moving a member to another
+  group gives, there, what the member holds, so the map applies to that too. A
+  group API key that manages members answers to the map as well: it must hold
+  what the map asks, and it never meets a `sys.` requirement. So
   where the map asks for a permission without `sys.`, name that permission in
   `APIKEY_PERMS_PROTECTION` as well, to decide who may put it on a key. A key
   that acts as a person is judged by that person's membership in the group, also

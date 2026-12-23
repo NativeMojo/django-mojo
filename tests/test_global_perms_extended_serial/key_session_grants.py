@@ -1,8 +1,8 @@
 """A group API key gives out member permissions by the same map as a member.
 
 MEMBER_PERMS_PROTECTION names what the granter must hold. A key that manages
-members must hold it too, on every path that writes member permissions. The key
-map is judged in the group a key ends up in.
+members must hold it too, on every path that writes member permissions. Both
+maps are judged in the group the member or key ends up in, also on a move.
 
 The maps are set on the live server with th.server_settings, which is legal only
 in this serial, opt-in package. Assertions go through opts.client only.
@@ -106,10 +106,19 @@ def test_key_answers_to_the_member_map(opts):
         opts.client.logout()
 
 
-@th.django_unit_test("key session grants: a key moves a member with a protected permission only when it meets the map")
-def test_key_moves_a_member(opts):
+@th.django_unit_test("key session grants: moving a member with a protected permission needs the right to give it there")
+def test_move_a_member(opts):
     from mojo.apps.account.models import GroupMember
     rows = GroupMember.objects.filter(pk=opts.target.pk)
+
+    def move(who, held, to, moved):
+        rows.update(permissions=held, group=opts.group)
+        resp = opts.client.post(f"/api/group/member/{opts.target.pk}", {"group": to.pk})
+        row = rows.get()
+        assert (resp.status_code, row.group_id) == ((200, to.pk) if moved else (403, opts.group.pk)), \
+            f"{who}, member with {held}, to {to.name}: {resp.status_code}, group {row.group_id}"
+        assert row.permissions == held, f"{who}: the permissions stay as they were: {row.permissions}"
+
     try:
         with th.server_settings(MEMBER_PERMS_PROTECTION=MAP):
             for who, perms, held, moved in (
@@ -117,19 +126,20 @@ def test_key_moves_a_member(opts):
                     ("a key that manages members", ("groups",), {FREE: True, HELD: True}, False),
                     ("a key that manages the group", ("manage_group",), {FREE: True}, True),
                     ("a key that also holds what the map asks", ("groups", NEEDS), {HELD: True}, True),
-                    ("the same with manage_group", ("manage_group", NEEDS), {HELD: True}, True),
-                    ("a key that acts as a manager", None, {GLOBAL: True}, True)):
-                rows.update(permissions=held, group=opts.group)
-                if perms is None:
-                    _use_key(opts, "manage_group", user=opts.manager, override_user=True)
-                else:
-                    _use_key(opts, *perms)
-                resp = opts.client.post(f"/api/group/member/{opts.target.pk}", {"group": opts.child.pk})
-                row = rows.get()
-                assert (resp.status_code, row.group_id) == (
-                    (200, opts.child.pk) if moved else (403, opts.group.pk)), \
-                    f"{who}, member with {held}: {resp.status_code}, group {row.group_id}"
-                assert row.permissions == held, f"{who}: the permissions stay as they were: {row.permissions}"
+                    ("the same with manage_group", ("manage_group", NEEDS), {HELD: True}, True)):
+                _use_key(opts, *perms)
+                move(who, held, opts.child, moved)
+            _sign_in(opts, opts.manager)
+            who = "a manager of both groups"
+            move(who, {FREE: True, HELD: False}, opts.other, True)
+            move(who, {HELD: True}, opts.child, True)
+            move(who, {HELD: True}, opts.other, False)
+            move(who, {GLOBAL: True}, opts.child, False)
+            _use_key(opts, "manage_group", user=opts.manager, override_user=True)
+            move("a key that acts as them", {HELD: True}, opts.child, True)
+            move("a key that acts as them", {GLOBAL: True}, opts.child, False)
+            _sign_in(opts, opts.admin)
+            move("a platform administrator", {GLOBAL: True}, opts.other, True)
     finally:
         rows.update(permissions={}, group=opts.group)
         opts.client.logout()

@@ -300,12 +300,11 @@ Single, batch and assistant updates all reach this check through
 `on_rest_save`. `?group=` naming the row's current group is still a no-op
 (#9250). Server code that saves the model directly is not checked.
 
-An `ApiKey` takes its permissions along, so the caller must also be allowed to
-[assign each protected one](../account/api_keys.md) in the new group. A group API key
-that moves a `GroupMember` must meet
-[`MEMBER_PERMS_PROTECTION`](../helpers/settings_reference.md#member) for the
-member's protected permissions. Both refusals are a 403 too, filed as
-`user_permission_denied`.
+An `ApiKey` and a `GroupMember` take their permissions along. So the caller
+must also be allowed to give each protected one in the new group: see
+[`APIKEY_PERMS_PROTECTION`](../account/api_keys.md) and
+[`MEMBER_PERMS_PROTECTION`](../helpers/settings_reference.md#member). That
+refusal is a 403 too, filed as `user_permission_denied`.
 
 ### `GROUP_FIELD` — naming a non-`group` or indirect owning FK
 

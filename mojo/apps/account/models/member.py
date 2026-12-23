@@ -253,7 +253,7 @@ class GroupMember(models.Model, MojoModel):
         elif self.user_id != self.__dict__.get("_rest_from_user_id", self.user_id):
             raise merrors.ValueException("a membership's person cannot be changed")
         elif self.group_id != self.__dict__.get("_rest_from_group_id", self.group_id):
-            self._check_key_move()
+            self._check_move_permissions()
         # The body's `permissions`, judged against the final group now that
         # any move has passed its own check.
         if "_rest_pending_permissions" in self.__dict__:
@@ -286,22 +286,31 @@ class GroupMember(models.Model, MojoModel):
                 branch="member_create_outside_request_group",
             )
 
-    def _check_key_move(self):
-        """A group key that moves a member gives, in the new group, what the
-        member holds, so it must meet the map. A key that acts as a person
-        moves members like that person.
+    def _check_move_permissions(self):
+        """A moved member takes their permissions along. The framework has
+        already checked manage rights in the new group, which is enough for
+        ordinary permissions. A protected one must be one the requester may
+        give there. Same rule as ApiKey.
         """
         from mojo.helpers.request import is_key_backed_session, is_override_user_session
         request = self.active_request
-        if not is_key_backed_session(request) or is_override_user_session(request):
+        if request is None:
             return
-        held = self.permissions if isinstance(self.permissions, dict) else {}
-        if not all(_key_meets_map(request, perm) for perm, value in held.items() if value):
+        protection = _member_perms_protection()
+        stored = self.permissions if isinstance(self.permissions, dict) else {}
+        held = [perm for perm, value in stored.items()
+                if value and (protection is None or perm in protection)]
+        if is_key_backed_session(request) and not is_override_user_session(request):
+            # The key's own permissions count, also without manage_groups.
+            allowed = all(_key_meets_map(request, perm) for perm in held)
+        else:
+            allowed = all(self.can_change_permission(perm, True, request) for perm in held)
+        if not allowed:
             raise merrors.PermissionDeniedException(
                 reason="moving this member needs the right to give their protected "
                        "permissions in the new group",
                 model_name=type(self).__name__,
-                branch="member_key_move_permissions",
+                branch="member_move_permissions",
             )
 
     def _log_group_move(self, from_group):

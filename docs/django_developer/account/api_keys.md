@@ -289,6 +289,10 @@ holding the token.
 Clearing `user` also clears `override_user`; a key set to assume nobody is not
 a valid state.
 
+A key that is switched off keeps its permissions, protected ones included, and
+anyone who manages keys in the group can switch it on again. To end its access
+for good, remove its permissions or delete it.
+
 ## Creating Keys
 
 ### Programmatically
@@ -480,4 +484,4 @@ new_token = api_key.rotate_token()
 - `sys.*` permissions are unconditionally denied
 - Expired or inactive keys return 401
 - Group scope is enforced at the dispatcher level — keys cannot access groups outside their hierarchy
-- The raw `token_hash` and `mojo_secrets` **columns** are never serialized — but note that the decrypted token is still reachable via the `token` graph above, so "the secret columns are hidden" is not the same as "the secret is unreachable"
+- The raw `token_hash` and `mojo_secrets` **columns** are not writable over REST; a posted value is ignored. They are never serialized — but note that the decrypted token is still reachable via the `token` graph above, so "the secret columns are hidden" is not the same as "the secret is unreachable"

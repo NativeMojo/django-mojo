@@ -188,8 +188,9 @@ class ApiKey(MojoSecrets, MojoModel):
         # token: the REST save would otherwise hand a posted `secrets` to
         # MojoSecrets.set_secrets. A declared list REPLACES the default.
         # The issuer record is written by the two setters only, never posted.
+        # The token's hash is written by generate_token only.
         NO_SAVE_FIELDS = ["id", "pk", "created", "uuid",
-                          "secrets", "mojo_secrets", "secret",
+                          "secrets", "mojo_secrets", "secret", "token_hash",
                           "user_linked_by", "user_linked_at",
                           "override_enabled_by", "override_enabled_at"]
         SENSITIVE_FIELDS = ["token_hash"]

@@ -497,9 +497,16 @@ Without rights on the destination the update gets 403 and a
 `from_group_id`, `to_group_id`, `actor_id`. The two group ids are the group
 the row was stored in and the group it ends in, whichever of `group` and
 `group_id` the body used; a body that ends where it started logs nothing.
-A group API key that moves a member must also meet `MEMBER_PERMS_PROTECTION`
-for each permission the member holds that the map names. A key that acts as a
-person moves members like that person.
+A moved member keeps their permissions. So for each one they hold that
+`MEMBER_PERMS_PROTECTION` names, the caller must also be allowed to give it in
+the new group, or the update gets 403. Members without such permissions move
+as before.
+
+**Switching a member off keeps their permissions.** Setting `is_active` back
+to true brings them back, protected ones included, and anyone who manages
+members can do that. To end what a person may do for good, remove the
+permissions too, or delete the membership. The same goes for an
+[API key](api_keys.md#deactivation).
 
 A refused request writes nothing. During a REST save `set_permissions` leaves
 its write to the framework's single save, which runs only after the move,

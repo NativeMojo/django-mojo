@@ -2,8 +2,8 @@
 
 Creating a key needs the right to manage keys in the key's own group, however
 the request names that group. Moving a key also needs the right to give, in the
-new group, every permission the key holds. Managers of a parent group, group
-keys and platform administrators keep their reach.
+new group, every protected permission the key holds. Managers of a parent
+group, group keys and platform administrators keep their reach.
 
 All data is test-owned; nothing shared is patched.
 """
@@ -169,5 +169,28 @@ def test_move_judges_what_the_key_holds(opts):
         status, answer = w.post(f"{PATH}/{special.pk}", group=target.pk)
         assert status == 200 and _group_of(special) == target.pk, \
             f"a platform administrator moves it: {status} {answer}"
+    finally:
+        w.cleanup()
+
+
+@th.django_unit_test("api key group: the stored token changes only through generate_token")
+def test_token_is_not_a_posted_field(opts):
+    import hashlib
+    from mojo.apps.account.models import ApiKey
+    w = _World(opts)
+    try:
+        manager, group = w.user(), w.group()
+        w.member(manager, group, MANAGE)
+        w.sign_in(manager)
+        key, token = ApiKey.create_for_group(group, "akg token")
+        posted = hashlib.sha256(b"akg posted").hexdigest()
+        status, answer = w.post(f"{PATH}/{key.pk}", name="akg renamed", token_hash=posted)
+        stored = ApiKey.objects.get(pk=key.pk)
+        assert (status, stored.name) == (200, "akg renamed"), f"the other fields still save: {status} {answer}"
+        assert stored.token_hash == hashlib.sha256(token.encode()).hexdigest(), \
+            "the posted value must not replace the stored one"
+        status, answer = w.post(PATH, name="akg made", group=group.pk, token_hash=posted)
+        assert status == 200 and not ApiKey.objects.filter(token_hash=posted).exists(), \
+            f"nor is it taken for a new key: {status} {answer}"
     finally:
         w.cleanup()
