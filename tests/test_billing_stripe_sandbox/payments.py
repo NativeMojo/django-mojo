@@ -39,6 +39,10 @@ def _wait(read, is_done, what, seconds=90):
         time.sleep(2)
 
 
+def _paid_with(state):
+    return state.paid_with, state.brand, state.last4
+
+
 class Shop:
     """The adapter, and Stripe itself for what a customer or a bank does."""
 
@@ -186,6 +190,7 @@ def test_card_and_debit(opts):
     values = shop.charge(customer, "pm_card_visa")
     paid = shop.call("charge_saved_method", **values)
     assert (paid.status, paid.method_kind, paid.amount) == ("succeeded", "card", 5000) and paid.cleared_at, f"{paid}"
+    assert _paid_with(paid) == ("card", "visa", "4242"), f"with which card: {paid}"
     assert shop.call("charge_saved_method", **values).ref == paid.ref, "charged twice is one payment"
     shop.read(paid.ref, lambda state: state.transaction_ref, "a card payment has a row in the balance")
 
@@ -207,8 +212,11 @@ def test_card_and_debit(opts):
     later = shop.call("charge_saved_method", reference=uuid.uuid4().hex, customer_ref=customer, method_ref=method,
                       amount=12000, currency="USD", description="INV-TEST", return_url=None)
     assert (later.status, later.method_kind) == ("submitted", "bank"), f"a debit is on its way first: {later}"
+    account = _paid_with(later)
+    assert (account[0], account[2]) == ("bank_debit", "6789") and account[1], f"from which bank account: {later}"
     for ref in (good, later.ref):
         state = shop.read(ref, lambda state: state.status == "succeeded", "a debit clears")
+        assert _paid_with(state) == account, f"the same once it is paid: {state}"
         assert state.cleared_at is None and not state.disputes, f"Stripe's dates of it are not exact: {state}"
     state = shop.read(poor, lambda state: state.status == "failed", "a debit without money fails")
     assert state.failure_code == "insufficient_funds", f"{state}"
@@ -218,6 +226,7 @@ def test_card_and_debit(opts):
         "succeeded", 22000, "return", "lost"), f"nobody can answer a return: {state}"
     methods = shop.call("list_methods", customer)
     assert {row.kind for row in methods} == {"card", "bank"} and all(len(row.last4) == 4 for row in methods), f"{methods}"
+    assert account[1:] in [(row.brand, row.last4) for row in methods], f"named as the saved one: {account} {methods}"
     shop.call("remove_method", method)
     assert method not in [row.ref for row in shop.call("list_methods", customer)], "removed"
 
@@ -231,12 +240,14 @@ def test_transfer(opts):
     state = shop.call("get_payment", ref)
     assert (state.status, state.method_kind, state.received_amount) == ("action_required", "bank", 0), f"{state}"
     assert state.instructions_url.startswith("https://") and not state.redirect_url, f"where to send it: {state}"
+    assert _paid_with(state) == ("bank_transfer", "", ""), f"only that it is a transfer: {state}"
     shop.fund(customer, 3000)
     state = shop.read(ref, lambda state: state.received_amount == 3000, "a part arrives")
     assert state.status == "action_required", "and the rest is still waited for"
     shop.fund(customer, 2000)
     state = shop.read(ref, lambda state: state.status == "succeeded", "the rest arrives")
     assert state.cleared_at and shop.call("get_funds", customer, "USD").unused_amount == 0, f"nothing is left over: {state}"
+    assert _paid_with(state) == ("bank_transfer", "", ""), f"also when it is paid: {state}"
 
     ref, _ = shop.transfer(customer, 2000)
     shop.fund(customer, 500)
@@ -250,6 +261,7 @@ def test_transfer(opts):
     shop.funds(customer, lambda found: found.unused_amount == 500, "and nothing of it was taken")
     used = shop.call("charge_funds", reference=uuid.uuid4().hex, amount=500, **values)
     assert (used.status, used.amount) == ("succeeded", 500), f"{used}"
+    assert _paid_with(used) == ("bank_transfer", "", ""), f"paid from an earlier transfer: {used}"
     shop.funds(customer, lambda found: found.unused_amount == 0, "all of it is used")
 
     guest = shop.customer("guest@example.com")

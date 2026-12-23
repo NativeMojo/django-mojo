@@ -376,6 +376,7 @@ The page it gives is not a real address, and with `embedded=True` there is a `_f
 | `returned`, `refunded` | Paid | Money back, by the bank or by the business. `amount` for a part. |
 
 - `bank.add_method(methods.customer(account, row).provider_ref, "bank")` saves a method. A card is charged at once. A bank account is `submitted`. With `confirm=True` its bank wants the customer to confirm every charge.
+- What a customer paid with is always `visa` `4242`, or `Test Bank` `6789` with `method_kind="bank"`. With `method_kind="other"` the provider does not say.
 - `bank.dispute(ref)` takes a card payment back, and `is_question=True` only asks about it. `bank.settle_dispute(dispute_ref, "won")` ends it. `bank.settle_refund(refund_ref, "failed")` brings a refund back.
 - A payment with `transfer=True` waits for `bank.fund(attempt.customer.provider_ref, 5000)`, a bank transfer that arrives. `bank.take_back(customer_ref, 5000)` is one that the bank takes back, and `bank.keep(customer_ref)` moves unused money to the business.
 - `bank.pay_out()` pays out what is waiting, and `bank.take_fee(500)` is a fee of its own. `bank.pay_out("waiting")` is a payout on its way, `"not_listed"` one made by hand, and `bank.change_payout(ref, status="paid", contents="ready")` changes one. Then `reconcile.run(row)` is the [daily check](#the-daily-check).
@@ -431,6 +432,8 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | `ref`, `reference` | The provider's name for it, and ours. `reference` is empty for a payment billing did not start. |
 | `account_ref`, `mode`, `customer_ref`, `amount`, `currency` | Compared with the attempt |
 | `method_kind` | `card`, `bank` or `other`. Any other word becomes `other`. |
+| `paid_with` | `card`, `bank_debit` or `bank_transfer`, once the customer chose one. Any other word becomes empty. |
+| `brand`, `last4` | Of a card or a bank debit: the card's brand or the bank's name, and the last four digits. Leave out what the provider does not say. A `last4` that is not four digits becomes empty. Never pass on more of a card or bank account than this. |
 | `payment_ref` | What a refund or a payout names, when it is not `ref` |
 | `transaction_ref` | Its row in `list_transactions`, empty while there is none |
 | `refunds` | Each refund: `ref`, `reference` (ours, or empty), `amount`, `status`, `failure_code`. A `succeeded` one can still become `failed`. |
@@ -454,6 +457,8 @@ from tests.test_billing import _provider_suite as suite
 class Driver:
     def __init__(self):
         self.provider = ...                     # your class, with test keys
+        self.shown = {"card": ("visa", "4242"), "bank": ("Test Bank", "6789")}
+                                                # brand and last4 of its test methods, "" when it never says
 
     def complete(self, ref, outcome, amount=None): ...
                                                 # play the customer or the bank. False when it cannot happen

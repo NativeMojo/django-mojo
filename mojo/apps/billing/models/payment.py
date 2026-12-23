@@ -4,7 +4,7 @@ from django.db.models import F, Q
 
 from mojo.apps.account.services import fresh_auth
 from mojo.models import MojoModel
-from .revisioned import CURRENCY, MAX_AMOUNT, MONEY, Revisioned, new_uuid
+from .revisioned import CURRENCY, MAX_AMOUNT, MONEY, PAID_WITH, Revisioned, new_uuid
 
 # `goodwill` is credit the business gives. Nobody paid it, so it is never income.
 # `card` comes only from a provider.
@@ -42,6 +42,11 @@ class Payment(Revisioned, MojoModel):
     attempt = models.OneToOneField("billing.PaymentAttempt", null=True, blank=True,
                                    on_delete=models.PROTECT, related_name="payment")
     provider_ref = models.CharField(max_length=255, blank=True, default="", db_index=True)
+    # What the customer paid with. `brand` is the card's or the bank's name. All of it is
+    # empty when the provider does not say, and a bank transfer has only `paid_with`.
+    paid_with = models.CharField(max_length=16, choices=PAID_WITH, blank=True, default="")
+    brand = models.CharField(max_length=64, blank=True, default="")
+    last4 = models.CharField(max_length=4, blank=True, default="")
 
     class Meta:
         constraints = [
@@ -67,26 +72,26 @@ class Payment(Revisioned, MojoModel):
             "modified", "revision", "account", "method_kind", "amount", "unused_amount",
             "refunded_amount", "returned_amount", "shortfall_amount",
             "currency", "state", "reference", "received_on", "hold_until", "attempt",
-            "provider_ref", "allocations", "refunds", "disputes"]
+            "provider_ref", "paid_with", "brand", "last4", "allocations", "refunds", "disputes"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "uuid", "revision", "account_id", "method_kind", "amount", "unused_amount",
                 "refunded_amount", "returned_amount", "shortfall_amount",
                 "currency", "state", "reference", "received_on", "hold_until", "attempt_id",
-                "provider_ref"]},
+                "provider_ref", "paid_with", "brand", "last4"]},
             "list": {
                 "fields": [
                     "id", "uuid", "revision", "created", "account_id", "method_kind", "amount",
                     "unused_amount", "refunded_amount", "returned_amount", "shortfall_amount",
                     "currency", "state", "reference", "received_on",
-                    "hold_until", "attempt_id", "provider_ref"],
+                    "hold_until", "attempt_id", "provider_ref", "paid_with", "brand", "last4"],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "method_kind", "amount",
                     "unused_amount", "refunded_amount", "returned_amount", "shortfall_amount",
                     "currency", "state", "reference", "received_on",
-                    "hold_until", "attempt_id", "provider_ref"],
+                    "hold_until", "attempt_id", "provider_ref", "paid_with", "brand", "last4"],
                 "graphs": {"account": "basic", "allocations": "default", "refunds": "basic",
                            "disputes": "basic"}},
         }

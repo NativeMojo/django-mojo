@@ -272,7 +272,8 @@ class Invoice(Revisioned, MojoModel):
             rows.setdefault(row.payment, []).append(row.amount)
         paid = [(payment, sum(amounts)) for payment, amounts in rows.items()]
         return [{"uuid": p.uuid, "status": p.state, "amount": net, "currency": p.currency,
-                 "method_kind": p.method_kind, "received_on": p.received_on.isoformat()}
+                 "method_kind": p.method_kind, "paid_with": p.paid_with, "brand": p.brand,
+                 "last4": p.last4, "received_on": p.received_on.isoformat()}
                 for p, net in sorted(paid, key=lambda x: (x[0].received_on, x[0].pk)) if net > 0]
 
     def sent_back(self):

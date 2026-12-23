@@ -28,6 +28,7 @@ DEAD = "abandoned"      # why we canceled it, in Stripe's words: it could not be
 DEBIT, TRANSFER = "us_bank_account", "customer_balance"
 TYPES = {"card": "card", "bank_debit": DEBIT}       # on a page
 KINDS = {"card": "card", DEBIT: "bank", TRANSFER: "bank"}
+PAID_WITH = {"card": "card", DEBIT: "bank_debit", TRANSFER: "bank_transfer"}
 OPTIONS = {
     DEBIT: {"verification_method": "instant"},      # bank details typed by hand take days
     TRANSFER: {"funding_type": "bank_transfer", "bank_transfer": {"type": "us_bank_transfer"}},
@@ -66,6 +67,12 @@ def _failure(error):
     if code not in FAILURE_CODES:
         code = error.get("code")
     return FAILURE_CODES.get(code, "other")
+
+
+def _shown(kind, details):
+    """What may be shown of a card or bank account. A bank transfer has neither."""
+    return dict(brand=details.get("brand" if kind == "card" else "bank_name"),
+                last4=details.get("last4"))
 
 
 def _event_object(name, data):
@@ -250,14 +257,16 @@ class StripeProvider(BillingProviderBase):
         source, intent = page or intent, intent or {}
         charge = intent.get("latest_charge")
         charge = charge if isinstance(charge, dict) else {}     # a refusal has only its id
-        kind = charge.get("payment_method_details", {}).get("type")
+        details = charge.get("payment_method_details") or {}
+        kind = details.get("type")
         values = dict(
             ref=source["id"], payment_ref=intent.get("id"), account_ref=self.account_ref,
             mode=self._mode(source), customer_ref=source["customer"],
             reference=source["metadata"].get(REFERENCE, ""),
             amount=intent["amount"] if intent else page["amount_total"],
             currency=(intent or page)["currency"].upper(), method_kind=KINDS.get(kind),
-            transaction_ref=charge.get("balance_transaction") or "")
+            transaction_ref=charge.get("balance_transaction") or "",
+            paid_with=PAID_WITH.get(kind), **_shown(kind, details.get(kind) or {}))
         return payment_state(**{**values, **self._progress(page, intent, charge, kind)})
 
     def _progress(self, page, intent, charge, kind):
@@ -292,7 +301,7 @@ class StripeProvider(BillingProviderBase):
         transfer = intent["next_action"].get("display_bank_transfer_instructions")
         if transfer:
             return dict(
-                status="action_required", method_kind="bank",
+                status="action_required", method_kind="bank", paid_with="bank_transfer",
                 instructions_url=transfer["hosted_instructions_url"],
                 received_amount=intent["amount"] - transfer["amount_remaining"])
         page = intent["next_action"].get("redirect_to_url") or {}
@@ -368,8 +377,7 @@ class StripeProvider(BillingProviderBase):
                 continue
             is_card, details = row["type"] == "card", row[row["type"]]
             rows.append(objict(
-                ref=row["id"], kind=KINDS[row["type"]], last4=details["last4"],
-                brand=details["brand" if is_card else "bank_name"],
+                ref=row["id"], kind=KINDS[row["type"]], **_shown(row["type"], details),
                 exp_month=details.get("exp_month"), exp_year=details.get("exp_year"),
                 needs_action=not is_card and not self._is_authorized(row["id"])))
         return rows

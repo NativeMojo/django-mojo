@@ -7,6 +7,8 @@ from tests.test_billing import _provider_suite as suite
 
 
 class Driver:
+    shown = {"card": ("visa", "4242"), "bank": ("Test Bank", "6789")}
+
     def __init__(self):
         from mojo.apps.billing.services.providers import fake
         made = fake.new_account()
@@ -90,6 +92,21 @@ def test_limits(opts):
         found = payment_state(ref="x", reference="", account_ref="x", mode="test", customer_ref="x", amount=1,
                               currency="USD", status="failed", method_kind=sent[0], failure_code=sent[1])
         assert (found.method_kind, found.failure_code) == expected, f"{sent} became {found.method_kind}"
+
+
+@th.django_unit_test("providers: no more of a card or bank account than its name and last four digits")
+def test_paid_with(opts):
+    from mojo.apps.billing.services.providers.base import payment_state
+    for sent, expected in (
+            (("card", "visa", "4242"), ("card", "visa", "4242")),
+            (("bank_debit", "Test Bank", "6789"), ("bank_debit", "Test Bank", "6789")),
+            (("card", None, None), ("card", "", "")), ((None, None, None), ("", "", "")),
+            (("card", "x" * 65, "4242424242424242"), ("card", "x" * 64, "")), (("card", "visa", "42 4"), ("card", "visa", "")),
+            (("bank_transfer", "Test Bank", "6789"), ("bank_transfer", "", "")),
+            (("wallet", "visa", "4242"), ("", "", ""))):
+        state = payment_state(ref="x", reference="", account_ref="x", mode="test", customer_ref="x", amount=1,
+                              currency="USD", status="succeeded", paid_with=sent[0], brand=sent[1], last4=sent[2])
+        assert (state.paid_with, state.brand, state.last4) == expected, f"{sent} became {state}"
 
 
 @th.django_unit_test("providers: the fake one needs test money and its own switch")

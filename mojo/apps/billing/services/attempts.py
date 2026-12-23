@@ -341,6 +341,8 @@ def _apply(attempt, state):
                 row._form = {"provider": row.provider.kind, "client_secret": state.form_secret,
                              "public_key": row.provider.public_key}
             row._transaction_ref = state.transaction_ref
+            if state.paid_with:         # kept when a later answer has none, as when it failed
+                row.paid_with, row.brand, row.last4 = state.paid_with, state.brand, state.last4
             APPLY[state.status](account, row, state)
         if row.status == "submitted" or was == "submitted":
             _save_with_pending(row)
@@ -460,6 +462,7 @@ def _record(account, row, state):
     payment = Payment(
         account=account, attempt=row, amount=row.amount, currency=row.currency,
         method_kind=state.method_kind, provider_ref=state.payment_ref,
+        paid_with=row.paid_with, brand=row.brand, last4=row.last4,
         received_on=issuer.local_day(cleared_at),
         # A bank can take this money back, so nobody should ship goods for it yet.
         hold_until=cleared_at + datetime.timedelta(days=issuer.bank_hold_days)

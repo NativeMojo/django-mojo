@@ -227,11 +227,12 @@ Filter lists on the stored fields, not on `status`. For example `state=issued&ba
 
 ## Money received
 
-**Payment**: `uuid`, `account`, `method_kind` (`bank`, `card`, `check`, `cash`, `other`, `goodwill`), `amount`, `unused_amount`, `refunded_amount`, `returned_amount`, `shortfall_amount`, `currency`, `state`, `reference`, `received_on`, `hold_until`, `attempt`, `provider_ref`, `revision`.
+**Payment**: `uuid`, `account`, `method_kind` (`bank`, `card`, `check`, `cash`, `other`, `goodwill`), `amount`, `unused_amount`, `refunded_amount`, `returned_amount`, `shortfall_amount`, `currency`, `state`, `reference`, `received_on`, `hold_until`, `attempt`, `provider_ref`, `paid_with`, `brand`, `last4`, `revision`.
 
 - One payment can pay several invoices of the same account.
 - `reference` is staff only, for example a check number.
 - `attempt` and `provider_ref` are set only on money that came [through a provider](#money-through-a-provider). `provider_ref` is what the provider calls the payment. `card` is used only for such a payment.
+- `paid_with`, `brand` and `last4` say what the customer paid with, also when they saved nothing. `paid_with` is `card`, `bank_debit` or `bank_transfer`: unlike `method_kind`, it tells a debit from a transfer. `brand` is the card's brand or the bank's name, as the provider writes it (`visa`), and `last4` the last four digits. A bank transfer has neither. What the provider does not say is empty, and so is all of it on a payment that staff recorded or that is older than these fields. Nothing else of a card or bank account is stored.
 - `hold_until` says the money may still come back. The invoice counts as paid, but `funds_cleared` stays false until then. It is set when the payment is recorded and cannot be changed. To correct it, return the payment and record it again. An online bank payment gets it from the issuer's `bank_hold_days`.
 - `refunded_amount`, `returned_amount` and `shortfall_amount` are explained [below](#money-that-goes-back).
 - Billing does not refuse a second payment that looks like the first, because two equal transfers on one day are normal. The request ID stops the same request from counting twice.
@@ -337,12 +338,13 @@ The money is off the payment in every status but `failed`.
 
 **PaymentMethod**, a card or bank account the provider keeps: `uuid`, `account`, `provider`, `provider_ref`, `kind` (`card`, `bank`, `other`), `brand`, `last4`, `exp_month`, `exp_year`, `status` (`active`, `needs_action`, `removed`). `removed` is final.
 
-**PaymentAttempt**, one try at paying an invoice: `uuid`, `account`, `invoice`, `provider`, `payment_method` (empty for a page), `customer` (whom the provider was asked to charge), `amount`, `currency`, `status`, `provider_ref`, `failure_code`, `source`, `instructions_url`, `received_amount`, `expires_at`, `checked_at`, `revision`.
+**PaymentAttempt**, one try at paying an invoice: `uuid`, `account`, `invoice`, `provider`, `payment_method` (empty for a page), `customer` (whom the provider was asked to charge), `amount`, `currency`, `status`, `provider_ref`, `failure_code`, `source`, `instructions_url`, `received_amount`, `paid_with`, `brand`, `last4`, `expires_at`, `checked_at`, `revision`.
 
 - An attempt is not money. A `Payment` is made only when the provider confirms it, and names the attempt.
 - `status` is `created`, `action_required`, `submitted`, `unknown` or `held` while it is open, then `succeeded`, `failed` or `canceled`. At most one attempt per invoice is open, enforced by the database.
 - `source` is `autopay` when [autopay](calls.md#autopay) made it, `guest` when it was started from a [pay link](calls.md#pay-links-and-printed-bills), `staff` when staff [used a bank transfer](providers.md#bank-transfers) that had arrived, and otherwise empty.
 - `instructions_url` is set for a bank transfer: the provider's page with the bank details. `received_amount` is what arrived of it so far.
+- `paid_with`, `brand` and `last4` are those of the [payment](#money-received). They are here first, once the provider knows them, so they can be shown while a bank debit is on its way, and after one that failed.
 - `expires_at` is 30 minutes after it was made, 24 hours for autopay, and some days after the due date for a bank transfer. `checked_at` is when the provider was last asked.
 - Money that arrives for a void or already paid invoice stays on the `Payment` as credit, and files an incident.
 

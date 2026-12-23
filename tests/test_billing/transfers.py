@@ -84,7 +84,11 @@ def test_started(opts):
         f"asked for once: {sandbox.calls()}"
     assert bt.refusal(w.start, bill, key=key) == "idempotency_conflict", "for a page it is another request"
     sandbox.fund(attempt.customer.provider_ref, 5000 + 6000)
-    assert attempts.sync(attempt).payment.method_kind == "bank" and _owes(bill) == ("paid", 0), "all of it arrived"
+    payment = attempts.sync(attempt).payment
+    assert payment.method_kind == "bank" and _owes(bill) == ("paid", 0), "all of it arrived"
+    for row in (bt.fresh(again), payment):
+        assert (row.paid_with, row.brand, row.last4) == ("bank_transfer", "", ""), \
+            f"told apart from a bank debit, with no account: {row.paid_with} {row.brand} {row.last4}"
     more = w.issued(account, 6000)
     paid = _choose(w, more)
     assert (paid.status, paid.waiting_transfer(), _owes(more)) == ("succeeded", None, ("paid", 0)), \

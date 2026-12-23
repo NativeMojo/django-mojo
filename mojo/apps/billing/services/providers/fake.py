@@ -31,6 +31,9 @@ OUTCOMES = {
     "returned": (("succeeded",), "succeeded"),
     "refunded": (("succeeded",), "succeeded"),
 }
+PAYS = ("declined", "submitted", "succeeded", "failed")     # the customer chose what to pay with
+PAID_WITH = {"card": "card", "bank": "bank_debit"}
+SHOWN = {"card": {"brand": "visa", "last4": "4242"}, "bank": {"brand": "Test Bank", "last4": "6789"}}
 
 
 def new_account(mode="test", account_ref=None):
@@ -99,8 +102,8 @@ class Sandbox:
         row = dict({
             "ref": f"fcs_test_{secrets.token_hex(29)}", "payment_ref": f"fpi_{secrets.token_hex(12)}",
             "created": _now(), "cleared_at": None, "transaction_ref": "", "failure_code": "",
-            "form_secret": "", "is_transfer": False, "received_amount": 0, "refunds": [],
-            "disputes": []},
+            "form_secret": "", "paid_with": "", "brand": "", "last4": "", "is_transfer": False,
+            "received_amount": 0, "refunds": [], "disputes": []},
             **values, status=status)
         if status == "succeeded":
             self._clear(row)
@@ -130,6 +133,8 @@ class Sandbox:
                 raise ValueError(f"A {row.status} payment cannot be {outcome}")
             was, row.status = row.status, status
             row.method_kind = method_kind or row.method_kind
+            if outcome in PAYS and (method_kind or not row.paid_with):
+                row.update(paid_with=PAID_WITH.get(row.method_kind, ""), **SHOWN.get(row.method_kind, {}))
             amount = row.amount if amount is None else amount
             if outcome in ("declined", "failed"):
                 row.failure_code = "declined"
@@ -282,8 +287,8 @@ class Sandbox:
         `confirm=True` the bank wants them to confirm every charge."""
         ref = f"fpm_{secrets.token_hex(12)}"
         self.put("methods", ref, dict(
-            {"ref": ref, "customer_ref": customer_ref, "kind": kind, "last4": "4242",
-             "brand": "visa" if kind == "card" else "Test Bank",
+            {"ref": ref, "customer_ref": customer_ref, "kind": kind,
+             **SHOWN["card" if kind == "card" else "bank"],
              "exp_month": 12 if kind == "card" else None,
              "exp_year": 2040 if kind == "card" else None, "needs_action": False,
              "created": _now()}, **values))
@@ -378,6 +383,8 @@ class FakeProvider(BillingProviderBase):
                 name = "instructions_url" if row.is_transfer else "redirect_url"
                 values[name] = f"https://pay.fake.invalid/{row.ref}"
             values["received_amount"] = row.received_amount
+        for name in ("paid_with", "brand", "last4"):
+            values[name] = row.get(name)
         disputes = [objict(row, **{name: _time(row[name]) for name in (
             "due_at", "opened_at", "closed_at")}) for row in row.disputes]
         return payment_state(cleared_at=_time(row.cleared_at), disputes=disputes, **values)
@@ -409,7 +416,8 @@ class FakeProvider(BillingProviderBase):
                 row = self.sandbox.add_payment(
                     "action_required", reference=reference, customer_ref=customer_ref,
                     account_ref=self.sandbox.account_ref, mode=self.mode, amount=amount,
-                    currency=currency, method_kind="bank", is_transfer=True, guest=guest)
+                    currency=currency, method_kind="bank", paid_with="bank_transfer",
+                    is_transfer=True, guest=guest)
                 self.sandbox.use_funds(row)
                 self.sandbox.put("payments", row.ref, row)
             return self._state(row)
@@ -422,7 +430,8 @@ class FakeProvider(BillingProviderBase):
         status = "submitted" if method.kind == "bank" else "succeeded"
         return self._open(
             reference, "action_required" if method.confirm else status, customer_ref=customer_ref,
-            amount=amount, currency=currency, method_kind=method.kind)
+            amount=amount, currency=currency, method_kind=method.kind,
+            paid_with=PAID_WITH.get(method.kind, ""), brand=method.brand, last4=method.last4)
 
     def get_payment(self, ref):
         return self._state(self.sandbox.payment(ref))

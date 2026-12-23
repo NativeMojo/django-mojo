@@ -9,6 +9,8 @@ A driver stands between these checks and one provider's test account:
     driver.add_method(customer, kind, confirm=False)
                                          save a method, returns its reference. With `confirm`
                                          its bank wants the customer for every charge.
+    driver.shown                         the brand and last four digits of its test "card" and
+                                         "bank", or two empty texts when the provider never says
     driver.guest_page(ref)               True when the page of this payment is for a guest: it
                                          shows, uses and saves no payment method, and shows no email
     driver.settle_refund(ref, status)    a refund becomes `succeeded` or `failed`
@@ -77,6 +79,12 @@ def _charge(driver, customer, method, amount=1250, reference=None, return_url=PA
         return_url=return_url)
 
 
+def _check_paid_with(driver, state, paid_with):
+    kind = {"card": "card", "bank_debit": "bank"}.get(paid_with)
+    assert (state.paid_with, state.brand, state.last4) == (paid_with, *driver.shown.get(kind, ("", ""))), \
+        f"what they paid with, {paid_with or 'nothing yet'}: {state}"
+
+
 def _find(driver, reference, customer):
     since = dates.utcnow() - datetime.timedelta(minutes=1)
     return driver.provider.call("find_payment", reference, customer, since)
@@ -127,6 +135,7 @@ def check_payment(driver):
         "the same reference must not open a second payment"
     for found in (provider.call("get_payment", first.ref), _find(driver, reference, customer)):
         assert (found.ref, found.status) == (first.ref, "action_required"), f"both reads find it: {found}"
+        _check_paid_with(driver, found, "")
     assert provider.call("get_payment", f"{first.ref}x") is None, "an unknown payment is None"
     assert driver.complete(first.ref, "declined") is not False, "a card can be declined"
     assert provider.call("get_payment", first.ref).status == "action_required", \
@@ -136,6 +145,9 @@ def check_payment(driver):
     assert (paid.status, paid.returned_amount, paid.refunded_amount) == ("succeeded", 0, 0), f"then paid: {paid}"
     assert paid.cleared_at.tzinfo is not None and paid.payment_ref, f"with a time and a reference: {paid}"
     assert paid.method_kind in ("card", "bank"), f"and how it was paid: {paid.method_kind}"
+    _check_paid_with(driver, paid, "card")
+    for outcomes in (("submitted",), ("submitted", "succeeded")):       # also while it is on its way
+        _check_paid_with(driver, _paid(driver, None, *outcomes), "bank_debit")
     assert provider.call("get_payment", paid.payment_ref).ref == first.ref, "its payment_ref finds it too"
     from mojo.apps.billing.services.providers.base import ProviderRefused
     assert _raises(ProviderRefused, provider.call, "cancel_payment", first.ref), "too late to cancel"
@@ -295,7 +307,11 @@ def check_saved_methods(driver):
         paid = [_charge(driver, customer, card, reference=reference) for _ in range(2)]
         assert {row.status for row in paid} == {"succeeded"} and len({row.ref for row in paid}) == 1, \
             f"the same reference must not charge twice: {paid}"
-        assert _charge(driver, customer, bank).status == "submitted", "a bank debit is on its way"
+        debit = _charge(driver, customer, bank)
+        assert debit.status == "submitted", "a bank debit is on its way"
+        for state, method, paid_with in ((paid[0], rows[card], "card"), (debit, rows[bank], "bank_debit")):
+            assert (method.brand, method.last4) == driver.shown[method.kind], f"which one it is: {method}"
+            _check_paid_with(driver, state, paid_with)
         assert _raises(ProviderRefused, _charge, driver, _customer(driver), card), \
             "another customer's method is refused"
         assert _charge(driver, customer, card, return_url=None).status == "succeeded", \
@@ -364,6 +380,7 @@ def check_transfer(driver):
         f"it waits for the transfer: {waiting}"
     assert waiting.instructions_url.startswith("https://") and waiting.redirect_url is None, \
         f"with the bank details, and nothing left to choose: {waiting}"
+    _check_paid_with(driver, waiting, "bank_transfer")
     assert (waiting.reference, waiting.customer_ref, waiting.amount, waiting.currency) == (
         reference, customer, 1250, "USD"), f"it is what we asked for: {waiting}"
     for again in (transfer(driver, customer, reference), _find(driver, reference, customer), read()):
@@ -376,6 +393,7 @@ def check_transfer(driver):
     paid = read()
     assert (paid.status, paid.method_kind, paid.instructions_url) == ("succeeded", "bank", None), f"now paid: {paid}"
     assert paid.cleared_at.tzinfo is not None and paid.transaction_ref, f"with a time: {paid}"
+    _check_paid_with(driver, paid, "bank_transfer")
     assert _funds(driver, customer).unused_amount == 50, "what was too much waits for the next one"
     second = transfer(driver, customer)
     assert (second.received_amount, _funds(driver, customer).unused_amount) == (50, 0), \
@@ -425,6 +443,7 @@ def check_funds(driver):
     assert {(row.status, row.method_kind, row.amount, row.customer_ref, row.reference) for row in paid} == {
         ("succeeded", "bank", 600, customer, reference)}, f"paid at once: {paid}"
     assert len({row.ref for row in paid}) == 1 and paid[0].cleared_at, "the same reference pays once"
+    _check_paid_with(driver, paid[0], "bank_transfer")
     assert _find(driver, reference, customer).ref == paid[0].ref, "and is found again"
     assert _funds(driver, customer).unused_amount == 400, "the rest is still there"
     driver.keep(customer)

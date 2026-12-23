@@ -10,6 +10,8 @@ MAX_AMOUNT = 10 ** 12
 MONEY = [MinValueValidator(0), MaxValueValidator(MAX_AMOUNT)]
 CURRENCY = [RegexValidator(r"^[A-Z]{3}\Z", "must be a three-letter code")]
 MODES = [("live", "Live"), ("test", "Test")]
+# How an online payment was made. A page that offers these uses the same words.
+PAID_WITH = [("card", "Card"), ("bank_debit", "Bank debit"), ("bank_transfer", "Bank transfer")]
 
 
 def new_uuid():

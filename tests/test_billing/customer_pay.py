@@ -63,7 +63,7 @@ def test_whole_way(opts):
     body = _body(expected_revision=bt.fresh(bill).revision)
     got = caller.post(f"my/pay/{bill.uuid}", body).json["data"]
     assert set(got) == {"payment", "redirect_url", "form"} and set(got["payment"]) == {
-        "uuid", "status", "amount", "currency", "transfer"}, f"nothing more than this: {got}"
+        "uuid", "status", "amount", "currency", "transfer", "paid_with", "brand", "last4"}, f"nothing more: {got}"
     assert got["form"] is None, f"a form only when it is asked for: {got}"
     assert (got["payment"]["status"], got["payment"]["amount"]) == ("waiting", 100), f"{got}"
     again = caller.post(f"my/pay/{bill.uuid}", body).json["data"]
@@ -75,11 +75,16 @@ def test_whole_way(opts):
     def status():
         PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
         answer = caller.get(path)
-        assert set(answer.json["data"]) == {"uuid", "status", "amount", "currency", "transfer"}, f"{answer.json}"
+        assert set(answer.json["data"]) == set(got["payment"]), f"{answer.json}"
         return answer.json["data"]["status"]
-    assert status() == "waiting", "coming back proves nothing"
-    sandbox.complete(attempt.provider_ref, "submitted")
+
+    def paid_with(row):
+        return row["paid_with"], row["brand"], row["last4"]
+    assert status() == "waiting" and paid_with(got["payment"]) == ("", "", ""), "coming back proves nothing"
+    sandbox.complete(attempt.provider_ref, "submitted", method_kind="bank")
     assert status() == "pending", "a bank debit is on its way"
+    shown = caller.get(path).json["data"]
+    assert paid_with(shown) == ("bank_debit", "Test Bank", "6789"), f"from this bank account: {shown}"
     shown = caller.get(f"my/invoice/{bill.uuid}").json["data"]
     assert (shown["status"], shown["can_pay_online"]) == ("processing", False), f"no second payment: {shown['status']}"
     sandbox.complete(attempt.provider_ref, "succeeded")
@@ -91,8 +96,9 @@ def test_whole_way(opts):
     assert sandbox.calls().count("get_payment") == reads + 1, "it reads the provider every few seconds, not each time"
     assert status() == "cleared", "then it is there"
     shown = caller.get(f"my/invoice/{bill.uuid}").json["data"]
-    assert (shown["status"], shown["can_pay_online"], shown["payments"][0]["method_kind"]) == ("paid", False, "card"), \
+    assert (shown["status"], shown["can_pay_online"], shown["payments"][0]["method_kind"]) == ("paid", False, "bank"), \
         f"and on the receipt: {shown}"
+    assert paid_with(shown["payments"][0]) == ("bank_debit", "Test Bank", "6789"), f"with the same account: {shown}"
     sandbox.complete(attempt.provider_ref, "returned")
     from mojo.apps.billing.services import attempts
     attempts.sync(attempt)

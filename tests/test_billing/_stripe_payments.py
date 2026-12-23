@@ -17,6 +17,9 @@ import time
 from tests.test_billing._stripe_stand_in import PAGING, StandIn, StripeError, new_id, page as one_page
 
 CARD, DEBIT, TRANSFER = "card", "us_bank_account", "customer_balance"
+SHOWN = {
+    CARD: {"last4": "4242", "brand": "visa", "exp_month": 12, "exp_year": 2040},
+    DEBIT: {"last4": "6789", "bank_name": "TEST BANK"}, TRANSFER: {}}
 DECLINED = {"code": "card_declined", "decline_code": "generic_decline"}
 LEAST = {"usd": 50, "jpy": 100}         # any other: 50 cents, whatever that is worth
 PAGE = (
@@ -147,10 +150,8 @@ class Account:
     def add_method(self, customer, kind, asks=False, error=None):
         """The customer saves one on a setup page. Its bank `asks` for them at every charge,
         or answers every charge with `error`."""
-        details = {"last4": "4242", "brand": "visa", "exp_month": 12, "exp_year": 2040} if kind == CARD else {
-            "last4": "6789", "bank_name": "TEST BANK"}
         row = self._make("pm", "payment_method", type=kind, customer=customer, allow_redisplay="always",
-                         metadata={}, **{kind: details})
+                         metadata={}, **{kind: dict(SHOWN[kind])})
         mandate = None
         if kind == DEBIT:
             mandate = self._make("mandate", "mandate", payment_method=row["id"], status="active")["id"]
@@ -325,7 +326,7 @@ class Account:
             "ch" if kind == CARD else "py", "charge", amount=intent["amount"], amount_refunded=0,
             currency=intent["currency"], customer=intent["customer"], payment_intent=intent["id"],
             metadata=intent["metadata"], status=status, disputed=False, balance_transaction=None,
-            payment_method_details={"type": kind}, **{"failure_code": None, "outcome": None, **values})
+            payment_method_details={"type": kind, kind: dict(SHOWN[kind])}, **{"failure_code": None, "outcome": None, **values})
         intent["latest_charge"] = row["id"]
         return row
 

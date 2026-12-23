@@ -20,6 +20,10 @@ def _money(invoice):
     return row.shown_status(), row.balance_amount, row.pending_amount
 
 
+def _paid_with(row):
+    return row.paid_with, row.brand, row.last4
+
+
 def _payable(sandbox):
     """Payments that could still take the customer's money."""
     return [row.ref for row in sandbox.all("payments") if row.status == "action_required"]
@@ -46,6 +50,8 @@ def test_paid(opts):
     payment = Payment.objects.get(attempt=attempt)
     assert (payment.method_kind, payment.amount, payment.state) == ("card", 100, "cleared"), f"{payment.method_kind}"
     assert payment.provider_ref == sandbox.payment(attempt.provider_ref).payment_ref, "named as a refund needs it"
+    for row in (payment, bt.fresh(attempt)):
+        assert _paid_with(row) == ("card", "visa", "4242"), f"which card, though none was saved: {_paid_with(row)}"
     assert _money(bill) == ("paid", 0, 0), "and the invoice is paid"
     assert _kinds(account)[before:] == ["invoice.paid", "payment.cleared"], f"told once: {_kinds(account)}"
     assert bt.refusal(w.start, bill) == "wrong_state", "nothing is left to pay"
@@ -75,10 +81,25 @@ def test_refused(opts):
     bt.assert_books(account)
 
 
+@th.django_unit_test("online payment: a provider that does not say what it was paid with")
+def test_paid_with_unknown(opts):
+    from mojo.apps.billing.services import attempts
+    w, sandbox, account = _world(opts, "att-unknown")
+    bill = w.issued(account)
+    attempt = w.start(bill)
+    sandbox.complete(attempt.provider_ref, "succeeded", method_kind="other")
+    payment = attempts.sync(attempt).payment
+    assert _money(bill) == ("paid", 0, 0), "it is paid all the same"
+    assert (payment.method_kind, *_paid_with(payment)) == ("other", "", "", ""), f"and says nothing: {_paid_with(payment)}"
+    assert _paid_with(w.pay(account, 100)) == ("", "", ""), "nor does one that staff recorded"
+    bt.assert_books(account)
+
+
 @th.django_unit_test("online payment: money on its way is not paid, and can still fail")
 def test_submitted(opts):
     from mojo.apps.billing.services import attempts, invoices
     w, sandbox, account = _world(opts, "att-bank")
+    account_shown = ("bank_debit", "Test Bank", "6789")
     for outcome, money, kind in (("succeeded", ("paid", 0, 0), "payment.cleared"),
                                  ("failed", ("open", 100, 0), "payment.failed")):
         bill = w.issued(account)
@@ -87,6 +108,7 @@ def test_submitted(opts):
         for _ in range(2):
             attempts.sync(attempt)
         assert _money(bill) == ("processing", 100, 100), "on its way, and still owed"
+        assert _paid_with(bt.fresh(attempt)) == account_shown, "from which bank account, before there is a payment"
         status = invoices.status(bill)
         assert (status.pending_amount, status.is_paid, status.funds_cleared) == (100, False, False), \
             "a project must not deliver on money that is only on its way"
@@ -95,6 +117,9 @@ def test_submitted(opts):
         attempt = attempts.sync(attempt)
         assert _money(bill) == money and _kinds(account)[-1] == kind, f"{outcome}: {_money(bill)} {_kinds(account)[-1]}"
         assert attempt.failure_code == ("declined" if outcome == "failed" else ""), "with a reason"
+        assert _paid_with(bt.fresh(attempt)) == account_shown, f"{outcome}: it still says which bank account"
+        if outcome == "succeeded":
+            assert _paid_with(attempt.payment) == account_shown, f"and so does the payment: {attempt.payment}"
         bt.assert_books(account)
     assert w.start(bill).status == "action_required", "after a failure they can try again"
 
@@ -487,6 +512,7 @@ def test_saved_method(opts):
         saved[name] = PaymentMethod.objects.get(provider_ref=ref)
     paid = w.start(w.issued(account), method=saved["card"].uuid)
     assert (paid.status, paid._redirect_url) == ("succeeded", None), "a saved card is charged at once"
+    assert _paid_with(paid.payment) == ("card", "visa", "4242"), f"which card: {_paid_with(paid.payment)}"
     bill = w.issued(account)
     debit = w.start(bill, method=saved["bank"].uuid)
     assert debit.status == "submitted" and _money(bill) == ("processing", 100, 100), "a bank debit takes days"

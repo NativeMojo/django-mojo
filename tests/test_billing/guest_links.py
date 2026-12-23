@@ -250,6 +250,34 @@ def test_result(opts):
     bt.assert_books(account)
 
 
+@th.django_unit_test("pay link: a guest and a printed bill never show which card or bank account paid")
+def test_paid_with_hidden(opts):
+    from mojo.apps.billing.models import Payment
+    from mojo.apps.billing.services import attempts, documents
+    w = bt.World(opts, "link-paid-with")
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    bill, see = w.issued(account), w.signed_in(w.member(group, "view_account_billing"))
+    link, token = _link(bill)
+    mine = _pay(link, bill)
+    sandbox.complete(mine.provider_ref, "succeeded")
+    mine = attempts.sync(mine)
+    for row in (mine, mine.payment):
+        assert (row.paid_with, row.brand, row.last4) == ("card", "visa", "4242"), f"it is kept: {row.brand}"
+        type(row).objects.filter(pk=row.pk).update(brand="BRAND-MARK")
+    assert Payment.objects.get(attempt=mine).brand == "BRAND-MARK", "easy to find in a page"
+    _look(mine)
+    replies = {name: _guest(opts, name, token) for name in ("invoice", "payment")}
+    assert [got.status_code for got in replies.values()] == [200, 200], f"both answer: {replies}"
+    texts = {**{name: str(got.response) for name, got in replies.items()}, "print": str(documents.render(bt.fresh(bill)))}
+    for what, text in texts.items():
+        found = [word for word in ("BRAND-MARK", "last4", "paid_with") if word in text]
+        assert not found, f"{what} shows {found}"
+    row = see.get(f"my/invoice/{bill.uuid}").json["data"]["payments"][0]
+    assert (row["paid_with"], row["brand"], row["last4"]) == ("card", "BRAND-MARK", "4242"), \
+        f"the signed-in customer sees it on their own bill: {row}"
+
+
 @th.django_unit_test("pay link: an expected bank transfer shows a guest only their own details")
 def test_transfer(opts):
     from mojo.apps.billing.models import PaymentAttempt

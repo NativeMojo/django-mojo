@@ -83,6 +83,32 @@ def test_names(opts):
     assert asks[0] == (clerk.display_name, None, boss.pk), f"an erased person has no name: {asks}"
 
 
+@th.django_unit_test("staff lists: which card or bank account paid, for who may see payments")
+def test_paid_with(opts):
+    from mojo.apps.billing.services import attempts
+    w = bt.World(opts, "staff-paid-with")
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    attempt = w.start(w.issued(account))
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    payment = attempts.sync(attempt).payment
+    expected = {"paid_with": "card", "brand": "visa", "last4": "4242"}
+    staff = w.signed_in(w.member(group, *bt.STAFF))
+    for path, row in (("payment", payment), ("attempt", attempt)):
+        listed = staff.get(path, account=account.pk).json["data"][0]
+        one = staff.get(f"{path}/{row.pk}").json["data"]
+        for found in (listed, one):
+            assert {name: found[name] for name in expected} == expected, f"{path} says what was used: {found}"
+        staff.post(f"{path}/{row.pk}", {"expected_revision": bt.fresh(row).revision, "paid_with": "bank_debit",
+                                        "brand": "Other", "last4": "0000"})
+        row = bt.fresh(row)
+        assert {name: getattr(row, name) for name in expected} == expected, f"nobody can change it: {path}"
+        for who, caller in (("a member without billing permissions", w.signed_in(w.member(group))),
+                            ("another group's staff", w.signed_in(w.member(w.group(), *bt.STAFF)))):
+            got = caller.get(f"{path}/{row.pk}")
+            assert got.status_code in (403, 404), f"{who} reading {path}: {got.status_code} {got.json}"
+
+
 @th.django_unit_test("staff lists: a business can leave out its test money")
 def test_test_money(opts):
     w = bt.World(opts, "staff-mode")

@@ -14,6 +14,8 @@ SECRET = "whsec_stand_in"
 
 
 class Driver:
+    shown = {"card": ("visa", "4242"), "bank": ("TEST BANK", "6789")}
+
     def __init__(self, **values):
         from mojo.apps.billing.services.providers.stripe import StripeProvider
         self.stripe = Account()

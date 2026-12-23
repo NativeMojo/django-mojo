@@ -114,8 +114,9 @@ This is the complete list. Anything else is staff only.
 - **Refund**: `amount`, `currency`, `status`, `created`, of the online payments started for this invoice. On `action_required`, tell the customer to look for an email that asks for their bank details. `submitted` is on its way, `succeeded` sent, `failed` did not arrive.
 - **Line**: `kind`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `tax_amount`, `tax_name`, `tax_percent` (text such as `8.25`), [`zero_tax_reason`](#tax) (why it has no tax, or empty), `detail`, `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`)
 - **Credit note**: `number`, `issued_on`, `tax_amount` (the part of the total that is tax), `total_amount`, `customer_note`
-- **Payment on an invoice**: `uuid`, `status`, `amount` (what it pays on this invoice), `currency`, `method_kind`, `received_on`. They add up to `paid_amount`. A returned payment is not listed. `method_kind` `goodwill` is credit from the business. Do not show it as money the customer paid. `card` always came through the provider.
-- **Online payment**: `uuid`, `status`, `amount`, `currency`, `transfer`
+- **Payment on an invoice**: `uuid`, `status`, `amount` (what it pays on this invoice), `currency`, `method_kind`, `paid_with`, `brand`, `last4`, `received_on`. They add up to `paid_amount`. A returned payment is not listed. `method_kind` `goodwill` is credit from the business. Do not show it as money the customer paid. `card` always came through the provider.
+- **Online payment**: `uuid`, `status`, `amount`, `currency`, `transfer`, `paid_with`, `brand`, `last4`
+- `paid_with`, `brand` and `last4` say what an online payment was made with, saved or not. `paid_with` is `card` ("Visa ending 4242"), `bank_debit` ("Bank account ending 6789"), `bank_transfer` ("Bank transfer") or empty. `brand` is the card's brand or the bank's name as the provider writes it, such as `visa`, so make the first letter a capital. Each can be empty: then leave out that part. On an online payment they are empty until the customer has chosen, and there already while a bank debit is on its way. A [pay link](#pay-by-link) and a printed bill never show them.
 - **Saved method**: `uuid`, `kind` (`card`, `bank`, `other`), `brand`, `last4`, `exp_month`, `exp_year`, `is_default`, `needs_action`
 - **Subscription** and **autopay**: [below](#subscriptions)
 
@@ -150,7 +151,8 @@ POST /api/billing/my/pay/<invoice uuid>
 
 ```json
 {"status": true, "data": {
-  "payment": {"uuid": "5b0c...", "status": "waiting", "amount": 12000, "currency": "USD", "transfer": null},
+  "payment": {"uuid": "5b0c...", "status": "waiting", "amount": 12000, "currency": "USD", "transfer": null,
+              "paid_with": "", "brand": "", "last4": ""},
   "redirect_url": "https://...", "form": null}}
 ```
 
@@ -300,7 +302,8 @@ POST /api/billing/my/pay/<invoice uuid>
 ```json
 {"status": true, "data": {
   "payment": {"uuid": "5b0c...", "status": "awaiting_transfer", "amount": 12000, "currency": "USD",
-              "transfer": {"url": "https://...", "waits_until": "2027-01-15", "missing_amount": 12000}},
+              "transfer": {"url": "https://...", "waits_until": "2027-01-15", "missing_amount": 12000},
+              "paid_with": "bank_transfer", "brand": "", "last4": ""},
   "redirect_url": null, "form": null}}
 ```
 
@@ -896,6 +899,7 @@ When the issuer has a `second_approval_amount`, these can wait for another perso
 | `currency` | The account's |
 | `allocations` | On one payment, not in a list |
 | `attempt_id`, `provider_ref` | For an online payment: its attempt, and what the provider calls it. Otherwise `null` and empty. |
+| `paid_with`, `brand`, `last4` | What an online payment was [made with](#what-customers-see). Empty when the provider did not say, on a payment recorded by hand, and on one made before these fields existed. |
 
 ### Online payments
 
@@ -910,6 +914,7 @@ When the issuer has a `second_approval_amount`, these can wait for another perso
 | `source` | `autopay` for an automatic charge, `guest` for one from a [pay link](#pay-by-link), `staff` for a `use_transfer`, otherwise empty |
 | `transfer` | The bank transfer it waits for, or `null`: `url`, `waits_until`, `missing_amount` |
 | `provider_ref` | What the provider calls it |
+| `paid_with`, `brand`, `last4` | What the customer chose to pay with, as on the payment. Also while the money is on its way, and after it failed. |
 | `expires_at`, `checked_at` | When its page ends, and when the provider was last asked |
 | `payment_method` | The saved method that was charged, or `null`. On one attempt, not in a list. |
 

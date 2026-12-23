@@ -3,7 +3,7 @@ from django.db import models
 from django.db.models import Q
 
 from mojo.models import MojoModel
-from .revisioned import CURRENCY, MAX_AMOUNT, MONEY, Revisioned, new_uuid
+from .revisioned import CURRENCY, MAX_AMOUNT, MONEY, PAID_WITH, Revisioned, new_uuid
 
 STATUSES = [
     ("created", "Created"), ("action_required", "Waiting for the customer"),
@@ -53,6 +53,11 @@ class PaymentAttempt(Revisioned, MojoModel):
     checked_at = models.DateTimeField(null=True, blank=True)
     instructions_url = models.CharField(max_length=500, blank=True, default="")
     received_amount = models.BigIntegerField(default=0, validators=MONEY)
+    # What the customer paid with. `brand` is the card's or the bank's name. All of it is
+    # empty when the provider does not say, and a bank transfer has only `paid_with`.
+    paid_with = models.CharField(max_length=16, choices=PAID_WITH, blank=True, default="")
+    brand = models.CharField(max_length=64, blank=True, default="")
+    last4 = models.CharField(max_length=4, blank=True, default="")
 
     WAITS_FOR_TRANSFER = Q(status="action_required") & ~Q(instructions_url="")
 
@@ -82,7 +87,8 @@ class PaymentAttempt(Revisioned, MojoModel):
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "invoice", "provider", "payment_method", "amount",
             "currency", "status", "provider_ref", "failure_code", "source", "expires_at",
-            "checked_at", "customer", "instructions_url", "received_amount", "payment"]
+            "checked_at", "customer", "instructions_url", "received_amount", "paid_with", "brand",
+            "last4", "payment"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "uuid", "revision", "account_id", "invoice_id", "provider_id", "amount",
@@ -91,18 +97,20 @@ class PaymentAttempt(Revisioned, MojoModel):
                 "fields": [
                     "id", "uuid", "revision", "created", "account_id", "invoice_id",
                     "provider_id", "amount", "currency", "status", "provider_ref",
-                    "failure_code", "source", "expires_at", "checked_at"],
+                    "failure_code", "source", "expires_at", "checked_at", "paid_with", "brand",
+                    "last4"],
                 "extra": [("bill_number", "invoice_number"), ("waiting_transfer", "transfer")],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "account_id", "invoice_id",
                     "provider_id", "amount", "currency", "status", "provider_ref",
-                    "failure_code", "source", "expires_at", "checked_at"],
+                    "failure_code", "source", "expires_at", "checked_at", "paid_with", "brand",
+                    "last4"],
                 "extra": [("bill_number", "invoice_number"), ("waiting_transfer", "transfer")],
                 "graphs": {"payment_method": "default"}},
             "customer": {
-                "fields": ["uuid", "amount", "currency"],
+                "fields": ["uuid", "amount", "currency", "paid_with", "brand", "last4"],
                 "extra": [("customer_status", "status"), ("waiting_transfer", "transfer")]},
         }
 

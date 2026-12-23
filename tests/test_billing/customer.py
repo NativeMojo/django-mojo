@@ -222,8 +222,10 @@ def test_shapes(opts):
         "kind", "description", "quantity", "unit_amount", "list_amount", "discount_amount",
         "waived_amount", "net_amount", "tax_amount", "tax_name", "tax_percent", "zero_tax_reason", "detail",
         "period_start", "period_end"}, f"line fields: {sorted(full['lines'][0])}"
-    assert set(full["payments"][0]) == {"uuid", "status", "amount", "currency", "method_kind", "received_on"}, \
-        "payment fields"
+    assert set(full["payments"][0]) == {"uuid", "status", "amount", "currency", "method_kind", "paid_with", "brand",
+                                        "last4", "received_on"}, "payment fields"
+    assert [full["payments"][0][name] for name in ("paid_with", "brand", "last4")] == ["", "", ""], \
+        f"staff recorded this one by hand: {full['payments'][0]}"
     assert [p["amount"] for p in full["payments"]] == [10, 60] and full["paid_amount"] == 70, \
         f"payments are oldest first, without the returned one: {full['payments']}"
     assert full["payments"][0]["received_on"] == "2026-11-01", "dates are plain text"

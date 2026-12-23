@@ -4,6 +4,8 @@ Every call goes through `call`, never inside a database transaction. A method
 raises `ProviderRefused` for a definite no and `ProviderUnavailable` when the
 outcome is not known. A provider's own words and names stay in its module.
 """
+import re
+
 from django.db import connection
 from objict import objict
 
@@ -59,7 +61,7 @@ class WebhookRefused(Exception):
 def payment_state(ref, reference, account_ref, mode, customer_ref, amount, currency, status,
                   method_kind="other", payment_ref=None, failure_code="", redirect_url=None,
                   form_secret="", cleared_at=None, instructions_url=None, received_amount=0,
-                  transaction_ref="", refunds=(), disputes=()):
+                  transaction_ref="", paid_with="", brand="", last4="", refunds=(), disputes=()):
     """A payment as the provider has it now, with its refunds and disputes.
 
     status: `action_required`, `submitted`, `succeeded`, `failed` or `canceled`.
@@ -70,6 +72,10 @@ def payment_state(ref, reference, account_ref, mode, customer_ref, amount, curre
     reference: the one we gave. Empty for a payment billing did not start.
     payment_ref: what a refund or a payout names, when it is not `ref`.
     transaction_ref: its row in `list_transactions`, empty while there is none.
+    paid_with: one of METHODS or `bank_transfer`, once the customer chose one. With one of
+    METHODS there can be a `brand`, the card's or the bank's name, and the `last4` digits.
+    What the provider does not say, or is not in this shape, is empty. Never pass on more
+    of a card or bank account than this.
     form_secret: what a page needs to show this payment's own form, while that is open. It
     then has no `redirect_url`.
 
@@ -88,6 +94,7 @@ def payment_state(ref, reference, account_ref, mode, customer_ref, amount, curre
     `refunded_amount`, given back by the business, and `returned_amount`, taken back
     by the bank, are worked out from these.
     """
+    has_account = paid_with in METHODS
     return objict(
         ref=ref, reference=reference, account_ref=account_ref, mode=mode, status=status,
         customer_ref=customer_ref, amount=amount, currency=currency,
@@ -95,7 +102,11 @@ def payment_state(ref, reference, account_ref, mode, customer_ref, amount, curre
         payment_ref=payment_ref or ref, redirect_url=redirect_url, form_secret=form_secret,
         failure_code=failure_code if not failure_code or failure_code in FAILURES else "other",
         cleared_at=cleared_at, instructions_url=instructions_url, received_amount=received_amount,
-        transaction_ref=transaction_ref, refunds=list(refunds), disputes=list(disputes),
+        transaction_ref=transaction_ref,
+        paid_with=paid_with if has_account or paid_with == "bank_transfer" else "",
+        brand=(brand or "")[:64] if has_account else "",
+        last4=last4 if has_account and re.fullmatch("[0-9]{4}", last4 or "") else "",
+        refunds=list(refunds), disputes=list(disputes),
         refunded_amount=sum(row.amount for row in refunds if row.status != "failed"),
         returned_amount=sum(row.taken_amount for row in disputes))
 
