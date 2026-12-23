@@ -23,6 +23,8 @@ try:
         PublicKeyCredentialType,
         PublicKeyCredentialUserEntity,
         RegistrationResponse,
+        ResidentKeyRequirement,
+        UserVerificationRequirement,
     )
 except Exception:
     pass
@@ -149,9 +151,14 @@ class PasskeyService:
         user_entity = self._build_user_entity(user)
         credentials = self._load_user_credentials(user)
 
+        # Ask for a discoverable credential so username-less "Sign in with a
+        # passkey" can find it. PREFERRED never fails registration on an
+        # authenticator that can't store one (#7191).
         options, state = self.server.register_begin(
             user_entity,
             credentials=credentials or None,
+            resident_key_requirement=ResidentKeyRequirement.PREFERRED,
+            user_verification=UserVerificationRequirement.PREFERRED,
         )
 
         # Normalize to JSON-safe dict
