@@ -16,9 +16,10 @@ COLUMNS = (
     "corrects", "customer_ref", "customer_name", "currency", "document_total", "line_kind",
     "description", "quantity", "unit_amount", "list_amount", "discount_amount", "waived_amount",
     "amount", "discounts", "accounting_code", "period_start", "period_end", "method_kind",
-    "payment_reference", "provider_ref", "po_number", "project_reference", "reason")
+    "payment_reference", "provider_ref", "po_number", "project_reference", "reason",
+    "tax_name", "tax_percent", "taxable_amount", "zero_tax_reason")
 AMOUNTS = {"document_total", "unit_amount", "list_amount", "discount_amount", "waived_amount",
-           "amount"}
+           "amount", "taxable_amount"}
 MAX_DAYS = 366
 
 

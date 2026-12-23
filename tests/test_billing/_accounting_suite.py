@@ -12,6 +12,7 @@ from tests.test_billing import _helpers as bt
 
 SHIP = {"option": "ground"}
 AMOUNTS = ("total_amount", "list_amount", "discount_amount", "waived_amount", "amount")
+NORTH, SOUTH = {"country": "XA", "region": "NO"}, {"country": "XA", "region": "SO"}
 
 
 def _raises(error, call, *args):
@@ -167,6 +168,49 @@ def check_void(driver, w):
             assert after[name] == -before[name], f"{name} of {before.description} turns: {after[name]}"
 
 
+def check_tax(driver, w):
+    """8.25% on goods in one place, 10% on services in another, which does not tax software."""
+    from mojo.apps.billing.models import IssuerProfile
+    from mojo.apps.billing.services import credits, invoices
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(tax_provider="fixed", tax_rates=bt.TAX_RATES)
+    account = w.account(mode="test", billing_address=SOUTH, shipping_address=NORTH)
+
+    def order():
+        return invoices.issue(invoices.create_invoice(account, [
+            {"description": "Stand", "quantity": 1, "unit_amount": 10000, "accounting_code": "4000"},
+            {"description": "Software", "kind": "charge", "quantity": 1, "unit_amount": 5000,
+             "tax_category": "software"},
+            {"description": "Setup", "kind": "charge", "quantity": 1, "unit_amount": 2000}]))
+
+    def rows(document):
+        return [(line.kind, line.description, line.amount, line.tax_name, line.tax_percent, line.taxable_amount,
+                 line.zero_tax_reason) for line in document.lines]
+    bill = order()
+    held = _sent(driver, account, "invoice")
+    assert (held.total_amount, rows(held)) == (18025, [
+        ("item", "Stand", 10000, "", "", None, ""), ("charge", "Software", 5000, "", "", None, "product_exempt"),
+        ("charge", "Setup", 2000, "", "", None, ""),
+        ("tax", "Sales tax 8.25%", 825, "Sales tax", "8.25", 10000, ""),
+        ("tax", "Sales tax 10%", 200, "Sales tax", "10", 2000, "")]), \
+        f"what was sold is before tax, and each rate has a line: {held}"
+    assert [(line.quantity, line.unit_amount, line.accounting_code) for line in held.lines[3:]] == [
+        ("", None, "")] * 2, f"a tax has no quantity, price or code: {held.lines[3:]}"
+    invoices.void(bill, "Typed twice")
+    held = _sent(driver, account, "void")
+    assert held.total_amount == -18025 and [row[2] for row in rows(held)] == [-10000, -5000, -2000, -825, -200], \
+        f"a void takes the tax back too: {held}"
+    assert [row[3:6] for row in rows(held)[3:]] == [("Sales tax", "8.25", -10000), ("Sales tax", "10", -2000)], \
+        f"and turns what was taxed: {held}"
+    bill = order()
+    stand, software, _ = bill.lines.all()
+    credits.credit(bill, "Late", lines=[{"line": stand.pk, "amount": 4000}, {"line": software.pk, "amount": 1000}])
+    held = _sent(driver, account, "credit_note")
+    assert (held.total_amount, rows(held)) == (-5330, [
+        ("item", "Stand", -4000, "", "", None, ""), ("charge", "Software", -1000, "", "", None, "product_exempt"),
+        ("tax", "Sales tax 8.25%", -330, "Sales tax", "8.25", None, "")]), \
+        f"a part gives back its own tax: {held}"
+
+
 def check_payment(driver, w):
     from mojo.apps.billing.services import payments
     account = w.account(name="Account name", mode="test")
@@ -261,7 +305,7 @@ def check_total(driver, w):
     assert document.reference not in [row.reference for row in driver.read()], "neither is kept"
 
 
-CHECKS = [check_invoice, check_part_month, check_credit_note, check_void, check_payment, check_goodwill,
+CHECKS = [check_invoice, check_part_month, check_credit_note, check_void, check_tax, check_payment, check_goodwill,
           check_returned_payment, check_goodwill_taken_back, check_once, check_find, check_mode, check_total]
 
 

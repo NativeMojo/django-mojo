@@ -375,7 +375,10 @@ def assert_books(account):
         assert one != other or end <= start, f"a day was billed twice: {billed}"
     assert account.credit_amount == credit, \
         f"account credit is {account.credit_amount}, its payments hold {credit}"
-    posted = sum(document.total_amount for document in documents.read(
-        documents.events(account.issuer, account.mode).filter(account=account)))
+    posted = 0
+    for document in documents.read(documents.events(account.issuer, account.mode).filter(account=account)):
+        assert document.total_amount == sum(line.amount for line in document.lines), \
+            f"the lines of an accounting document do not add up: {document}"
+        posted += document.total_amount
     assert posted == all_owed - credit, \
         f"accounting says the account owes {posted}, billing says {all_owed - credit}"

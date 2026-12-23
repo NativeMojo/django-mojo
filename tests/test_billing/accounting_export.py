@@ -60,9 +60,10 @@ def test_totals_match_billing(opts):
     from django.db.models import Sum
     from mojo.apps.billing.models import CreditNote, Invoice, Payment
     from mojo.apps.billing.services import credits, invoices, payments
-    w = bt.World(opts, "exp-sum")
+    w = bt.World(opts, "exp-sum", tax="fixed")
     w.option(free_over_amount=100000)
-    account, euro = w.account(), w.account(currency="EUR")
+    account = w.account(billing_address={"country": "XA", "region": "NO"})
+    euro = w.account(currency="EUR", billing_address={"country": "XB"})
     off = [{"name": "Off", "percent_bps": 1000, "reason": "x"}]
     bill = invoices.issue(invoices.create_invoice(
         account, bt.lines(10000, 333), discounts=off, shipping={"option": "ground"}))
@@ -78,9 +79,10 @@ def test_totals_match_billing(opts):
     rows = _file(w, day, day)
     with transaction.atomic():
         assert _file(w, day, day) == rows, "the same file inside a transaction, because nobody is called"
-    found, documents = collections.defaultdict(int), collections.defaultdict(int)
+    found, documents, taxed = (collections.defaultdict(int) for _ in range(3))
     for row in rows:
         found[row["kind"], row["currency"]] += int(Decimal(row["amount"]) * 100)
+        taxed[row["kind"]] += int(Decimal(row["amount"]) * 100) if row["line_kind"] == "tax" else 0
         documents[row["kind"], row["currency"]] += int(Decimal(row["document_total"] or 0) * 100)
     assert found == documents, "a document's total is on its first row only"
     data = w.staff().get("accounting/summary", issuer=w.issuer.slug, mode="live", starts_on=day, ends_on=day).json["data"]
@@ -96,7 +98,12 @@ def test_totals_match_billing(opts):
     money = paid.exclude(method_kind="goodwill")
     assert found["invoice", "USD"] == total(bills), "every invoice, also the one that is void"
     assert found["void", "USD"] == -total(bills.filter(state="void")), "and what is void once more, the other way"
-    assert found["credit_note", "USD"] == -total(CreditNote.objects.filter(account=account)), "credit notes"
+    notes = CreditNote.objects.filter(account=account)
+    assert found["credit_note", "USD"] == -total(notes), "credit notes"
+    every = Invoice.objects.filter(issuer=w.issuer)
+    assert (taxed["invoice"], taxed["void"], taxed["credit_note"]) == (
+        total(every, "tax_amount"), -total(every.filter(state="void"), "tax_amount"), -total(notes, "tax_amount")), \
+        f"and the tax lines are all of the tax: {dict(taxed)}"
     assert found["payment", "USD"] == -total(money, "amount"), "money"
     assert found["payment_return", "USD"] == total(money.filter(state="returned"), "amount"), "money that went back"
     for each in (account, euro):

@@ -10,6 +10,7 @@ from django.db.models import Prefetch, Q, prefetch_related_objects
 from objict import objict
 
 from mojo.apps.billing.models import BillingEvent, CreditNote, InvoiceLine, PaymentAllocation
+from mojo.apps.billing.services import taxes
 
 # event: the document it is, and which way its total goes
 KINDS = {
@@ -104,11 +105,16 @@ def _bill(document, invoice, sign, made, note):
         document.update(
             number=note.number, date=note.issued_on.isoformat(),
             total_amount=sign * note.total_amount,
-            lines=[_line(row.invoice_line, sign * row.net_amount) for row in note.lines.all()])
+            lines=[_line(row.invoice_line, sign * row.net_amount) for row in note.lines.all()]
+            + [_tax(row, sign * row["amount"])
+               for row in taxes.summary(map(_credited, note.lines.all()))])
     else:
+        rows = list(invoice.lines.all())
         document.update(
             total_amount=sign * invoice.total_amount,
-            lines=[_line(row, sign * row.net_amount, sign) for row in invoice.lines.all()])
+            lines=[_line(row, sign * row.net_amount, sign) for row in rows]
+            + [_tax(row, sign * row["amount"], sign * row["taxable_amount"])
+               for row in taxes.summary(rows)])
 
 
 def _money(document, payment, sign, made):
@@ -131,13 +137,29 @@ def _part(kind, description, amount, invoice_number=""):
     return objict(
         kind=kind, description=description, amount=amount, invoice_number=invoice_number,
         accounting_code="", period_start="", period_end="", quantity="", unit_amount=None,
-        list_amount=None, discount_amount=None, waived_amount=None, discounts=[])
+        list_amount=None, discount_amount=None, waived_amount=None, discounts=[], tax_name="",
+        tax_percent="", taxable_amount=None, zero_tax_reason="")
+
+
+def _credited(row):
+    """The rate of the line on the bill, with the tax that a credit note gives back."""
+    line = row.invoice_line
+    return objict(tax_name=line.tax_name, tax_percent=line.tax_percent, tax_amount=row.tax_amount,
+                  taxable_amount=line.taxable_amount)
+
+
+def _tax(row, amount, taxable=None):
+    """The tax of one name and percent. What a credit note takes from the taxed amount is
+    not stored, so that is empty there."""
+    line = _part("tax", f"{row['name'] or 'Tax'} {row['percent']}%", amount)
+    line.update(tax_name=row["name"], tax_percent=row["percent"], taxable_amount=taxable)
+    return line
 
 
 def _line(row, amount, sign=None):
-    """A line of a bill. With `sign` also how its amount was made."""
+    """A line of a bill, before tax. With `sign` also how its amount was made."""
     line = _part(row.kind, row.description, amount)
-    line.accounting_code = row.accounting_code
+    line.update(accounting_code=row.accounting_code, zero_tax_reason=row.zero_tax_reason)
     if row.period_start:
         line.update(period_start=row.period_start.isoformat(),
                     period_end=row.period_end.isoformat())

@@ -49,9 +49,10 @@ class CsvDriver:
                 kind=row.line_kind, invoice_number=row.invoice_number if on_line else "",
                 discounts=row.discounts.split("; ") if row.discounts else [],
                 **{name: row[name] for name in ("description", "accounting_code", "period_start", "period_end",
-                                                "quantity")},
+                                                "quantity", "tax_name", "tax_percent", "zero_tax_reason")},
                 **{name: self._amount(row[name]) for name in (
-                    "amount", "unit_amount", "list_amount", "discount_amount", "waived_amount")}))
+                    "amount", "unit_amount", "list_amount", "discount_amount", "waived_amount",
+                    "taxable_amount")}))
         return list(found.values())
 
     def _amount(self, text):
