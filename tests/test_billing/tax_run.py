@@ -5,7 +5,7 @@ import datetime
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
 from tests.test_billing.notices import _forget, _reported
-from tests.test_billing.tax import NORTH, STAND, VAT, _calls, _records, _tax_of
+from tests.test_billing.tax import NORTH, SOUTH, STAND, VAT, _calls, _records, _tax_of
 
 SWEEP = bt.JOBS + "tax_sweep"
 ALERTS = ("tax_waiting", "tax_held", "tax_record_failed", "tax_record_stuck", "run_failed")
@@ -131,6 +131,49 @@ def test_held_draft(opts):
     w.run(account, "2037-01-10")
     assert (bt.fresh(draft).state, bt.fresh(draft).total_amount) == ("issued", 10825), "with an address it goes out"
     assert Invoice.objects.filter(account=account).count() == 2, "and nothing was billed again"
+
+
+@th.django_unit_test("tax run: a draft goes by the category its plan has today, so correcting the plan is enough")
+def test_corrected_plan(opts):
+    from mojo.apps.billing.models import Plan
+    from mojo.apps.billing.services import invoices, taxes
+    w = _world(opts, "taxrun-plan", auto_issue_days=None)
+    account, plan = w.account(mode="test", billing_address=SOUTH), w.plan(10000, tax_category="hardwear")
+    w.subscribe(account, plan, "2037-01-10")
+    w.tax.fail_next("calculate", "category_unknown")
+    w.run(account, "2037-01-10")
+    draft = _bill(account)
+    assert _tax_of(draft) == ("held", "category_unknown", 0, 10000), f"{_tax_of(draft)}"
+    Plan.objects.filter(pk=plan.pk).update(tax_category="hardware")
+    draft = taxes.prepare(draft)
+    assert _tax_of(draft) == ("ready", "", 1000, 11000), f"it is another question now: {_tax_of(draft)}"
+    Plan.objects.filter(pk=plan.pk).update(tax_category="software")
+    bill = invoices.issue(draft)
+    line = bill.lines.get()
+    assert (bill.total_amount, line.zero_tax_reason, line.tax_category) == (10000, "product_exempt", "software"), \
+        f"and one that was wrong is not issued either: {bill.total_amount} {line.zero_tax_reason!r} {line.tax_category!r}"
+
+
+@th.django_unit_test("tax run: a business that adds no tax pays nothing for it, and one that stopped has none on its drafts")
+def test_run_without_tax(opts):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from mojo.apps.billing.models import IssuerProfile
+    w = _world(opts, "taxrun-none", tax="fixed", auto_issue_days=None)
+    stopped, account, plan = w.account(billing_address=NORTH), w.account(billing_address=NORTH), w.plan(10000)
+    w.subscribe(stopped, plan, "2037-01-10")
+    w.run(stopped, "2037-01-10")
+    assert _bill(stopped).total_amount == 10825, f"{_tax_of(_bill(stopped))}"
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(tax_provider="", auto_issue_days=0)
+    w.subscribe(account, plan, "2037-01-10")
+    with CaptureQueriesContext(connection) as queries:
+        w.run(account, "2037-01-10")
+    read = [query["sql"] for query in queries if query["sql"].startswith('SELECT "billing_invoiceline"')
+            and "billing_plan" in query["sql"]]
+    w.run(stopped, "2037-01-10")
+    for row in (_bill(account), _bill(stopped)):
+        assert (row.state, *_tax_of(row)) == ("issued", "", "", 0, 10000), f"{row.state} {_tax_of(row)}"
+    assert not read, f"the lines were read {len(read)} times to find out that there is no tax"
 
 
 @th.django_unit_test("tax run: staff hear of a refused record, and of one that waits for 3 days")

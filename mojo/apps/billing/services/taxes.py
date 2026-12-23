@@ -22,7 +22,7 @@ WARNINGS = ("not_registered", "not_supported")
 GOODS = ("item", pricing.SHIPPING)
 NO_TAX = {"tax_amount": 0, "taxable_amount": 0, "tax_name": "", "tax_percent": "",
           "zero_tax_reason": "", "tax_part": "", "tax_line_ref": ""}
-LINE_FIELDS = list(NO_TAX)
+LINE_FIELDS = [*NO_TAX, "tax_category"]
 QUIET = datetime.timedelta(minutes=5)
 MAX_DRAFTS = 200
 
@@ -30,12 +30,12 @@ MAX_DRAFTS = 200
 # ---- what is asked ----
 
 def _category(line, issuer):
-    """Its own, else its plan's today, else the business's. Shipping has only its own:
-    a tax service knows what shipping is."""
-    if line.tax_category or line.kind == pricing.SHIPPING:
+    """A subscription's line has what its plan has today, any other its own. Without one it
+    is the business's, but not for shipping: a tax service knows what shipping is."""
+    if line.kind == pricing.SHIPPING:
         return line.tax_category
-    plan = line.subscription_id and line.subscription.plan
-    return plan and plan.tax_category or issuer.default_tax_category
+    source = line.subscription.plan if line.subscription_id else line
+    return source.tax_category or issuer.default_tax_category
 
 
 def _exemptions(account, day):
@@ -161,6 +161,9 @@ def reset(invoice, lines):
 def apply(invoice, lines, asked, answers):
     reset(invoice, lines)
     rows, parts = {line.position: line for line in lines}, []
+    for line in lines:
+        if line.subscription_id:        # the plan may have been corrected since
+            line.tax_category = line.subscription.plan.tax_category
     for position, reason in asked.known.items():
         rows[position].zero_tax_reason = reason
     for part, answer in zip(asked.parts, answers):
@@ -219,10 +222,12 @@ def _fingerprint(asked):
     return asked and asked.fingerprint
 
 
-def _is_ready(invoice, asked):
+def _is_ready(invoice, asked, must=False):
+    """With `must`, one with a warning is not."""
     if asked is None:
         return not invoice.tax_status
-    return invoice.tax_status == "ready" and invoice.tax_fingerprint == asked.fingerprint
+    return (invoice.tax_status == "ready" and invoice.tax_fingerprint == asked.fingerprint
+            and not (must and invoice.tax_warning))
 
 
 def _unanswered(invoice):
@@ -238,12 +243,13 @@ def prepare(invoice, must=False, quick=False):
     it now. Returns the draft as it is stored then. Any other invoice is left alone.
 
     Without an answer the draft is saved as `waiting` or `held`. `must` also asks for a
-    held one, and raises what is wrong. `quick` is for a job with many drafts: when
-    another one just got no answer, this one is not asked for.
+    held one, and for one with a warning, because the business may have registered since.
+    It raises what is wrong. `quick` is for a job with many drafts: when another one just
+    got no answer, this one is not asked for.
 
     Not inside a transaction, unless the business has rates of its own."""
     row, _, asked = _read(invoice)
-    if row.state != "draft" or _is_ready(row, asked) or (
+    if row.state != "draft" or _is_ready(row, asked, must) or (
             not must and row.tax_status == "held" and row.tax_fingerprint == _fingerprint(asked)):
         return row
     answers, error, tried_at = [], None, dates.utcnow()
@@ -255,19 +261,20 @@ def prepare(invoice, must=False, quick=False):
             answers = ask(asked)
         except (TaxProblem, TaxUnavailable) as err:
             error, problem = err, err.problem
-    row = _save(row, asked, answers, problem, tried_at)
+    row = _save(row, asked, answers, problem, tried_at, must)
     if error and must:
         raise error
     return row
 
 
 @transaction.atomic
-def _save(invoice, asked, answers, problem, tried_at):
+def _save(invoice, asked, answers, problem, tried_at, must=False):
     """Save an answer, unless the draft changed since it was asked for. The revision rises
     only with a figure, so whoever saw another total is told to look again."""
     ledger.lock_account(invoice.account_id)
     row, lines, now = _read(invoice)
-    if row.state != "draft" or _is_ready(row, now) or _fingerprint(now) != _fingerprint(asked):
+    if row.state != "draft" or _is_ready(row, now, must) or (
+            _fingerprint(now) != _fingerprint(asked)):
         return row
     was = [line.tax_amount for line in lines]
     if problem:
@@ -317,6 +324,8 @@ def unfinished():
 def check(invoice, day, answered=None):
     """Refuse to issue a draft whose tax is not the tax of this day. `answered` is a
     question with its answers, from before this draft was saved."""
+    if not invoice.issuer.tax_provider and not invoice.tax_status:
+        return
     lines = list(invoice.lines.select_related("subscription__plan"))
     asked = question(invoice, lines, day)
     if answered and _fingerprint(asked) == answered[0].fingerprint:

@@ -598,6 +598,36 @@ def test_address_without_state_with_fixed_rates(opts):
         assert _lines(bill)[0][1:3] == expected, f"{address}: {_lines(bill)}"
 
 
+@th.django_unit_test("tax: a country that is written out holds the bill, and never takes the rates of another")
+def test_country_in_words_holds(opts):
+    from mojo.apps.billing.services import invoices, taxes
+    w = bt.World(opts, "tax-words", tax="fixed")
+    for address in ({"country": "XBland"}, {"country": "XAA", "region": "NO"}):
+        draft = taxes.prepare(invoices.create_invoice(w.account(billing_address=address), [STAND]))
+        assert _tax_of(draft) == ("held", "address_incomplete", 0, 10000), f"{address}: {_tax_of(draft)}"
+        assert bt.refusal(invoices.issue, draft) == "tax_problem", f"{address} is not issued without its tax"
+
+
+@th.django_unit_test("tax: staff who registered in a place can ask again for a draft that warned, on the same day")
+def test_new_registration_same_day(opts):
+    from mojo.apps.billing.models import Invoice, IssuerProfile
+    from mojo.apps.billing.services import invoices, taxes
+    w = bt.World(opts, "tax-late", tax="fake")
+    staff = w.staff()
+    draft = taxes.prepare(invoices.create_invoice(w.account(mode="test", billing_address=ELSEWHERE), [STAND]))
+    assert (_tax_of(draft), draft.tax_warning) == (("ready", "", 0, 10000), True), f"{_tax_of(draft)}"
+    # The service has a registration more, and the question is the one that was asked before.
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(
+        tax_rates=[{"region": "XC", "name": "Sales tax", "percent": "10"}])
+    Invoice.objects.filter(pk=draft.pk).update(tax_fingerprint=taxes._read(draft)[2].fingerprint)
+    assert _tax_of(taxes.prepare(draft))[2] == 0 and _calls(w) == ["calculate"], "by itself nothing is asked twice"
+    got = staff.post(f"invoice/{draft.pk}", {"calculate_tax": True}).json["data"]
+    assert (got["tax_amount"], got["total_amount"], got["tax_warning"], got["revision"]) == (
+        1000, 11000, False, draft.revision + 1), f"the business collects tax there now: {got}"
+    staff.post(f"invoice/{draft.pk}", {"calculate_tax": True})
+    assert _calls(w) == ["calculate"] * 2, "without a warning there is nothing to ask again"
+
+
 def _built(w, mode="test"):
     from mojo.apps.billing.services import drafts, taxes
     invoice, lines = drafts.build(w.account(mode=mode, billing_address=AUSTIN), [STAND])

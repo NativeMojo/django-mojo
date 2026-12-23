@@ -53,10 +53,11 @@ class TaxProblem(BillingError):
 
 
 def region_of(address):
-    """`XX-YY`, or the country alone when its region is not a short code."""
+    """`XX-YY`, or the country alone when its region is not a short code. Empty when the
+    country is not a code either."""
     country = (address.get("country") or "").strip().upper()
     region = f"{country}-{(address.get('region') or '').strip().upper()}"
-    return region if inputs.REGION.fullmatch(region) else country
+    return next((code for code in (region, country) if inputs.REGION.fullmatch(code)), "")
 
 
 def percent_text(value):

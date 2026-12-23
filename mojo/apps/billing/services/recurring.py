@@ -91,7 +91,8 @@ def run_account(account_id, today=None):
     made = [step(_bill, account_id, day) for day in _dates(account_id, today)]
     drafted = list(_issuable(issuer, today).filter(account=account_id).order_by("recurring_on", "pk"))
     for invoice in {row.pk: row for row in [*made, *drafted] if row}.values():
-        step(taxes.prepare, invoice, quick=True)
+        if issuer.tax_provider or invoice.tax_status:
+            step(taxes.prepare, invoice, quick=True)
     for invoice in drafted:
         step(_issue, issuer, invoice, today)
     for invoice in autopay.due(today).filter(account=account_id).order_by("due_on", "pk"):
