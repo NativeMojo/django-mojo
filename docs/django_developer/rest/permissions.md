@@ -301,7 +301,7 @@ Single, batch and assistant updates all reach this check through
 (#9250). Server code that saves the model directly is not checked.
 
 An `ApiKey` takes its permissions along, so the caller must also be allowed to
-[assign each of them](../account/api_keys.md) in the new group. A group API key
+[assign each protected one](../account/api_keys.md) in the new group. A group API key
 that moves a `GroupMember` must meet
 [`MEMBER_PERMS_PROTECTION`](../helpers/settings_reference.md#member) for the
 member's protected permissions. Both refusals are a 403 too, filed as

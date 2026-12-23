@@ -156,6 +156,15 @@ def test_move_judges_what_the_key_holds(opts):
             assert status == 403, f"{body}: expected 403, got {status} {answer}"
         status, answer = w.post(f"{PATH}/{special.pk}", name="akg renamed", group=source.pk)
         assert status == 200, f"other edits of that key still work: {status} {answer}"
+        child, held = w.group(source), {"view_things": True}
+        w.use_key(source, manage_group=True)
+        plain, _ = ApiKey.create_for_group(source, "akg plain", permissions=held)
+        status, answer = w.post(f"{PATH}/{plain.pk}", group=child.pk)
+        assert status == 200 and _group_of(plain) == child.pk, \
+            f"a group's key moves an ordinary key in its own groups: {status} {answer}"
+        status, answer = w.post(f"{PATH}/{special.pk}", group=child.pk)
+        assert status == 403 and _group_of(special) == source.pk, \
+            f"but not one with a protected permission: {status} {answer}"
         w.sign_in(admin)
         status, answer = w.post(f"{PATH}/{special.pk}", group=target.pk)
         assert status == 200 and _group_of(special) == target.pk, \

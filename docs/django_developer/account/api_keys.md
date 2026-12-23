@@ -75,7 +75,7 @@ deployment added there.
 **The key's own group decides.** Over REST a key's permissions are judged in the group it ends up in, whatever order or name (`group`, `group_id`, `?group=`) the body uses:
 
 - **Creating** a key needs save permission in the group the key is for. A manager of a parent group has it for the groups below, and so does a group key that manages keys there.
-- **Moving** a key needs save permission in both groups (see [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)), and the right to give, in the new group, every permission the key holds. A key that holds a protected permission is therefore moved by someone who may assign that permission there, for example a global `manage_groups` holder.
+- **Moving** a key needs save permission in both groups (see [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)), and the right to give, in the new group, every protected permission (`APIKEY_PERMS_PROTECTION`) the key holds. Such a key is moved by someone who may assign that permission there, for example a global `manage_groups` holder, and never by another API key.
 
 Both answer 403 otherwise, and nothing is saved. On create, a `group_id` the caller cannot view is skipped, like any such foreign key, and the key is made in the request's own group. `ApiKey.create_for_group` is a trusted call and is not checked.
 

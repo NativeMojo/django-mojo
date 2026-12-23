@@ -664,6 +664,22 @@ class ApiKey(MojoSecrets, MojoModel):
                 branch="api_key_create_group",
             )
 
+    def _check_move_permissions(self, request):
+        """A moved key takes its permissions along. The framework has already
+        checked save permission in the new group, which is enough for ordinary
+        permissions. A protected one must be one the requester may give there.
+        """
+        protection = _apikey_perms_protection()
+        held = [perm for perm, value in self._get_permissions_dict().items()
+                if value and (protection is None or perm in protection)]
+        if not all(self.can_change_permission(perm, True, request) for perm in held):
+            raise merrors.PermissionDeniedException(
+                reason="moving this API key needs the right to give its protected "
+                       "permissions in the new group",
+                model_name=type(self).__name__,
+                branch="api_key_move_permissions",
+            )
+
     def on_rest_pre_save(self, changed_fields, created):
         """The one place a key's group, permissions, member and override switch
         are decided.
@@ -678,8 +694,8 @@ class ApiKey(MojoSecrets, MojoModel):
 
           - A new key needs save permission in its own group.
           - Posted permissions are judged in the final group. A key that moves
-            takes its permissions along, so each one it holds must be one the
-            requester may give in the new group.
+            takes its permissions along, so the requester must be able to give
+            each protected one it holds in the new group.
           - A link is valid only for an active direct member of the key's
             own group (validate_acting_user), so a new member, or a move to
             another group, is checked against the final group.
@@ -698,15 +714,8 @@ class ApiKey(MojoSecrets, MojoModel):
         moved = not created and stored_group_id != self.group_id
         if created:
             self._check_create_group(request)
-        elif moved and not all(
-                self.can_change_permission(perm, True, request)
-                for perm, held in self._get_permissions_dict().items() if held):
-            raise merrors.PermissionDeniedException(
-                reason="moving this API key needs the right to give its permissions "
-                       "in the new group",
-                model_name=type(self).__name__,
-                branch="api_key_move_permissions",
-            )
+        elif moved:
+            self._check_move_permissions(request)
         if "_rest_pending_permissions" in self.__dict__:
             self._apply_permissions(self.__dict__.pop("_rest_pending_permissions"))
 
