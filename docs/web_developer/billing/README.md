@@ -346,7 +346,7 @@ A permission held globally covers every account. One held on a group, by a membe
 ### Finding and adding up
 
 - **Search.** `search=` finds what belongs to a customer by the account's name, on `subscription`, `invoice`, `payment`, `refund`, `dispute`, `discount`, `pending_item`, `credit_note`, `approval`, `attempt` and `notice`. It also looks at the record's own number, reference, name, description or recipient.
-- **The customer.** Rows of all of these carry `account`, with its `id`, `uuid` and `name`.
+- **The customer.** Rows of all of these carry `account`, with its `id`, `uuid`, `name` and `mode`.
 - **The invoice.** Rows of `approval`, `attempt` and `notice` also carry `invoice_number`, or `null` when there is no invoice or it has no number yet.
 - **Test money.** An invoice and a credit note have a `mode`. For payments use `payment?account__mode=live`, and the same on `refund` and `dispute`.
 
