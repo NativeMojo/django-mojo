@@ -400,16 +400,18 @@ It also takes the charges that still wait. Autopay does not charge it, because o
 
 ### Credit and refund in one step
 
-A credit note makes money the account's credit, and a refund sends credit back. `credit_refunds.start` does both, so staff ask once and a second person approves once:
+A credit note makes money the account's credit, and a refund sends credit back. `credit_refunds.start` does both in one call:
 
 ```python
-from mojo.apps.billing.services import credit_refunds
+from mojo.apps.billing.services import attempts, credit_refunds
 
 seen = credit_refunds.preview(invoice, [{"line": line.pk}])          # show it first
-both = credit_refunds.start(invoice, "Arrived damaged", [{"line": line.pk}], key=key)
+both = attempts.run(lambda: credit_refunds.start(
+    invoice, "Arrived damaged", [{"line": line.pk}], key=key))
 both.credit_amount, both.refund_amount, both.shown_status()          # 4330, 4330, "refunding"
 ```
 
+- **Second person.** Over REST someone else approves both amounts, once, from the issuer's limit on. `start` itself never asks. In a staff endpoint of your own, use `approvals.run_or_ask(request, "credit_refund", invoice, key, reason="Returned", lines=[...], wait=True)`, as in the [example](#examples).
 - **The refund can be less than the credit.** Only money that came in online and that this credit frees is sent back, each part to the payment it came from. A part that the invoice still owed is only taken off. A part paid by check or as goodwill stays the account's credit: `kept_amount` in the preview. When nothing can be sent back it is refused with `over_limit`, and nothing is credited.
 - It is refused whenever [a refund](providers.md#refunds) is, for example before `hold_until` or during a dispute. Then nothing is credited either.
 - **The refund can fail** after the credit note is made. The status is then `refund_failed`, and the money is the account's credit. `retry` sends the same amount to the same payment again, and never credits twice. It needs no new approval, because nothing about it changed. It is refused with `over_limit` when the credit was used meanwhile, and with `wrong_state` when somebody has refunded that payment in another way. `cancel` then closes the record.
@@ -417,20 +419,21 @@ both.credit_amount, both.refund_amount, both.shown_status()          # 4330, 433
 **A return** waits until the goods are back:
 
 ```python
-both = credit_refunds.start(invoice, "Returned", [{"line": line.pk}], wait=True, key=key)
+both = attempts.run(lambda: credit_refunds.start(
+    invoice, "Returned", [{"line": line.pk}], wait=True, key=key))
 ...
-credit_refunds.go_ahead(both)       # when the goods are checked in
+attempts.run(lambda: credit_refunds.go_ahead(both))       # when the goods are checked in
 ```
 
-- With `wait` it is tried and undone, so what cannot work is refused at once. The record keeps the exact amounts. A second person approves those at the start, not again at the end.
-- `go_ahead` moves exactly those amounts. When either one would be different now, for example because a part was credited meanwhile, it is refused with `record_changed` and nothing moves. Cancel it and ask again.
+- With `wait` it is tried and undone, so what cannot work is refused at once. The record keeps the exact amounts. Where a second person is needed, they approve those at the start, not again at the end.
+- `go_ahead` moves exactly those amounts. It is refused with `over_limit` when less is left on a line than was asked for, and with `record_changed` when an amount would be different now. Nothing moves then, and trying again does not help: cancel it, and ask again for what is left.
 - It waits until `go_ahead` or `cancel`. It never ends by itself.
 - Several can wait for one invoice. They reserve nothing.
-- **Goods can come back before the second person has approved.** There is no record then. So your project keeps its own mark that they are back, and calls `go_ahead` at the check-in, on the event `credit_refund.asked`, and once an hour for what still waits. Catch `BillingError` at the check-in, so that a refund that cannot go yet does not stop it.
+- **Goods can come back before the second person has approved.** There is no record then. So your project keeps its own mark that they are back, and calls `go_ahead` at the check-in, on the event `credit_refund.asked`, and once an hour for what still waits. Catch `BillingError` at the check-in, so that a refund that cannot go yet does not stop it. Show staff the ones that keep being refused.
 
 ### An open online payment
 
-An open attempt could still take the customer's money. So `void`, `credit`, `use_credit`, ending a sign-up, and `record_payment` for that invoice are refused with `payment_in_progress` while there is one. They are plain database calls and never talk to the provider themselves.
+An open attempt could still take the customer's money. So `void`, `credit`, `credit_refunds.start` and `go_ahead`, `use_credit`, ending a sign-up, and `record_payment` for that invoice are refused with `payment_in_progress` while there is one. They are plain database calls and never talk to the provider themselves.
 
 Wrap the call in `attempts.run`. It closes the open page at the provider and runs the call again:
 
