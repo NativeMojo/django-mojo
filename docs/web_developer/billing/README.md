@@ -51,14 +51,14 @@ Without an `error_code`: 400 and 404 from the framework itself (such as a missin
 
 ### Integrating with an API key
 
-Give the group's API key the billing permissions the integration needs, and call the same endpoints with `Authorization: apikey <token>`. The key reaches its own group's accounts and those of the groups below it.
+Give the group's API key the billing permissions the integration needs, and call the same endpoints with `Authorization: apikey <token>`. The key reaches its own group's accounts and those of the groups below it. Staff of the business give it these permissions: a group's own manager may not be allowed to.
 
 | The integration needs to | Permission |
 |---|---|
 | Read accounts, subscriptions, invoices, payments, online payment attempts, discounts and credit notes | `view_billing` |
 | Create accounts, start and end subscriptions, price, create, issue and email invoices, give discounts, tax exemptions and credit notes | `manage_billing` |
 | Record payments, returns and goodwill | `record_payments` |
-| Approve or reject what waits for a second person. To approve, the key must act as a person (`override_user`). | `approve_money` |
+| Reject what waits for a second person. To approve, use a separate key that [acts as a person](../account/api_keys.md). Then that person's permissions in the group count, not the key's. | `approve_money` |
 | Let customers pay online, use autopay and approve charges from its own pages, through the [`my/` endpoints](#customer-endpoints) | `view_account_billing` and `pay_account_billing` |
 | Let customers end a subscription there | `change_account_plan` |
 
