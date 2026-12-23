@@ -25,6 +25,7 @@ TRIES = 12                  # a provider sends many webhooks for one payment at 
 LOST = datetime.timedelta(days=14)          # longer than any bank debit takes
 MAX_DUE = 200
 OFFERS = {"card": "card", "bank": "bank_debit"}     # what a saved method is charged as
+PAID = ("submitted", "succeeded")
 
 
 def run(call):
@@ -341,7 +342,10 @@ def _apply(attempt, state):
                 row._form = {"provider": row.provider.kind, "client_secret": state.form_secret,
                              "public_key": row.provider.public_key}
             row._transaction_ref = state.transaction_ref
-            if state.paid_with:         # kept when a later answer has none, as when it failed
+            # An answer without these keeps what is known, but not a declined card's when
+            # something else on the same page paid.
+            is_paid_now = state.status in PAID and was not in PAID
+            if state.paid_with or is_paid_now:
                 row.paid_with, row.brand, row.last4 = state.paid_with, state.brand, state.last4
             APPLY[state.status](account, row, state)
         if row.status == "submitted" or was == "submitted":

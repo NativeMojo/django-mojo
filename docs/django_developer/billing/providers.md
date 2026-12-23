@@ -376,7 +376,7 @@ The page it gives is not a real address, and with `embedded=True` there is a `_f
 | `returned`, `refunded` | Paid | Money back, by the bank or by the business. `amount` for a part. |
 
 - `bank.add_method(methods.customer(account, row).provider_ref, "bank")` saves a method. A card is charged at once. A bank account is `submitted`. With `confirm=True` its bank wants the customer to confirm every charge.
-- What a customer paid with is always `visa` `4242`, or `Test Bank` `6789` with `method_kind="bank"`. With `method_kind="other"` the provider does not say.
+- What a customer paid with is `visa` `4242`. `bank.complete(ref, "submitted", method_kind="bank")` is a bank debit, from `Test Bank` `6789`. With `method_kind="other"` the provider does not say.
 - `bank.dispute(ref)` takes a card payment back, and `is_question=True` only asks about it. `bank.settle_dispute(dispute_ref, "won")` ends it. `bank.settle_refund(refund_ref, "failed")` brings a refund back.
 - A payment with `transfer=True` waits for `bank.fund(attempt.customer.provider_ref, 5000)`, a bank transfer that arrives. `bank.take_back(customer_ref, 5000)` is one that the bank takes back, and `bank.keep(customer_ref)` moves unused money to the business.
 - `bank.pay_out()` pays out what is waiting, and `bank.take_fee(500)` is a fee of its own. `bank.pay_out("waiting")` is a payout on its way, `"not_listed"` one made by hand, and `bank.change_payout(ref, status="paid", contents="ready")` changes one. Then `reconcile.run(row)` is the [daily check](#the-daily-check).

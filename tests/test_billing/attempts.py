@@ -87,6 +87,8 @@ def test_paid_with_unknown(opts):
     w, sandbox, account = _world(opts, "att-unknown")
     bill = w.issued(account)
     attempt = w.start(bill)
+    sandbox.complete(attempt.provider_ref, "declined")
+    assert _paid_with(attempts.sync(attempt)) == ("card", "visa", "4242"), "or the next step proves nothing"
     sandbox.complete(attempt.provider_ref, "succeeded", method_kind="other")
     payment = attempts.sync(attempt).payment
     assert _money(bill) == ("paid", 0, 0), "it is paid all the same"
@@ -114,6 +116,7 @@ def test_submitted(opts):
             "a project must not deliver on money that is only on its way"
         assert _kinds(account).count("payment.pending") == (1 if outcome == "succeeded" else 2), "told once"
         sandbox.complete(attempt.provider_ref, outcome)
+        sandbox.change(attempt.provider_ref, paid_with="", brand="", last4="")
         attempt = attempts.sync(attempt)
         assert _money(bill) == money and _kinds(account)[-1] == kind, f"{outcome}: {_money(bill)} {_kinds(account)[-1]}"
         assert attempt.failure_code == ("declined" if outcome == "failed" else ""), "with a reason"
