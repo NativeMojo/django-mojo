@@ -123,6 +123,15 @@ def test_payout_with_everything(opts):
     assert _incidents(sandbox, INCOMPLETE) == 1, "one, for the payout made by hand"
     assert _incidents(sandbox, MISMATCH) == 0, "every payment is what the provider has"
 
+    boss = w.staff("view_billing")
+    shown = boss.get(f"payout/{row.pk}").json["data"]
+    assert (shown["contents"], len(shown["items"]), shown["provider"]["id"]) == ("complete", 6, sandbox.row.pk), f"{shown}"
+    found = boss.get("payout_item", payout=row.pk, payment=card.pk).json["data"]
+    assert sorted(item["net_amount"] for item in found) == [-6500, 4825], f"what a payment brought in: {found}"
+    waits = boss.get("payout", provider=sandbox.row.pk, contents="not_listed").json["data"]
+    assert [each["provider_ref"] for each in waits] == [by_hand], f"what a person looks at: {waits}"
+    assert boss.get(f"provider/{sandbox.row.pk}").json["data"]["checked_through"], "staff see how far it came"
+
     event = BillingEvent.objects.get(issuer=w.issuer, kind="payout.paid")
     document = documents.build([event])[0]
     lines = [(line.kind, line.amount) for line in document.lines]
