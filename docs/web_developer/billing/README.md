@@ -6,12 +6,12 @@ Billing accounts, plans and subscriptions, invoices, discounts, shipping, credit
 
 | For | Endpoints |
 |---|---|
-| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
+| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
 | Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
 | Whoever has a pay link | [`pay`, `guest/invoice`, `guest/pay`, `guest/payment`](#pay-by-link) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
 
-Everything marked **Later** is a design contract and does not exist yet.
+Everything marked **Later** is a design contract and does not exist yet. Online payment has been tried in test mode only.
 
 ## Basics
 
@@ -34,10 +34,10 @@ Everything marked **Later** is a design contract and does not exist yet.
 | 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On `guest/`, a link that does not work, for whatever reason. On a new subscription, a plan that is not there or takes no new ones. |
 | 409 | `record_changed` | Someone else changed it. Reload. On `my/autopay`, the words changed: show them again. |
 | 409 | `idempotency_conflict` | This request ID was used for something else |
-| 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, approving a rejected request, turning on autopay without a saved method, billing a period again that has been billed, or trying an accounting document again that has not failed |
+| 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, approving a rejected request, turning on autopay without a saved method, billing a period again that has been billed, using a bank transfer when no money arrived, or trying an accounting document again that has not failed |
 | 409 | `already_exists` | This payer already has an account, the `slug` of an issuer, plan or shipping option is taken, the issuer already has an active provider for this `mode`, or it already has this accounting connection |
 | 409 | `payment_in_progress` | An online payment on this invoice is on its way or not settled yet. Wait for it. |
-| 422 | `over_limit` | More than the invoice owes, the payment has left, the credit, or what is left to credit on a line |
+| 422 | `over_limit` | More than the invoice owes, the payment has left, the credit, or what is left to credit on a line. When paying online, also more than the business takes in this way. |
 | 422 | `payment_refused` | The provider refused the payment. `error` says why, in billing's own words. Try again with a new `idempotency_key`. |
 | 503 | `provider_unavailable` | The payment provider did not answer. Send the same request again, with the same `idempotency_key`. |
 
@@ -102,12 +102,14 @@ This is the complete list. Anything else is staff only.
 
 - **Account**: `uuid`, `name`, `mode`, `currency`, `credit_amount`, `group` (the id of the group that pays, or `null` for a person's own account), `can` (`pay` and `cancel`, whether this caller may)
 - **Overview**: `currency`, `balance_amount` (all that is owed), `overdue_amount`, `credit_amount`, `next_invoice` (`date` and `estimated_amount`, or `null` when no subscription brings one)
-- **Invoice in a list**: `uuid`, `number`, `status`, `mode`, `currency`, `total_amount`, `balance_amount`, `issued_on`, `due_on`, `revision`, `needs_approval` (an automatic charge waits for the customer), `charge_on` (the day autopay will charge it, or `null`)
-- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`; an invoice from before these last three existed has the first four), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`
+- **Invoice in a list**: `uuid`, `number`, `status`, `mode`, `currency`, `total_amount`, `balance_amount`, `issued_on`, `due_on`, `revision`, `needs_approval` (an automatic charge waits for the customer), `charge_on` (the day autopay will charge it, or `null`), `is_disputed` (the customer's bank has an open dispute about a payment on it)
+- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`; an invoice from before these last three existed has the first four), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`, `transfer` (the bank transfer it waits for, or `null`), `refunds`
+- **Transfer**: `url` (the provider's page with the bank details), `waits_until` (a date), `missing_amount` (all of it, or what a transfer that arrived was short of). See [Bank transfers](#bank-transfers).
+- **Refund**: `amount`, `currency`, `status`, `created`, of the online payments started for this invoice. On `action_required`, tell the customer to look for an email that asks for their bank details. `submitted` is on its way, `succeeded` sent, `failed` did not arrive.
 - **Line**: `kind`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `detail`, `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`)
 - **Credit note**: `number`, `issued_on`, `total_amount`, `customer_note`
 - **Payment on an invoice**: `uuid`, `status`, `amount` (what it pays on this invoice), `currency`, `method_kind`, `received_on`. They add up to `paid_amount`. A returned payment is not listed. `method_kind` `goodwill` is credit from the business. Do not show it as money the customer paid. `card` always came through the provider.
-- **Online payment**: `uuid`, `status`, `amount`, `currency`
+- **Online payment**: `uuid`, `status`, `amount`, `currency`, `transfer`
 - **Saved method**: `uuid`, `kind` (`card`, `bank`, `other`), `brand`, `last4`, `exp_month`, `exp_year`, `is_default`, `needs_action`
 - **Subscription** and **autopay**: [below](#subscriptions)
 
@@ -133,7 +135,7 @@ An invoice with `mode` `test` is not a real bill. Mark it clearly.
 | `POST /api/billing/my/pay/<invoice uuid>` | `pay_account_billing` | Start a payment |
 | `GET /api/billing/my/payment/<payment uuid>` | `view_account_billing` | How it is doing |
 
-Show a pay button when the full invoice has `can_pay_online`. It is `false` while money is on its way, or while a payment needs a person. It says that the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
+Show a pay button when the full invoice has `can_pay_online`. It is `false` while money is on its way, while a payment needs a person, or when the business takes no online payment of this amount. It says that the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
 
 ```
 POST /api/billing/my/pay/<invoice uuid>
@@ -142,7 +144,7 @@ POST /api/billing/my/pay/<invoice uuid>
 
 ```json
 {"status": true, "data": {
-  "payment": {"uuid": "5b0c...", "status": "waiting", "amount": 12000, "currency": "USD"},
+  "payment": {"uuid": "5b0c...", "status": "waiting", "amount": 12000, "currency": "USD", "transfer": null},
   "redirect_url": "https://..."}}
 ```
 
@@ -160,22 +162,32 @@ An unknown field is refused.
 2. Keep `payment.uuid`. Coming back to `return_url` proves nothing, so ask `my/payment/<uuid>` until `status` is no longer `waiting`.
 3. Read the invoice again.
 
-`my/payment` returns the same four fields as `payment` above. It asks the provider at most once every 3 seconds, and otherwise answers what is stored. Its `uuid` is not the `uuid` of a payment on the invoice.
+`my/payment` returns the same fields as `payment` above. It asks the provider at most once every 3 seconds, and otherwise answers what is stored. Its `uuid` is not the `uuid` of a payment on the invoice.
 
 | `status` | Meaning | What to do |
 |---|---|---|
 | `waiting` | Not finished, or not known yet | Ask again every few seconds. After a minute or two, say that it is being checked. |
 | `pending` | The money is on its way. A bank debit can take days. | Stop asking. The invoice shows `processing` when it covers the whole balance. |
+| `awaiting_transfer` | The customer chose a [bank transfer](#bank-transfers), and it has not arrived, or not in full | Stop asking. Show `transfer`. |
 | `cleared` | Paid | |
 | `failed` | It did not go through | Offer to pay again, with a new `idempotency_key` |
 | `canceled` | Closed without taking money, for example because the page was open too long | The same |
 | `returned` | It was paid, and the bank took it back. The invoice is owed again. | The same |
 
-- The page can be used for 30 minutes.
+- The page can be used for 30 minutes. It offers what the business takes at this amount: card, bank debit or bank transfer.
 - Starting another payment with a new `idempotency_key` closes the first page. When the first payment is already on its way, the answer is 409 `payment_in_progress`.
 - A repeat with the `idempotency_key` of a closed payment returns that payment, with `redirect_url` `null`. It never starts a new one.
 - After 503 `provider_unavailable`, send the same request again. The same `idempotency_key` never charges twice.
 - After 422 `payment_refused`, show `error` and use a new `idempotency_key`.
+
+#### Bank transfers
+
+On the provider's page a customer can choose to send the money from their bank, when the business offers it. It can take days or weeks. Until then the invoice stays `open`, or `overdue`, with a `transfer`:
+
+- Show "Waiting for your bank transfer" with a link to `transfer.url`, and `missing_amount`. When only a part arrived, they can send the rest in the same way.
+- They can still pay in another way. Before they do, say: "A bank transfer is expected for this invoice. If you have sent it, do not pay again." Starting a payment ends the transfer.
+- After `waits_until` billing stops waiting, and `transfer` is `null`.
+- Money that arrives too late, or twice, is not lost and is not credit. The business sees it and decides.
 
 `POST /api/billing/my/use_credit/<invoice uuid>` pays from the account's `credit_amount` instead. It needs `pay_account_billing` and an `idempotency_key`. Without `amount` it uses as much as it can. It returns the full invoice.
 
@@ -271,7 +283,6 @@ An upgrade invoice will take the full balance only, never a part.
 
 Later fields:
 
-- **Invoice in a list**: `disputed` (#14833)
 - **Full invoice**: `tax_amount`, the issuer's tax numbers, `tax_notes` (#14832)
 - **Line**: `tax_amount`, `taxes` (name, rate, amount), `zero_tax_reason` (#14832)
 - **Subscription**: `scheduled_change` (`plan`, `quantity`, `effective_on`, `invoice`, `expires_at`) (#14835)
@@ -286,10 +297,10 @@ The page itself is `GET /api/billing/pay` and the same for everyone. It reads th
 | Endpoint | Body | Returns |
 |---|---|---|
 | `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `balance_text` (such as `USD 120.00`), and `html` with `invoice` and `receipt` |
-| `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision` | `redirect_url` and `payment` (`status`, `amount`, `currency`). Always the full balance. |
-| `POST /api/billing/guest/payment` | `token` | `status`, `amount` and `currency` of the last payment started from a link to this invoice |
+| `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision` | `redirect_url` and `payment` (`status`, `amount`, `currency`, `transfer`). Always the full balance. |
+| `POST /api/billing/guest/payment` | `token` | `status`, `amount`, `currency` and `transfer` of the last payment started from a link to this invoice |
 
-- `html` is ready to show and safe to put in a page. It brings its own styles. `receipt` is empty until money was paid.
+- `html` is ready to show and safe to put in a page. It brings its own styles. `receipt` is empty until money was paid. While a [bank transfer](#bank-transfers) is expected, `invoice` starts with a sentence that says so, whoever chose it. It is not printed. `guest/payment` has the details, only of one that was started from a link.
 - `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, and one that waits for a person.
 - `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again and show it.
 - The rules for `idempotency_key`, `payment.status`, `payment_in_progress`, `payment_refused` and `provider_unavailable` are those of [`my/pay`](#pay-an-invoice-online).
@@ -307,8 +318,11 @@ A permission held globally covers every account. One held on a group, by a membe
 | `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | `stop_autopay`: `manage_billing` |
 | `plan` | `view_billing`, `manage_billing`, global | `manage_billing`, global | `add_price`: `manage_billing`, global |
 | `subscription` | `view_billing`, `manage_billing` | `manage_billing` | `cancel`, `undo_cancel`: `manage_billing` |
-| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `create_link`, `revoke_links`, `send`: `manage_billing` |
+| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `create_link`, `revoke_links`, `send`, `use_transfer`: `manage_billing` |
 | `payment` | `view_billing`, `manage_billing`, `record_payments` | Create only, `record_payments` | `return_payment`: `record_payments` |
+| `refund` | `view_billing`, `manage_billing`, `record_payments`, `refund_payments` | None | None |
+| `dispute` | `view_billing`, `manage_billing`, `record_payments`, `refund_payments` | None | `set_payment`: `record_payments` |
+| `payout`, `payout_item` | `view_billing`, `manage_billing`, global | None | None |
 | `discount` | `view_billing`, `manage_billing` | Create only, `manage_billing` | `end`: `manage_billing` |
 | `pending_item` | `view_billing`, `manage_billing` | Create only, `manage_billing` | `remove`: `manage_billing` |
 | `credit_note` | `view_billing`, `manage_billing` | None. The invoice's `credit` makes one. | None |
@@ -327,10 +341,10 @@ A permission held globally covers every account. One held on a group, by a membe
 
 ### Finding and adding up
 
-- **Search.** `search=` finds what belongs to a customer by the account's name, on `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `credit_note`, `approval`, `attempt` and `notice`. It also looks at the record's own number, reference, name, description or recipient.
+- **Search.** `search=` finds what belongs to a customer by the account's name, on `subscription`, `invoice`, `payment`, `refund`, `dispute`, `discount`, `pending_item`, `credit_note`, `approval`, `attempt` and `notice`. It also looks at the record's own number, reference, name, description or recipient.
 - **The customer.** Rows of all of these carry `account`, with its `id`, `uuid` and `name`.
 - **The invoice.** Rows of `approval`, `attempt` and `notice` also carry `invoice_number`, or `null` when there is no invoice or it has no number yet.
-- **Test money.** An invoice and a credit note have a `mode`. For payments use `payment?account__mode=live`.
+- **Test money.** An invoice and a credit note have a `mode`. For payments use `payment?account__mode=live`, and the same on `refund` and `dispute`.
 
 #### Totals
 
@@ -418,6 +432,7 @@ Ending one gives no money back. Credit the days that were billed with a [credit 
 | `terms_days`, `po_number` | Optional | Yes | Defaults for new invoices |
 | `internal_notes` | Optional | Yes | Staff only |
 | `credit_amount` | | | Read only. Money and goodwill not used yet. |
+| `unplaced_amount` | | | Read only, on one account. Money the customer sent by bank transfer that no payment took. It is at the provider, and not credit. Use it with the invoice's `use_transfer`, or send it back at the provider. |
 | `default_payment_method` | | | Read only, on one account, or `null`: `id`, `uuid`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `status`. Staff cannot choose it. |
 | `autopay` | | | Read only, on one account: `max_amount` and `starts_on`, or `null` when the customer has it off |
 
@@ -437,6 +452,10 @@ Ending one gives no money back. Credit the days that were billed with a [credit 
 | `return_origins` | `[]` | Where a customer may be sent back to after paying: up to 20 addresses such as `https://app.example.com`. Scheme, host and port must match, and a path also allows the pages below it. While it is empty nobody can pay online, except from a [pay link](#pay-by-link). |
 | `auto_issue_days` | Empty | Invoices from subscriptions are issued this many days after they were made. `0` is at once. Empty means staff issue them. |
 | `customer_can_cancel` | `false` | Customers may end their own subscriptions |
+| `card_max_amount`, `bank_debit_max_amount` | Empty | The most one online card payment or bank debit may be, in the bill's currency. Empty is no limit, `0` is never. |
+| `bank_transfer_min_amount` | Empty | From this amount the customer may also pay by bank transfer. Empty is never, `0` is always. |
+| `bank_hold_days` | 5 | How many days goods wait after an online bank payment |
+| `transfer_wait_days` | 14 | How many days after its due date a bill waits for a bank transfer |
 | `is_active` | `true` | Off also stops the invoices of its subscriptions |
 
 Edits need `expected_revision`. An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`, and is replaced as a whole. So is `return_origins`. `null` clears an optional field. On an issuer, a `null` `timezone`, `currency`, prefix or `terms_days` goes back to its default.
@@ -479,6 +498,7 @@ Read only:
 | `paid_amount` | Paid, from payments, credit and goodwill |
 | `balance_amount` | What is still owed |
 | `pending_amount` | On its way through the provider. Still owed until it arrives. |
+| `is_disputed` | The customer's bank has an open [dispute](#online-payments) about a payment on it. It can be filtered on. Goods should wait, also when the invoice is `paid`. |
 | `discounts` | In a reply each also has its `key` on this invoice, and `discount`, the id of the account's discount or `null` |
 | `shipping` | The option as it was when chosen: `option`, `name`, `rule`, prices and days. `{}` without shipping. |
 | `recurring_on` | The billing date, when subscriptions made the invoice. `null` on any other. |
@@ -522,10 +542,11 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `create_link` | Nothing more | A [pay link](#pay-by-link) to an issued invoice. **The reply is `url` and `expires_at`**, not the invoice. Show the `url` at once: it cannot be read again, and a repeat makes a new link. It lasts 30 days, from the due date when that is later than today. `not_supported` until the server has its `BASE_URL`. |
 | `revoke_links` | Nothing more | Stops every link to this invoice |
 | `send` | Nothing more | [Emails](#emails) an issued invoice again, to every address of the account. The invoice does not change. It goes out a moment later, as a new `notice`. `not_supported` while email is off, `invalid_field` when the account has no address. |
+| `use_transfer` | Nothing more | Pays an issued invoice with a [bank transfer](#bank-transfers) that arrived and that no payment took, also one that was short. The rest stays owed. `wrong_state` when no money arrived, and then a transfer that is expected goes on waiting. Also `wrong_state` while a returned transfer of this account has [no payment](#online-payments). |
 
 The first five work on a draft only and price it again.
 
-**An open online payment.** `credit`, `void`, `use_credit`, recording a payment for the invoice, and approving one of these first close a payment page that is still open. The customer can no longer pay on it. If the money is already on its way, or nobody can tell yet, the answer is 409 `payment_in_progress` and nothing changes. If the customer paid in the meantime, that payment is recorded and the call is refused: reload the invoice. These calls can also answer 503 `provider_unavailable`.
+**An open online payment.** `credit`, `void`, `use_credit`, recording a payment for the invoice, and approving one of these first close a payment page that is still open, and stop waiting for a bank transfer. The customer can no longer pay on it. If the money is already on its way, or nobody can tell yet, the answer is 409 `payment_in_progress` and nothing changes. If the customer paid in the meantime, that payment is recorded and the call is refused: reload the invoice. These calls can also answer 503 `provider_unavailable`.
 
 ### Preview
 
@@ -645,8 +666,11 @@ When the issuer has a `second_approval_amount`, these can wait for someone else:
 
 | Read only | Notes |
 |---|---|
-| `state` | `cleared` or `returned` |
+| `state` | `cleared`, or `returned` when all of it is gone and a bank took at least a part |
 | `unused_amount` | What is left of it as credit |
+| `refunded_amount`, `returned_amount` | What was sent back to the customer, and what was taken back |
+| `shortfall_amount` | More was sent back than was left. Goods wait on every invoice it pays, until a credit note says what the money was for. |
+| `refunds`, `disputes` | On one payment, not in a list |
 | `currency` | The account's |
 | `allocations` | On one payment, not in a list |
 | `attempt_id`, `provider_ref` | For an online payment: its attempt, and what the provider calls it. Otherwise `null` and empty. |
@@ -661,19 +685,38 @@ When the issuer has a `second_approval_amount`, these can wait for someone else:
 | `account_id`, `invoice_id`, `provider_id` | |
 | `amount`, `currency` | |
 | `failure_code` | `declined`, `insufficient_funds`, `expired_card`, `method_unusable` (this card or bank account can never be charged again), `canceled`, `other`, or empty. `action_required` when the customer's bank stopped an automatic charge. |
-| `source` | `autopay` for an automatic charge, `guest` for one from a [pay link](#pay-by-link), otherwise empty |
+| `source` | `autopay` for an automatic charge, `guest` for one from a [pay link](#pay-by-link), `staff` for a `use_transfer`, otherwise empty |
+| `transfer` | The bank transfer it waits for, or `null`: `url`, `waits_until`, `missing_amount` |
 | `provider_ref` | What the provider calls it |
 | `expires_at`, `checked_at` | When its page ends, and when the provider was last asked |
 | `payment_method` | The saved method that was charged, or `null`. On one attempt, not in a list. |
 
 A `held` attempt needs a person: the provider's record does not match. It blocks other payments on its invoice until it is [settled at the provider](../../django_developer/billing/providers.md#when-a-person-is-needed).
 
+**`dispute`** is money that a customer's bank took back, or may take back. [What billing does then](../../django_developer/billing/providers.md#when-a-bank-takes-money-back) is in the developer pages.
+
+| Field | Notes |
+|---|---|
+| `kind` | `dispute`: the customer disputes a card payment. `return`: a bank debit or transfer that came back. |
+| `status` | `open`, `won` or `lost`. A `return` is always `lost`. |
+| `amount`, `taken_amount`, `currency` | What it is about, and what is gone now |
+| `reason` | What the bank said |
+| `due_at` | Answer it at the provider before this |
+| `opened_at`, `closed_at` | |
+| `account_id`, `payment_id`, `provider_id`, `provider_ref` | |
+
+`{"set_payment": {"payment": 81, "idempotency_key": "...", "expected_revision": 1}}` is for a returned bank transfer without a payment. List them with `payment__isnull=true`. It says which payment that transfer had paid, by its `id`: an online bank payment of the same account. It takes what that payment has left, and its invoices are owed again. When the transfer was more, a second row with the rest appears, to settle the same way. It asks a signed-in person for a recent login (440).
+
+**`refund`** is money sent back from an online payment: `account_id`, `payment_id`, `amount`, `currency`, `reason`, `source` (`staff`, or `provider` when it was made on the provider's own site), `status`, `provider_ref` and `failure_code`. `status` is `created` (not confirmed yet), `submitted` (on its way), `action_required` (the customer has to fill in the provider's form), `succeeded` or `failed`. A `succeeded` one can still fail later. The money is off the payment in every status but `failed`. Refunds cannot be made here yet (#14833).
+
+**`payout`** is money the provider sends to the business: `provider_id`, `provider_ref`, `amount`, `currency`, `status` (`pending`, `paid`, `failed`), `arrives_on` and `contents` (`waiting`, `complete`, `mismatch`, or `not_listed` when it was made by hand and cannot be read). **`payout_item`** is one payment, refund, return or fee in it: `payout_id`, `kind`, `payment_id`, `gross_amount`, `fee_amount`, `net_amount`. Nothing fills them yet (#14833).
+
 **`provider`** is an issuer's account at a payment provider. A create refuses an unknown field. [Setting one up](../../django_developer/billing/providers.md#turn-it-on) is in the developer pages.
 
 | Field | Create | Notes |
 |---|---|---|
 | `issuer` | Optional | Its `slug`. Needed when more than one is active. |
-| `kind` | Required | A provider the server knows. Today only `fake`, for tests. |
+| `kind` | Required | A provider the server knows: `stripe`, or `fake` for tests |
 | `mode` | Required | `live` or `test` |
 | `is_active` | Optional, `true` | The only field that can be edited. Off stops new payments. An issuer has at most one active provider for each `mode`. |
 | `has_keys`, `account_ref` | No | Whether keys are set, and whose account they are for |
@@ -706,7 +749,9 @@ What a customer owes changes with every bill, credit and payment. Each such chan
 | `void` | An issued invoice that was voided | Below zero |
 | `credit_note` | A credit note | Below zero |
 | `payment` | Money received | Below zero |
-| `payment_return` | A payment that was taken back | Above zero |
+| `payment_return` | A payment, or a part of one, that was taken back | Above zero |
+| `payment_return_reversed` | The bank gave it back, because a dispute was won | Below zero |
+| `refund`, `refund_failed` | Money sent back to the customer, and a refund that failed | Above zero, below zero |
 | `goodwill`, `goodwill_return` | Credit the business gave, or took back. Never money. | Below zero, above zero |
 
 The file has one row for each line of a document. What belongs to the document is on every row, except `document_total`, which is on its first row only. The columns, in this order. New ones will come at the end:
@@ -721,7 +766,7 @@ The file has one row for each line of a document. What belongs to the document i
 | `corrects` | The `reference` of the document that this one undoes or reduces |
 | `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money |
 | `currency`, `document_total` | |
-| `line_kind` | A line's `kind`, or `applied` (paid an invoice), `credit` (kept as credit), `returned` |
+| `line_kind` | A line's `kind`, or `applied` (paid an invoice), `credit` (kept as credit), `returned`, `refunded` |
 | `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` | As on the [invoice line](#invoices). Only `description` is also on other kinds. On a void all but `unit_amount` are below zero. |
 | `amount` | What this row adds to what the customer owes |
 | `discounts` | Their names, with `; ` between them |
@@ -763,11 +808,11 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 - An action is posted to the record as one key, as above. Send one action at a time and no other fields with it, except `group`. A reason is up to 500 characters. An unknown field inside the action is refused.
 - An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, `rebill`, which returns the new draft, and `create_link`, which returns the link.
 - In a plain edit, a blocked or unknown field is ignored, as on every django-mojo endpoint.
-- Recording or returning a payment, approving or rejecting, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
+- Recording or returning a payment, saying which payment a returned bank transfer had paid, approving or rejecting, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
 
 ### Events
 
-`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval, provider, accounting connection or pay link is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
+`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A refund and a dispute are named by their `uuid` in `data`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval, provider, accounting connection or pay link is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
 
 These replies hold internal notes and staff names, so never show them to customers.
 
@@ -794,14 +839,12 @@ List what a person should look at with `sent_at__isnull=true`. An email that is 
 |---|---|---|---|
 | `account` | | | `hold`, `release_hold`: `manage_billing` (#14837) |
 | `subscription` | | | `change` (with `preview`), `force_change`, `cancel_change`: `manage_billing` (#14835) |
-| `payment` | | | `refund`: `refund_payments`. `return_payment` stays for manual payments only. |
+| `payment` | | | `refund`: `refund_payments` (#14833). `return_payment` stays for manual payments only. |
 | `tax_exemption` | `view_billing` | Create only, `manage_billing` | `approve`, `reject`: `manage_billing` |
-| `refund`, `dispute` | `view_billing` | None | None |
-| `payout` | `view_billing`, global | None | None |
 
 `manage_billing` can also read wherever `view_billing` can. Refunds and the later `configure_billing` changes also ask for a recent login. Someone who can refund but not read should also be given `view_billing` to find the payment.
 
-Later replies add fees, payout and `tax_status` on an invoice. They never include provider secrets, link tokens or their hashes, or full tax certificates. A certificate file opens through a separate, logged download.
+Later replies add `tax_status` on an invoice. They never include provider secrets, link tokens or their hashes, or full tax certificates. A certificate file opens through a separate, logged download.
 
 ## Webhooks
 

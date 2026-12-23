@@ -5,7 +5,7 @@
 A provider is the company that takes a card or bank payment. Billing talks to it through one interface, so nothing else in the app knows which one it is. There are two:
 
 - `fake` moves no money. It is for tests and for trying things out.
-- `stripe` is Stripe, with each business's own account. Its provider module is written and passes the [shared checks](#run-the-shared-checks) against a stand-in for Stripe. The rest of billing does not use all of it yet, so do not turn it on before the other parts of #14833 are here. See [Later](#later).
+- `stripe` is Stripe, with each business's own account. Its provider module passes the [shared checks](#run-the-shared-checks) against a stand-in for Stripe. Sending refunds from billing and the daily check of its records are not here yet, so do not turn it on before they are. See [Later](#later).
 
 ## How a payment works
 
@@ -20,6 +20,53 @@ A provider is the company that takes a card or bank payment. Billing talks to it
 - [Autopay](#charging-without-the-customer) makes attempts too. From step 2 on they are like any other.
 - An answer that was read before the attempt last changed is thrown away and read again.
 - No provider call happens inside a database transaction. `BillingProviderBase.call` raises `RuntimeError` there. With Django's `ATOMIC_REQUESTS` on, every request is a transaction, so online payment does not work.
+
+### Which way to pay, and how much
+
+Each business decides on its [issuer](records.md#who-is-billing-and-who-pays) which payments may come online. An amount is in the smallest unit of the bill's currency.
+
+| Field | Default | What it does |
+|---|---|---|
+| `card_max_amount`, `bank_debit_max_amount` | Empty | The most that one card payment or bank debit may be. Empty is no limit, `0` is never. |
+| `bank_transfer_min_amount` | Empty | From this amount the page also offers a bank transfer. Empty is never, `0` is always. |
+| `bank_hold_days` | 5 | How long goods wait after a bank debit or transfer |
+| `transfer_wait_days` | 14 | How long after its due date a bill waits for a bank transfer |
+
+- They count when a payment starts or arrives, also for bills that are out already. What the provider cannot take is left out too. `attempts.allowed(invoice, amount)` lists what is left: `card`, `bank_debit`, `bank_transfer`.
+- When nothing is left, `can_pay_online` is false and `start_payment` is refused with `over_limit`. So is a saved method over its limit. For autopay it counts as having no method.
+
+### Bank transfers
+
+The customer chooses a bank transfer on the provider's page, which then says where to send the money. That can take weeks, so the attempt stays `action_required` with an end of its own: the last moment of the due date plus `transfer_wait_days`, or of today plus those days when the bill is late. `attempt.waiting_transfer()` gives the address of the instructions, that day and what is missing.
+
+- The bill stays open and payable. A new payment, a credit note, a void or a payment that staff record closes the transfer first, as any [open payment](calls.md#an-open-online-payment). Autopay does not start beside it.
+- **Too little arrived.** It still waits, and `billing:transfer_short` tells staff once. The customer can send the rest. Or staff credit what is missing. Or they take what is there with `use_transfer`, and the rest stays owed.
+- **Too much arrived.** The payment is never more than its bill. The rest is unplaced.
+
+**Money no payment took.** A transfer that arrives late, twice, or for a bill that was paid in another way stays at the provider. Billing shows it as `unplaced_amount` on the account and files `billing:payment_unplaced`. It is not credit: the provider puts it on the next bank transfer this customer chooses, so it would count twice. Staff have two ways:
+
+- `funds.use_transfer(invoice)`, or the invoice's action, pays any bill of the account with it, at most the balance. A transfer that waits for that bill is closed first. When no money has arrived the answer is `wrong_state`, and the transfer goes on waiting.
+- Send it back at the provider. Do one of the two within 75 days, because a provider can move money that nobody used to the business. Billing files `billing:payment_unplaced` for that too.
+
+### When a bank takes money back
+
+Each case is a [`Dispute`](records.md#money-that-goes-back): kind `dispute` for a card payment that the customer disputes, kind `return` for a bank debit or transfer that came back.
+
+- **It counts from the day the money leaves,** not from the day a dispute is lost. Any part can go. What the payment had left goes first, then what it paid, newest first, and those bills are owed again.
+- **A dispute that is won** gives the bills back what it took from them. What they no longer owe becomes credit. Until it is closed the bill is `is_disputed`: autopay waits, and goods should too. A bank that only asks a question takes nothing, and the bill is `is_disputed` as well.
+- **Answer a dispute at the provider,** before `due_at`. `billing:dispute_opened` tells staff.
+- A lost dispute and a returned bank debit turn autopay off. A returned bank transfer does not.
+- Staff cannot return a payment that came through a provider by hand.
+
+**A returned bank transfer** does not always say which payment it had paid. When only one fits, billing uses it. Otherwise no bill changes, and `billing:return_unmatched` asks a person to say it, with the dispute's action `set_payment`. It takes what that payment has left. When the transfer had paid several, the rest becomes a second row, to settle the same way. Until then `use_transfer` is refused for this account, and nobody should send its money back at the provider, because the money may be gone. When it was meant for a bill that still waits for its transfer, settle it once that is paid.
+
+### Money sent back at the provider
+
+Make refunds in billing, not on the provider's site, as soon as billing can (see [Later](#later)). One that was made there is saved as a [`Refund`](records.md#money-that-goes-back) with `source` `provider`, and `billing:refund_outside` tells staff.
+
+- It takes what the payment had left. No bill opens again, or autopay could charge for the same twice. What is missing is the payment's `shortfall_amount`, and [goods wait](calls.md#has-it-been-paid) on every bill it pays.
+- A credit note for what was sent back sets the shortfall to 0. It gives no credit then, because the money went out already.
+- A refund can fail, also days after it looked finished. Then the money is back on the payment, with `billing:refund_failed`.
 
 ## Turn it on
 
@@ -83,7 +130,7 @@ A repeat is the same `ProviderEvent`. It is handled again unless it is `done` or
 | `status` | Open? | Meaning | What happens next |
 |---|---|---|---|
 | `created` | Yes | Saved. The provider has not answered yet. | Read again |
-| `action_required` | Yes | The customer has a page to finish. A declined card stays here, so they can try another. | Canceled once its 30 minutes are over. For autopay at once, because nobody is there to finish it. |
+| `action_required` | Yes | The customer has a page to finish, or has chosen a [bank transfer](#bank-transfers) that is waited for. A declined card stays here, so they can try another. | Canceled once its 30 minutes, or the days for a transfer, are over. For autopay at once, because nobody is there to finish it. |
 | `submitted` | Yes | The money is on its way, for example a bank debit. The invoice's `pending_amount` holds it. | `succeeded` or `failed`, often days later. If it is canceled on its way, it is `failed` with the code `canceled`. |
 | `unknown` | Yes | The provider did not answer. Nobody knows whether it happened. | Only a read settles it |
 | `held` | Yes | The provider's record does not match ours. No money moved. | See [below](#when-a-person-is-needed) |
@@ -94,8 +141,8 @@ A repeat is the same `ProviderEvent`. It is handled again unless it is `done` or
 - An invoice has at most one open attempt. The database enforces it.
 - When the provider knows nothing of an attempt, it stays open until its time is over, and then becomes `canceled`. That is 30 minutes, or 24 hours for autopay.
 - `failed` and `canceled` are not the last word on money. If the provider later says it did arrive, it is recorded. What the invoice no longer owes becomes the account's credit.
-- A full return by the bank turns the `Payment` into `returned` and opens the invoice again. The attempt stays `succeeded`. Staff cannot return such a payment by hand.
-- A payment through a provider gets no `hold_until`, so `funds_cleared` is true as soon as the invoice is paid.
+- Money that goes back changes the `Payment` and the invoice. The attempt stays `succeeded`. See [below](#when-a-bank-takes-money-back).
+- A bank debit or transfer gets a `hold_until`, the issuer's `bank_hold_days` after it cleared. Until then `funds_cleared` is false. A card payment has none. A customer can take a bank debit back for 60 days, which is longer than goods can wait. So a business that sells for large amounts may want a longer hold, or no debits above a limit.
 - It never waits for a [second person](access.md#second-approval).
 
 Voiding, crediting, using credit on, or recording a payment against an invoice with an open attempt has to close that attempt first. The REST endpoints do it by themselves. For your own code see [An open online payment](calls.md#an-open-online-payment).
@@ -117,7 +164,8 @@ Every 5 minutes a job reads what a webhook missed, at most 200 attempts of each 
 | Attempt | Read again |
 |---|---|
 | `created`, `unknown` | After 5 minutes |
-| `action_required` | Once it has expired. It is then canceled at the provider. |
+| `action_required` | Once it has expired. When that read shows no money and no bank transfer, it is canceled at the provider. |
+| One that waits for a bank transfer | Every 6 hours, and once it has expired |
 | `submitted`, `held` | Every 6 hours |
 
 It skips the rest of a provider's attempts after the first one that gets no answer. An answer that cannot be used is logged, and the next attempt is read. It also queues webhooks and [events](calls.md#events-for-projects) again that were not handled.
@@ -136,9 +184,6 @@ A `held` provider event says why in `error`:
 | `not_found` | Billing does not know this payment |
 | `mismatch` | The account, mode, customer, reference, amount or currency differs from the attempt |
 | `missing` | The provider no longer has a payment that was on its way |
-| `part_returned` | The bank took back a part. Nothing moved in billing. |
-| `refunded` | Money was sent back at the provider. Nothing moved in billing. |
-| `return_reversed` | Money that was returned came back. Nothing moved in billing. |
 | `closed` | A closed attempt shows as on its way again |
 | `went_back` | A paid attempt no longer shows as paid |
 
@@ -148,6 +193,11 @@ Each of these also files an incident. Incidents hold record ids only, and belong
 |---|---|
 | `billing:payment_held` | An attempt became `held` |
 | `billing:payment_left_over` | Money arrived that its invoice no longer owed. It is the account's credit. |
+| `billing:transfer_short` | A bank transfer was less than its bill. See [Bank transfers](#bank-transfers). |
+| `billing:payment_unplaced` | Money came by bank transfer that no payment took, or the provider moved such money to the business |
+| `billing:return_unmatched` | A bank took a transfer back, and a person must say which payment it had paid |
+| `billing:dispute_opened` | A customer's bank opened a dispute |
+| `billing:refund_outside`, `billing:refund_failed` | A refund was made at the provider, or one failed |
 | `billing:webhook_held`, `billing:webhook_unknown`, `billing:webhook_wrong_account` | A webhook was held |
 | `billing:webhook_refused` | A webhook had a bad signature |
 | `billing:webhook_stuck` | A webhook could not be handled for 3 days. One for each webhook. |
@@ -256,12 +306,12 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | `transactions` | `list_transactions(since, until)` | What moved the balance: rows with `kind`, `gross`, `fee` and `net` |
 | `payouts` | `list_payouts(since)`, `get_payout_items(ref)` | Payouts, and the transactions in one. `contents` is `ready`, `waiting`, or `not_listed` when they can never be read. |
 
-- A method outside `capabilities` is refused with `not_supported` before it is called. Billing does not use the last four capabilities yet. See [Later](#later).
+- A method outside `capabilities` is refused with `not_supported` before it is called. Billing does not use `refund`, `transactions` and `payouts` yet. See [Later](#later).
 - The same `reference` never makes a second customer, payment, charge or refund. It returns the first one. A provider may forget a refund's after a day, so look for it in `get_payment(...).refunds` before sending one again.
 - `guest=True` means that whoever pays came by a [pay link](access.md#pay-by-link) and is not signed in. The page must not show, use or save a payment method of this customer, and must not show an email. `customer_ref` must then be a customer made only for guests, without a name, an email or a saved method, because a provider can write what a guest types onto it.
 - `charge_saved_method` without a `return_url` means the customer is not there. When the bank wants them, return the state `action_required`, not a refusal.
 - Raise `ProviderRefused(failure_code)` for a definite no. Raise `ProviderUnavailable()` whenever the outcome is not known, such as a timeout. Raise `WebhookRefused()` for a signature that is wrong or too old. When a read is refused, billing treats it as no answer, because it says nothing about the payment.
-- `object_kind` is `payment`, or `methods` or `funds` with the customer as `object_ref`. `funds` means that their bank transfers changed. Billing does not use it yet, and stores it as `ignored`, like any other. Report a refund, a dispute and a bank return as `payment`.
+- `object_kind` is `payment`, or `methods` or `funds` with the customer as `object_ref`. `funds` means that their bank transfers changed, and billing reads them again. Any other is stored as `ignored`. Report a refund, a dispute and a bank return as `payment`.
 
 `payment_state(...)` in `providers/base.py` builds a payment state:
 
@@ -315,15 +365,6 @@ def test_suite(opts):
 
 ## Later
 
-- **#14833**: refunds, disputes, part returns and their reversal, bank transfers, payouts, fees, and a daily check of recent payments, refunds, disputes and payouts against ours. The interface, both providers and the shared checks already cover all of it. Until billing does, no payment page offers a bank transfer.
+- **#14833**: sending a refund from billing, payouts with their fees and contents, and a daily check of recent payments, refunds, disputes and payouts against ours. The interface, both providers and the shared checks already cover all of it.
 
-A later webhook is matched by what it names:
-
-| Object | Must match |
-|---|---|
-| Refund or dispute | A saved payment, through the provider's payment reference, in the same currency |
-| Payout | Provider, mode and provider account |
-
-Every refund we send will carry our `Refund` `uuid`. A refund with our `uuid` updates that row, even when our own call timed out. Only a refund without one is imported.
-
-A refund made in the provider's own dashboard will be saved as a `Refund` with `source = "provider"`. It takes unused money from that payment. Anything missing is recorded as a shortfall. It always raises an incident, because it skipped our approval rules.
+Every refund we send will carry our `Refund` `uuid`. A refund with our `uuid` updates that row, even when our own call timed out. Only a refund without one counts as made at the provider.

@@ -16,11 +16,14 @@ Billing never waits for accounting.
 | `invoice.voided` | `void` | The day it was voided | less the total | Every invoice line, turned round. A draft that is voided was never a bill, and has no document. |
 | `credit_note.issued` | `credit_note` | `issued_on` | less the total | One for each credited line |
 | `payment.cleared` | `payment` | `received_on` | less the amount | One for each invoice it paid when it was recorded, and one for the rest, kept as credit |
-| `payment.returned` | `payment_return` | The day it was returned | plus the amount | One |
+| `payment.returned` | `payment_return` | The day it was returned | plus what was taken back | One |
+| `payment.return_reversed` | `payment_return_reversed` | The day the bank gave it back | less that amount | One |
+| `refund.started` | `refund` | The day it was made, or first seen when it was made at the provider | plus the amount | One |
+| `refund.failed` | `refund_failed` | The day it failed | less the amount | One |
 | `credit.granted` | `goodwill` | `received_on` | less the amount | As a payment |
 | `credit.taken_back` | `goodwill_return` | The day it was taken back | plus the amount | One |
 
-All documents of an account add up to what it owes: the balances and written-off amounts of its invoices, less its credit. So these two are no documents: credit used on a later invoice, because the total owed stays the same, and a write-off, which the business's accountant decides on.
+All documents of an account add up to what it owes: the balances and written-off amounts of its invoices, less its credit, plus what its payments are [short of](records.md#money-that-goes-back). A shortfall is money that was sent back without a credit note, so somebody still has to say what it was for. These two are no documents: credit used on a later invoice, because the total owed stays the same, and a write-off, which the business's accountant decides on.
 
 On every document:
 
@@ -45,8 +48,9 @@ On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start
 - A credit can be for a part of a line, so its lines have no quantity and no prices.
 - A void turns `quantity` and every amount but `unit_amount`. The invoice's own document stays, so nothing disappears from the books.
 - Goodwill has its own kinds and is never money received.
-- The lines of a payment have the kinds `applied` and `credit`, and those of a return `returned`. None has an accounting code. Money that moves later does not change the document.
-- Later: tax (#14832), and refunds, fees, disputes, part returns and payouts (#14833).
+- The lines of a payment have the kinds `applied` and `credit`, those of a return and its reversal `returned`, and those of a refund `refunded`. None has an accounting code. Money that moves later does not change the document, also when a dispute takes it and gives it back.
+- What went back, or came again after that, has the payment's own document in `corrects`.
+- Later: tax (#14832), and payouts with their fees (#14833).
 
 ## Accounting codes
 
@@ -70,7 +74,7 @@ text = export.export(issuer, "live", "2026-12-01", "2026-12-31")
 rows = export.totals(issuer, "live", "2026-12-01", "2026-12-31")
 ```
 
-`export` gives the file, one row for each line of each document. `totals` gives what it must add up to: `kind`, `currency`, `count` and `total_amount`. It adds up the invoices, credit notes and payments themselves, not the documents, so it checks the file. The columns and the REST endpoints are in the [REST API](../../web_developer/billing/README.md#accounting).
+`export` gives the file, one row for each line of each document. `totals` gives what it must add up to: `kind`, `currency`, `count` and `total_amount`. It adds up the invoices, credit notes and payments themselves, and for a part that went back the amount on its event, not the documents. So it checks the file. The columns and the REST endpoints are in the [REST API](../../web_developer/billing/README.md#accounting).
 
 - Both days are included, and it can cover at most 366 days. A document belongs to the day it was entered (`recorded_on`), in the issuer's time zone. So a payment typed in late is in the next file, once, and no file that was already sent changes.
 - After an issuer's `timezone` changes, its days begin at another moment, and a document from around midnight could be in no file, or in two. So start the next file one day earlier, and leave out every `reference` that the last file already had.
@@ -137,8 +141,8 @@ Later, #14839. Each business connects its own QuickBooks Online company. These r
 
 1. Every issued invoice is sent, with our number and one line per invoice line.
 2. Sync adds records. A correction is a new credit note or reversing entry, never an edit or deletion.
-3. Card and bank payments through a provider go to a clearing account. Each payout becomes one deposit: payments, less refunds, disputes and fees. The clearing account should return to zero. A payment that came through a provider has a `provider_ref`.
-4. A lost dispute always posts its cash side: out of clearing and back onto the customer's unpaid invoice. Writing off the debt is always a person's decision.
+3. Card and bank payments through a provider go to a clearing account. Each payout becomes one deposit: payments, less refunds, disputes and fees. The fees of a bank debit that failed, and a refund that failed and came back, are in it too. The clearing account should return to zero. A payment that came through a provider has a `provider_ref`.
+4. Money that a bank takes back posts its cash side the day it leaves, not when a dispute is lost: out of clearing and back onto the customer's unpaid invoice. Writing off the debt is always a person's decision.
 5. Voiding an invoice already sent posts a reversing credit. An invoice with a credit note cannot be voided.
 6. Manual checks and wires go to undeposited funds unless staff choose an account. Goodwill is not money and goes to no bank or clearing account.
 7. Nothing dated on or before `closed_through` is changed. A late correction is dated in the first open month and noted.
