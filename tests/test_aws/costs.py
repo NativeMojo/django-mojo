@@ -8,10 +8,11 @@ move. Every paid request the code makes is counted, because AWS charges for it.
 TESTIT_TIER = "framework"
 
 import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from unittest import mock
 
 from botocore.exceptions import ClientError, NoCredentialsError, ReadTimeoutError
+from django.db import DataError
 
 from testit import helpers as th
 
@@ -459,11 +460,13 @@ def test_daily_read_keeps_last_month(opts):
     _saved(_at(2027, 1, 1), clients=_clients(cost=page))
     assert _months(estimated=True) == {"2026-12": "80.000000"}, \
         f"a month that just ended is saved as not final, got {_months()}"
-    page = _page(_period("2026-12", [_group("Amazon EC2", "91")]),
-                 _period("2027-01", [_group("Amazon EC2", "5")]))
-    _saved(_at(2027, 1, 6), clients=_clients(cost=page))
-    assert _months(estimated=False) == {"2026-11": "115.105000", "2026-12": "91.000000"}, \
-        f"the newer answer replaces it, one row a month, got {_months()}"
+    # Then final, and then a late charge while the costs page still shows it.
+    for day, amount in ((6, "91"), (12, "95")):
+        page = _page(_period("2026-12", [_group("Amazon EC2", amount)]),
+                     _period("2027-01", [_group("Amazon EC2", "5")]))
+        _saved(_at(2027, 1, day), clients=_clients(cost=page))
+        assert _months(estimated=False) == {"2026-11": "115.105000", "2026-12": f"{amount}.000000"}, \
+            f"the daily read keeps last month's statement equal to the page, got {_months()}"
 
 
 @th.django_unit_test("statements: the past year is one paid request that touches no database")
@@ -507,6 +510,39 @@ def test_history_schedule(opts):
     assert _history(_at(2027, 1, 6)) is None, "a complete year is never paid for again"
     assert _history(_at(2027, 1, 6), force=True), "a person can still ask by hand"
     assert AWSCostRead.objects.filter(kind="history").count() == 3, "every paid read is a row"
+
+
+@th.django_unit_test("statements: two reads on one day don't count as a week apart")
+def test_history_needs_a_week(opts):
+    _reset(created=_at(2026, 12, 23))
+    not_ready = [f"2025-{n:02d}" for n in (11, 12)] + [f"2026-{n:02d}" for n in range(1, 9)]
+    for hour in (14, 15):
+        _history(_at(2026, 12, 23, hour=hour), force=True, amount="4", missing=not_ready)
+    assert sorted(_months()) == ["2026-09", "2026-10", "2026-11"], f"AWS had three, got {_months()}"
+    assert _history(_at(2026, 12, 30), amount="10"), \
+        "AWS may still have been preparing the rest, so the read a week later is owed"
+    saved = _months()
+    assert len(saved) == 13 and saved["2026-09"] == "11.000000", \
+        f"it fills the months that were not ready and corrects the short ones, got {saved}"
+    assert _history(_at(2027, 1, 6)) is None, "and then the year is settled"
+
+
+@th.django_unit_test("statements: a read whose months could not be saved is not a good read")
+def test_history_counts_only_when_saved(opts):
+    from mojo.apps.aws.models import AWSCostRead
+
+    _reset(created=_at(2026, 12, 23))
+    # An amount the column can't hold stands for any failure while saving.
+    failed = False
+    try:
+        _history(_at(2026, 12, 23), amount="1000000000000000")
+    except (InvalidOperation, DataError):
+        failed = True
+    assert failed and _months() == {"2026-11": "115.105000"}, \
+        f"a statement that can't be saved must not pass silently, got {_months()}"
+    assert AWSCostRead.objects.get(kind="history").requests == 1, "what it cost is still recorded"
+    assert not AWSCostRead.objects.filter(kind="history", ok=True).exists(), \
+        "a read that saved no months must not count towards the two"
 
 
 @th.django_unit_test("statements: a hole or an unfinished month is asked for again, once a week")
@@ -710,6 +746,12 @@ def test_job(opts):
     asyncjobs.read_costs(mock.Mock(), settings_get=_on, clients=clients)
     paid = clients["ce"].get_cost_and_usage.call_count + clients["ce"].get_cost_forecast.call_count
     assert paid == 2, f"a normal day still makes two paid requests, got {paid}"
+
+    AWSCostRead.objects.filter(kind="history").delete()
+    clients = _clients(cost=_error("AccessDeniedException", "no"))
+    asyncjobs.read_costs(mock.Mock(), settings_get=_on, clients=clients)
+    assert clients["ce"].get_cost_and_usage.call_count == 1, \
+        "the past year is owed, but not asked for on a day the daily read is refused"
 
 
 @th.django_unit_test("costs: only the global AWS permission opens the endpoint, and it reads nothing from AWS")

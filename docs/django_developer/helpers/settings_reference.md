@@ -393,7 +393,8 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
 - `AWS_COSTS_ENABLED` — **file-only** (`settings.get_static`), bool, default
   `False`. Arms the daily AWS cost read (`mojo.apps.aws.cronjobs.check_costs`,
   14:40), which makes two paid Cost Explorer requests a day, about 60¢ a month.
-  The past year's statements add about two cents, once.
+  The past year's statements add about two cents, once, in an account at least a
+  year old.
   Turn it on in one installation per AWS account. See
   [../aws/costs.md](../aws/costs.md).
 - `AWS_VERSION_DRIFT_DEADLINE_DAYS` — **file-only**, int, default `180`. A

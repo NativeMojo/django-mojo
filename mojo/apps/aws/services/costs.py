@@ -24,7 +24,7 @@ import re
 from decimal import Decimal
 
 from botocore.exceptions import BotoCoreError, ClientError
-from django.db.models import Min, Sum
+from django.db.models import Max, Min, Sum
 
 from mojo.helpers import dates, logit
 from mojo.helpers.aws.client import get_client, get_session
@@ -43,10 +43,9 @@ CREDIT_TYPES = ("Credit", "Refund")
 # AWS answers for this month and the 13 before it. The daily read covers last
 # month, so a history read asks for the 12 before that.
 HISTORY_MONTHS = 12
-HISTORY_EVERY_DAYS = 7
 # AWS can take days to fill in the older months, and a short first answer looks
-# complete. So the past year is read twice before a month is trusted.
-HISTORY_READS = 2
+# complete. So the past year is trusted only after two good reads this far apart.
+HISTORY_EVERY_DAYS = 7
 PLACES = Decimal("0.000001")
 # AWS doesn't document this text. A denial without it stays `denied`.
 NOT_ENABLED = "not enabled for cost explorer"
@@ -282,11 +281,16 @@ def read_history(*, force=False, today=None, **seams):
         if not account_id or not _history_due(account_id, today):
             return None
     result = fetch_history(today=today, **seams)
-    settled = _good_history_reads(result["account_id"]) >= HISTORY_READS
-    # The months are in AWSCostMonth. Here only the attempt and its price count.
-    row = AWSCostRead.objects.create(**dict(result, kind="history", months={}))
-    if row.ok:
+    settled = _history_settled(result["account_id"])
+    # The months go in AWSCostMonth. The attempt is recorded first, because it
+    # was paid for, but it only counts as good once its months are saved.
+    row = AWSCostRead.objects.create(**dict(
+        result, kind="history", months={}, ok=False,
+        reason=result["reason"] or "service_error"))
+    if result["ok"]:
         _keep_months(result, closed=not settled)
+        row.ok, row.reason = True, ""
+        row.save()
     return row
 
 
@@ -299,7 +303,7 @@ def _history_due(account_id, today):
     if AWSCostRead.objects.filter(
             kind="history", account_id=account_id, created__gte=recent).exists():
         return False
-    if _good_history_reads(account_id) < HISTORY_READS:
+    if not _history_settled(account_id):
         return True
     saved = AWSCostMonth.objects.filter(account_id=account_id)
     # Months from before the account's first cost will never arrive, so only
@@ -310,10 +314,14 @@ def _history_due(account_id, today):
     return any(estimated.get(month, True) for month in wanted if month >= oldest)
 
 
-def _good_history_reads(account_id):
+def _history_settled(account_id):
+    """Whether two good history reads, a week or more apart, were made."""
     from mojo.apps.aws.models import AWSCostRead
-    return AWSCostRead.objects.filter(
-        kind="history", account_id=account_id, ok=True).count()
+    good = AWSCostRead.objects.filter(
+        kind="history", account_id=account_id, ok=True).aggregate(
+            first=Min("created"), last=Max("created"))
+    return good["first"] is not None and (
+        good["last"].date() - good["first"].date()).days >= HISTORY_EVERY_DAYS
 
 
 def _keep_months(result, closed=True):

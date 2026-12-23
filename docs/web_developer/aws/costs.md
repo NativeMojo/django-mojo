@@ -44,10 +44,13 @@ turns it on; see the [backend guide](../../django_developer/aws/costs.md).
     "previous": {
       "month": "2026-11",
       "cost": "1104.020000",
-      "credits": "0.000000",
+      "credits": "-50.000000",
       "through": "2026-11-30",
       "estimated": false,
-      "services": [{"service": "Amazon Relational Database Service", "cost": "1104.020000"}]
+      "services": [
+        {"service": "Amazon Relational Database Service", "cost": "1012.020000"},
+        {"service": "Tax", "cost": "92.000000"}
+      ]
     },
     "projection": {"cost": "1150.900000", "reason": null},
     "statements": [
@@ -100,8 +103,9 @@ turns it on; see the [backend guide](../../django_developer/aws/costs.md).
 - Its fields mean the same as in `current` and `previous`, and `cost` equals the
   same month's figure there. `services` adds up to `cost`. Tax is one of the
   services, named `Tax`.
-- **`estimated: true` means not final.** It can still change. Say so on the page
-  and on anything printed.
+- **`estimated: true` means not final.** Say so on the page and on anything
+  printed. A final statement rarely changes, but it can: while it is last month, if
+  AWS corrects it, and in the first week or so after reading is turned on.
 - Saved months are kept for good, so the list outgrows what AWS itself offers. It
   starts about a year before reading was turned on.
 - A missing month isn't a month without costs. It may not have been saved.

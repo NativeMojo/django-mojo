@@ -8,7 +8,8 @@ saved.
 **Off by default, because it costs money.** AWS charges
 [$0.01 for each Cost Explorer request](https://aws.amazon.com/aws-cost-management/aws-cost-explorer/pricing/),
 and each page of a result is a request. A normal day makes two, about 60¢ a
-month. The past year's statements cost about two cents more, once.
+month. The past year's statements cost about two cents more, once, for an account
+at least a year old. See [Monthly statements](#monthly-statements).
 
 ## Turning it on
 
@@ -73,15 +74,17 @@ the history grows past what AWS offers.
   last month. AWS offers
   [this month and the 13 before it](https://docs.aws.amazon.com/cost-management/latest/userguide/ce-what-is.html),
   so statements start about a year before reading is turned on.
-- **A history read happens twice, a week apart**, right after a good daily read.
+- **A history read happens twice, at least a week apart**, right after a good daily read.
   AWS needs [a few days](https://docs.aws.amazon.com/cost-management/latest/userguide/ce-enable.html)
   to prepare older months, so a first answer can be short without saying so. A
   statement can therefore change at the second read.
 - **After that it asks again only while a month is missing or not final**, at most
   once a week. Months older than the first one ever saved don't count as missing.
   A month with truly no cost can't be told from a missing one, so it is asked for
-  weekly until AWS no longer offers it, at most about 50¢.
-- **From the third good history read on, a final statement never changes.**
+  weekly until AWS no longer offers it, at most about 50¢. A new account is asked
+  weekly until its first finished month is older than last month.
+- **After those two, a history read never changes a final statement.** The daily
+  read still does while it is last month, so it always equals the costs page.
 - A month AWS has no number for gets no row. It is never saved as zero, and a
   failed or empty answer never touches a saved statement.
 - `estimated` is false once AWS says the month is final. AWS doesn't document
