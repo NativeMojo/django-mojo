@@ -27,7 +27,7 @@ class PaymentAttempt(Revisioned, MojoModel):
     customer started it. `failure_code` is one of a provider's, or `action_required` when
     autopay met a bank that wants the customer.
 
-    With `instructions_url` the customer chose a bank transfer. While that is waited for it
+    With `instructions_url` the customer pays by bank transfer. While that is waited for it
     is `action_required` until `expires_at`, and `received_amount` is what arrived so far.
     `customer` is whom the provider was asked to charge.
     """

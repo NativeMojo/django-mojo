@@ -127,9 +127,7 @@ def test_signup_kept(opts):
         payments.use_credit(bill)
 
     def by_transfer(account, bill):
-        attempt = w.start(bill)
-        sandbox.complete(attempt.provider_ref, "transfer")
-        attempts.sync(attempt)
+        w.start(bill, transfer=True)
         PaymentAttempt.objects.filter(invoice=bill).update(expires_at="2037-01-13T12:00Z")
 
     def late_transfer(account, bill):

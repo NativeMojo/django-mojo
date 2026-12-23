@@ -342,7 +342,7 @@ The money is off the payment in every status but `failed`.
 - An attempt is not money. A `Payment` is made only when the provider confirms it, and names the attempt.
 - `status` is `created`, `action_required`, `submitted`, `unknown` or `held` while it is open, then `succeeded`, `failed` or `canceled`. At most one attempt per invoice is open, enforced by the database.
 - `source` is `autopay` when [autopay](calls.md#autopay) made it, `guest` when it was started from a [pay link](calls.md#pay-links-and-printed-bills), `staff` when staff [used a bank transfer](providers.md#bank-transfers) that had arrived, and otherwise empty.
-- `instructions_url` is set once the customer chose a bank transfer, and `received_amount` is what arrived of it so far.
+- `instructions_url` is set for a bank transfer: the provider's page with the bank details. `received_amount` is what arrived of it so far.
 - `expires_at` is 30 minutes after it was made, 24 hours for autopay, and some days after the due date for a bank transfer. `checked_at` is when the provider was last asked.
 - Money that arrives for a void or already paid invoice stays on the `Payment` as credit, and files an incident.
 

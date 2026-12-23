@@ -33,17 +33,25 @@ def test_each_limit(opts):
             ("not more", {"bank_debit_max_amount": 9999}, ["card"]),
             ("transfers from this much", {"bank_transfer_min_amount": 10000}, ALL),
             ("not less", {"bank_transfer_min_amount": 10001}, ALL[:2]),
-            ("0 is always", {"bank_transfer_min_amount": 0}, ALL)):
+            ("0 is always", {"bank_transfer_min_amount": 0}, ALL),
+            ("and nothing else", {"card_max_amount": 0, "bank_debit_max_amount": 0, "bank_transfer_min_amount": 0},
+             ALL[2:])):
         _set(w, **rules)
         found = attempts.allowed(bt.fresh(bill), 10000)
         assert found == expected, f"{why}: {rules} gives {found}"
-        assert bt.fresh(bill).payable_online() is bool(expected), f"{why}: the button"
-        if not expected:
+        assert (bt.fresh(bill).ways_to_pay(), bt.fresh(bill).payable_online()) == (expected, bool(expected)), \
+            f"{why}: the buttons"
+        page = [way for way in expected if way != "bank_transfer"]
+        for fields, possible in (({}, page), ({"embedded": True}, page),
+                                 ({"transfer": True}, "bank_transfer" in expected)):
             before = len(sandbox.calls())
-            assert bt.refusal(w.start, bill) == "over_limit" and len(sandbox.calls()) == before, "nothing is started"
-            assert bt.refusal(w.start, bill, amount=10) == "over_limit", "a part of it neither"
-            continue
-        assert sandbox.payment(w.start(bill).provider_ref).methods == expected, f"{why}: the page offers the same"
+            if possible:
+                methods = sandbox.payment(w.start(bill, **fields).provider_ref).get("methods")
+                assert methods == (None if fields.get("transfer") else page), f"{why}: {fields} offers {methods}"
+                continue
+            assert bt.refusal(w.start, bill, **fields) == "over_limit", f"{why}: {fields}"
+            assert bt.refusal(w.start, bill, amount=10, **fields) == "over_limit", f"{why}: a part of it, {fields}"
+            assert len(sandbox.calls()) == before, "nothing is started"
     _set(w, bank_transfer_min_amount=0)
     euro = w.issued(w.account(mode="test", currency="EUR"), 10000)
     assert attempts.allowed(euro, 10000) == ["card"], "only what the provider can take in this currency"

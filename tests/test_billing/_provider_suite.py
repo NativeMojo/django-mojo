@@ -48,10 +48,18 @@ def _customer(driver, **values):
 
 
 def _start(driver, customer, amount=1250, reference=None, **values):
+    from mojo.apps.billing.services.providers.base import METHODS
     return driver.provider.call("start_payment", **{
         "reference": reference or uuid.uuid4().hex, "customer_ref": customer, "amount": amount, "currency": "USD",
-        "description": "INV-1", "return_url": PAGE, "methods": driver.provider.offers(amount, "USD"),
+        "description": "INV-1", "return_url": PAGE, "methods": [name for name in driver.provider.offers(amount, "USD") if name in METHODS],
         "expires_at": dates.utcnow() + datetime.timedelta(minutes=30), **values})
+
+
+def transfer(driver, customer, reference=None):
+    """A bank transfer that billing asks this customer for."""
+    return driver.provider.call(
+        "start_transfer", reference=reference or uuid.uuid4().hex, customer_ref=customer, amount=1250,
+        currency="USD", description="INV-1")
 
 
 def _paid(driver, customer=None, *outcomes, **values):
@@ -97,9 +105,10 @@ def check_basics(driver):
 def check_offers(driver):
     from mojo.apps.billing.services.providers.base import METHODS
     offers = driver.provider.offers
-    assert set(offers(1250, "USD")) <= set(METHODS) and "card" in offers(1250, "USD"), f"{offers(1250, 'USD')}"
+    assert set(offers(1250, "USD")) <= {*METHODS, "bank_transfer"} and "card" in offers(1250, "USD"), \
+        f"{offers(1250, 'USD')}"
     assert ("bank_transfer" in offers(1250, "USD")) is ("bank_transfer" in driver.provider.capabilities), \
-        "a page may offer a transfer only when billing can follow it"
+        "a transfer is offered only when billing can follow it"
     assert offers(0, "USD") == [], "nothing can take nothing"
 
 
@@ -155,9 +164,6 @@ def check_form(driver):
     provider.call("cancel_payment", closed.ref)
     closed = provider.call("get_payment", closed.ref)
     assert (closed.status, closed.form_secret) == ("canceled", ""), f"nor when it was closed: {closed}"
-    if "bank_transfer" in provider.capabilities:
-        waiting = _paid(driver, customer, "transfer", embedded=True)
-        assert waiting.instructions_url and not waiting.form_secret, f"nor once a transfer is waited for: {waiting}"
     page = _start(driver, customer)
     assert page.redirect_url and page.form_secret == "", f"and a page is not a form: {page}"
     assert _raises(ProviderRefused, provider.check_public_key, provider.api_key), "a secret key is no public one"
@@ -344,13 +350,13 @@ def check_refunds(driver):
 
 
 def check_transfer(driver):
-    """A page can end in a promise to pay by bank transfer, days or weeks later."""
+    """It has no page: billing asks for it, and the money comes days or weeks later."""
     provider = driver.provider
     if "bank_transfer" not in provider.capabilities:
         return
     from mojo.apps.billing.services.providers.base import ProviderRefused
-    customer = _customer(driver)
-    waiting = _paid(driver, customer, "transfer")
+    customer, reference = _customer(driver), uuid.uuid4().hex
+    waiting = transfer(driver, customer, reference)
 
     def read():
         return provider.call("get_payment", waiting.ref)
@@ -358,6 +364,11 @@ def check_transfer(driver):
         f"it waits for the transfer: {waiting}"
     assert waiting.instructions_url.startswith("https://") and waiting.redirect_url is None, \
         f"with the bank details, and nothing left to choose: {waiting}"
+    assert (waiting.reference, waiting.customer_ref, waiting.amount, waiting.currency) == (
+        reference, customer, 1250, "USD"), f"it is what we asked for: {waiting}"
+    for again in (transfer(driver, customer, reference), _find(driver, reference, customer), read()):
+        assert (again.ref, again.instructions_url) == (waiting.ref, waiting.instructions_url), \
+            f"asked for twice, or found again, it is the same one: {again}"
     driver.fund(customer, 1000)
     assert (read().status, read().received_amount, read().cleared_at) == ("action_required", 1000, None), \
         f"a short one still waits: {read()}"
@@ -366,10 +377,10 @@ def check_transfer(driver):
     assert (paid.status, paid.method_kind, paid.instructions_url) == ("succeeded", "bank", None), f"now paid: {paid}"
     assert paid.cleared_at.tzinfo is not None and paid.transaction_ref, f"with a time: {paid}"
     assert _funds(driver, customer).unused_amount == 50, "what was too much waits for the next one"
-    second = _paid(driver, customer, "transfer")
+    second = transfer(driver, customer)
     assert (second.received_amount, _funds(driver, customer).unused_amount) == (50, 0), \
         f"which takes it at once: {second}"
-    third = _paid(driver, customer, "transfer")
+    third = transfer(driver, customer)
     driver.fund(customer, 1300)
     found = [provider.call("get_payment", row.ref) for row in (second, third)]
     assert [(row.status, row.received_amount) for row in found] == [("succeeded", 0), ("action_required", 100)], \
@@ -378,6 +389,10 @@ def check_transfer(driver):
     assert provider.call("get_payment", third.ref).status == "canceled", "a waiting one can be closed"
     assert _funds(driver, customer).unused_amount == 100, "and its money is free again"
     assert _raises(ProviderRefused, provider.call, "cancel_payment", second.ref), "a paid one cannot"
+    driver.fund(customer, 1150)
+    enough = transfer(driver, customer)
+    assert (enough.status, enough.method_kind, enough.instructions_url) == ("succeeded", "bank", None), \
+        f"with all of it there already, it is paid at once: {enough}"
     if "refund" in provider.capabilities:
         _refund(driver, paid, 400)
         (row,) = read().refunds
@@ -431,7 +446,7 @@ def check_funds_returned(driver):
     def paid_transfers(count):
         payer, rows = _customer(driver), []
         for _ in range(count):
-            rows.append(_paid(driver, payer, "transfer"))
+            rows.append(transfer(driver, payer))
             driver.fund(payer, 1250)
         return payer, rows
     payer, (payment,) = paid_transfers(1)
@@ -448,7 +463,7 @@ def check_funds_returned(driver):
     driver.take_back(payer, 1250)
     assert [row.payment_ref for row in _funds(driver, payer).reversals] == [""], "either of two could be meant"
     payer, _ = paid_transfers(1)
-    _paid(driver, payer, "transfer")
+    transfer(driver, payer)
     driver.fund(payer, 700)
     driver.take_back(payer, 700)
     assert [row.payment_ref for row in _funds(driver, payer).reversals] == [""], \

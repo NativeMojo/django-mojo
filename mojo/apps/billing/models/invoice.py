@@ -180,7 +180,8 @@ class Invoice(Revisioned, MojoModel):
                           ("sent_back", "refunds"), ("waiting_transfer", "transfer"),
                           ("shipping_label", "shipping_name"),
                           ("tax_rows", "taxes"), ("tax_words", "tax_notes"),
-                          ("payable_online", "can_pay_online"), ("account_uuid", "account"),
+                          ("payable_online", "can_pay_online"), ("ways_to_pay", "pay_with"),
+                          ("account_uuid", "account"),
                           ("is_held", "needs_approval"), ("charge_day", "charge_on")],
                 "graphs": {"lines": "customer", "credit_notes": "customer"}},
         }
@@ -239,12 +240,17 @@ class Invoice(Revisioned, MojoModel):
         while one is on its way."""
         return "processing" if self.payment_on_its_way() else self.customer_status()
 
-    def payable_online(self, own_page=False):
+    def ways_to_pay(self, own_page=False):
+        """What can pay the balance online now: `card`, `bank_debit` and `bank_transfer`.
+        Sent as `pay_with`."""
         from mojo.apps.billing.services import attempts, providers
-        return bool(self.state == "issued" and self.balance_amount
-                    and not self.payment_on_its_way()
-                    and providers.can(self.account, "start_payment", own_page)
-                    and attempts.allowed(self, self.balance_amount))
+        if (self.state != "issued" or not self.balance_amount or self.payment_on_its_way()
+                or not providers.can(self.account, "start_payment", own_page)):
+            return []
+        return attempts.allowed(self, self.balance_amount)
+
+    def payable_online(self, own_page=False):
+        return bool(self.ways_to_pay(own_page))
 
     def tax_rows(self):
         """The tax of each name and percent. Sent as `taxes`."""

@@ -24,7 +24,6 @@ DISPUTE_FEE = 1500
 # outcome: the statuses it may come from, and the status it leads to
 OUTCOMES = {
     "declined": (("action_required",), "action_required"),
-    "transfer": (("action_required",), "action_required"),
     "submitted": (("action_required",), "submitted"),
     "succeeded": (("action_required", "submitted"), "succeeded"),
     "failed": (("action_required", "submitted"), "failed"),
@@ -122,8 +121,8 @@ class Sandbox:
         return ref
 
     def complete(self, ref, outcome, amount=None, method_kind=None):
-        """What happens to a payment on the provider's side. See OUTCOMES. `transfer`:
-        the customer chose to pay by bank transfer, so the page waits for `fund`."""
+        """What happens to a payment on the provider's side. See OUTCOMES. A bank transfer
+        waits for `fund`."""
         come_from, status = OUTCOMES[outcome]
         with self.lock():
             row = self.payment(ref)
@@ -134,10 +133,7 @@ class Sandbox:
             amount = row.amount if amount is None else amount
             if outcome in ("declined", "failed"):
                 row.failure_code = "declined"
-            if outcome == "transfer":
-                row.method_kind, row.is_transfer = "bank", True
-                self.use_funds(row)
-            elif outcome == "succeeded":
+            if outcome == "succeeded":
                 self._clear(row)
             elif outcome == "failed" and was == "submitted":
                 self._move("payment", row, row.amount, row.amount * 3 // 100, row.reference)
@@ -376,7 +372,7 @@ class FakeProvider(BillingProviderBase):
             "ref", "reference", "account_ref", "mode", "customer_ref", "amount", "currency",
             "status", "method_kind", "payment_ref", "failure_code", "transaction_ref", "refunds")}
         if row.status == "action_required":
-            if row.form_secret and not row.is_transfer:
+            if row.form_secret:
                 values["form_secret"] = row.form_secret
             else:
                 name = "instructions_url" if row.is_transfer else "redirect_url"
@@ -398,13 +394,25 @@ class FakeProvider(BillingProviderBase):
     def offers(self, amount, currency):
         if amount <= 0:
             return []
-        return list(METHODS) if currency == "USD" else ["card"]
+        return [*METHODS, "bank_transfer"] if currency == "USD" else ["card"]
 
     def start_payment(self, reference, customer_ref, amount, currency, description, return_url,
                       expires_at, methods, guest=False, embedded=False):
         return self._open(reference, "action_required", customer_ref=customer_ref, amount=amount,
                           currency=currency, method_kind="card", methods=methods, guest=guest,
                           form_secret=f"fcs_secret_{secrets.token_hex(24)}" if embedded else "")
+
+    def start_transfer(self, reference, customer_ref, amount, currency, description):
+        with self.sandbox.lock():
+            row = self.sandbox.find("payments", reference=reference)
+            if row is None:
+                row = self.sandbox.add_payment(
+                    "action_required", reference=reference, customer_ref=customer_ref,
+                    account_ref=self.sandbox.account_ref, mode=self.mode, amount=amount,
+                    currency=currency, method_kind="bank", is_transfer=True)
+                self.sandbox.use_funds(row)
+                self.sandbox.put("payments", row.ref, row)
+            return self._state(row)
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,
                             description, return_url):
@@ -474,18 +482,11 @@ class FakeProvider(BillingProviderBase):
         return objict(unused_amount=unused, reversals=reversals, kept=kept)
 
     def charge_funds(self, reference, customer_ref, amount, currency, description):
-        with self.sandbox.lock():
-            row = self.sandbox.find("payments", reference=reference)
-            if row is None:
-                if self.sandbox.unused(customer_ref) < amount:
-                    raise ProviderRefused("insufficient_funds")
-                row = self.sandbox.add_payment(
-                    "action_required", reference=reference, customer_ref=customer_ref,
-                    account_ref=self.sandbox.account_ref, mode=self.mode, amount=amount,
-                    currency=currency, method_kind="bank", is_transfer=True)
-                self.sandbox.use_funds(row)
-                self.sandbox.put("payments", row.ref, row)
-            return self._state(row)
+        state = self.start_transfer(reference, customer_ref, amount, currency, description)
+        if state.status != "succeeded":
+            self.cancel_payment(state.ref)
+            raise ProviderRefused("insufficient_funds")
+        return state
 
     def _transactions(self, **match):
         rows = self._rows("transactions", (

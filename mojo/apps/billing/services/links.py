@@ -70,21 +70,22 @@ def show(link):
     html = documents.render(invoice)
     if PaymentAttempt.objects.filter(PaymentAttempt.WAITS_FOR_TRANSFER, invoice=invoice).exists():
         html["invoice"] = EXPECTED + html["invoice"]
+    pay_with = invoice.ways_to_pay(own_page=True) if link.can_pay else []
     return {"revision": invoice.revision, "status": invoice.page_status(),
-            "can_pay": link.can_pay and invoice.payable_online(own_page=True),
+            "can_pay": bool(pay_with), "pay_with": pay_with,
             "balance_text": money.text(invoice.balance_amount, invoice.currency),
             "back": {"url": invoice.back_url, "label": invoice.back_label or "Back"}
             if invoice.back_url else None,
             "html": html}
 
 
-def pay(link, key, expected_revision, request=None, page=None):
+def pay(link, key, expected_revision, request=None, page=None, transfer=False):
     """Start paying the whole balance, as `attempts.start_payment` does."""
     if not link.can_pay:
         raise BillingError("wrong_state", "This link cannot pay")
     return attempts.start_payment(
         link.invoice, page or own_page(), key=key, expected_revision=expected_revision,
-        request=request, source=GUEST)
+        request=request, source=GUEST, transfer=transfer)
 
 
 def payment(link):

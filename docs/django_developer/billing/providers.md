@@ -9,7 +9,7 @@ A provider is the company that takes a card or bank payment. Billing talks to it
 
 ## How a payment works
 
-1. `attempts.start_payment` saves a `PaymentAttempt`, then asks the provider for a page to pay on, or for [a form in the project's own page](#a-payment-form-in-the-projects-page). A saved method is charged at once, normally without either.
+1. `attempts.start_payment` saves a `PaymentAttempt`, then asks the provider for a page to pay on, or for [a form in the project's own page](#a-payment-form-in-the-projects-page). A saved method is charged at once, normally without either, and a [bank transfer](#bank-transfers) needs neither.
 2. The customer pays there. Card and bank details never reach the project.
 3. A webhook arrives, the customer comes back, or the [sweep](#the-sweep) runs. Each one only makes billing **read the payment again**, with `attempts.sync`.
 4. When that read says the money arrived, billing creates the `Payment` and puts it on the invoice.
@@ -29,22 +29,32 @@ Each business decides on its [issuer](records.md#who-is-billing-and-who-pays) wh
 | Field | Default | What it does |
 |---|---|---|
 | `card_max_amount`, `bank_debit_max_amount` | Empty | The most that one card payment or bank debit may be. Empty is no limit, `0` is never. |
-| `bank_transfer_min_amount` | Empty | From this amount the page also offers a bank transfer. Empty is never, `0` is always. |
+| `bank_transfer_min_amount` | Empty | From this amount the customer may also pay by bank transfer. Empty is never, `0` is always. |
 | `bank_hold_days` | 5 | How long goods wait after a bank debit or transfer |
 | `transfer_wait_days` | 14 | How long after its due date a bill waits for a bank transfer |
 
 - They count when a payment starts or arrives, also for bills that are out already. What the provider cannot take is left out too. `attempts.allowed(invoice, amount)` lists what is left: `card`, `bank_debit`, `bank_transfer`.
-- When nothing is left, `can_pay_online` is false and `start_payment` is refused with `over_limit`. So is a saved method over its limit. For autopay it counts as having no method.
+- `invoice.ways_to_pay()` lists what can pay its balance now. Customers get it as `pay_with`, so that their page shows the right buttons: one for a card or a bank debit, and one for a bank transfer.
+- When nothing is left, `can_pay_online` is false and `start_payment` is refused with `over_limit`. So is a saved method over its limit, and a page or a form when only a bank transfer is left. For autopay it counts as having no method.
 
 ### Bank transfers
 
-The customer chooses a bank transfer on the provider's page, which then says where to send the money. That can take weeks, so the attempt stays `action_required` with an end of its own: the last moment of the due date plus `transfer_wait_days`, or of today plus those days when the bill is late. `attempt.waiting_transfer()` gives the address of the instructions, that day and what is missing.
+Billing asks the provider for one, and the customer stays on the project's page:
+
+```python
+attempt = attempts.start_payment(bill, key=str(uuid.uuid4()), request=request, transfer=True)
+attempt.waiting_transfer()      # {"url": "https://...", "waits_until": "2027-01-15", "missing_amount": 5000000}
+```
+
+`url` is the provider's page with the bank details. Open it in a new tab: it has no way back. That is why the provider's own page and form never offer a bank transfer. When money that this customer sent earlier covers the bill, it is paid at once, and there is nothing to wait for.
+
+A transfer can take weeks, so the attempt stays `action_required` with an end of its own: the last moment of the due date plus `transfer_wait_days`, or of today plus those days when the bill is late.
 
 - The bill stays open and payable. A new payment, a credit note, a void or a payment that staff record closes the transfer first, as any [open payment](calls.md#an-open-online-payment). Autopay does not start beside it.
 - **Too little arrived.** It still waits, and `billing:transfer_short` tells staff once. The customer can send the rest. Or staff credit what is missing. Or they take what is there with `use_transfer`, and the rest stays owed.
 - **Too much arrived.** The payment is never more than its bill. The rest is unplaced.
 
-**Money no payment took.** A transfer that arrives late, twice, or for a bill that was paid in another way stays at the provider. Billing shows it as `unplaced_amount` on the account and files `billing:payment_unplaced`. `GET account?unplaced=1` lists every account with such money. It is not credit: the provider puts it on the next bank transfer this customer chooses, so it would count twice. Staff have two ways:
+**Money no payment took.** A transfer that arrives late, twice, or for a bill that was paid in another way stays at the provider. Billing shows it as `unplaced_amount` on the account and files `billing:payment_unplaced`. `GET account?unplaced=1` lists every account with such money. It is not credit: the provider puts it on the next bank transfer this customer starts, so it would count twice. Staff have two ways:
 
 - `funds.use_transfer(invoice)`, or the invoice's action, pays any bill of the account with it, at most the balance. A transfer that waits for that bill is closed first. When no money has arrived the answer is `wrong_state`, and the transfer goes on waiting.
 - Send it back at the provider. Do one of the two within 75 days, because a provider can move money that nobody used to the business. Billing files `billing:payment_unplaced` for that too.
@@ -127,7 +137,7 @@ Both need `configure_billing`, held globally, and a login within 15 minutes. Fro
 
 Do this in the business's own Stripe account, once for test and once for live:
 
-1. **Payment methods.** Switch on cards, ACH Direct Debit and Bank transfers. Leave the reconciliation of bank transfers automatic. A method that is off is missing on the page, whatever the issuer's limits say.
+1. **Payment methods.** Switch on cards, ACH Direct Debit and Bank transfers. Leave the reconciliation of bank transfers automatic. A card or debit that is off is missing on the page, whatever the issuer's limits say. Leave `bank_transfer_min_amount` empty while Bank transfers are off.
 2. **A key.** A secret key (`sk_test_`, `sk_live_`) works. A restricted key (`rk_`) needs the rights below, and nobody has tried one yet.
    - Write: customers, Checkout Sessions, PaymentIntents, payment methods, refunds
    - Read: the account, the balance and its transactions, charges, disputes, payouts, SetupIntents, mandates, and the cash balance of customers
@@ -174,11 +184,13 @@ The form is Stripe's own, so card and bank details still never reach the project
 
 - The form takes the same ways to pay, limits and 30 minutes as the page. It shows no saved methods. A saved `method` needs no form: `embedded` changes nothing there, and when its bank wants the customer, `_redirect_url` is set as always.
 - **The same request gives the same form** while it is open, so a customer can close it and open it again. With another key the form is closed at the provider before the new one opens. The same key with and without `embedded` is refused with `idempotency_conflict`.
-- `return_url` is still required and checked. A way to pay that needs the bank's own site brings the customer back there.
+- **A bank debit** opens Stripe's own window to connect the bank, on the project's page.
+- **A bank transfer** is not in the form. Offer it with a second button, which [starts it](#bank-transfers) without a form.
+- `return_url` is still required and checked. A bank that needs its own site brings the customer back there.
 - `client_secret` opens this one payment. Give it to that customer's page only, and do not store or log it. Billing does neither.
 - [Pay links](calls.md#pay-links-and-printed-bills) and [saving a method](#saved-methods) always use the provider's page.
 
-**Not tried yet:** a real form in a browser, a bank debit or a transfer in it, and Apple Pay. What Stripe answers to these requests was tried in its sandbox. Pay with a test card in your own page before you go live.
+**Tried** in Stripe's sandbox with a real browser on 22 December 2026: cards, a card that asks to confirm, and a bank debit. The customer stays on the page each time. Apple Pay is not tried. Pay with a test card in your own page before you go live.
 
 ### Webhooks
 
@@ -203,7 +215,7 @@ A repeat is the same `ProviderEvent`. It is handled again unless it is `done` or
 | `status` | Open? | Meaning | What happens next |
 |---|---|---|---|
 | `created` | Yes | Saved. The provider has not answered yet. | Read again |
-| `action_required` | Yes | The customer has a page to finish, or has chosen a [bank transfer](#bank-transfers) that is waited for. A declined card stays here, so they can try another. | Canceled once its 30 minutes, or the days for a transfer, are over. For autopay at once, because nobody is there to finish it. |
+| `action_required` | Yes | The customer has a page to finish, or a [bank transfer](#bank-transfers) is waited for. A declined card stays here, so they can try another. | Canceled once its 30 minutes, or the days for a transfer, are over. For autopay at once, because nobody is there to finish it. |
 | `submitted` | Yes | The money is on its way, for example a bank debit. The invoice's `pending_amount` holds it. | `succeeded` or `failed`, often days later. If it is canceled on its way, it is `failed` with the code `canceled`. |
 | `unknown` | Yes | The provider did not answer. Nobody knows whether it happened. | Only a read settles it |
 | `held` | Yes | The provider's record does not match ours. No money moved. | See [below](#when-a-person-is-needed) |
@@ -357,7 +369,6 @@ The page it gives is not a real address, and with `embedded=True` there is a `_f
 | `complete(ref, outcome)` | From | What it plays |
 |---|---|---|
 | `declined` | An open page | A declined card. The page stays open. |
-| `transfer` | An open page | The customer chose a bank transfer, and it is waited for |
 | `submitted` | An open page | A bank debit on its way |
 | `succeeded` | An open page, or on its way | Paid |
 | `failed` | An open page, or on its way | It can never be paid now |
@@ -366,7 +377,7 @@ The page it gives is not a real address, and with `embedded=True` there is a `_f
 
 - `bank.add_method(methods.customer(account, row).provider_ref, "bank")` saves a method. A card is charged at once. A bank account is `submitted`. With `confirm=True` its bank wants the customer to confirm every charge.
 - `bank.dispute(ref)` takes a card payment back, and `is_question=True` only asks about it. `bank.settle_dispute(dispute_ref, "won")` ends it. `bank.settle_refund(refund_ref, "failed")` brings a refund back.
-- `bank.fund(customer_ref, 5000)` is a bank transfer that arrives, `bank.take_back(customer_ref, 5000)` one that the bank takes back, and `bank.keep(customer_ref)` moves unused money to the business.
+- A payment with `transfer=True` waits for `bank.fund(attempt.customer.provider_ref, 5000)`, a bank transfer that arrives. `bank.take_back(customer_ref, 5000)` is one that the bank takes back, and `bank.keep(customer_ref)` moves unused money to the business.
 - `bank.pay_out()` pays out what is waiting, and `bank.take_fee(500)` is a fee of its own. `bank.pay_out("waiting")` is a payout on its way, `"not_listed"` one made by hand, and `bank.change_payout(ref, status="paid", contents="ready")` changes one. Then `reconcile.run(row)` is the [daily check](#the-daily-check).
 - `bank.fail_next("start_payment", "timeout_after")` makes the next such call time out after it took effect. `timeout_before` is before, and a failure code such as `"declined"` is a refusal.
 - `bank.webhook(made.webhook_secret, "payment", attempt.provider_ref)` gives a signed body and its headers, to post to `webhook_path` as JSON.
@@ -392,13 +403,14 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | Required | `find_payment(reference, customer_ref, since)` | The same, by our `reference`. The other two say where to look: the customer it was started for, and when. |
 | Required | `cancel_payment(ref)` | Nothing. Refused when it is too late. Billing reads again either way. |
 | Required | `verify_webhook(body, headers)` | `event_ref`, `kind`, `object_kind`, `object_ref`, `account_ref`, `mode` |
-| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at, methods, guest=False, embedded=False)` | A payment state. `methods` is some of what `offers` says. |
+| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at, methods, guest=False, embedded=False)` | A payment state. `methods` is what the page offers: `card`, `bank_debit` or both. |
 | `embedded_form` | `check_public_key(public_key)` | Nothing. Refused when it is not for this `mode`. It asks nobody, so call it directly, without `call`. With this capability `start_payment` can be asked for `embedded=True`: a form for the project's page, with a `form_secret` and no `redirect_url`. |
 | `charge_saved_method` | `charge_saved_method(reference, customer_ref, method_ref, amount, currency, description, return_url)` | A payment state |
 | `save_method` | `start_save_method(customer_ref, return_url)` | The address of the page |
 | `save_method` | `list_methods(customer_ref)` | Rows of `ref`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `needs_action` |
 | `save_method` | `remove_method(ref)` | Nothing. No error when it is already gone. |
 | `refund` | `refund(reference, payment_ref, amount, currency, email)` | Nothing. No error means accepted. `get_payment` says what became of it. |
+| `bank_transfer` | `start_transfer(reference, customer_ref, amount, currency, description)` | A payment state. It waits with an `instructions_url`, or has `succeeded` when money that this customer sent earlier covers it. |
 | `bank_transfer` | `get_funds(customer_ref, currency)` | Money sent by bank transfer: `unused_amount`, which no payment has taken; `reversals`, taken back by the bank after a payment had used it; `kept`, moved to the business unused |
 | `bank_transfer` | `charge_funds(reference, customer_ref, amount, currency, description)` | A payment state, paid from that unused money. With less than `amount` it takes nothing: `insufficient_funds`. |
 | `transactions` | `list_transactions(since, until)` | What moved the balance: rows with `kind`, `gross`, `fee` and `net` |

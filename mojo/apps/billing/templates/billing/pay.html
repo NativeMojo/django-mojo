@@ -24,14 +24,14 @@ button{min-height:44px;padding:0 16px;border:1px solid #9ca3af;border-radius:8px
 button[aria-pressed=true]{border-color:#111827;box-shadow:inset 0 0 0 1px #111827}
 #back:focus-visible,button:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
 button:disabled{opacity:.6;cursor:default}
-#pay{min-width:200px;border-color:var(--brand);background:var(--brand);color:var(--on-brand)}
+#pay,#pay[hidden]+#transfer{min-width:200px;border-color:var(--brand);background:var(--brand);color:var(--on-brand)}
 #say{margin:0 0 12px;padding:12px 16px;border-left:4px solid var(--brand);background:#fff}
 #say:empty{display:none}
 #say.alone{margin:64px 0 12px;text-align:center;border:0}
 #again{display:block;margin:0 auto}
 @media (max-width:480px){
 #bar{padding:12px}
-#pay{flex:1 0 200px;min-height:52px;font-size:18px}
+#pay,#transfer{flex:1 0 200px;min-height:52px;font-size:18px}
 #say{margin:0 12px 12px}
 #say.alone{margin:64px 12px 12px}
 }
@@ -53,6 +53,7 @@ main{max-width:none;padding:0}
 </div>
 <button id="print" type="button">Print</button>
 <button id="pay" type="button"></button>
+<button id="transfer" type="button">Pay by bank transfer</button>
 </div>
 <p id="say" class="alone" role="status">Loading</p>
 <button id="again" type="button" hidden>Try again</button>
@@ -74,7 +75,7 @@ main{max-width:none;padding:0}
     drop(name) { try { sessionStorage.removeItem(name); } catch (e) { /* as above */ } },
   };
   let token = location.hash.slice(1);
-  let bill = null, key = null;
+  let bill = null, sent = null;       // `sent` is the try that had no answer
 
   if (token) {
     if (token !== keep.get(LINK)) keep.drop(TRIED);
@@ -122,8 +123,10 @@ main{max-width:none;padding:0}
   }
 
   function payable(yes) {
-    at("pay").hidden = !(yes && bill.can_pay);
-    at("pay").disabled = false;
+    const ways = yes ? bill.pay_with : [];
+    at("pay").hidden = !ways.some((way) => way !== "bank_transfer");
+    at("transfer").hidden = !ways.includes("bank_transfer");
+    at("pay").disabled = at("transfer").disabled = false;
     at("pay").textContent = "Pay " + bill.balance_text;
   }
 
@@ -132,7 +135,7 @@ main{max-width:none;padding:0}
       bill = await post(paths.invoice);
     } catch (problem) {
       // The way back stays, once this page knows it.
-      for (const id of ["views", "print", "pay"]) at(id).hidden = true;
+      for (const id of ["views", "print", "pay", "transfer"]) at(id).hidden = true;
       at("bar").hidden = at("back").hidden;
       at("bill").textContent = "";
       at("again").hidden = Boolean(problem.code) && problem.code !== 429;
@@ -159,6 +162,7 @@ main{max-width:none;padding:0}
   // The bank details are on a page of the payment provider.
   async function waitForTransfer(payment) {
     if (!await load()) return;
+    at("transfer").hidden = true;
     // As many decimals as the server wrote. A browser has other rules for some currencies.
     const digits = (bill.balance_text.split(".")[1] || "").length;
     const missing = (payment.transfer.missing_amount / 10 ** digits).toLocaleString(
@@ -205,20 +209,19 @@ main{max-width:none;padding:0}
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  async function pay() {
-    at("pay").disabled = true;
-    say("Opening the payment page");
-    key = key || newKey();
+  async function pay(transfer) {
+    at("pay").disabled = at("transfer").disabled = true;
+    say(transfer ? "Getting the bank details" : "Opening the payment page");
+    // Without an answer the same try is sent again, so it cannot become two.
+    if (!sent || sent.transfer !== transfer) sent = {idempotency_key: newKey(), transfer};
     try {
-      const started = await post(
-        paths.pay, {idempotency_key: key, expected_revision: bill.revision});
-      key = null;
+      const started = await post(paths.pay, {...sent, expected_revision: bill.revision});
+      sent = null;
       keep.set(TRIED, "1");
       if (started.redirect_url) location.assign(started.redirect_url);
       else follow();
     } catch (problem) {
-      // Without an answer the same try is sent again, so it cannot become two.
-      if (problem.code) key = null;
+      if (problem.code) sent = null;
       if (problem.code === "record_changed") return load("This bill changed. Check it before you pay.");
       if (problem.code === "payment_in_progress") {
         return load("An earlier payment has no result yet. Wait a while before you try again.");
@@ -237,7 +240,8 @@ main{max-width:none;padding:0}
   at("invoice").addEventListener("click", () => show("invoice"));
   at("receipt").addEventListener("click", () => show("receipt"));
   at("print").addEventListener("click", () => window.print());
-  at("pay").addEventListener("click", pay);
+  at("pay").addEventListener("click", () => pay(false));
+  at("transfer").addEventListener("click", () => pay(true));
   at("again").addEventListener("click", start);
   window.addEventListener("hashchange", () => location.reload());
   window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });

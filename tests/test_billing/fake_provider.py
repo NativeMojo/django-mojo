@@ -70,7 +70,7 @@ def test_limits(opts):
     assert bt.refusal(small.call, "refund") == "not_supported", "a call it cannot do"
     assert bt.refusal(small.check, "check_public_key") == "not_supported", "and so is a form it does not have"
     off, on = (Small(mode="live", api_key="x", live_enabled=value) for value in (False, True))
-    for name in STARTS & {"create_customer", "start_payment", "charge_funds"}:
+    for name in STARTS & {"create_customer", "start_payment", "start_transfer", "charge_funds"}:
         assert bt.refusal(off.check, name) == "not_supported", f"live off must stop {name}"
         assert bt.refusal(on.check, name) is None, f"live on must allow {name}"
     for name in ("get_payment", "find_payment", "get_funds", "cancel_payment", "verify_webhook", "check_connection"):

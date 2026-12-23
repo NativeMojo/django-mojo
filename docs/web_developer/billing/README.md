@@ -107,7 +107,7 @@ This is the complete list. Anything else is staff only.
 - **Account**: `uuid`, `name`, `mode`, `currency`, `credit_amount`, `billing_address`, `shipping_address`, `tax_number`, `tax_number_confirmed` (whether the business has checked it), `tax_exemptions` (`region`, such as `XX-YY`, and `expires_on`, the last day or `null`, of those that count today), `group` (the id of the group that pays, or `null` for a person's own account), `can` (`pay` and `cancel`, whether this caller may). To change an address or a tax number they ask the business.
 - **Overview**: `currency`, `balance_amount` (all that is owed), `overdue_amount`, `credit_amount`, `next_invoice` (`date`, `estimated_amount` and `plus_tax`, or `null` when no subscription brings one). With `plus_tax` the estimate is before tax, so show "plus tax".
 - **Invoice in a list**: `uuid`, `number`, `status`, `mode`, `currency`, `tax_amount`, `total_amount`, `balance_amount`, `issued_on`, `due_on`, `revision`, `needs_approval` (an automatic charge waits for the customer), `charge_on` (the day autopay will charge it, or `null`)
-- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`, `tax_number`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`, and `tax_ids`, a list of `name` and `value`; an older invoice can lack the last four, and `bill_to` its `tax_number`), `taxes` (one row for each rate: `name`, `percent`, `taxable_amount`, `amount`), `tax_notes` (texts to print, such as that the customer accounts for the tax), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`, `transfer` (the bank transfer it waits for, or `null`), `refunds`, `is_disputed` (the customer's bank has an open dispute about a payment on it)
+- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`, `tax_number`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`, and `tax_ids`, a list of `name` and `value`; an older invoice can lack the last four, and `bill_to` its `tax_number`), `taxes` (one row for each rate: `name`, `percent`, `taxable_amount`, `amount`), `tax_notes` (texts to print, such as that the customer accounts for the tax), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`, `pay_with` (how the balance can be [paid online](#pay-an-invoice-online) now), `transfer` (the bank transfer it waits for, or `null`), `refunds`, `is_disputed` (the customer's bank has an open dispute about a payment on it)
 - **Transfer**: `url` (the provider's page with the bank details), `waits_until` (a date), `missing_amount` (all of it, or what a transfer that arrived was short of). See [Bank transfers](#bank-transfers).
 - **Refund**: `amount`, `currency`, `status`, `created`, of the online payments started for this invoice. On `action_required`, tell the customer to look for an email that asks for their bank details. `submitted` is on its way, `succeeded` sent, `failed` did not arrive.
 - **Line**: `kind`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `tax_amount`, `tax_name`, `tax_percent` (text such as `8.25`), [`zero_tax_reason`](#tax) (why it has no tax, or empty), `detail`, `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`)
@@ -139,7 +139,7 @@ An invoice with `mode` `test` is not a real bill. Mark it clearly.
 | `POST /api/billing/my/pay/<invoice uuid>` | `pay_account_billing` | Start a payment |
 | `GET /api/billing/my/payment/<payment uuid>` | `view_account_billing` | How it is doing |
 
-Show a pay button when the full invoice has `can_pay_online`. It is `false` while money is on its way, while autopay is charging it, while a payment needs a person, or when the business takes no online payment of this amount. It says that the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
+The full invoice has `pay_with`, the ways to pay its balance now: some of `card`, `bank_debit` and `bank_transfer`. Show a pay button for a card or a bank debit, and a second one for a [bank transfer](#bank-transfers), which needs no page. The list is empty, and `can_pay_online` is `false`, while money is on its way, while autopay is charging it, while a payment needs a person, or when the business takes no online payment of this amount. The list says how the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
 
 ```
 POST /api/billing/my/pay/<invoice uuid>
@@ -155,15 +155,16 @@ POST /api/billing/my/pay/<invoice uuid>
 | Field | You send | Notes |
 |---|---|---|
 | `idempotency_key` | Required | New for each try. A double click with the same one gets the same page. |
-| `return_url` | Required | Where the provider sends the customer back to. It must be on the issuer's `return_origins`. |
+| `return_url` | Required, but not with `transfer` | Where the provider sends the customer back to. It must be on the issuer's `return_origins`. |
 | `method` | Optional | The `uuid` of a saved method, to charge it at once. Without it the customer gets a page. |
 | `amount` | Optional | To pay a part. The balance without it, and never more. |
 | `embedded` | Optional, `false` | `true` for [a form in your own page](#a-payment-form-in-your-own-page) instead of the provider's. `form` is then set, and `redirect_url` is `null`. |
+| `transfer` | Optional, `false` | `true` to pay by [bank transfer](#bank-transfers). `redirect_url` and `form` are `null`, and `payment.transfer` says where to send the money. |
 | `expected_revision` | Optional | The invoice's `revision`, to refuse when the bill changed since it was shown |
 
 An unknown field is refused.
 
-1. If `redirect_url` is set, send the customer there. They type their card or bank details on the provider's page. If it is `null` and `form` is too, there is nothing for them to do.
+1. If `redirect_url` is set, send the customer there. They type their card or bank details on the provider's page. If it is `null` and `form` is too, there is nothing for them to do on a page.
 2. Keep `payment.uuid`. Coming back to `return_url` proves nothing, so ask `my/payment/<uuid>` until `status` is no longer `waiting`.
 3. Read the invoice again.
 
@@ -179,7 +180,7 @@ An unknown field is refused.
 | `canceled` | Closed without taking money, for example because the page was open too long | The same |
 | `returned` | It was paid, and the bank took it back. The invoice is owed again. | The same |
 
-- The page can be used for 30 minutes. It offers what the business takes at this amount: card, bank debit or bank transfer.
+- The page can be used for 30 minutes. It offers what the business takes at this amount: card, bank debit or both. When it takes only a bank transfer, a payment without `transfer` is refused with 422 `over_limit`.
 - Starting another payment with a new `idempotency_key` closes the first page. When the first payment is already on its way, the answer is 409 `payment_in_progress`.
 - A repeat with the `idempotency_key` of a closed payment, or of one whose 30 minutes are over, returns that payment, with `redirect_url` and `form` `null`. It never starts a new one. Just after the 30 minutes its `status` can still be `waiting`. Do not wait for that to change: a new `idempotency_key` closes it and starts again.
 - After 503 `provider_unavailable`, send the same request again. The same `idempotency_key` never charges twice.
@@ -274,10 +275,11 @@ async function follow(invoice, payment) {
 at("pay-close").addEventListener("click", closeForm);
 ```
 
-- **`onComplete` does not mean paid.** It only means that the customer is finished with the form, so ask `my/payment` now. Its `status` is the result: `pending` for a bank debit, `awaiting_transfer` for a bank transfer, `cleared` when it is paid.
+- **`onComplete` does not mean paid.** It only means that the customer is finished with the form, so ask `my/payment` now. Its `status` is the result: `pending` for a bank debit, `cleared` when it is paid.
 - **While you ask,** say "Checking your payment" and show no pay button. After two minutes say that it is still being checked, and that they can leave. The invoice shows the result later.
 - **Closing the form** takes no money and cancels nothing. Show the pay button again. Opening it sends the same `idempotency_key`, which gives the same form for as long as it is open, 30 minutes from the start. If the payment went through while they closed it, `form` is `null` and `follow` shows what happened. When the time is over, `form` is `null` too, and the code above starts again with a new key.
-- **A way to pay can leave your page** when it needs the bank's own site. The customer then comes back to `return_url`. There, ask `my/payment` for the stored `uuid`, as after the provider's page.
+- **A bank transfer is not in the form.** Give it a button of its own when `pay_with` has `bank_transfer`. That one calls `closeForm`, sends `transfer` as [below](#bank-transfers) with a new `idempotency_key`, and gives `payment.uuid` to `follow`. Show the button for the form only when `pay_with` has `card` or `bank_debit`.
+- **The customer stays on your page.** For a bank debit Stripe opens its own window there, to connect the bank. Only a bank that needs its own site takes them away, and then they come back to `return_url`. There, ask `my/payment` for the stored `uuid`, as after the provider's page.
 - **Use the provider's page instead** when the answer is `not_supported`, when the script did not load, or when the form cannot be shown. The code above does. After `not_supported` the same `idempotency_key` can be used. Once a form was given, use a new one: with the old one the answer is `idempotency_conflict`. The new one closes the form first, so nobody can pay twice. From then on that invoice stays with the provider's page, also when the customer comes Back and pays again.
 - Show one form at a time: the script refuses a second one. Disable your pay button from the click until the form is closed or an error shows. Enable it again on `pageshow`, for a customer who comes Back from the provider's page. On a phone, give the form the full width.
 - A saved `method` is charged without a form. When its bank wants the customer, `redirect_url` is set, also with `embedded`.
@@ -286,9 +288,23 @@ at("pay-close").addEventListener("click", closeForm);
 
 #### Bank transfers
 
-On the provider's page a customer can choose to send the money from their bank, when the business offers it. It can take days or weeks. Until then the invoice stays `open`, or `overdue`, with a `transfer`:
+When `pay_with` has `bank_transfer`, the customer can send the money from their bank. It needs no page and no form, so they stay where they are:
 
-- Show "Waiting for your bank transfer" with a link to `transfer.url`, and `missing_amount`. When only a part arrived, they can send the rest in the same way.
+```
+POST /api/billing/my/pay/<invoice uuid>
+{"idempotency_key": "<uuid>", "transfer": true}
+```
+
+```json
+{"status": true, "data": {
+  "payment": {"uuid": "5b0c...", "status": "awaiting_transfer", "amount": 12000, "currency": "USD",
+              "transfer": {"url": "https://...", "waits_until": "2027-01-15", "missing_amount": 12000}},
+  "redirect_url": null, "form": null}}
+```
+
+When money that they sent earlier covers it, `status` is `cleared` at once. Otherwise it can take days or weeks. Until then the invoice stays `open`, or `overdue`, with the same `transfer`:
+
+- Show "Waiting for your bank transfer" with `missing_amount` and a link to `transfer.url`, the provider's page with the bank details. Open it in a new tab, because it has no way back. When only a part arrived, they can send the rest in the same way.
 - They can still pay in another way. Before they do, say: "A bank transfer is expected for this invoice. If you have sent it, do not pay again." Starting a payment ends the transfer.
 - After `waits_until` billing stops waiting, and `transfer` is `null`.
 - Money that arrives too late, or twice, is not lost and is not credit. The business sees it and decides.
@@ -392,17 +408,18 @@ Later fields:
 
 ## Pay-by-link
 
-A link such as `https://<this server>/api/billing/pay#<token>` shows one invoice to whoever holds it, and lets them pay it without signing in. Billing's own [emails](#emails) have one, and staff make one with the invoice's [`create_link`](#invoices). The page behind it is ready to use: it shows the invoice, takes the customer to the provider, and has the receipt to print when they come back.
+A link such as `https://<this server>/api/billing/pay#<token>` shows one invoice to whoever holds it, and lets them pay it without signing in. Billing's own [emails](#emails) have one, and staff make one with the invoice's [`create_link`](#invoices). The page behind it is ready to use: it shows the invoice, takes the customer to the provider or says where to send a bank transfer, and has the receipt to print once it is paid.
 
 The page itself is `GET /api/billing/pay` and the same for everyone. It reads the token from the URL fragment and sends it in the body of these calls. They need no sign-in, and you need them only for a page of your own.
 
 | Endpoint | Body | Returns |
 |---|---|---|
-| `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `balance_text` (such as `USD 120.00`), `back`, and `html` with `invoice` and `receipt` |
-| `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision` | `redirect_url` and `payment` (`status`, `amount`, `currency`, `transfer`). Always the full balance. |
+| `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `pay_with`, `balance_text` (such as `USD 120.00`), `back`, and `html` with `invoice` and `receipt` |
+| `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision`, and `transfer` to pay by [bank transfer](#bank-transfers) | `redirect_url` and `payment` (`status`, `amount`, `currency`, `transfer`). Always the full balance. |
 | `POST /api/billing/guest/payment` | `token` | `status`, `amount`, `currency` and `transfer` of the last payment started from a link to this invoice |
 
 - `html` is ready to show and safe to put in a page. It brings its own styles. `receipt` is empty until money was paid. While a [bank transfer](#bank-transfers) is expected, `invoice` starts with a sentence that says so, whoever chose it. It is not printed. `guest/payment` has the details, only of one that was started from a link.
+- `pay_with` is as on the [full invoice](#pay-an-invoice-online). It is empty, and `can_pay` is `false`, when the link cannot pay.
 - `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, an autopay charge without a result yet, and a payment that waits for a person.
 - `back` is a link to the project's own page, `{"url": "https://shop.example.com/#/orders/7", "label": "Back to your order"}`, or `null`. Only the project's server [can set it](../../django_developer/billing/calls.md#a-way-back-to-your-pages). Show it before and after paying, so that people can leave your page.
 - `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again and show it.

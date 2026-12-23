@@ -7,7 +7,7 @@ from tests.test_billing import _helpers as bt
 
 LINK_PAGE = bt.PAGE       # stands in for our own page, whose address needs BASE_URL
 GONE = (404, "not_found")
-SHOWN = {"revision", "status", "can_pay", "balance_text", "back", "html"}
+SHOWN = {"revision", "status", "can_pay", "pay_with", "balance_text", "back", "html"}
 
 
 def _link(invoice, **values):
@@ -27,7 +27,7 @@ def _guest(opts, name, token, **body):
 
 def _pay(link, invoice, **values):
     from mojo.apps.billing.services import links
-    return links.pay(link, values.pop("key", bt.new_key()), bt.fresh(invoice).revision, page=LINK_PAGE)
+    return links.pay(link, values.pop("key", bt.new_key()), bt.fresh(invoice).revision, page=LINK_PAGE, **values)
 
 
 def _look(attempt):
@@ -47,9 +47,9 @@ def test_one_invoice(opts):
     assert stored["token_hash"] == hashlib.sha256(token.encode()).hexdigest(), "its hash is what finds it"
     got = _guest(opts, "invoice", token)
     data = got.json["data"]
-    assert set(data) == SHOWN and data["back"] is None, f"six fields, and no way back was set: {data}"
-    assert (data["revision"], data["status"], data["can_pay"], data["balance_text"]) == (
-        bt.fresh(bill).revision, "open", False, "USD 120.00"), f"this business has no provider: {data}"
+    assert set(data) == SHOWN and data["back"] is None, f"only these, and no way back was set: {data}"
+    assert (data["revision"], data["status"], data["can_pay"], data["pay_with"], data["balance_text"]) == (
+        bt.fresh(bill).revision, "open", False, [], "USD 120.00"), f"this business has no provider: {data}"
     assert set(data["html"]) == {"invoice", "receipt"} and data["html"]["receipt"] == "", "no receipt before money"
     page = data["html"]["invoice"]
     assert bill.number in page and "ORDER-7" in page and "Customer &lt;b&gt;&amp; Co" in page, "it is the bill"
@@ -184,7 +184,7 @@ def test_needs_no_origins(opts):
 def test_not_payable(opts):
     from mojo.apps.billing.models import PaymentAttempt
     from mojo.apps.billing.services import attempts, invoices, links
-    w = bt.World(opts, "link-not", payment_instructions="Bank: 77")
+    w = bt.World(opts, "link-not", payment_instructions="Bank: 77", bank_transfer_min_amount=0)
     sandbox, account = w.provider(), w.account(mode="test")
     paid, moving, held, closed, print_only = (w.issued(account) for _ in range(5))
     w.pay(account, 100, paid)
@@ -199,18 +199,22 @@ def test_not_payable(opts):
                                (held, "processing", "payment_in_progress")):
         link, _ = _link(bill)
         shown = links.show(link)
-        assert (shown["status"], shown["can_pay"]) == (status, False), f"{status}: {shown['status']} {shown['can_pay']}"
+        assert (shown["status"], shown["can_pay"], shown["pay_with"]) == (status, False, []), \
+            f"{status}: {shown['status']} {shown['pay_with']}"
         assert bool(shown["html"]["receipt"]) == (status == "paid"), f"{status}: a receipt is for money"
         page = shown["html"]["invoice"]
         assert "Bank: 77" not in page, f"{status}: it asks for money that may be paid already"
         assert ("Payment on its way" in page) == (status == "processing"), f"{status}: the bill says something else"
-        assert bt.refusal(_pay, link, bill) == code, f"a {status} bill"
+        for transfer in (False, True):
+            assert bt.refusal(_pay, link, bill, transfer=transfer) == code, f"a {status} bill"
     link, _ = _link(print_only, can_pay=False, minutes=15)
     shown = links.show(link)
-    assert shown["can_pay"] is False, "a link for printing has no button"
+    assert (shown["can_pay"], shown["pay_with"]) == (False, []), "a link for printing has no button"
     assert "Bank: 77" in shown["html"]["invoice"], "but it says how to pay"
-    assert bt.refusal(_pay, link, print_only) == "wrong_state", "and cannot pay"
-    assert sandbox.calls().count("start_payment") == before, "nothing was started"
+    for transfer in (False, True):
+        assert bt.refusal(_pay, link, print_only, transfer=transfer) == "wrong_state", "and cannot pay"
+    assert sandbox.calls().count("start_payment") == before and "start_transfer" not in sandbox.calls(), \
+        "nothing was started"
 
 
 @th.django_unit_test("pay link: only the provider says that it is paid")
@@ -246,34 +250,43 @@ def test_result(opts):
 
 @th.django_unit_test("pay link: an expected bank transfer shows a guest only their own details")
 def test_transfer(opts):
+    from mojo.apps.billing.models import PaymentAttempt
     from mojo.apps.billing.services import attempts, links
     w = bt.World(opts, "link-transfer", bank_transfer_min_amount=0)
     sandbox, account = w.provider(), w.account(mode="test")
     bill, words = w.issued(account, 5000), "A bank transfer is expected for this invoice"
     link, token = _link(bill)
     assert words not in links.show(link)["html"]["invoice"], "nobody chose one yet"
-    theirs = w.start(bill)
-    sandbox.complete(theirs.provider_ref, "transfer")
-    transfer = attempts.sync(theirs).waiting_transfer()
+    theirs = w.start(bill, transfer=True)
+    transfer = theirs.waiting_transfer()
     shown = _guest(opts, "invoice", token)
     data = shown.json["data"]
     assert data["html"]["invoice"].index(words) < data["html"]["invoice"].index("<article"), "before the bill"
     assert set(data) == SHOWN, f"the same fields: {sorted(data)}"
-    assert (data["status"], data["can_pay"]) == ("open", True), "they may still pay in another way"
+    assert (data["status"], data["can_pay"]) == ("open", True), "they may still pay"
+    assert data["pay_with"] == ["card", "bank_debit", "bank_transfer"], f"in each way: {data['pay_with']}"
     assert transfer["url"] not in str(shown.response), "the details are the signed-in customer's"
     assert bt.answer(_guest(opts, "payment", token)) == GONE, "and so is the payment"
 
-    mine = _pay(link, bill)
+    _pay(link, bill)
     assert words not in links.show(links.find(token))["html"]["invoice"], "a new try closes the other one"
-    sandbox.complete(mine.provider_ref, "transfer")
-    _look(mine)
-    sandbox.fund(attempts.sync(mine).customer.provider_ref, 2000)
+    asked = {"idempotency_key": bt.new_key(), "expected_revision": bt.fresh(bill).revision, "transfer": True}
+    got = _guest(opts, "pay", token, **asked).json["data"]
+    assert (got["redirect_url"], got["payment"]["status"]) == (None, "awaiting_transfer"), f"sent nowhere: {got}"
+    assert _guest(opts, "pay", token, **asked).json["data"] == got, "a double click gets the same"
+    mine = PaymentAttempt.objects.get(invoice=bill, status="action_required")
+    assert got["payment"]["transfer"] == mine.waiting_transfer(), f"and told where the details are: {got}"
+    sandbox.fund(mine.customer.provider_ref, 2000)
     attempts.sync(mine)
     got = _guest(opts, "payment", token).json["data"]
     assert (got["status"], got["transfer"]["missing_amount"]) == ("awaiting_transfer", 3000), f"{got}"
     assert got["transfer"]["url"].startswith("https://") and set(got["transfer"]) == {
         "url", "waits_until", "missing_amount"}, f"their own has the details: {got}"
-    assert (bt.fresh(mine).customer.is_guest, bt.fresh(theirs).customer.is_guest) == (True, False), "each has its own"
+    assert (mine.customer.is_guest, theirs.customer.is_guest) == (True, False), "each has its own"
+    sandbox.fund(mine.customer.provider_ref, 3000)
+    _look(mine)
+    assert _guest(opts, "payment", token).json["data"]["status"] == "cleared", "then all of it is there"
+    bt.assert_books(account)
 
 
 @th.django_unit_test("pay link: 10 tries an hour for each link")

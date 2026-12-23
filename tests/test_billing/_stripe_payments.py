@@ -19,20 +19,18 @@ from tests.test_billing._stripe_stand_in import PAGING, StandIn, StripeError, ne
 CARD, DEBIT, TRANSFER = "card", "us_bank_account", "customer_balance"
 DECLINED = {"code": "card_declined", "decline_code": "generic_decline"}
 LEAST = {"usd": 50, "jpy": 100}         # any other: 50 cents, whatever that is worth
-TRANSFER_OPTIONS = (
-    f"payment_method_options[{TRANSFER}][funding_type]",
-    f"payment_method_options[{TRANSFER}][bank_transfer][type]")
 PAGE = (
     "mode", "customer", "currency", "success_url", "cancel_url", "ui_mode", "return_url",
     "redirect_on_completion", "client_reference_id", "metadata[*]",
     "payment_intent_data[metadata][*]", "payment_intent_data[description]", "expires_at",
     "line_items[][quantity]", "line_items[][price_data][currency]", "line_items[][price_data][unit_amount]",
     "line_items[][price_data][product_data][name]", "allowed_payment_method_types[]",
-    f"payment_method_options[{DEBIT}][verification_method]", *TRANSFER_OPTIONS, "adaptive_pricing[enabled]",
+    f"payment_method_options[{DEBIT}][verification_method]", "adaptive_pricing[enabled]",
     "wallet_options[link][display]", "saved_payment_method_options[allow_redisplay_filters][]")
 INTENT = (
     "amount", "currency", "customer", "description", "metadata[*]", "confirm", "payment_method",
-    "allowed_payment_method_types[]", "return_url", "off_session", "payment_method_data[type]", *TRANSFER_OPTIONS)
+    "allowed_payment_method_types[]", "return_url", "off_session", "payment_method_data[type]",
+    f"payment_method_options[{TRANSFER}][funding_type]", f"payment_method_options[{TRANSFER}][bank_transfer][type]")
 
 
 def _now():
@@ -249,7 +247,7 @@ class Account:
         if error:
             self._refuse(intent, kind, error)
             return intent
-        page.update(status="complete", url=page["url"] if kind == TRANSFER else None, client_secret=None)
+        page.update(status="complete", url=None, client_secret=None)
         self._take(intent, kind)
         return intent
 

@@ -18,10 +18,8 @@ def _paid(w, sandbox, bill, how="card", **fields):
     """An invoice paid online by card, or with a debit or a transfer from a bank. Its payment."""
     from mojo.apps.billing.models import Payment
     from mojo.apps.billing.services import attempts
-    attempt = w.start(bill, **fields)
+    attempt = w.start(bill, transfer=how == "transfer", **fields)
     if how == "transfer":
-        sandbox.complete(attempt.provider_ref, "transfer")
-        attempt = attempts.sync(attempt)
         sandbox.fund(attempt.customer.provider_ref, attempt.amount)
     else:
         sandbox.complete(attempt.provider_ref, "succeeded", method_kind=how)

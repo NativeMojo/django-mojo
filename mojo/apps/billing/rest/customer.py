@@ -87,12 +87,13 @@ def on_my_invoice(request, uuid):
 @billing_errors
 def on_my_pay(request, uuid):
     """Start a payment. `redirect_url` is where to send the customer, if anywhere. With
-    `embedded`, `form` is what the page needs to show the provider's form instead."""
+    `embedded`, `form` is what the page needs to show the provider's form instead. With
+    `transfer` they pay by bank transfer, and the payment says where to."""
     invoice = find(invoices(request, PAY), uuid)
-    values = _values(request, "return_url", "method", "amount", "embedded")
-    embedded = inputs.flag(values.pop("embedded", False), "embedded")
-    attempt = attempts.start_payment(
-        invoice, values.pop("return_url", None), request=request, embedded=embedded, **values)
+    values = _values(request, "return_url", "method", "amount", "embedded", "transfer")
+    for name in ("embedded", "transfer"):
+        values[name] = inputs.flag(values.get(name, False), name)
+    attempt = attempts.start_payment(invoice, request=request, **values)
     return {"status": True, "data": {
         "payment": attempt.to_dict("customer"), "redirect_url": attempt._redirect_url,
         "form": attempt._form}}

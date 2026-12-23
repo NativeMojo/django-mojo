@@ -27,7 +27,7 @@ class Driver:
     def complete(self, ref, outcome, amount=None):
         page, intent = self.stripe.objects[ref], self.intent(ref)
         if page["status"] == "open":
-            kind = {"submitted": DEBIT, "transfer": TRANSFER}.get(outcome, CARD)
+            kind = DEBIT if outcome == "submitted" else CARD
             self.stripe.pay(page, kind, DECLINED if outcome == "declined" else None)
         elif intent.get("status") == "processing":
             self.stripe.clear_debit(intent, "insufficient_funds" if outcome == "failed" else None)
@@ -139,7 +139,7 @@ def test_always_sent_options(opts):
     customer = driver.customer()
     driver.stripe.add_method(customer, CARD)
     ends = dates.utcnow() + datetime.timedelta(minutes=30)
-    page = driver.start(customer, reference=reference, methods=["card", "bank_debit", "bank_transfer"], expires_at=ends)
+    page = driver.start(customer, reference=reference, methods=["card", "bank_debit"], expires_at=ends)
     ours = {"billing_reference": reference}
     assert driver.sent("POST checkout/sessions") == {
         "mode": "payment", "customer": customer, "success_url": suite.PAGE, "cancel_url": suite.PAGE,
@@ -151,10 +151,8 @@ def test_always_sent_options(opts):
             "currency": "usd", "unit_amount": "1250", "product_data": {"name": "INV-1"}}}],
         # Longer than our own attempt, or a late repeat would be refused.
         "expires_at": str(int(ends.timestamp()) + 1800),
-        "allowed_payment_method_types": [CARD, DEBIT, TRANSFER],
-        "payment_method_options": {
-            DEBIT: {"verification_method": "instant"},
-            TRANSFER: {"funding_type": "bank_transfer", "bank_transfer": {"type": "us_bank_transfer"}}},
+        "allowed_payment_method_types": [CARD, DEBIT],
+        "payment_method_options": {DEBIT: {"verification_method": "instant"}},
         # Stripe would show a customer abroad their own currency, and offer its own wallet.
         "adaptive_pricing": {"enabled": "false"}, "wallet_options": {"link": {"display": "never"}},
         # `unspecified` hides the saved methods. It is the one value that none of them has, and
@@ -172,7 +170,7 @@ def test_always_sent_options(opts):
 def test_form(opts):
     driver, reference = Driver(), uuid.uuid4().hex
     customer, ends = driver.customer(), dates.utcnow() + datetime.timedelta(minutes=30)
-    asked = dict(reference=reference, methods=["card", "bank_debit", "bank_transfer"], expires_at=ends)
+    asked = dict(reference=reference, methods=["card", "bank_debit"], expires_at=ends)
     driver.start(customer, **asked)
     page = driver.sent("POST checkout/sessions")
     calls = len(driver.stripe.server.calls)
@@ -192,6 +190,23 @@ def test_form(opts):
         assert _refused(provider.check_public_key, f"pk_{mode}_x") is None, f"a public key for {mode} money"
         for wrong in (f"pk_{other_mode}_x", f"sk_{mode}_x", "x"):
             assert _refused(provider.check_public_key, wrong) == "other", f"{mode}: {wrong}"
+
+
+@th.django_unit_test("stripe adapter: a bank transfer is asked for without a page")
+def test_transfer(opts):
+    driver, reference = Driver(), uuid.uuid4().hex
+    payer, since = driver.customer(), dates.utcnow()
+    driver.stripe.server.lose(on="POST payment_intents")
+    assert _refused(suite.transfer, driver, payer, reference) == "no answer", "it did its work"
+    assert driver.sent("POST payment_intents") == {
+        "customer": payer, "amount": "1250", "currency": "usd", "description": "INV-1",
+        "metadata": {"billing_reference": reference}, "confirm": "true", "expand": ["latest_charge"],
+        "allowed_payment_method_types": [TRANSFER], "payment_method_data": {"type": TRANSFER},
+        "payment_method_options": {
+            TRANSFER: {"funding_type": "bank_transfer", "bank_transfer": {"type": "us_bank_transfer"}}}}, "exactly this"
+    found = driver.provider.call("find_payment", reference, payer, since)
+    assert found.instructions_url and found.ref == suite.transfer(driver, payer, reference).ref, f"found again: {found}"
+    assert len(driver.stripe.rows("payment_intent")) == 1 and not driver.stripe.rows("checkout.session"), "one, no page"
 
 
 @th.django_unit_test("stripe adapter: the page to save a method")
@@ -298,16 +313,6 @@ def test_customer_present(opts):
         driver.provider.call("cancel_payment", state.ref)
         found = driver.provider.call("get_payment", state.ref)
         assert (found.status, found.failure_code) == ("canceled", ""), f"closed, not failed: {found}"
-    # A card was declined, then the customer chose a transfer on the same page. The PaymentIntent
-    # keeps the failed charge.
-    page = driver.start(customer, methods=["card", "bank_transfer"])
-    driver.stripe.pay(driver.stripe.objects[page.ref], CARD, DECLINED)
-    driver.stripe.pay(driver.stripe.objects[page.ref], TRANSFER)
-    assert driver.provider.call("get_payment", page.ref).instructions_url, "it waits for the transfer"
-    driver.provider.call("cancel_payment", page.ref)
-    for _ in range(2):
-        found = driver.provider.call("get_payment", page.ref)
-        assert (found.status, found.failure_code) == ("canceled", ""), f"we closed it, so nothing failed: {found}"
     page = driver.start(customer)
     driver.provider.call("cancel_payment", page.ref)
     assert driver.stripe.objects[page.ref]["status"] == "expired", "an open page is closed as a page"
@@ -472,7 +477,7 @@ def test_transaction_kinds(opts):
     debit = stripe.pay(stripe.objects[driver.start(methods=["bank_debit"], amount=13000).ref], DEBIT)
     stripe.clear_debit(debit, "insufficient_funds")
     payer = driver.customer()
-    transfer = stripe.pay(stripe.objects[driver.start(payer, methods=["bank_transfer"]).ref], TRANSFER)
+    transfer = driver.intent(suite.transfer(driver, payer).ref)
     driver.fund(payer, 1300)
     driver.take_back(payer, 1300)
     stripe._move("stripe_fee", "fee", -200, 0, None)
@@ -530,8 +535,7 @@ def test_guest_customer_is_emptied(opts):
 def test_refund_email(opts):
     driver = Driver()
     payer = driver.customer()
-    page = driver.start(payer, methods=["bank_transfer"])
-    transfer = driver.stripe.pay(driver.stripe.objects[page.ref], TRANSFER)
+    transfer = driver.intent(suite.transfer(driver, payer).ref)
     driver.fund(payer, 1250)
     for intent, expected in ((transfer, "ap@example.com"), (driver.paid(), None), (driver.paid(DEBIT), None)):
         driver.provider.call("refund", reference=uuid.uuid4().hex, payment_ref=intent["id"], amount=100,
@@ -543,7 +547,7 @@ def test_refund_email(opts):
     for status, reason, expected in (("pending", None, ("submitted", "")), ("succeeded", None, ("succeeded", "")),
                                      ("canceled", "merchant_request", ("failed", "canceled"))):
         driver.stripe.settle_refund(row, status, reason)
-        found = driver.provider.call("get_payment", page.ref)
+        found = driver.provider.call("get_payment", transfer["id"])
         assert (found.refunds[0].status, found.refunds[0].failure_code) == expected, f"{status}: {found.refunds}"
     assert found.refunded_amount == 0, "a canceled one gives nothing back"
 
@@ -554,8 +558,7 @@ def test_which_transfer_was_returned(opts):
 
     def returned(meanwhile):
         payer = driver.customer()
-        page = driver.start(payer, methods=["bank_transfer"])
-        intent = driver.stripe.pay(driver.stripe.objects[page.ref], TRANSFER)
+        intent = driver.intent(suite.transfer(driver, payer).ref)
         driver.fund(payer, 1250)
         driver.take_back(payer, 1250)
         meanwhile(payer, intent)

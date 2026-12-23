@@ -1,7 +1,7 @@
 """Stripe. Each business connects its own Stripe account.
 
 A payment is a page (Stripe's Checkout Session, `cs_`), or a PaymentIntent (`pi_`)
-when a saved method is charged. A page gets its PaymentIntent once the customer
+for a saved method or a bank transfer. A page gets its PaymentIntent once the customer
 presses Pay. Only a PaymentIntent that `succeeded` means paid.
 """
 import datetime
@@ -26,7 +26,7 @@ AUTHENTICATION = "authentication_required"
 DEAD = "abandoned"      # why we canceled it, in Stripe's words: it could not be paid any more
 
 DEBIT, TRANSFER = "us_bank_account", "customer_balance"
-TYPES = {"card": "card", "bank_debit": DEBIT, "bank_transfer": TRANSFER}
+TYPES = {"card": "card", "bank_debit": DEBIT}       # on a page
 KINDS = {"card": "card", DEBIT: "bank", TRANSFER: "bank"}
 OPTIONS = {
     DEBIT: {"verification_method": "instant"},      # bank details typed by hand take days
@@ -140,7 +140,7 @@ class StripeProvider(BillingProviderBase):
         return names
 
     def _page(self, key, types, return_url, embedded=False, **values):
-        if embedded:        # the customer leaves the form only for a method that needs it
+        if embedded:        # the customer leaves the form only when their bank needs it
             back = dict(ui_mode="embedded_page", return_url=return_url,
                         redirect_on_completion="if_required")
         else:
@@ -199,11 +199,14 @@ class StripeProvider(BillingProviderBase):
             raise ProviderRefused(state.failure_code)
         return state
 
-    def charge_funds(self, reference, customer_ref, amount, currency, description):
-        state = self._charge(
+    def start_transfer(self, reference, customer_ref, amount, currency, description):
+        return self._charge(
             reference, customer_ref, amount, currency, description, TRANSFER,
             payment_method_data={"type": TRANSFER},
             payment_method_options={TRANSFER: OPTIONS[TRANSFER]})
+
+    def charge_funds(self, reference, customer_ref, amount, currency, description):
+        state = self.start_transfer(reference, customer_ref, amount, currency, description)
         if state.status != "succeeded":
             self._close(state.ref)      # what it already took becomes unused again
             raise ProviderRefused("insufficient_funds")
@@ -272,7 +275,7 @@ class StripeProvider(BillingProviderBase):
             return self._waiting(intent)
         if status == "canceled":
             code = charge.get("failure_code")
-            # A card that was declined before the customer chose a transfer is still there.
+            # Some banks leave a failed charge when they only want the customer to confirm.
             if code and intent["cancellation_reason"] == DEAD:
                 return dict(status="failed", failure_code=_failure(
                     {"code": code, "decline_code": (charge["outcome"] or {}).get("reason")}))

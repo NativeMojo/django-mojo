@@ -51,13 +51,14 @@ def on_guest_invoice(request):
 @billing_errors
 def on_guest_pay(request):
     """The revision is the amount they saw, so it cannot be left out."""
-    values = inputs.only(request.DATA, "token", *COMMON)
+    values = inputs.only(request.DATA, "token", "transfer", *COMMON)
     link = links.find(values.get("token"))
     _, refused = check_account_attempt("billing_guest_pay", link.pk, 10, 3600, request=request)
     if refused is not None:
         return refused
     attempt = links.pay(link, inputs.request_key(values.get("idempotency_key")),
-                        inputs.revision(values.get("expected_revision")), request=request)
+                        inputs.revision(values.get("expected_revision")), request=request,
+                        transfer=inputs.flag(values.get("transfer", False), "transfer"))
     return {"status": True, "data": {
         "payment": _payment(attempt), "redirect_url": attempt._redirect_url}}
 

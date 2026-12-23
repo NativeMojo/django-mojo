@@ -15,7 +15,7 @@ from mojo.apps.billing.errors import BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt, PaymentMethod
 from mojo.apps.billing.models.payment_attempt import AUTOPAY, GUEST, STAFF
 from mojo.apps.billing.services import disputes, inputs, ledger, methods, providers, refunds, taxes
-from mojo.apps.billing.services.providers.base import ProviderRefused, ProviderUnavailable
+from mojo.apps.billing.services.providers.base import METHODS, ProviderRefused, ProviderUnavailable
 
 EXPIRES = datetime.timedelta(minutes=30)
 RETRY = datetime.timedelta(minutes=5)       # nobody knows yet, or it has expired
@@ -62,22 +62,25 @@ def allowed(invoice, amount, provider=None):
     return [name for name in client.offers(amount, invoice.currency) if fits(name)]
 
 
-def start_payment(invoice, return_url, method=None, amount=None, key=None, expected_revision=None,
-                  request=None, source="", embedded=False):
+def start_payment(invoice, return_url=None, method=None, amount=None, key=None,
+                  expected_revision=None, request=None, source="", embedded=False, transfer=False):
     """Start paying an invoice. Without `amount` it pays the balance. `method` is
     the uuid of a saved method. The attempt's `_redirect_url` is where to send the
     customer, or None when nothing is left for them to do. `source` is `guest`
     for someone who is not signed in. With `embedded` the customer stays on the
     project's page: `_form` is what that needs to show the provider's form, and
-    `_redirect_url` is None. A saved method needs no form.
+    `_redirect_url` is None. A saved method needs no form. With `transfer` the customer pays
+    by bank transfer: they are sent nowhere, so it needs no `return_url`, and the attempt's
+    `waiting_transfer()` says where the bank details are.
 
     The same `key` returns the same attempt, and never charges twice."""
     attempt, is_new = run(lambda: _open(
-        invoice, return_url, method, amount, key, expected_revision, request, source, embedded))
-    return go_on(attempt, is_new, return_url, embedded)
+        invoice, return_url, method, amount, key, expected_revision, request, source, embedded,
+        transfer))
+    return go_on(attempt, is_new, return_url, embedded, transfer)
 
 
-def go_on(attempt, is_new, return_url=None, embedded=False):
+def go_on(attempt, is_new, return_url=None, embedded=False, transfer=False):
     """Call the provider for an attempt that `create` saved, or for a repeat of its request."""
     if not is_new:
         # A closed or expired one is never started again.
@@ -86,19 +89,20 @@ def go_on(attempt, is_new, return_url=None, embedded=False):
         attempt = sync(attempt)
         if attempt.status not in ("created", "unknown"):
             return attempt          # the provider has it, or a person must look first
-    return start(attempt, return_url, embedded)
+    return start(attempt, return_url, embedded, transfer)
 
 
 @transaction.atomic
 def _open(invoice, return_url, method, amount, key, expected_revision, request, source="",
-          embedded=False):
+          embedded=False, transfer=False):
     """Save the attempt before anyone is called. Returns it, and whether it is new."""
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "payment.started", key,
         {"invoice": invoice.pk, "method": method, "amount": amount, "source": source,
-         "embedded": embedded})
+         "embedded": embedded, "transfer": transfer})
     if event:
-        inputs.return_url(return_url, account.issuer)       # a repeat may use it too
+        if not transfer:
+            inputs.return_url(return_url, account.issuer)       # a repeat may use it too
         return PaymentAttempt.objects.get(uuid=event.data["attempt"]), False
     row = Invoice.objects.select_related("issuer").get(pk=invoice.pk)
     ledger.check(row, expected_revision, "issued")
@@ -109,15 +113,17 @@ def _open(invoice, return_url, method, amount, key, expected_revision, request, 
         raise BillingError("over_limit", "More than the invoice owes")
     provider = providers.active(account)
     client = providers.connect(provider)
-    client.check("start_payment" if method is None else "charge_saved_method")
-    if embedded and method is None:
+    client.check("start_transfer" if transfer else
+                 "start_payment" if method is None else "charge_saved_method")
+    if embedded and method is None and not transfer:
         client.check("check_public_key")
         if not provider.public_key:
             raise BillingError("not_supported", "Set the public key first")
-    inputs.return_url(return_url, row.issuer)
+    if not transfer:
+        inputs.return_url(return_url, row.issuer)
     saved = None if method is None else _own_method(account, provider, method)
-    ways = allowed(row, amount, provider)
-    if not ways or saved and OFFERS.get(saved.kind) not in ways:
+    wanted = {"bank_transfer"} if transfer else {OFFERS.get(saved.kind)} if saved else set(METHODS)
+    if not wanted & set(allowed(row, amount, provider)):
         raise BillingError("over_limit", "This amount cannot be paid online in this way")
     return create(account, row, provider, amount, saved, source=source, fingerprint=fingerprint,
                   key=key, request=request), True
@@ -147,7 +153,7 @@ def _own_method(account, provider, uuid):
     return found
 
 
-def start(attempt, return_url=None, embedded=False):
+def start(attempt, return_url=None, embedded=False, transfer=False):
     """Ask the provider to take the money. Without a `return_url` the customer is not there."""
     provider = providers.connect(attempt.provider)
     values = dict(reference=attempt.uuid, amount=attempt.amount, currency=attempt.currency,
@@ -158,14 +164,17 @@ def start(attempt, return_url=None, embedded=False):
         values["customer_ref"] = attempt.customer.provider_ref
         if attempt.source == STAFF:
             state = provider.call("charge_funds", **values)
+        elif transfer:
+            state = provider.call("start_transfer", **values)
         elif attempt.payment_method_id:
             state = provider.call(
                 "charge_saved_method", method_ref=attempt.payment_method.provider_ref,
                 return_url=return_url, **values)
         else:
+            ways = allowed(attempt.invoice, attempt.amount, attempt.provider)
             state = provider.call(
                 "start_payment", expires_at=attempt.expires_at, return_url=return_url,
-                methods=allowed(attempt.invoice, attempt.amount, attempt.provider),
+                methods=[name for name in ways if name in METHODS],
                 guest=attempt.source == GUEST, embedded=embedded, **values)
     except (ProviderRefused, ProviderUnavailable) as err:
         if _no_answer(attempt, getattr(err, "failure_code", None)):
@@ -294,7 +303,7 @@ def sweep(rows, limit=MAX_DUE):
             # First, so an attempt that cannot be read goes to the back of the line.
             PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=dates.utcnow())
             try:
-                # The read may say that the customer chose a bank transfer, which has more time.
+                # The read may find a bank transfer that waits, which has more time.
                 row = sync(attempt)
                 if row.expires_at <= dates.utcnow():
                     _close(row)

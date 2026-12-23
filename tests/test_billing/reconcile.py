@@ -204,12 +204,12 @@ def test_missed_without_payment_row(opts):
     attempts.sync(question)
     assert bt.fresh(asked).is_disputed, "the bank only asks, so no money moved"
     sandbox.settle_dispute(ref, "won")
-    transfer = _missed(w, sandbox, moved, "transfer")
-    sandbox.fund(attempts.sync(transfer).customer.provider_ref, 7000)
+    transfer = w.start(moved, transfer=True)
+    sandbox.fund(transfer.customer.provider_ref, 7000)
     _check(sandbox)
     assert not bt.fresh(asked).is_disputed, "an open dispute is always read again"
     assert _owes(moved) == ("paid", 0), "a transfer that arrived is found too"
-    sandbox.take_back(bt.fresh(transfer).customer.provider_ref, 7000)
+    sandbox.take_back(transfer.customer.provider_ref, 7000)
     calls, _ = _check(sandbox)
     assert "get_funds" in calls and _owes(moved) == ("open", 7000), "the row names only the customer"
     assert Dispute.objects.filter(account=account, kind="return", taken_amount=7000).count() == 1, "once"

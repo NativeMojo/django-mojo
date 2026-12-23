@@ -15,16 +15,16 @@ NEEDS = {       # method: the capability it belongs to. Any other is required.
     "start_save_method": "save_method", "list_methods": "save_method",
     "remove_method": "save_method",
     "refund": "refund",
-    "get_funds": "bank_transfer", "charge_funds": "bank_transfer",
+    "start_transfer": "bank_transfer", "get_funds": "bank_transfer", "charge_funds": "bank_transfer",
     "list_transactions": "transactions",
     "list_payouts": "payouts", "get_payout_items": "payouts",
 }
 # With live payments off, what was started before can still be read and canceled.
-STARTS = {"create_customer", "start_payment", "charge_saved_method", "start_save_method", "refund",
-          "charge_funds"}
+STARTS = {"create_customer", "start_payment", "start_transfer", "charge_saved_method",
+          "start_save_method", "refund", "charge_funds"}
 READS = {"get_payment", "find_payment", "list_methods", "get_funds", "list_transactions",
          "list_payouts", "get_payout_items"}
-METHODS = ("card", "bank_debit", "bank_transfer")       # what a page can offer
+METHODS = ("card", "bank_debit")        # what a page can offer. A `bank_transfer` needs no page.
 METHOD_KINDS = ("card", "bank", "other")
 FAILURES = {
     "declined": "The payment was declined",
@@ -156,16 +156,22 @@ class BillingProviderBase:
         raise NotImplementedError
 
     def offers(self, amount, currency):
-        """Which of METHODS can take this much. It asks nobody, so it needs no `call`."""
+        """Which of METHODS, and `bank_transfer`, can take this much. It asks nobody, so it
+        needs no `call`."""
         raise NotImplementedError
 
     def start_payment(self, reference, customer_ref, amount, currency, description, return_url,
                       expires_at, methods, guest=False, embedded=False):
-        """Open a page to pay on with `methods`, some of what `offers` says. The same
-        `reference` never opens a second one. A `guest` is not signed in: the page must
+        """Open a page to pay on with `methods`, some of METHODS. The same `reference` never
+        opens a second one. A `guest` is not signed in: the page must
         not show, use or save a payment method, nor show an email. `customer_ref` is then
         a customer of its own, which has none. With `embedded` it is a form inside the
         project's own page: `form_secret` and no `redirect_url`."""
+        raise NotImplementedError
+
+    def start_transfer(self, reference, customer_ref, amount, currency, description):
+        """Ask for a bank transfer. It waits with an `instructions_url`, or is paid at once
+        from money this customer sent earlier. The same `reference` never asks twice."""
         raise NotImplementedError
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,

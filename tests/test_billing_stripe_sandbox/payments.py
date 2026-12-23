@@ -92,12 +92,16 @@ class Shop:
             setup_future_usage="off_session")["id"], method
 
     def transfer(self, customer, amount):
-        """The customer chose bank transfer. Returns it, and the reference the bank is given."""
-        from mojo.apps.billing.services.providers.stripe import OPTIONS
-        intent = self.intent(
-            customer, amount, allowed_payment_method_types=[TRANSFER], payment_method_data={"type": TRANSFER},
-            payment_method_options={TRANSFER: OPTIONS[TRANSFER]})
-        return intent["id"], intent["next_action"]["display_bank_transfer_instructions"]["reference"]
+        """Billing asks for a bank transfer. Returns it, and the reference the bank is given."""
+        values = dict(reference=uuid.uuid4().hex, customer_ref=customer, amount=amount, currency="USD",
+                      description="INV-TEST")
+        state = self.call("start_transfer", **values)
+        assert state.status == "action_required" and state.instructions_url, f"it says where to send it: {state}"
+        assert self.call("start_transfer", **values).ref == state.ref, "asked twice is one transfer"
+        found = self.call("find_payment", values["reference"], customer, _now())
+        assert found and found.ref == state.ref, f"found by its customer and our reference: {found}"
+        intent = self.api.get(f"payment_intents/{state.ref}")
+        return state.ref, intent["next_action"]["display_bank_transfer_instructions"]["reference"]
 
     def fund(self, customer, amount, reference=None):
         self.api.post(f"test_helpers/customers/{customer}/fund_cash_balance", amount=amount, currency="usd",
@@ -133,6 +137,8 @@ def test_page(opts):
             "action_required", values["reference"], 5000000, "USD"), f"it waits for the customer: {page}"
         assert (page.account_ref, page.mode, page.customer_ref) == (shop.account.account_ref, "test", customer), f"{page}"
         assert page.redirect_url.startswith("https://") and not page.instructions_url, "nothing is chosen yet"
+        assert TRANSFER not in shop.api.get(f"checkout/sessions/{page.ref}")["payment_method_types"], \
+            "a page never offers a transfer: Stripe's page with the bank details has no way back"
         assert shop.call("start_payment", **values).ref == page.ref, "asked twice is one page"
         found = shop.call("find_payment", values["reference"], customer, now)
         assert found and found.ref == page.ref, f"found by its customer and our reference: {found}"
@@ -157,6 +163,7 @@ def test_form(opts):
         methods=list(METHODS))
     form = shop.call("start_payment", embedded=True, **values)
     assert (form.status, form.redirect_url) == ("action_required", None) and form.form_secret, "a form, and no page"
+    assert TRANSFER not in shop.api.get(f"checkout/sessions/{form.ref}")["payment_method_types"], "nor does a form"
     for found in (shop.call("start_payment", embedded=True, **values), shop.call("get_payment", form.ref),
                   shop.call("find_payment", values["reference"], customer, now)):
         assert (found.ref, found.form_secret) == (form.ref, form.form_secret), "the same form each time"
