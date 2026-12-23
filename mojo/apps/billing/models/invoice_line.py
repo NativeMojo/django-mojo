@@ -15,7 +15,12 @@ class InvoiceLine(models.Model, MojoModel):
     """One line of an invoice. Read through the invoice, it has no route.
 
     `net = list - discount - waived`. `waived_amount` is shipping that became
-    free. `discounts` says which discount took what.
+    free. `discounts` says which discount took what. A subscription's line covers
+    `period_start` up to `period_end`, and `list_amount` is its share of the full
+    price. The tax comes on top of `net_amount`. `tax_percent` is all its rates as one, on
+    `taxable_amount`, and without tax `zero_tax_reason` says why. `tax_part` and
+    `tax_line_ref` find it in the calculation it came from. `is_void` is set with the
+    invoice's, because a constraint cannot see that.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -33,12 +38,29 @@ class InvoiceLine(models.Model, MojoModel):
     net_amount = models.BigIntegerField(default=0, validators=MONEY)
     discounts = models.JSONField(blank=True, default=list)
     tax_category = models.CharField(max_length=64, blank=True, default="")
+    tax_amount = models.BigIntegerField(default=0, validators=MONEY)
+    taxable_amount = models.BigIntegerField(default=0, validators=MONEY)
+    tax_name = models.CharField(max_length=64, blank=True, default="")
+    tax_percent = models.CharField(max_length=12, blank=True, default="")
+    zero_tax_reason = models.CharField(max_length=20, blank=True, default="")
+    tax_part = models.CharField(max_length=16, blank=True, default="")
+    tax_line_ref = models.CharField(max_length=255, blank=True, default="")
+    accounting_code = models.CharField(max_length=64, blank=True, default="")
     detail = models.JSONField(blank=True, default=dict)
+    subscription = models.ForeignKey("billing.Subscription", null=True, blank=True,
+                                     on_delete=models.PROTECT, related_name="lines")
+    period_start = models.DateField(null=True, blank=True)
+    period_end = models.DateField(null=True, blank=True)
+    is_void = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["position"]
         constraints = [
             models.UniqueConstraint(fields=["invoice", "position"], name="billing_line_position"),
+            models.UniqueConstraint(
+                fields=["subscription", "period_start"],
+                condition=Q(subscription__isnull=False, is_void=False),
+                name="billing_line_period_once"),
             models.CheckConstraint(
                 condition=Q(list_amount__gte=0, discount_amount__gte=0, waived_amount__gte=0,
                             net_amount__gte=0,
@@ -60,19 +82,33 @@ class InvoiceLine(models.Model, MojoModel):
         SEARCH_FIELDS = ["description"]
         NO_SAVE_FIELDS = ["modified", "invoice", "position", "kind", "description", "quantity",
                           "unit_amount", "list_amount", "discount_amount", "waived_amount",
-                          "net_amount", "discounts", "tax_category", "detail", "credits"]
+                          "net_amount", "discounts", "tax_category", "tax_amount",
+                          "taxable_amount", "tax_name", "tax_percent", "zero_tax_reason",
+                          "tax_part", "tax_line_ref", "accounting_code", "detail",
+                          "subscription", "period_start", "period_end", "is_void", "credits"]
         GRAPHS = {
             "default": {"fields": ["id", "position", "kind", "description", "quantity",
                                    "unit_amount", "list_amount", "discount_amount",
                                    "waived_amount", "net_amount", "discounts", "tax_category",
-                                   "detail"]},
+                                   "tax_amount", "taxable_amount", "tax_name", "tax_percent",
+                                   "zero_tax_reason", "tax_part",
+                                   "accounting_code", "detail", "subscription_id", "period_start", "period_end"]},
             "preview": {"fields": ["position", "kind", "description", "quantity", "unit_amount",
                                    "list_amount", "discount_amount", "waived_amount",
-                                   "net_amount", "discounts", "tax_category", "detail"]},
+                                   "net_amount", "discounts", "tax_category", "tax_amount",
+                                   "taxable_amount", "tax_name", "tax_percent", "zero_tax_reason",
+                                   "tax_part", "accounting_code", "detail"]},
             "customer": {"fields": ["kind", "description", "quantity", "unit_amount",
                                     "list_amount", "discount_amount", "waived_amount",
-                                    "net_amount", "detail"]},
+                                    "net_amount", "tax_amount", "tax_name", "tax_percent",
+                                    "detail", "period_start", "period_end"],
+                         "extra": [("shown_reason", "zero_tax_reason")]},
         }
+
+    def shown_reason(self):
+        """Sent to customers as `zero_tax_reason`, without what only staff can act on."""
+        from mojo.apps.billing.services import taxes
+        return "" if self.zero_tax_reason in taxes.WARNINGS else self.zero_tax_reason
 
     def __str__(self):
         return f"InvoiceLine({self.pk})"

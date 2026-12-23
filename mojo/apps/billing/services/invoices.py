@@ -1,42 +1,60 @@
 import datetime
 
 from django.db import transaction
-from django.db.models import OuterRef, Subquery, Sum
+from django.db.models import Exists, OuterRef, Subquery, Sum
 from objict import objict
 
 from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import Invoice, Payment, PaymentAllocation
-from mojo.apps.billing.services import drafts, inputs, ledger, pricing
+from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAllocation
+from mojo.apps.billing.services import (
+    attempts, autopay, documents, drafts, inputs, ledger, pricing, taxes)
+from mojo.apps.billing.services.tax.base import TaxProblem, TaxUnavailable
 
 
-def _fields(account, reference="", po_number=None, due_on=None, customer_note="",
-            internal_notes="", payment_instructions=""):
+def _fields(account, reference="", po_number=None, due_on=None, supplied_on=None,
+            customer_note="", internal_notes="", payment_instructions="", back_url="", back_label=""):
     return {"reference": reference, "customer_note": customer_note,
             "internal_notes": internal_notes, "payment_instructions": payment_instructions,
+            "back_url": back_url and inputs.return_url(back_url, account.issuer, "back_url"),
+            "back_label": back_label,
             "po_number": account.po_number if po_number is None else po_number,
-            "due_on": None if due_on is None else inputs.day(due_on, "due_on")}
+            "due_on": None if due_on is None else inputs.day(due_on, "due_on"),
+            "supplied_on": None if supplied_on is None else inputs.day(supplied_on, "supplied_on")}
 
 
 def preview(account, lines=None, discounts=None, shipping=None, ship_to=None,
             include_pending=False):
-    """What `create_invoice` would charge. Takes no lock and saves nothing."""
+    """What `create_invoice` would charge, with its tax. Takes no lock and saves nothing.
+
+    When the tax cannot be worked out now, `tax_amount` is None and the total is before
+    tax. Not inside a transaction, unless the business has tax rates of its own."""
     invoice, rows = drafts.build(account, lines, discounts, shipping, ship_to, include_pending)
+    asked = taxes.question(invoice, rows, account.issuer.local_day())
+    try:
+        if asked:
+            taxes.apply(invoice, rows, asked, taxes.ask(asked))
+    except (TaxProblem, TaxUnavailable) as err:
+        taxes.set_problem(invoice, asked, err.problem)
     return {"currency": invoice.currency,
             **{name: getattr(invoice, name) for name in (
                 "subtotal_amount", "discount_amount", "shipping_amount", "total_amount",
-                "discounts", "shipping", "ship_to")},
+                "tax_status", "tax_problem", "tax_warning", "discounts", "shipping", "ship_to")},
+            "tax_amount": None if invoice.tax_problem else invoice.tax_amount,
+            "taxes": taxes.summary(rows),
             "lines": [line.to_dict("preview") for line in rows]}
 
 
 @transaction.atomic
 def create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None,
                    include_pending=False, key=None, request=None, **fields):
-    """Create a draft. It has no number and owes nothing yet.
+    """Create a draft. It has no number and owes nothing yet. Its tax is worked out by
+    `issue`, or before that by `taxes.prepare`.
 
-    `fields` are `reference`, `po_number`, `due_on`, `customer_note`,
-    `internal_notes` and `payment_instructions`."""
+    `fields` are `reference`, `po_number`, `due_on`, `supplied_on`, `customer_note`,
+    `internal_notes`, `payment_instructions`, and `back_url` with `back_label`: the way
+    back to the project from the page of a pay link."""
     account, event, fingerprint = ledger.begin(account.pk, "invoice.created", key, {
         "account": account.pk, "lines": lines, "discounts": discounts, "shipping": shipping,
         "ship_to": ship_to, "include_pending": include_pending, **fields})
@@ -50,10 +68,19 @@ def create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=N
     return invoice
 
 
-@transaction.atomic
-def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
+def issue(invoice, due_on=None, key=None, expected_revision=None, request=None, tax=None):
     """Turn a draft into a bill: freeze both parties, date it and number it.
-    Its amounts are the draft's. Nothing is priced again."""
+    Its amounts are the draft's. Nothing is priced again.
+
+    Its tax is worked out first, when that was not done for today. If that changes the
+    total and an `expected_revision` is given, the answer is `record_changed`. Inside a
+    transaction it cannot ask, and raises `tax_needed`: call `taxes.prepare` before. For a
+    draft made in that same transaction, `tax` is a question with its answers."""
+    return attempts.run(lambda: _issue(invoice, due_on, key, expected_revision, request, tax))
+
+
+@transaction.atomic
+def _issue(invoice, due_on, key, expected_revision, request, tax):
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "invoice.issued", key, {"invoice": invoice.pk, "due_on": due_on})
     if event:
@@ -62,13 +89,17 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
     ledger.check(row, expected_revision, "draft")
     if not row.lines.exclude(kind=pricing.SHIPPING).exists():
         raise BillingError("wrong_state", "This invoice has no lines")
+    issuer, row.account = row.issuer, account
+    row.issued_on = issuer.local_day()
+    taxes.check(row, row.issued_on, tax)
     drafts.keep_unused(row)
-    issuer = row.issuer
     row.bill_to = {"name": account.name, "address": account.billing_address, "email": account.email}
     row.issued_by_profile = {"name": issuer.legal_name, "address": issuer.address,
-                             "email": issuer.email, "timezone": issuer.timezone}
+                             "email": issuer.email, "timezone": issuer.timezone,
+                             "logo_url": issuer.logo_url, "brand_color": issuer.brand_color,
+                             "footer": issuer.footer}
+    row.template_version = documents.VERSION
     row.payment_instructions = row.payment_instructions or issuer.payment_instructions
-    row.issued_on = dates.get_local_time(issuer.timezone).date()
     if due_on is not None:
         row.due_on = inputs.day(due_on, "due_on")
     elif row.due_on is None:
@@ -77,10 +108,12 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
     if row.due_on < row.issued_on:
         raise BillingError("invalid_field", "due_on is before the issue date")
     row.state = "issued"
+    taxes.freeze(row)
     row.number = ledger.next_number(issuer, row.mode, "invoice")
     ledger.recount_invoice(row)
     ledger.finish(account, "invoice.issued", fingerprint, key, request, invoice=row,
                   total_amount=row.total_amount)
+    autopay.review(account, row)
     return row
 
 
@@ -107,10 +140,12 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
         ledger.move(payment, row, -part["net"], "credit")
         ledger.recount_payment(payment)
     drafts.release(row)
+    row.lines.update(is_void=True)
     row.state = "void"
     ledger.recount_invoice(row)
     if used:
         ledger.recount_account(account)
+    taxes.reversals(row)
     ledger.finish(account, "invoice.voided", fingerprint, key, request, reason=reason, invoice=row)
     return row
 
@@ -137,22 +172,38 @@ def write_off(invoice, reason=None, key=None, expected_revision=None, request=No
 
 @use_primary()
 def status(invoice):
-    """Whether an invoice is paid and its money has cleared.
+    """Whether an invoice is paid, and whether goods may leave: `funds_cleared`.
+
+    Only payments that still pay it count. It is no while one of them is held, is short
+    of money that was sent back, has an open dispute, or may be the bank transfer that a
+    bank took back and nobody has matched yet. That holds for every invoice such a payment
+    pays. Money can go back at any time, so ask again right before the goods leave.
 
     Safe inside a transaction: no lock, no write, no commit. It must stay one
     query. With two, a payment returned between them would be reported as cleared.
     """
-    held = (PaymentAllocation.objects
-            .filter(invoice=OuterRef("pk"), payment__hold_until__gt=dates.utcnow())
-            .values("payment", "payment__hold_until")
-            .annotate(net=Sum("amount")).filter(net__gt=0)
+    def paying(*asked, **match):
+        return (PaymentAllocation.objects.filter(*asked, invoice=OuterRef("pk"), **match)
+                .values("payment", "payment__hold_until")
+                .annotate(net=Sum("amount")).filter(net__gt=0))
+    held = (paying(payment__hold_until__gt=dates.utcnow())
             .order_by("-payment__hold_until").values("payment__hold_until")[:1])
-    row = Invoice.objects.annotate(held_until=Subquery(held)).get(pk=invoice.pk)
-    paid = row.shown_status() == "paid"
+    unmatched = Dispute.objects.filter(account=OuterRef("payment__account"), payment=None)
+    row = Invoice.objects.annotate(
+        held_until=Subquery(held),
+        has_shortfall=Exists(paying(payment__shortfall_amount__gt=0)),
+        # Not the invoice's own is_disputed, which also marks what such a payment paid once.
+        has_dispute=Exists(paying(payment__disputes__status="open")),
+        has_unmatched=Exists(paying(
+            Exists(unmatched), payment__method_kind="bank", payment__attempt__isnull=False)),
+    ).get(pk=invoice.pk)
+    paid, is_disputed = row.shown_status() == "paid", row.has_dispute or row.has_unmatched
     return objict(state=row.state, status=row.shown_status(), mode=row.mode,
                   currency=row.currency, total_amount=row.total_amount,
                   balance_amount=row.balance_amount, credited_amount=row.credited_amount,
                   pending_amount=row.pending_amount,
                   is_paid=paid,
-                  funds_cleared=paid and not row.held_until,
-                  hold_until=row.held_until)
+                  funds_cleared=paid and not (
+                      row.held_until or row.has_shortfall or is_disputed),
+                  hold_until=row.held_until, has_shortfall=row.has_shortfall,
+                  is_disputed=is_disputed)

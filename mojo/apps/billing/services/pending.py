@@ -18,17 +18,19 @@ def waiting(account):
 
 @transaction.atomic
 def add_pending(account, description=None, unit_amount=None, quantity=1, tax_category="",
-                detail=None, reason=None, key=None, request=None):
+                accounting_code="", detail=None, reason=None, key=None, request=None):
     """Put a charge on the next invoice made with `include_pending`."""
     account, event, fingerprint = ledger.begin(account.pk, "pending_item.created", key, {
         "account": account.pk, "description": description, "unit_amount": unit_amount,
-        "quantity": quantity, "tax_category": tax_category, "detail": detail, "reason": reason})
+        "quantity": quantity, "tax_category": tax_category, "accounting_code": accounting_code,
+        "detail": detail, "reason": reason})
     if event:
         return PendingItem.objects.get(pk=event.data["pending_item"])
     row = PendingItem(
         account=account, description=inputs.text(description, "description"),
         quantity=str(quantity), unit_amount=inputs.amount(unit_amount, "unit_amount"),
-        tax_category=tax_category, detail=detail, reason=inputs.text(reason, "reason"))
+        tax_category=tax_category, accounting_code=accounting_code, detail=detail,
+        reason=inputs.text(reason, "reason"))
     inputs.clean(row)
     if amount(row) > MAX_AMOUNT:
         raise BillingError("invalid_field", "The charge is too large")

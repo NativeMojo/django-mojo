@@ -6,13 +6,22 @@ from mojo.apps.billing.models import InvoiceLine, ShippingOption
 from mojo.apps.billing.services import inputs, pricing
 
 COPIED = ("name", "speed", "description", "rule", "amount", "unit_amount", "free_over_amount",
-          "min_days", "max_days", "tax_category")
+          "min_days", "max_days", "tax_category", "accounting_code")
 
 
 def _serves(option, ship_to):
     country = ship_to.get("country", "").strip().upper()
     region = f"{country}-{ship_to.get('region', '').strip().upper()}"
     return not option.regions or country in option.regions or region in option.regions
+
+
+def available(account):
+    """The active options in the account's currency that serve its address, whatever
+    their rule."""
+    ship_to = account.shipping_address or account.billing_address
+    rows = ShippingOption.objects.filter(
+        issuer=account.issuer_id, currency=account.currency, is_active=True)
+    return [row for row in rows.order_by("name", "pk") if _serves(row, ship_to)]
 
 
 def choose(account, ship_to, option=None, weight=None, amount=None):
@@ -45,6 +54,7 @@ def line(copy, lines, position):
     row = InvoiceLine(
         position=position, kind=pricing.SHIPPING, description=copy["name"], quantity="1",
         unit_amount=copy["amount"] + pricing.line_amount(units, copy["unit_amount"]),
-        tax_category=copy["tax_category"])
+        tax_category=copy["tax_category"],
+        accounting_code=copy.get("accounting_code", ""))    # an older draft has none
     inputs.clean(row)
     return row

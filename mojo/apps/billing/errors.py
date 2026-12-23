@@ -13,9 +13,13 @@ STATUS = {
     "wrong_state": 409,
     "already_exists": 409,
     "payment_in_progress": 409,
+    "dispute_open": 409,
+    "tax_needed": 409,
     "over_limit": 422,
     "payment_refused": 422,
+    "tax_problem": 422,
     "provider_unavailable": 503,
+    "tax_unavailable": 503,
 }
 
 
@@ -35,6 +39,16 @@ class PaymentInProgress(BillingError):
     def __init__(self, attempt):
         super().__init__("payment_in_progress", "A payment on this invoice is in progress")
         self.attempt = attempt
+
+
+class TaxNeeded(BillingError):
+    """The tax of this draft was not worked out, or not for today and for what is on
+    it now. `services.attempts.run` asks for it and tries again."""
+
+    def __init__(self, invoice, question):
+        super().__init__("tax_needed", "The tax of this invoice must be worked out first")
+        self.invoice = invoice
+        self.question = question
 
 
 class ApprovalNeeded(Exception):

@@ -50,6 +50,25 @@ def test_create(opts):
     assert bt.answer(back) == (409, "already_exists"), "but not both"
 
 
+@th.django_unit_test("provider over REST: one that is used for tax only is switched off for payments")
+def test_create_for_tax(opts):
+    from mojo.apps.billing.services import tax
+    w = bt.World(opts, "key-tax")
+    boss = w.staff("configure_billing")
+    assert boss.post("provider", _new(w)).status_code == 200, "another one takes the payments"
+    made = boss.post("provider", _new(w, kind="stripe", is_active=False))
+    assert made.status_code == 200, f"beside it: {made.status_code} {made.json}"
+    made = made.json["data"]
+    assert (made["kind"], made["is_active"]) == ("stripe", False), f"{made}"
+    assert "bank_transfer" in made["capabilities"], f"it could take payments too: {made}"
+    got = boss.post(f"issuer/{w.issuer.pk}", {"tax_provider": "stripe", "expected_revision": bt.fresh(w.issuer).revision})
+    assert got.status_code == 200 and got.json["data"]["tax_provider"] == "stripe", f"{got.status_code} {got.json}"
+    row = tax.BillingProvider.objects.get(pk=made["id"])
+    row.set_secret("api_key", "made up")
+    row.save()
+    assert tax.connect(bt.fresh(w.issuer), "test").row == row, "and once it has a key, the tax is asked there"
+
+
 @th.django_unit_test("provider keys: tried first, and only for the same money and account")
 def test_set_keys(opts):
     from mojo.apps.billing.models import BillingProvider
@@ -64,14 +83,18 @@ def test_set_keys(opts):
         return caller.post(path, {"set_keys": bt.action(row, **values)})
     for why, values, expected in (
             ("nothing", {}, (400, "invalid_field")), ("a blank", {"api_key": " "}, (400, "invalid_field")),
+            ("an empty key", {"api_key": ""}, (400, "invalid_field")),
             ("a number", {"api_key": 5}, (400, "invalid_field")),
             ("only the webhook secret", {"webhook_secret": "x"}, (400, "invalid_field")),
             ("a key the provider does not know", {"api_key": "nonsense"}, (400, "invalid_field")),
             ("a live key", {"api_key": live.api_key}, (400, "invalid_field")),
+            ("only the public key", {"public_key": mine.public_key}, (400, "invalid_field")),
+            ("a live public key", {"api_key": mine.api_key, "public_key": live.public_key}, (400, "invalid_field")),
+            ("a secret as the public key", {"api_key": mine.api_key, "public_key": mine.api_key}, (400, "invalid_field")),
             ("a field nobody knows", {"api_key": mine.api_key, "x": 1}, (400, "invalid_field"))):
         got = send(**values)
         assert bt.answer(got) == expected, f"{why}: {got.status_code} {got.json}"
-        assert not bt.fresh(row).keys_are_set(), f"{why} must not be stored"
+        assert not bt.fresh(row).keys_are_set() and not bt.fresh(row).public_key, f"{why} must not be stored"
     fake.Sandbox(mine.account_ref).fail_next("check_connection", "timeout_before")
     assert bt.answer(send(api_key=mine.api_key)) == (503, "provider_unavailable"), "not tried, so not stored"
     assert send(w.staff("configure_billing", age=1000), api_key=mine.api_key).status_code == 440, "a recent login"
@@ -85,6 +108,14 @@ def test_set_keys(opts):
     stored = bt.fresh(row)
     assert (stored.get_secret("api_key"), stored.get_secret("webhook_secret")) == (
         newer.api_key, mine.webhook_secret), "one can change without the other"
+    shown = send(public_key=mine.public_key).json["data"]
+    assert shown["public_key"] == mine.public_key, f"staff see the public one: {shown}"
+    boss.post(path, {"public_key": newer.public_key, "expected_revision": bt.fresh(row).revision})
+    assert bt.fresh(row).public_key == mine.public_key, "and it is set in this one way"
+    stored = bt.fresh(row)
+    assert (stored.get_secret("api_key"), stored.get_secret("public_key")) == (newer.api_key, None), "the others stay"
+    assert send(public_key="").json["data"]["public_key"] == "", "empty takes the public one away"
+    assert bt.fresh(row).get_secret("api_key") == newer.api_key, "and nothing else"
     old = bt.action(row, api_key=mine.api_key)
     send(webhook_secret="next")
     assert bt.answer(boss.post(path, {"set_keys": old})) == (409, "record_changed"), "an old copy"

@@ -35,10 +35,18 @@ def split(amount, weights):
     return shares
 
 
-def discount_lines(amounts, kinds, discounts):
+def covered(line, d):
+    """A discount for one subscription goes by the first day of the period."""
+    if "subscription" in d:
+        return line.get("subscription") == d["subscription"] and (
+            d.get("starts_on", "") <= line["start"] <= d.get("ends_on", "9999"))
+    return line["kind"] in d.get("covers", DEFAULT_COVERS)
+
+
+def discount_lines(amounts, lines, discounts):
     """Percent discounts together, then each fixed discount in turn."""
     taken = [0] * len(amounts)
-    covers = [[k in d.get("covers", DEFAULT_COVERS) for k in kinds] for d in discounts]
+    covers = [[covered(line, d) for line in lines] for d in discounts]
     for i, amount in enumerate(amounts):
         bps = sum(d["bps"] for d, c in zip(discounts, covers) if "bps" in d and c[i])
         taken[i] = ratio(amount, min(bps, 10000), 10000)
@@ -59,13 +67,12 @@ def line_amount(line):
 def invoice(lines, discounts, credit=None):
     for d in discounts:
         assert "shipping" not in d.get("covers", ()) or d["covers"] == ["shipping"], "mixed shipping discount"
-    kinds = [line["kind"] for line in lines]
     amounts = [line_amount(line) for line in lines]
     for_shipping = [d.get("covers") == ["shipping"] for d in discounts]
-    taken = discount_lines(amounts, kinds, [d for d, s in zip(discounts, for_shipping) if not s])
-    goods = sum(a - t for a, t, k in zip(amounts, taken, kinds) if k == "item")
+    taken = discount_lines(amounts, lines, [d for d, s in zip(discounts, for_shipping) if not s])
+    goods = sum(a - t for a, t, x in zip(amounts, taken, lines) if x["kind"] == "item")
     charged = [0 if "free_over" in x and goods >= x["free_over"] else a for a, x in zip(amounts, lines)]
-    shipping = discount_lines(charged, kinds, [d for d, s in zip(discounts, for_shipping) if s])
+    shipping = discount_lines(charged, lines, [d for d, s in zip(discounts, for_shipping) if s])
     taken = [t + s for t, s in zip(taken, shipping)]
     nets = [c - t for c, t in zip(charged, taken)]
     # Stands in for the tax provider. Real tax figures come from the provider.

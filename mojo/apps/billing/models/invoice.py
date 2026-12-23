@@ -7,6 +7,9 @@ from mojo.apps.billing.errors import BillingError
 from .revisioned import CURRENCY, MODES, MONEY, Revisioned, new_uuid
 
 STATES = [("draft", "Draft"), ("issued", "Issued"), ("void", "Void")]
+AUTOPAY = [("held", "Waits for approval"), ("approved", "Approved"), ("failed", "Failed")]
+TAX_STATUSES = [("needed", "Not worked out"), ("ready", "Ready"), ("waiting", "Tax pending"),
+                ("held", "Needs a person")]
 # What sets the price of a new invoice, and of a preview.
 PRICED = ("lines", "discounts", "shipping", "ship_to", "include_pending")
 
@@ -19,6 +22,13 @@ class Invoice(Revisioned, MojoModel):
     `written_off_amount` is set by write_off and cannot be rebuilt from them.
     `discounts` and `shipping` are the draft's own copies, so pricing it again
     never depends on a record that changed since.
+    `recurring_on` is the billing date of an invoice that subscriptions made.
+    `template_version` is the page it was issued with, so it always prints the same.
+    `back_url` is where the Back link on its page leads, with `back_label` as its words.
+    `is_disputed` while the customer's bank has an open dispute about a payment on it.
+    services.taxes writes everything about tax. An empty `tax_status` means that the
+    business adds none. `tax_problem` says why a draft waits or is held, and
+    `tax_fingerprint` is of the question that was asked. `supplied_on` is the tax date.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -33,6 +43,7 @@ class Invoice(Revisioned, MojoModel):
     subtotal_amount = models.BigIntegerField(default=0, validators=MONEY)
     discount_amount = models.BigIntegerField(default=0, validators=MONEY)
     shipping_amount = models.BigIntegerField(default=0, validators=MONEY)
+    tax_amount = models.BigIntegerField(default=0, validators=MONEY)
     total_amount = models.BigIntegerField(default=0, validators=MONEY)
     balance_amount = models.BigIntegerField(default=0, validators=MONEY)
     written_off_amount = models.BigIntegerField(default=0, validators=MONEY)
@@ -43,6 +54,8 @@ class Invoice(Revisioned, MojoModel):
     ship_to = models.JSONField(blank=True, default=dict)
     issued_on = models.DateField(null=True, blank=True, db_index=True)
     due_on = models.DateField(null=True, blank=True, db_index=True)
+    recurring_on = models.DateField(null=True, blank=True, db_index=True)
+    autopay_state = models.CharField(max_length=8, choices=AUTOPAY, blank=True, default="")
     reference = models.CharField(max_length=128, blank=True, default="", db_index=True)
     po_number = models.CharField(max_length=64, blank=True, default="")
     bill_to = models.JSONField(blank=True, default=dict)
@@ -50,6 +63,19 @@ class Invoice(Revisioned, MojoModel):
     customer_note = models.TextField(blank=True, default="")
     internal_notes = models.TextField(blank=True, default="")
     payment_instructions = models.TextField(blank=True, default="")
+    back_url = models.CharField(max_length=2000, blank=True, default="")
+    back_label = models.CharField(max_length=40, blank=True, default="")
+    template_version = models.PositiveSmallIntegerField(default=1)
+    is_disputed = models.BooleanField(default=False, db_index=True)
+    supplied_on = models.DateField(null=True, blank=True)
+    tax_status = models.CharField(
+        max_length=8, choices=TAX_STATUSES, blank=True, default="", db_index=True)
+    tax_problem = models.CharField(max_length=24, blank=True, default="")
+    tax_warning = models.BooleanField(default=False, db_index=True)
+    tax_provider = models.CharField(max_length=32, blank=True, default="")
+    tax_fingerprint = models.CharField(max_length=64, blank=True, default="")
+    tax_tried_at = models.DateTimeField(null=True, blank=True)
+    tax_facts = models.JSONField(blank=True, default=dict)
 
     class Meta:
         constraints = [
@@ -70,10 +96,13 @@ class Invoice(Revisioned, MojoModel):
                 condition=~Q(state="issued") | Q(number__isnull=False),
                 name="billing_invoice_issued_number"),
             models.CheckConstraint(
-                condition=Q(discount_amount__gte=0, shipping_amount__gte=0,
+                condition=Q(discount_amount__gte=0, shipping_amount__gte=0, tax_amount__gte=0,
                             total_amount=F("subtotal_amount") - F("discount_amount")
-                            + F("shipping_amount")),
+                            + F("shipping_amount") + F("tax_amount")),
                 name="billing_invoice_total"),
+            models.CheckConstraint(
+                condition=~Q(state="issued") | Q(tax_status__in=("", "ready")),
+                name="billing_invoice_tax_ready"),
         ]
 
     class RestMeta:
@@ -85,59 +114,75 @@ class Invoice(Revisioned, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = [
             "issue", "void", "use_credit", "write_off", "credit", "add_line", "remove_line",
-            "add_discount", "remove_discount", "set_shipping"]
-        SEARCH_FIELDS = ["number", "reference", "po_number"]
+            "add_discount", "remove_discount", "set_shipping", "rebill", "create_link",
+            "revoke_links", "send", "use_transfer", "calculate_tax"]
+        SEARCH_FIELDS = ["number", "reference", "po_number", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "issuer", "mode", "currency", "state", "number",
-            "subtotal_amount", "discount_amount", "shipping_amount", "total_amount",
+            "subtotal_amount", "discount_amount", "shipping_amount", "tax_amount", "total_amount",
             "balance_amount", "written_off_amount", "credited_amount", "pending_amount",
+            "supplied_on", "tax_status", "tax_problem", "tax_warning", "tax_provider",
+            "tax_fingerprint", "tax_tried_at", "tax_facts",
             "discounts", "shipping",
-            "ship_to", "issued_on", "due_on", "bill_to", "issued_by_profile", "lines",
-            "allocations", "credit_notes"]
+            "ship_to", "issued_on", "due_on", "recurring_on", "autopay_state", "bill_to",
+            "issued_by_profile", "back_url", "back_label", "template_version", "is_disputed",
+            "lines", "allocations", "credit_notes"]
         GRAPHS = {
             "basic": {
                 "fields": [
                     "id", "uuid", "revision", "account_id", "issuer_id", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
+                    "tax_amount", "tax_status", "tax_warning",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
-                    "pending_amount",
+                    "pending_amount", "is_disputed",
                     "issued_on", "due_on", "reference", "po_number"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")]},
             "list": {
                 "fields": [
                     "id", "uuid", "revision", "created", "account_id", "issuer_id", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
+                    "tax_amount", "tax_status", "tax_warning",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
-                    "pending_amount",
-                    "issued_on", "due_on", "reference", "po_number"],
+                    "pending_amount", "is_disputed",
+                    "issued_on", "due_on", "recurring_on", "autopay_state", "reference",
+                    "po_number"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "mode", "currency", "state",
                     "number", "subtotal_amount", "discount_amount", "shipping_amount",
+                    "tax_amount", "tax_status", "tax_problem", "tax_warning", "tax_provider",
+                    "tax_facts", "supplied_on",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
-                    "pending_amount",
-                    "issued_on", "due_on", "reference", "po_number",
+                    "pending_amount", "is_disputed",
+                    "issued_on", "due_on", "recurring_on", "autopay_state", "reference",
+                    "po_number",
                     "bill_to", "ship_to", "discounts", "shipping", "issued_by_profile",
                     "customer_note", "internal_notes", "payment_instructions"],
-                "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],
+                "extra": [("shown_status", "status"), ("applied_amount", "paid_amount"),
+                          ("tax_rows", "taxes")],
                 "graphs": {"account": "basic", "issuer": "basic", "lines": "default",
                            "allocations": "default", "credit_notes": "basic"}},
             "customer": {
-                "fields": ["uuid", "number", "mode", "currency", "total_amount",
+                "fields": ["uuid", "number", "mode", "currency", "tax_amount", "total_amount",
                            "balance_amount", "issued_on", "due_on", "revision"],
-                "extra": [("customer_status", "status")]},
+                "extra": [("customer_status", "status"), ("is_held", "needs_approval"),
+                          ("charge_day", "charge_on")]},
             "customer_detail": {
-                "fields": ["uuid", "number", "mode", "currency", "total_amount",
+                "fields": ["uuid", "number", "mode", "currency", "tax_amount", "total_amount",
                            "balance_amount", "issued_on", "due_on", "revision",
                            "subtotal_amount", "discount_amount", "shipping_amount",
                            "credited_amount", "po_number", "reference", "bill_to", "ship_to",
-                           "customer_note", "payment_instructions"],
+                           "customer_note", "payment_instructions", "is_disputed"],
                 "extra": [("customer_status", "status"), ("applied_amount", "paid_amount"),
                           ("issued_by_profile", "issuer"), ("customer_payments", "payments"),
+                          ("sent_back", "refunds"), ("waiting_transfer", "transfer"),
                           ("shipping_label", "shipping_name"),
-                          ("payable_online", "can_pay_online")],
+                          ("tax_rows", "taxes"), ("tax_words", "tax_notes"),
+                          ("payable_online", "can_pay_online"), ("ways_to_pay", "pay_with"),
+                          ("account_uuid", "account"),
+                          ("is_held", "needs_approval"), ("charge_day", "charge_on")],
                 "graphs": {"lines": "customer", "credit_notes": "customer"}},
         }
 
@@ -167,12 +212,54 @@ class Invoice(Revisioned, MojoModel):
         status = self.shown_status()
         return "closed" if status == "written_off" else status
 
-    def payable_online(self):
-        from mojo.apps.billing.models import PaymentAttempt
-        from mojo.apps.billing.services import providers
-        return bool(self.state == "issued" and self.balance_amount and not self.pending_amount
-                    and not PaymentAttempt.objects.filter(invoice=self, status="held").exists()
-                    and providers.can(self.account, "start_payment"))
+    def account_uuid(self):
+        return self.account.uuid
+
+    def is_held(self):
+        """Autopay waits until the customer approves it. Sent as `needs_approval`."""
+        return self.autopay_state == "held" and self.balance_amount > 0
+
+    def charge_day(self):
+        """When autopay charges it, or None. Sent as `charge_on`. A list sets
+        `_charge_day`, so that it takes no query per row."""
+        from mojo.apps.billing.services import autopay
+        day = self._charge_day if hasattr(self, "_charge_day") else autopay.will_charge(self)
+        return day and day.isoformat()
+
+    def payment_on_its_way(self):
+        """A payment is at the bank, waits for a person to look at it, or autopay has
+        started one that has no result yet."""
+        from mojo.apps.billing.models.payment_attempt import AUTOPAY, PaymentAttempt
+        return bool(self.balance_amount and (
+            self.pending_amount or PaymentAttempt.objects.filter(
+                Q(status="held") | Q(source=AUTOPAY, status__in=("created", "unknown")),
+                invoice=self).exists()))
+
+    def page_status(self):
+        """The status on the bill itself and on its page, which offers no payment
+        while one is on its way."""
+        return "processing" if self.payment_on_its_way() else self.customer_status()
+
+    def ways_to_pay(self, own_page=False):
+        """What can pay the balance online now: `card`, `bank_debit` and `bank_transfer`.
+        Sent as `pay_with`."""
+        from mojo.apps.billing.services import attempts, providers
+        if (self.state != "issued" or not self.balance_amount or self.payment_on_its_way()
+                or not providers.can(self.account, "start_payment", own_page)):
+            return []
+        return attempts.allowed(self, self.balance_amount)
+
+    def payable_online(self, own_page=False):
+        return bool(self.ways_to_pay(own_page))
+
+    def tax_rows(self):
+        """The tax of each name and percent. Sent as `taxes`."""
+        from mojo.apps.billing.services import taxes
+        return taxes.summary(self.lines.all())
+
+    def tax_words(self):
+        """What the law wants printed. Sent as `tax_notes`."""
+        return self.tax_facts.get("notes", [])
 
     def shipping_label(self):
         return self.shipping.get("name", "")
@@ -188,6 +275,20 @@ class Invoice(Revisioned, MojoModel):
                  "method_kind": p.method_kind, "received_on": p.received_on.isoformat()}
                 for p, net in sorted(paid, key=lambda x: (x[0].received_on, x[0].pk)) if net > 0]
 
+    def sent_back(self):
+        """Refunds of the online payments started for this invoice. Sent as `refunds`."""
+        from mojo.apps.billing.models import Refund
+        return [{"amount": row.amount, "currency": row.currency, "status": row.status,
+                 "created": row.created.isoformat()}
+                for row in Refund.objects.filter(payment__attempt__invoice=self).order_by("pk")]
+
+    def waiting_transfer(self):
+        """The bank transfer it waits for, or None. Sent as `transfer`."""
+        from mojo.apps.billing.models import PaymentAttempt
+        attempt = PaymentAttempt.objects.select_related("account__issuer").filter(
+            PaymentAttempt.WAITS_FOR_TRANSFER, invoice=self).first()
+        return attempt and attempt.waiting_transfer()
+
     @classmethod
     def on_rest_list(cls, request, queryset=None):
         queryset = cls.objects.all() if queryset is None else queryset
@@ -199,19 +300,20 @@ class Invoice(Revisioned, MojoModel):
 
     @classmethod
     def create_from_request(cls, request, **kwargs):
-        from mojo.apps.billing.services import inputs, invoices
+        from mojo.apps.billing.services import inputs, invoices, taxes
         account = inputs.account(request, cls)
         data = inputs.only(request.DATA, "account", "idempotency_key", "reference", "po_number",
-                           "due_on", "customer_note", "internal_notes", "payment_instructions",
+                           "due_on", "supplied_on", "customer_note", "internal_notes", "payment_instructions",
                            *PRICED)
         key = inputs.request_key(data.pop("idempotency_key", None))
         data.pop("account")
-        return invoices.create_invoice(account, key=key, request=request, **data)
+        return taxes.prepare(invoices.create_invoice(account, key=key, request=request, **data))
 
     def _run(self, call, value, *names):
-        from mojo.apps.billing.services import attempts, inputs
+        from mojo.apps.billing.services import attempts, inputs, taxes
         values = inputs.action(value, *names)
         attempts.run(lambda: call(self, request=self.active_request, **values))
+        taxes.prepare(self)
         self.refresh_from_db()
 
     def _ask(self, kind, value, *names):
@@ -230,7 +332,7 @@ class Invoice(Revisioned, MojoModel):
     def on_action_add_line(self, value):
         from mojo.apps.billing.services import drafts
         self._run(drafts.add_line, value, "kind", "description", "quantity", "unit_amount",
-                  "tax_category", "detail", "reason")
+                  "tax_category", "accounting_code", "detail", "reason")
 
     def on_action_remove_line(self, value):
         from mojo.apps.billing.services import drafts
@@ -255,6 +357,13 @@ class Invoice(Revisioned, MojoModel):
         from mojo.apps.billing.services import invoices
         self._run(invoices.void, value, "reason")
 
+    def on_action_rebill(self, value):
+        """The answer is the new draft, not this invoice."""
+        from mojo.apps.billing.services import inputs, recurring, taxes
+        draft = taxes.prepare(
+            recurring.rebill(self, request=self.active_request, **inputs.action(value)))
+        return {"status": True, "data": draft.to_dict("default")}
+
     def on_action_write_off(self, value):
         from mojo.apps.billing.services import invoices
         self._run(invoices.write_off, value, "reason")
@@ -262,3 +371,31 @@ class Invoice(Revisioned, MojoModel):
     def on_action_use_credit(self, value):
         from mojo.apps.billing.services import payments
         self._run(payments.use_credit, value, "amount")
+
+    def on_action_use_transfer(self, value):
+        """Pay it with a bank transfer that arrived and that no payment took."""
+        from mojo.apps.billing.services import funds
+        self._run(funds.use_transfer, value)
+
+    def on_action_create_link(self, value):
+        """The answer is the link's address. It cannot be shown again."""
+        from mojo.apps.billing.services import inputs, links
+        link, url = links.create(self, request=self.active_request, **inputs.action(value))
+        return {"status": True, "data": {"url": url, "expires_at": link.expires_at}}
+
+    def on_action_revoke_links(self, value):
+        from mojo.apps.billing.services import links
+        self._run(links.revoke, value)
+
+    def on_action_calculate_tax(self, value):
+        """Try again, also when the draft is held."""
+        from mojo.apps.billing.services import taxes
+        if self.state != "draft":
+            raise BillingError("wrong_state", "The tax of an issued invoice is final")
+        taxes.prepare(self, must=True)
+        self.refresh_from_db()
+
+    def on_action_send(self, value):
+        """Email it again. A job sends it."""
+        from mojo.apps.billing.services import notices
+        self._run(notices.send_invoice, value)

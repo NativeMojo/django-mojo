@@ -8,6 +8,8 @@ class BillingConfig(AppConfig):
 
     def ready(self):
         self._warn_request_bodies()
+        from .services import notices
+        notices.listen()
 
     def _warn_request_bodies(self):
         """Without this setting a failed request files its body in an incident,

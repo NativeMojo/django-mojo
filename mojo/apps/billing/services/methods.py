@@ -14,18 +14,21 @@ POLL = datetime.timedelta(seconds=3)
 TRIES = 3
 
 
-def find_customer(account_id, provider_id):
-    return ProviderCustomer.objects.filter(account=account_id, provider=provider_id).first()
+def find_customer(account_id, provider_id, is_guest=False):
+    return ProviderCustomer.objects.filter(
+        account=account_id, provider=provider_id, is_guest=is_guest).first()
 
 
-def customer(account, provider):
-    """The provider's customer for this account, created there on first use."""
-    found = find_customer(account.pk, provider.pk)
+def customer(account, provider, is_guest=False):
+    """The provider's customer for this account, created there on first use. The one for
+    guests has no name and no email, because their page could show those."""
+    found = find_customer(account.pk, provider.pk, is_guest)
     if found is None:
-        ref = providers.connect(provider).call(
-            "create_customer", reference=account.uuid, name=account.name, email=account.email)
+        values = dict(reference=f"{account.uuid}-guest", name="", email="") if is_guest \
+            else dict(reference=account.uuid, name=account.name, email=account.email)
+        ref = providers.connect(provider).call("create_customer", **values)
         found, _ = ProviderCustomer.objects.get_or_create(
-            account=account, provider=provider, defaults={"provider_ref": ref})
+            account=account, provider=provider, is_guest=is_guest, defaults={"provider_ref": ref})
     return found
 
 
@@ -40,7 +43,7 @@ def start_save(account, return_url):
 
 
 def sync(row):
-    """Make our list match the provider's. `row` is a `ProviderCustomer`."""
+    """Make our list match the provider's. `row` is a `ProviderCustomer`, never a guest's."""
     for _ in range(TRIES):
         row = ProviderCustomer.objects.select_related("provider").get(pk=row.pk)
         found = providers.connect(row.provider).call("list_methods", row.provider_ref)

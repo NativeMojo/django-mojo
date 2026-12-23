@@ -3,7 +3,7 @@ from testit import helpers as th
 from tests.test_billing import _helpers as bt
 
 SEE = "view_account_billing"
-SECRETS = ("NOTE-SECRET", "REFERENCE-SECRET", "WHY-SECRET", "STAFF-SECRET")
+SECRETS = ("NOTE-SECRET", "REFERENCE-SECRET", "WHY-SECRET", "STAFF-SECRET", "EXEMPT-SECRET", "PAPER-SECRET")
 
 
 def _bills(w, account):
@@ -155,6 +155,7 @@ def test_one_not_found(opts):
 @th.django_unit_test("customer: private text never appears, whatever is asked for")
 def test_nothing_private(opts):
     from mojo.apps.account.models import User
+    from mojo.apps.billing.models import TaxExemption
     w = bt.World(opts, "cust-priv")
     group = w.group()
     account = w.account(group)
@@ -162,6 +163,8 @@ def test_nothing_private(opts):
     User.objects.filter(pk=clerk.pk).update(display_name="STAFF-SECRET")
     bills = _bills(w, account)
     bills["shown"].append(_priced(w, account))
+    TaxExemption.objects.create(account=account, region="US-TX", reason="EXEMPT-SECRET",
+                                certificate_number="PAPER-SECRET", starts_on="2020-01-01")
     done = w.signed_in(clerk).post("payment", bt.payment_body(
         account, 5, reference="REFERENCE-SECRET", invoices=[{"invoice": bills["shown"][0].pk}]))
     assert done.status_code == 200, f"the clerk records a payment: {done.json}"
@@ -191,9 +194,11 @@ def test_shapes(opts):
     paid, void, forgiven = _bills(w, account)["shown"]
     caller = w.signed_in(w.member(group, SEE))
     row = caller.get("my/accounts").json["data"][0]
-    assert set(row) == {"uuid", "name", "mode", "currency", "credit_amount"}, f"account fields: {sorted(row)}"
-    listed = {"uuid", "number", "status", "mode", "currency", "total_amount", "balance_amount", "issued_on",
-              "due_on", "revision"}
+    assert set(row) == {
+        "uuid", "name", "mode", "currency", "credit_amount", "group", "can", "billing_address", "shipping_address",
+        "tax_number", "tax_number_confirmed", "tax_exemptions"}, f"account fields: {sorted(row)}"
+    listed = {"uuid", "number", "status", "mode", "currency", "tax_amount", "total_amount", "balance_amount", "issued_on",
+              "due_on", "revision", "needs_approval", "charge_on"}
     rows = {row["uuid"]: row for row in caller.get("my/invoices").json["data"]}
     assert all(set(row) == listed for row in rows.values()), "invoice list fields"
     assert [rows[bill.uuid]["status"] for bill in (paid, void, forgiven)] == ["part_paid", "void", "closed"], \
@@ -204,16 +209,19 @@ def test_shapes(opts):
     assert set(full) == listed | {
         "subtotal_amount", "discount_amount", "shipping_amount", "credited_amount", "paid_amount",
         "po_number", "reference", "bill_to", "ship_to", "shipping_name", "issuer", "customer_note",
-        "payment_instructions", "lines", "payments", "credit_notes", "can_pay_online"}, \
+        "payment_instructions", "lines", "payments", "credit_notes", "can_pay_online", "pay_with", "account",
+        "is_disputed", "refunds", "transfer", "taxes", "tax_notes"}, \
         f"invoice fields: {sorted(full)}"
     assert full["po_number"] == "PO-5" and full["issuer"] == {
-        "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC"}, \
+        "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC",
+        "logo_url": "", "brand_color": "", "footer": "", "tax_ids": []}, \
         f"the issuer is shown as it was at issue: {full['issuer']}"
-    assert full["bill_to"] == {"name": "Customer", "address": {}, "email": "ap@example.com"}, \
+    assert full["bill_to"] == {"name": "Customer", "address": {}, "email": "ap@example.com", "tax_number": ""}, \
         f"and so is the customer: {full['bill_to']}"
     assert set(full["lines"][0]) == {
         "kind", "description", "quantity", "unit_amount", "list_amount", "discount_amount",
-        "waived_amount", "net_amount", "detail"}, f"line fields: {sorted(full['lines'][0])}"
+        "waived_amount", "net_amount", "tax_amount", "tax_name", "tax_percent", "zero_tax_reason", "detail",
+        "period_start", "period_end"}, f"line fields: {sorted(full['lines'][0])}"
     assert set(full["payments"][0]) == {"uuid", "status", "amount", "currency", "method_kind", "received_on"}, \
         "payment fields"
     assert [p["amount"] for p in full["payments"]] == [10, 60] and full["paid_amount"] == 70, \
@@ -226,7 +234,7 @@ def test_shapes(opts):
     assert (full["shipping_name"], full["ship_to"], full["status"]) == ("Ground", {"country": "US"}, "open"), \
         f"how and where it ships: {full}"
     note = full["credit_notes"][0]
-    assert set(note) == {"number", "issued_on", "total_amount", "customer_note"} and \
+    assert set(note) == {"number", "issued_on", "tax_amount", "total_amount", "customer_note"} and \
         (note["total_amount"], note["customer_note"]) == (400, "Sorry"), f"credit note fields: {note}"
 
 

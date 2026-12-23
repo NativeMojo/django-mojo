@@ -15,13 +15,20 @@ from django.utils.dateparse import parse_datetime
 from mojo.models.rest import REST_TRANSPORT_KEYS
 from mojo.apps.billing.errors import BillingError
 
-ADDRESS_FIELDS = {"address", "billing_address", "shipping_address", "ship_to"}
+ADDRESS_FIELDS = {"address", "billing_address", "shipping_address", "ship_to", "ships_from"}
 ADDRESS_KEYS = {"line1", "line2", "city", "region", "postal_code", "country"}
 MAX_EXTRA_EMAILS = 20
 MAX_DETAIL_BYTES = 4096
 MAX_REGIONS = 300
 MAX_ORIGINS = 20
 REGION = re.compile(r"[A-Z]{2}(-[A-Z0-9]{1,3})?")
+MAX_TAX_RATES = 300
+MAX_TAX_IDS = 5
+MAX_EXCHANGE_RATES = 50
+PERCENT = re.compile(r"\d{1,3}(\.\d{1,4})?")
+EXCHANGE_RATE = re.compile(r"\d{1,9}(\.\d{1,8})?")
+CODE = re.compile(r"[A-Z]{3}")
+ZERO_RATES = ("no_tax_here", "product_exempt", "zero_rated")     # why a rate can be 0
 
 
 def _bad(message):
@@ -169,6 +176,10 @@ def clean(row):
         _bad("detail must be an object of at most 4 KB")
     if "regions" in fields and not _is_region_list(row.regions):
         _bad("regions must be a list of codes such as US or US-CA")
+    if "region" in fields and not REGION.fullmatch(row.region):
+        _bad("region must be a code such as US or US-CA")
+    if "tax_rates" in fields:
+        _clean_taxes(row)
     if "return_origins" in fields and not _is_origin_list(row.return_origins):
         _bad("return_origins must be a list of addresses such as https://app.example.com")
     if "timezone" in fields and row.timezone not in pytz.all_timezones_set:
@@ -180,6 +191,44 @@ def _is_region_list(value):
             all(isinstance(code, str) and REGION.fullmatch(code) for code in value))
 
 
+def _clean_taxes(row):
+    for name, limit, is_right, needs in (
+            ("tax_rates", MAX_TAX_RATES, _is_tax_rate,
+             "region, name and percent, and for 0 percent a zero_reason"),
+            ("tax_ids", MAX_TAX_IDS, lambda each: _is_text(each, ("name", "value")),
+             "name and value"),
+            ("tax_exchange_rates", MAX_EXCHANGE_RATES, _is_exchange_rate,
+             "country, from, to and rate")):
+        value = getattr(row, name)
+        if not isinstance(value, list) or len(value) > limit or not all(map(is_right, value)):
+            _bad(f"{name} must be a list of at most {limit}, each with {needs}, all as text")
+
+
+def _is_text(value, needed, optional=()):
+    """An object with some text under each of `needed`, and maybe under `optional`."""
+    return (isinstance(value, dict) and set(needed) <= set(value) <= {*needed, *optional}
+            and all(isinstance(each, str) and len(each) <= 64 for each in value.values())
+            and all(value[name].strip() for name in needed))
+
+
+def _is_tax_rate(value):
+    if not isinstance(value, dict) or not isinstance(value.get("reverse_charge", False), bool):
+        return False
+    words = {name: each for name, each in value.items() if name != "reverse_charge"}
+    if not (_is_text(words, ("region", "name", "percent"), ("category", "zero_reason"))
+            and REGION.fullmatch(words["region"]) and PERCENT.fullmatch(words["percent"])):
+        return False
+    percent = Decimal(words["percent"])
+    return percent <= 100 and (percent > 0 or words.get("zero_reason") in ZERO_RATES)
+
+
+def _is_exchange_rate(value):
+    return bool(_is_text(value, ("country", "from", "to", "rate"))
+                and re.fullmatch("[A-Z]{2}", value["country"]) and CODE.fullmatch(value["from"])
+                and CODE.fullmatch(value["to"]) and EXCHANGE_RATE.fullmatch(value["rate"])
+                and Decimal(value["rate"]) > 0)
+
+
 def _is_origin_list(value):
     from mojo.apps.account.services.redirect_allowlist import matches_allowlist
     return (isinstance(value, list) and len(value) <= MAX_ORIGINS and
@@ -187,12 +236,16 @@ def _is_origin_list(value):
                 and matches_allowlist(entry, [entry], source="billing") for entry in value))
 
 
-def return_url(value, issuer):
-    """Where the provider sends the customer back to. Only the issuer's own pages."""
+def return_url(value, issuer, name="return_url"):
+    """An address a customer is sent back to. Only the issuer's own pages, and the
+    page of our pay links."""
     from mojo.apps.account.services.redirect_allowlist import matches_allowlist
+    from mojo.apps.billing.services import links
+    if value and value == links.own_page():
+        return value
     if not isinstance(value, str) or len(value) > 2000 or not matches_allowlist(
             value, issuer.return_origins, source="billing"):
-        _bad("return_url is not one of the issuer's return_origins")
+        _bad(f"{name} is not one of the issuer's return_origins")
     return value
 
 

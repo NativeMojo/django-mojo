@@ -1,0 +1,22 @@
+{% comment %}
+The look of every billing email. Mail programs drop a style element, so each
+style is on its own tag. Text from people is escaped as usual.
+{% endcomment %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{{ business.name }}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background:#f3f4f6;color:#111827;font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<div style="box-sizing:border-box;max-width:560px;margin:0 auto;padding:28px;background:#fff;border-top:6px solid {{ business.brand_color|default:'#1f2937' }};overflow-wrap:anywhere">
+{% if is_test %}<p style="margin:0 0 20px;padding:8px 12px;border:2px dashed #b45309;color:#92400e;font-weight:700;text-align:center">TEST. This is not a real bill. No money is owed or paid.</p>
+{% endif %}{% if business.logo_url %}<img src="{{ business.logo_url }}" alt="{{ business.name }}" style="display:block;max-width:200px;max-height:64px;margin:0 0 20px">
+{% else %}<p style="margin:0 0 20px;font-weight:600">{{ business.name }}</p>
+{% endif %}<p>Hello {{ customer }},</p>
+{% block content %}{% endblock %}
+<p style="margin:28px 0 0;padding-top:16px;border-top:1px solid #d1d5db;font-size:14px;color:#4b5563">{% if bills %}Whoever has {{ bills|pluralize:"this link,these links" }} can open the bill, so take care who you send this to.{% endif %}{% if business.email %} Questions? Reply to this email.{% endif %}</p>
+</div>
+</body>
+</html>

@@ -33,6 +33,7 @@ class ShippingOption(Revisioned, MojoModel):
     max_days = models.PositiveSmallIntegerField(null=True, blank=True)
     regions = models.JSONField(blank=True, default=list)
     tax_category = models.CharField(max_length=64, blank=True, default="")
+    accounting_code = models.CharField(max_length=64, blank=True, default="")
     is_active = models.BooleanField(default=True, db_index=True)
 
     class Meta:
@@ -55,13 +56,13 @@ class ShippingOption(Revisioned, MojoModel):
             "list": {"fields": [
                 "id", "revision", "created", "issuer_id", "slug", "name", "speed", "currency",
                 "rule", "amount", "unit_amount", "free_over_amount", "min_days", "max_days",
-                "regions", "is_active"]},
+                "regions", "accounting_code", "is_active"]},
             "default": {
                 "fields": [
                     "id", "revision", "created", "modified", "slug", "name", "speed",
                     "description", "currency", "rule", "amount", "unit_amount",
                     "free_over_amount", "min_days", "max_days", "regions", "tax_category",
-                    "is_active"],
+                    "accounting_code", "is_active"],
                 "graphs": {"issuer": "basic"}},
         }
 

@@ -1,0 +1,20 @@
+{% load billing_text %}{% autoescape off %}{% if is_test %}TEST. This is not a real bill. No money is owed or paid.
+
+{% endif %}Hello {{ customer }},
+
+Your invoice {{ bills.0.number }} from {{ business.name }} is for {{ total_amount|money:currency }}.
+{% if how == "nothing" %}There is nothing to pay.
+{% else %}{{ balance_amount|money:currency }} is due on {{ due_on|date:"j F Y" }}.
+{% endif %}{% if how == "on_its_way" %}
+Your payment is being processed. A payment from a bank account can take a few days.
+{% elif how == "autopay" %}
+Your default payment method will be charged on {{ charge_on|date:"j F Y" }}.
+{% elif how == "instructions" and payment_instructions %}
+How to pay:
+{{ payment_instructions }}
+{% endif %}
+{% if how == "approval" %}This charge waits for your approval. Sign in to approve it, or pay it here:{% elif how == "online" %}See and pay it here:{% else %}See the invoice:{% endif %}
+{{ bills.0.url }}
+
+Whoever has this link can open the bill, so take care who you send this to.{% if business.email %} Questions? Reply to this email.{% endif %}
+{% endautoescape %}

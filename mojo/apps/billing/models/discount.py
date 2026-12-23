@@ -11,12 +11,15 @@ class Discount(Revisioned, MojoModel):
     changes no existing invoice.
 
     `ends_on` is the last day it applies. A `next_invoice_only` discount goes on
-    one invoice, which `used_on` names.
+    one invoice, which `used_on` names. One for a `subscription` covers only its
+    lines, and counts for each period whose first day is inside its dates.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
     modified = models.DateTimeField(auto_now=True, db_index=True)
     account = models.ForeignKey("billing.BillingAccount", on_delete=models.PROTECT, related_name="+")
+    subscription = models.ForeignKey("billing.Subscription", null=True, blank=True,
+                                     on_delete=models.PROTECT, related_name="+")
     name = models.CharField(max_length=128)
     percent_bps = models.PositiveIntegerField(
         null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(10000)])
@@ -45,25 +48,34 @@ class Discount(Revisioned, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = ["end"]
-        SEARCH_FIELDS = ["name"]
+        SEARCH_FIELDS = ["name", "account__name"]
         NO_SAVE_FIELDS = [
-            "modified", "revision", "account", "name", "percent_bps", "fixed_amount", "covers",
-            "starts_on", "ends_on", "next_invoice_only", "used_on", "reason", "is_active"]
+            "modified", "revision", "account", "subscription", "name", "percent_bps",
+            "fixed_amount", "covers", "starts_on", "ends_on", "next_invoice_only", "used_on",
+            "reason", "is_active"]
         GRAPHS = {
             "basic": {"fields": [
-                "id", "revision", "account_id", "name", "percent_bps", "fixed_amount", "starts_on",
-                "ends_on", "next_invoice_only", "used_on_id", "is_active"]},
-            "list": {"fields": [
-                "id", "revision", "created", "account_id", "name", "percent_bps", "fixed_amount",
-                "covers", "starts_on", "ends_on", "next_invoice_only", "used_on_id", "reason",
+                "id", "revision", "account_id", "subscription_id", "name", "percent_bps",
+                "fixed_amount", "starts_on", "ends_on", "next_invoice_only", "used_on_id",
                 "is_active"]},
+            "list": {
+                "fields": [
+                    "id", "revision", "created", "account_id", "subscription_id", "name",
+                    "percent_bps", "fixed_amount", "covers", "starts_on", "ends_on",
+                    "next_invoice_only", "used_on_id", "reason", "is_active"],
+                "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
-                    "id", "revision", "created", "modified", "name", "percent_bps", "fixed_amount",
-                    "covers", "starts_on", "ends_on", "next_invoice_only", "used_on_id", "reason",
-                    "is_active"],
+                    "id", "revision", "created", "modified", "subscription_id", "name",
+                    "percent_bps", "fixed_amount", "covers", "starts_on", "ends_on",
+                    "next_invoice_only", "used_on_id", "reason", "is_active"],
                 "graphs": {"account": "basic"}},
         }
+
+    @classmethod
+    def on_rest_list(cls, request, queryset=None):
+        queryset = cls.objects.all() if queryset is None else queryset
+        return super().on_rest_list(request, queryset.select_related("account"))
 
     @classmethod
     def create_from_request(cls, request, **kwargs):
@@ -71,7 +83,7 @@ class Discount(Revisioned, MojoModel):
         account = inputs.account(request, cls)
         data = inputs.only(request.DATA, "account", "idempotency_key", "name", "percent_bps",
                            "fixed_amount", "covers", "starts_on", "ends_on", "next_invoice_only",
-                           "reason")
+                           "subscription", "reason")
         data.pop("account")
         return approvals.run_or_ask(request, "discount", account,
                                     data.pop("idempotency_key", None), **data)

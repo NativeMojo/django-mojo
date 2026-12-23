@@ -2,10 +2,12 @@ from django.db import models
 from django.db.models import Q
 
 from mojo.models import MojoModel
+from .revisioned import MONEY
 
 
 class CreditNoteLine(models.Model, MojoModel):
-    """How much of one invoice line was credited. Read through the credit note."""
+    """How much of one invoice line was credited, and its tax on top. Read through the
+    credit note."""
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
     modified = models.DateTimeField(auto_now=True, db_index=True)
@@ -14,6 +16,7 @@ class CreditNoteLine(models.Model, MojoModel):
     invoice_line = models.ForeignKey("billing.InvoiceLine", on_delete=models.PROTECT,
                                      related_name="credits")
     net_amount = models.BigIntegerField()
+    tax_amount = models.BigIntegerField(default=0, validators=MONEY)
 
     class Meta:
         ordering = ["pk"]
@@ -34,8 +37,8 @@ class CreditNoteLine(models.Model, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = []
         SEARCH_FIELDS = ["id"]
-        NO_SAVE_FIELDS = ["modified", "credit_note", "invoice_line", "net_amount"]
-        GRAPHS = {"default": {"fields": ["id", "invoice_line_id", "net_amount"]}}
+        NO_SAVE_FIELDS = ["modified", "credit_note", "invoice_line", "net_amount", "tax_amount"]
+        GRAPHS = {"default": {"fields": ["id", "invoice_line_id", "net_amount", "tax_amount"]}}
 
     def __str__(self):
         return f"CreditNoteLine({self.pk})"

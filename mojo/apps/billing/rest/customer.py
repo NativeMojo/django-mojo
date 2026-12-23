@@ -3,34 +3,76 @@ from django.db.models import BigIntegerField
 import mojo.decorators as md
 from mojo.apps.account.services import fresh_auth
 from mojo.db.pinning import use_primary
-from mojo.apps.billing.errors import billing_errors
-from mojo.apps.billing.models import BillingAccount, Invoice, PaymentAttempt, PaymentMethod
-from mojo.apps.billing.services import attempts, inputs, methods, providers
-from mojo.apps.billing.services.customer import PAY, VIEW, accounts, find, invoices
+from mojo.apps.billing.errors import BillingError, billing_errors
+from mojo.apps.billing.models import (
+    BillingAccount, Invoice, PaymentAttempt, PaymentMethod, Subscription)
+from mojo.apps.billing.services import (
+    attempts, autopay, inputs, methods, payments, providers, subscriptions, taxes)
+from mojo.apps.billing.services.customer import (
+    CHANGE, PAY, VIEW, accounts, chosen, find, invoices, overview)
 
 # Every customer action may carry these two, also where they change nothing.
 COMMON = ("idempotency_key", "expected_revision")
 
 
-def _page(request, rows, model, **more):
+def _page(request, rows, model, ready=list, **more):
+    """`ready` gets the rows of the page, to add what their graph needs."""
     start = min(max(request.DATA.get_typed("start", 0, int), 0), BigIntegerField.MAX_BIGINT)
     size = min(max(request.DATA.get_typed("size", 10, int), 1), 100)
     return {"status": True, "count": rows.count(), "start": start, "size": size,
-            "data": model.queryset_to_dict(rows.order_by("-id")[start:start + size], "customer"), **more}
+            "data": model.queryset_to_dict(
+                ready(rows.order_by("-id")[start:start + size]), "customer"), **more}
+
+
+def _values(request, *names):
+    """A posted action. It needs a request ID, and the revision may be left out."""
+    values = inputs.only(request.DATA, *names, *COMMON)
+    key, revision = (values.pop(name, None) for name in COMMON)
+    return {**values, "key": inputs.request_key(key),
+            "expected_revision": None if revision is None else inputs.revision(revision)}
 
 
 @md.GET('my/accounts')
 @md.requires_auth()
 @billing_errors
 def on_my_accounts(request):
-    return _page(request, accounts(request, VIEW), BillingAccount)
+    """With `can`, which says what this caller may do there."""
+    def rights(rows):
+        rows = list(rows)
+        exemptions = taxes.shown_exemptions(rows)
+        pay, change = (set(accounts(request, perm).filter(
+            pk__in=[row.pk for row in rows]).values_list("pk", flat=True)) for perm in (PAY, CHANGE))
+        for row in rows:
+            row._exemptions = exemptions[row.pk]
+            row._can = {"pay": row.pk in pay,
+                        "cancel": row.pk in change and row.issuer.customer_can_cancel}
+        return rows
+    return _page(request, accounts(request, VIEW).select_related("issuer"), BillingAccount, rights)
+
+
+@md.GET('my/overview')
+@md.requires_auth()
+@billing_errors
+def on_my_overview(request):
+    account = find(accounts(request, VIEW), request.DATA.get("account"))
+    return {"status": True, "data": overview(account)}
 
 
 @md.GET('my/invoices')
 @md.requires_auth()
 @billing_errors
 def on_my_invoices(request):
-    return _page(request, invoices(request, VIEW, request.DATA.get("account")), Invoice)
+    """`open=1` leaves out what is paid."""
+    def dated(rows):
+        rows = list(rows)
+        days = autopay.charge_dates(rows)
+        for row in rows:
+            row._charge_day = days[row.pk]
+        return rows
+    rows = invoices(request, VIEW, request.DATA.get("account"))
+    if request.DATA.get_typed("open", False, bool):
+        rows = rows.filter(state="issued", balance_amount__gt=0)
+    return _page(request, rows, Invoice, dated)
 
 
 @md.GET('my/invoice/<str:uuid>')
@@ -44,16 +86,17 @@ def on_my_invoice(request, uuid):
 @md.requires_auth()
 @billing_errors
 def on_my_pay(request, uuid):
-    """Start a payment. `redirect_url` is where to send the customer, if anywhere."""
+    """Start a payment. `redirect_url` is where to send the customer, if anywhere. With
+    `embedded`, `form` is what the page needs to show the provider's form instead. With
+    `transfer` they pay by bank transfer, and the payment says where to."""
     invoice = find(invoices(request, PAY), uuid)
-    values = inputs.only(request.DATA, "return_url", "method", "amount", *COMMON)
-    revision = values.get("expected_revision")
-    attempt = attempts.start_payment(
-        invoice, values.get("return_url"), method=values.get("method"),
-        amount=values.get("amount"), key=inputs.request_key(values.get("idempotency_key")),
-        expected_revision=None if revision is None else inputs.revision(revision), request=request)
+    values = _values(request, "return_url", "method", "amount", "embedded", "transfer")
+    for name in ("embedded", "transfer"):
+        values[name] = inputs.flag(values.get(name, False), name)
+    attempt = attempts.start_payment(invoice, request=request, **values)
     return {"status": True, "data": {
-        "payment": attempt.to_dict("customer"), "redirect_url": attempt._redirect_url}}
+        "payment": attempt.to_dict("customer"), "redirect_url": attempt._redirect_url,
+        "form": attempt._form}}
 
 
 @md.GET('my/payment/<str:uuid>')
@@ -115,3 +158,81 @@ def on_my_default_method(request, uuid):
 @billing_errors
 def on_my_remove_method(request, uuid):
     return _change_method(request, uuid, methods.remove)
+
+
+def _change_invoice(request, uuid, call, *names):
+    invoice = find(invoices(request, PAY), uuid)
+    values = _values(request, *names)
+    attempts.run(lambda: call(invoice, request=request, **values))
+    return {"status": True, "data": Invoice.objects.get(pk=invoice.pk).to_dict("customer_detail")}
+
+
+@md.POST('my/approve_charge/<str:uuid>')
+@md.requires_auth()
+@billing_errors
+def on_my_approve_charge(request, uuid):
+    """Let autopay charge a bill that waits for approval."""
+    return _change_invoice(request, uuid, autopay.approve)
+
+
+@md.POST('my/use_credit/<str:uuid>')
+@md.requires_auth()
+@billing_errors
+def on_my_use_credit(request, uuid):
+    return _change_invoice(request, uuid, payments.use_credit, "amount")
+
+
+def _autopay(account):
+    consent, method = autopay.find(account), autopay.find_method(account)
+    text, version = autopay.text(account)
+    return {"status": True, "data": {
+        "enabled": consent is not None, "max_amount": consent and consent.max_amount,
+        "starts_on": consent and consent.starts_on.isoformat(),
+        "method": method and method.to_dict("customer"), "text": text, "version": version}}
+
+
+@md.GET('my/autopay')
+@md.requires_auth()
+@billing_errors
+def on_my_autopay(request):
+    """`text` is always what the customer would agree to now."""
+    return _autopay(find(accounts(request, VIEW), request.DATA.get("account")))
+
+
+@md.POST('my/autopay')
+@md.requires_auth()
+@billing_errors
+def on_my_autopay_change(request):
+    """Turning it off asks for no login, so that nothing is in the way of a no."""
+    account = find(accounts(request, PAY), request.DATA.get("account"))
+    values = _values(request, "account", "enabled", "version", "max_amount")
+    if inputs.flag(values.get("enabled"), "enabled"):
+        fresh_auth.require_fresh(request, 900)
+        autopay.turn_on(account, values.get("version"), values.get("max_amount"),
+                        key=values["key"], request=request)
+    else:
+        autopay.turn_off(account, key=values["key"], request=request)
+    return _autopay(account)
+
+
+@md.GET('my/subscriptions')
+@md.requires_auth()
+@billing_errors
+def on_my_subscriptions(request):
+    rows = Subscription.objects.filter(
+        account__in=chosen(request, VIEW, request.DATA.get("account")))
+    return _page(request, Subscription.for_list(rows), Subscription)
+
+
+@md.POST('my/cancel/<str:uuid>')
+@md.requires_auth()
+@billing_errors
+def on_my_cancel(request, uuid):
+    """End a subscription with the period that is paid."""
+    row = find(Subscription.objects.filter(account__in=accounts(request, CHANGE)), uuid)
+    if not row.account.issuer.customer_can_cancel:
+        raise BillingError("not_supported", "Ask the business to end this subscription")
+    fresh_auth.require_fresh(request, 900)
+    values = _values(request, "reason")
+    attempts.run(lambda: subscriptions.cancel(row, request=request, **values))
+    return {"status": True, "data": Subscription.objects.get(pk=row.pk).to_dict("customer")}

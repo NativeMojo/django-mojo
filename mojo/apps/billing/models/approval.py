@@ -4,12 +4,13 @@ from django.db.models import Q
 from mojo.apps.account.services import fresh_auth, group_hierarchy
 from mojo.helpers import dates
 from mojo.models import MojoModel
+from .event import name_of
 from .issuer import IssuerProfile
 from .revisioned import CURRENCY, Revisioned
 
 KINDS = [
     ("manual_payment", "Manual payment"), ("goodwill", "Goodwill credit"),
-    ("payment_return", "Returned payment"), ("credit_note", "Credit note"),
+    ("payment_return", "Returned payment"), ("refund", "Refund"), ("credit_note", "Credit note"),
     ("discount", "Discount"), ("pending_item", "Charge for the next invoice"),
     ("invoice_issue", "Issue an invoice"), ("limit_change", "Approval limit"),
 ]
@@ -59,14 +60,15 @@ class ApprovalRequest(Revisioned, MojoModel):
 
     class RestMeta:
         GROUP_FIELD = "account__group"
-        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments", "approve_money"]
+        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments", "refund_payments",
+                      "approve_money"]
         CREATE_PERMS = ["approve_money"]
         SAVE_PERMS = ["approve_money"]
         CAN_CREATE = False
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = ["approve", "reject"]
-        SEARCH_FIELDS = ["kind", "reason"]
+        SEARCH_FIELDS = ["kind", "reason", "account__name"]
         SENSITIVE_FIELDS = ["request_key", "fingerprint"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "issuer", "account", "invoice", "payment", "kind", "values",
@@ -82,15 +84,24 @@ class ApprovalRequest(Revisioned, MojoModel):
                 "fields": ["id", "revision", "created", "issuer_id", "account_id", "invoice_id",
                            "payment_id", "kind", "amount", "currency", "reason", "expires_at",
                            "requested_by_id", "decided_by_id", "decided_at"],
-                "extra": [("shown_status", "status")]},
+                "extra": [("shown_status", "status"), ("bill_number", "invoice_number"),
+                          ("asked_by", "requested_by_name"), ("settled_by", "decided_by_name")],
+                "graphs": {"account": "name"}},      # `approve_money` reads no accounts
             "default": {
                 "fields": ["id", "revision", "created", "modified", "account_id", "invoice_id",
                            "payment_id", "kind", "values", "amount", "currency", "reason",
                            "expires_at", "requested_by_id", "requested_actor", "decided_by_id",
                            "decided_actor", "decided_at", "decision_reason", "error", "result_id"],
-                "extra": [("shown_status", "status")],
+                "extra": [("shown_status", "status"), ("bill_number", "invoice_number"),
+                          ("asked_by", "requested_by_name"), ("settled_by", "decided_by_name")],
                 "graphs": {"issuer": "basic"}},
         }
+
+    @classmethod
+    def on_rest_list(cls, request, queryset=None):
+        queryset = cls.objects.all() if queryset is None else queryset
+        return super().on_rest_list(request, queryset.select_related(
+            "account", "invoice", "requested_by", "decided_by"))
 
     def lock_stored(self):
         """The row as stored, under the lock its call takes."""
@@ -106,6 +117,15 @@ class ApprovalRequest(Revisioned, MojoModel):
         if self.state == "waiting" and self.expires_at <= dates.utcnow():
             return "expired"
         return self.state
+
+    def bill_number(self):
+        return self.invoice and self.invoice.number
+
+    def asked_by(self):
+        return name_of(self.requested_by, self.requested_actor)
+
+    def settled_by(self):
+        return name_of(self.decided_by, self.decided_actor)
 
     def _decide(self, call, value, *names):
         from mojo.apps.billing.services import attempts, inputs

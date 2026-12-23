@@ -1,12 +1,14 @@
 """What a signed-in customer may see and pay. Nothing in the request widens it."""
-from django.db.models import Q
+from django.db.models import F, Q, Sum
 
 from mojo.helpers.request import is_key_backed_session, is_request_user, restricted_identity
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import BillingAccount, Invoice
+from mojo.apps.billing.services import recurring
 
 VIEW = "view_account_billing"
 PAY = "pay_account_billing"
+CHANGE = "change_account_plan"
 
 
 def group_ids(request, perm):
@@ -44,9 +46,28 @@ def find(rows, uuid):
     raise BillingError("not_found", "Not found")
 
 
+def chosen(request, perm, account=None):
+    """The accounts a list is about: the one it names, or all of the caller's."""
+    mine = accounts(request, perm)
+    return mine if account is None else [find(mine, account)]
+
+
 def invoices(request, perm, account=None):
     """Numbered invoices only, which hides drafts and voided drafts."""
-    mine = accounts(request, perm)
-    if account is not None:
-        mine = [find(mine, account)]
-    return Invoice.objects.filter(account__in=mine, number__isnull=False)
+    return Invoice.objects.filter(account__in=chosen(request, perm, account), number__isnull=False)
+
+
+def overview(account):
+    """What an account owes, and what comes next. With `plus_tax` that is before tax,
+    because no tax service is asked about an estimate."""
+    owed = Invoice.objects.filter(account=account, state="issued", balance_amount__gt=0)
+    # Late as in Invoice.shown_status: not when all of it is on its way.
+    late = owed.filter(due_on__lt=account.issuer.local_day(), balance_amount__gt=F("pending_amount"))
+
+    def total(rows):
+        return rows.aggregate(total=Sum("balance_amount"))["total"] or 0
+    day, amount = recurring.upcoming(account) or (None, None)
+    return {"currency": account.currency, "balance_amount": total(owed), "overdue_amount": total(late),
+            "credit_amount": account.credit_amount,
+            "next_invoice": day and {"date": day.isoformat(), "estimated_amount": amount,
+                                     "plus_tax": bool(account.issuer.tax_provider)}}

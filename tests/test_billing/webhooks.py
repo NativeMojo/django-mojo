@@ -126,9 +126,10 @@ def test_held_incidents(opts):
         attempt = w.start(w.issued(account))
         sandbox.complete(attempt.provider_ref, "succeeded")
         assert _handle(_receive(sandbox, "payment", attempt.provider_ref)) == ("done", ""), "paid"
-        sandbox.complete(attempt.provider_ref, "returned", 40)
+        sandbox.change(attempt.provider_ref, status="failed")
         for _ in range(2):
-            assert _handle(_receive(sandbox, "payment", attempt.provider_ref)) == ("held", "part_returned"), "a part"
+            assert _handle(_receive(sandbox, "payment", attempt.provider_ref)) == ("held", "went_back"), \
+                "it was paid, and now it never was"
         found = Event.objects.filter(category="billing:webhook_held", metadata__attempt=attempt.pk)
         assert found.count() == 1, f"one for this payment, got {found.count()}"
         assert found.get().group_id is None, "and not for the customer's group"
@@ -150,15 +151,16 @@ def test_what_it_names(opts):
             ("a payment with a reference we never gave", "payment", unknown.ref, ("held", "not_found")),
             ("a payment nobody has", "payment", "fcs_gone", ("held", "not_found")),
             ("something billing does not read yet", "dispute", "fdp_1", ("ignored", "")),
-            ("a customer billing does not know", "methods", "fcus_x", ("ignored", ""))):
+            ("a customer billing does not know", "methods", "fcus_x", ("ignored", "")),
+            ("money of a customer billing does not know", "funds", "fcus_x", ("ignored", ""))):
         assert _handle(_receive(sandbox, kind, ref)) == expected, why
     sandbox.complete(attempt.provider_ref, "succeeded")
     paid = _receive(sandbox, "payment", sandbox.payment(attempt.provider_ref).payment_ref)
     assert _handle(paid) == ("done", ""), "the other name of the same payment works too"
     assert bt.fresh(attempt).status == "succeeded", "and it is recorded"
     sandbox.complete(attempt.provider_ref, "returned", 40)
-    assert _handle(_receive(sandbox, "payment", attempt.provider_ref)) == ("held", "part_returned"), \
-        "a part return needs a person"
+    assert _handle(_receive(sandbox, "payment", attempt.provider_ref)) == ("done", ""), "a part that went back too"
+    assert bt.fresh(attempt.invoice).balance_amount == 40, "is owed again"
     bt.assert_books(account)
 
 

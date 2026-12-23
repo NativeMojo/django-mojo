@@ -9,15 +9,6 @@ def _body(**values):
     return {"return_url": bt.PAGE, "idempotency_key": bt.new_key(), **values}
 
 
-def _saved(sandbox, account, kind="card"):
-    from mojo.apps.billing.models import PaymentMethod
-    from mojo.apps.billing.services import methods
-    customer = methods.customer(account, sandbox.row)
-    ref = sandbox.add_method(customer.provider_ref, kind)
-    methods.sync(customer)
-    return PaymentMethod.objects.get(provider_ref=ref)
-
-
 @th.django_unit_test("customer pays: who may start a payment, and who may see it")
 def test_who(opts):
     w = bt.World(opts, "pay-who")
@@ -71,8 +62,9 @@ def test_whole_way(opts):
     assert caller.get(f"my/invoice/{bill.uuid}").json["data"]["can_pay_online"] is True, "there is a pay button"
     body = _body(expected_revision=bt.fresh(bill).revision)
     got = caller.post(f"my/pay/{bill.uuid}", body).json["data"]
-    assert set(got) == {"payment", "redirect_url"} and set(got["payment"]) == {
-        "uuid", "status", "amount", "currency"}, f"nothing more than this: {got}"
+    assert set(got) == {"payment", "redirect_url", "form"} and set(got["payment"]) == {
+        "uuid", "status", "amount", "currency", "transfer"}, f"nothing more than this: {got}"
+    assert got["form"] is None, f"a form only when it is asked for: {got}"
     assert (got["payment"]["status"], got["payment"]["amount"]) == ("waiting", 100), f"{got}"
     again = caller.post(f"my/pay/{bill.uuid}", body).json["data"]
     assert again == got, f"a double click gets the same page: {again}"
@@ -83,7 +75,7 @@ def test_whole_way(opts):
     def status():
         PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
         answer = caller.get(path)
-        assert set(answer.json["data"]) == {"uuid", "status", "amount", "currency"}, f"{answer.json}"
+        assert set(answer.json["data"]) == {"uuid", "status", "amount", "currency", "transfer"}, f"{answer.json}"
         return answer.json["data"]["status"]
     assert status() == "waiting", "coming back proves nothing"
     sandbox.complete(attempt.provider_ref, "submitted")
@@ -105,6 +97,81 @@ def test_whole_way(opts):
     from mojo.apps.billing.services import attempts
     attempts.sync(attempt)
     assert caller.get(path).json["data"]["status"] == "returned", "and when the bank takes it back"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("customer pays: by bank transfer, with nobody sent to another page")
+def test_transfer(opts):
+    from mojo.apps.billing.models import PaymentAttempt
+    from mojo.apps.billing.services import attempts
+    w = bt.World(opts, "pay-transfer", bank_transfer_min_amount=5000)
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    small, bill, theirs = w.issued(account, 4999), w.issued(account, 5000), w.issued(w.account(mode="test"), 5000)
+    caller, body = w.signed_in(w.member(group, SEE, PAY)), {"transfer": True, "idempotency_key": bt.new_key()}
+
+    def shown(invoice):
+        data = caller.get(f"my/invoice/{invoice.uuid}").json["data"]
+        return data["status"], data["pay_with"], data["transfer"]
+    assert shown(small)[1] == ["card", "bank_debit"], f"below the amount it is not offered: {shown(small)}"
+    assert shown(bill)[1] == ["card", "bank_debit", "bank_transfer"], f"from there it is: {shown(bill)}"
+    for who, sender, invoice in (("another customer's bill", caller, theirs),
+                                 ("who may only look", w.signed_in(w.member(group, SEE)), bill)):
+        assert bt.answer(sender.post(f"my/pay/{invoice.uuid}", body)) == (404, "not_found"), who
+    assert bt.answer(caller.post(f"my/pay/{small.uuid}", body)) == (422, "over_limit"), "and refused when asked for"
+    path = f"my/pay/{bill.uuid}"
+    got = caller.post(path, body).json["data"]
+    attempt = PaymentAttempt.objects.get(invoice=bill)
+    assert (got["redirect_url"], got["form"], got["payment"]["status"]) == (None, None, "awaiting_transfer"), f"{got}"
+    assert got["payment"]["transfer"] == attempt.waiting_transfer(), f"where to send it: {got}"
+    assert caller.post(path, body).json["data"] == got, "a double click gets the same"
+    assert PaymentAttempt.objects.filter(account=account).count() == 1, "one payment"
+    sandbox.fund(attempt.customer.provider_ref, 2000)
+    attempts.sync(attempt)
+    status, ways, transfer = shown(bill)
+    assert (status, len(ways), transfer["missing_amount"]) == ("open", 3, 3000), f"a part of it is not paid: {transfer}"
+    card = caller.post(path, _body()).json["data"]
+    assert card["redirect_url"] and bt.fresh(attempt).status == "canceled", "they may pay by card instead"
+    sandbox.complete(PaymentAttempt.objects.get(uuid=card["payment"]["uuid"]).provider_ref, "succeeded")
+    assert caller.post(path, _body()).status_code == 409 and shown(bill) == ("paid", [], None), f"{shown(bill)}"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("customer pays: in the provider's form on the project's own page")
+def test_form(opts):
+    from django.db.models import Q
+    from mojo.apps.billing.models import BillingProvider, PaymentAttempt
+    from mojo.apps.logit.models import Log
+    w = bt.World(opts, "pay-form")
+    sandbox, group = w.provider(), w.group()
+    account = w.account(group, mode="test")
+    bill, theirs = w.issued(account), w.issued(w.account(mode="test"))
+    caller, path, body = w.signed_in(w.member(group, SEE, PAY)), f"my/pay/{bill.uuid}", _body(embedded=True)
+    for who, sender, invoice in (("another customer's bill", caller, theirs),
+                                 ("who may only look", w.signed_in(w.member(group, SEE)), bill)):
+        assert bt.answer(sender.post(f"my/pay/{invoice.uuid}", body)) == (404, "not_found"), who
+    assert bt.answer(caller.post(path, {**body, "embedded": "yes"})) == (400, "invalid_field"), "true or false"
+    assert not PaymentAttempt.objects.filter(account=account).exists(), "a refused one leaves nothing"
+    got = caller.post(path, body).json["data"]
+    attempt = PaymentAttempt.objects.get(uuid=got["payment"]["uuid"])
+    secret = sandbox.payment(attempt.provider_ref).form_secret
+    assert (got["redirect_url"], got["payment"]["status"]) == (None, "waiting") and got["form"] == {
+        "provider": "fake", "client_secret": secret, "public_key": sandbox.row.public_key}, f"{got}"
+    assert caller.post(path, body).json["data"] == got, "closed and opened again, it is the same form"
+    for where in (f"my/payment/{attempt.uuid}", f"my/invoice/{bill.uuid}"):
+        assert secret not in str(caller.get(where).response), f"{where} shows the form's secret"
+    assert secret not in str(w.staff().get(f"attempt/{attempt.pk}").response), "nor do staff see it"
+    found = Log.objects.filter(Q(log__contains=secret) | Q(payload__contains=secret))
+    assert not found.exists(), f"it is in the log: {list(found.values_list('path', 'kind'))[:3]}"
+    assert Log.objects.filter(path__contains=path).exists(), "the call itself is in the log, or this proves nothing"
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
+    assert caller.get(f"my/payment/{attempt.uuid}").json["data"]["status"] == "cleared", "only this says it is paid"
+    BillingProvider.objects.filter(pk=sandbox.row.pk).update(public_key="")
+    path, body = f"my/pay/{w.issued(account).uuid}", _body(embedded=True)
+    assert bt.answer(caller.post(path, body)) == (400, "not_supported"), "no form here"
+    got = caller.post(path, {**body, "embedded": False}).json["data"]
+    assert got["redirect_url"] and got["form"] is None, f"so the page asks for the provider's: {got}"
     bt.assert_books(account)
 
 
@@ -184,7 +251,7 @@ def test_methods(opts):
     assert [set(row) for row in rows] == [{
         "uuid", "kind", "brand", "last4", "exp_month", "exp_year", "is_default", "needs_action"}], f"{rows}"
     assert rows[0]["is_default"] is True and card not in str(rows), "the first is the default, by our own id"
-    bank, theirs = _saved(sandbox, account, "bank"), _saved(sandbox, other)
+    bank, theirs = w.save_method(sandbox, account, "bank"), w.save_method(sandbox, other)
     old = w.signed_in(person, age=1000)
     for name in ("default_method", "remove_method"):
         path = f"my/{name}/{bank.uuid}"
@@ -277,7 +344,9 @@ def test_button(opts):
     bill, caller = w.issued(account), w.signed_in(w.member(group, SEE, PAY))
 
     def shown():
-        return (caller.get(f"my/invoice/{bill.uuid}").json["data"]["can_pay_online"],
+        data = caller.get(f"my/invoice/{bill.uuid}").json["data"]
+        assert bool(data["pay_with"]) is data["can_pay_online"], f"a button for each way, or none: {data['pay_with']}"
+        return (data["can_pay_online"],
                 caller.get("my/methods", account=account.uuid).json["can_save"])
     assert shown() == (True, True), "both work"
     IssuerProfile.objects.filter(pk=w.issuer.pk).update(return_origins=[])

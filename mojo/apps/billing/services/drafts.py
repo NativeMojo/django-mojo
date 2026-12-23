@@ -8,24 +8,26 @@ import json
 
 from django.db import transaction
 
-from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Discount, Invoice, InvoiceLine, PendingItem
-from mojo.apps.billing.services import discounts, inputs, ledger, pending, pricing, shipping
+from mojo.apps.billing.services import (
+    discounts, inputs, ledger, pending, pricing, shipping, sources, taxes)
 
-PRICES = ["list_amount", "discount_amount", "waived_amount", "net_amount", "discounts"]
+PRICES = ["list_amount", "discount_amount", "waived_amount", "net_amount", "discounts",
+          *taxes.LINE_FIELDS]
 
 
 def _line(position, values):
     # quantity goes in as text, because JSON gives a float: 1.15 x 10 is 12, not 11.
     values = inputs.only(values, "kind", "description", "quantity", "unit_amount",
-                         "tax_category", "detail")
+                         "tax_category", "accounting_code", "detail")
     if values.get("kind") == pricing.SHIPPING:
         raise BillingError("invalid_field", "Shipping is set with a shipping option")
     line = InvoiceLine(
         position=position, kind=values.get("kind", "item"),
         description=values.get("description", ""), quantity=str(values.get("quantity")),
         tax_category=values.get("tax_category", ""), detail=values.get("detail", {}),
+        accounting_code=values.get("accounting_code", ""),
         unit_amount=inputs.amount(values.get("unit_amount"), "unit_amount"))
     inputs.clean(line)
     return line
@@ -38,19 +40,30 @@ def _next(rows, field):
 
 def _copy(discount, taken):
     """A discount as a draft keeps it. `discount` is empty when it was added by hand."""
-    return {"key": _next(taken, "key"), "discount": discount.pk,
+    copy = {"key": _next(taken, "key"), "discount": discount.pk,
             **{name: getattr(discount, name) for name in discounts.TERMS}}
+    if discount.subscription_id:
+        copy.update(subscription=discount.subscription_id, starts_on=_iso(discount.starts_on),
+                    ends_on=_iso(discount.ends_on))
+    return copy
+
+
+def _iso(day):
+    return day and day.isoformat()
 
 
 def price(invoice, lines):
-    """Set every amount on a draft. Returns its lines, shipping last."""
+    """Set every amount on a draft, before tax. Returns its lines, shipping last."""
     lines = [line for line in lines if line.kind != pricing.SHIPPING]
     if invoice.shipping:
         lines.append(shipping.line(invoice.shipping, lines, _next(lines, "position")))
     for line in lines:
-        line.list_amount = pricing.line_amount(line.quantity, line.unit_amount)
-    priced = pricing.price([{"kind": line.kind, "amount": line.list_amount} for line in lines],
-                           invoice.discounts, invoice.shipping.get("free_over_amount"))
+        if line.subscription_id is None:    # a period's line has its share of the price
+            line.list_amount = pricing.line_amount(line.quantity, line.unit_amount)
+    priced = pricing.price(
+        [{"kind": line.kind, "amount": line.list_amount, "subscription": line.subscription_id,
+          "start": _iso(line.period_start)} for line in lines],
+        invoice.discounts, invoice.shipping.get("free_over_amount"))
     for line, found in zip(lines, priced):
         line.waived_amount, line.net_amount = found["waived"], found["net"]
         line.discount_amount = found["discount"]
@@ -60,38 +73,42 @@ def price(invoice, lines):
     invoice.subtotal_amount = sum(line.list_amount for line in goods)
     invoice.discount_amount = sum(line.discount_amount for line in goods)
     invoice.shipping_amount = sum(line.net_amount for line in lines[len(goods):])
-    invoice.total_amount = (invoice.subtotal_amount - invoice.discount_amount
-                            + invoice.shipping_amount)
+    taxes.reset(invoice, lines)
     inputs.clean(invoice)
     return lines
 
 
 def build(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False,
-          **fields):
-    """A priced draft and its lines, not saved. It takes the discounts in force
-    today, and with `include_pending` what waits for the next invoice."""
-    invoice = Invoice(account=account, issuer_id=account.issuer_id, mode=account.mode,
+          made=(), day=None, **fields):
+    """A priced draft and its lines, not saved. It takes the discounts in force on
+    `day`, or today, and with `include_pending` what waits for the next invoice.
+    `made` are ready subscription lines. They come first, and with `include_pending`
+    the project's own lines for their periods follow."""
+    invoice = Invoice(account=account, issuer=account.issuer, mode=account.mode,
                       currency=account.currency, ship_to={} if ship_to is None else ship_to, **fields)
     include_pending = inputs.flag(include_pending, "include_pending")
-    rows = [_line(position, values)
-            for position, values in enumerate(inputs.rows(lines, "lines"), 1)]
+    rows = list(made)
+    for position, line in enumerate(rows, 1):
+        line.position = position
+    added = sources.lines(account, day, made) if made and include_pending else ()
+    for values in [*added, *inputs.rows(lines, "lines")]:
+        rows.append(_line(len(rows) + 1, values))
     for item in pending.waiting(account) if include_pending else ():
         rows.append(InvoiceLine(
             position=len(rows) + 1, kind="charge", description=item.description,
             quantity=item.quantity, unit_amount=item.unit_amount, detail=item.detail,
-            tax_category=item.tax_category))
+            tax_category=item.tax_category, accounting_code=item.accounting_code))
         rows[-1].pending = item
     if not rows:
         raise BillingError("invalid_field", "lines must be a list with at least one line")
-    invoice.discounts = _discounts(account, discounts, include_pending)
+    invoice.discounts = _discounts(account, discounts, include_pending, made, day)
     if shipping is not None:
         _set_shipping(account, invoice, ship_to, **inputs.only(shipping, "option", "weight", "amount"))
     return invoice, price(invoice, rows)
 
 
-def _discounts(account, posted, include_pending):
-    today = dates.get_local_time(account.issuer.timezone).date()
-    found = discounts.in_force(account, today, include_pending)
+def _discounts(account, posted, include_pending, made, day):
+    found = discounts.in_force(account, day or account.issuer.local_day(), include_pending, made)
     for values in inputs.rows(posted, "discounts"):
         found.append(discounts.read(account, **inputs.only(values, *discounts.TERMS)))
     copies = []

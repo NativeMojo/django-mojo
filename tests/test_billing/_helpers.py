@@ -7,6 +7,13 @@ from objict import objict
 STAFF = ["view_billing", "manage_billing", "record_payments"]
 PAGE = "https://shop.example.com/billing"      # where a customer comes back to
 JOBS = "mojo.apps.billing.asyncjobs."
+# XA-NO taxes everything, XA-SO taxes no software, XA-ZE has no such tax, XB has VAT.
+TAX_RATES = [
+    {"region": "XA-NO", "name": "Sales tax", "percent": "8.25"},
+    {"region": "XA-SO", "name": "Sales tax", "percent": "10"},
+    {"region": "XA-SO", "category": "software", "name": "Sales tax", "percent": "0", "zero_reason": "product_exempt"},
+    {"region": "XA-ZE", "name": "Sales tax", "percent": "0", "zero_reason": "no_tax_here"},
+    {"region": "XB", "name": "VAT", "percent": "20.00", "reverse_charge": True}]
 
 
 def new_key():
@@ -21,11 +28,17 @@ def reset(name):
     """Delete a test's rows. Every link is PROTECT, so the order matters."""
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
-        ApprovalRequest, BillingAccount, BillingEvent, BillingProvider, CreditNote, CreditNoteLine,
-        Discount, Invoice, InvoiceLine, IssuerProfile, NumberSequence, Payment, PaymentAllocation,
-        PaymentAttempt, PaymentMethod, PendingItem, ProviderCustomer, ProviderEvent, ShippingOption)
+        AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
+        BillingProvider, CreditNote, CreditNoteLine, Discount, Dispute, GuestLink, Invoice, InvoiceLine,
+        IssuerProfile, Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod,
+        Payout, PayoutItem, PendingItem, Plan, PlanPrice, ProviderCustomer, ProviderEvent, Refund,
+        ShippingOption, Subscription, TaxExemption, TaxRecord)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
+    TaxRecord.objects.filter(invoice__account__in=accounts).delete()
+    TaxExemption.objects.filter(account__in=accounts).delete()
+    Notice.objects.filter(account__in=accounts).delete()
+    AccountingLink.objects.filter(connection__issuer__in=issuers).delete()
     BillingEvent.objects.filter(issuer__in=issuers).delete()
     ApprovalRequest.objects.filter(issuer__in=issuers).delete()
     CreditNoteLine.objects.filter(credit_note__account__in=accounts).delete()
@@ -34,9 +47,18 @@ def reset(name):
     Discount.objects.filter(account__in=accounts).delete()
     ShippingOption.objects.filter(issuer__in=issuers).delete()
     PaymentAllocation.objects.filter(payment__account__in=accounts).delete()
+    PayoutItem.objects.filter(payout__provider__issuer__in=issuers).delete()
+    Payout.objects.filter(provider__issuer__in=issuers).delete()
+    Refund.objects.filter(account__in=accounts).delete()
+    Dispute.objects.filter(account__in=accounts).delete()
     InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
+    Subscription.objects.filter(account__in=accounts).delete()
+    PlanPrice.objects.filter(plan__issuer__in=issuers).delete()
+    Plan.objects.filter(issuer__in=issuers).delete()
+    AutopayConsent.objects.filter(account__in=accounts).delete()
     Payment.objects.filter(account__in=accounts).delete()
     PaymentAttempt.objects.filter(account__in=accounts).delete()
+    GuestLink.objects.filter(invoice__account__in=accounts).delete()
     Invoice.objects.filter(account__in=accounts).delete()
     PaymentMethod.objects.filter(account__in=accounts).delete()
     ProviderCustomer.objects.filter(account__in=accounts).delete()
@@ -44,6 +66,7 @@ def reset(name):
     BillingProvider.objects.filter(issuer__in=issuers).delete()
     accounts.delete()
     NumberSequence.objects.filter(issuer__in=issuers).delete()
+    AccountingConnection.objects.filter(issuer__in=issuers).delete()
     issuers.delete()
     for group in Group.objects.filter(name__startswith=name).order_by("-id"):
         group.delete()
@@ -68,12 +91,19 @@ class Caller:
 
 
 class World:
-    def __init__(self, opts, name, **issuer):
+    def __init__(self, opts, name, tax="", **issuer):
+        """With `tax` the business adds it: at its own TAX_RATES (`fixed`), or at the same
+        rates by the fake tax service, whose sandbox is `self.tax`."""
         self.name = f"bill-{name}-"
         self.client = opts.client
         self.count = 0
         reset(self.name)
-        self.issuer = self.new_issuer(**issuer)
+        self.issuer = self.new_issuer(**{"tax_provider": tax, "tax_rates": TAX_RATES if tax else [], **issuer})
+        if tax == "fake":
+            from mojo.apps.billing.services.tax.fake import TaxSandbox
+            row = self.provider().row
+            self.tax = TaxSandbox(row.account_ref)
+            self.tax.row = row
 
     def _next(self):
         self.count += 1
@@ -135,8 +165,23 @@ class World:
         row = BillingProvider.objects.create(issuer=issuer, kind="fake", mode="test")
         sandbox = fake.Sandbox(made.account_ref)
         sandbox.secret = made.webhook_secret
-        sandbox.row = keys.set_keys(row, api_key=made.api_key, webhook_secret=made.webhook_secret)
+        sandbox.row = keys.set_keys(row, api_key=made.api_key, webhook_secret=made.webhook_secret,
+                                    public_key=made.public_key)
         return sandbox
+
+    def books(self, issuer=None, starts_on="2020-01-01"):
+        """The books of a fake accounting connection, with its stored `row` and its
+        `connector`. Redis may still hold those of an earlier database, so they start empty."""
+        from datetime import date
+        from mojo.apps.billing.models import AccountingConnection
+        from mojo.apps.billing.services.accounting import fake
+        row = AccountingConnection.objects.create(
+            issuer=issuer or self.issuer, kind="fake", mode="test", starts_on=date.fromisoformat(starts_on))
+        connector = fake.FakeConnector(mode="test", ref=str(row.pk))
+        books = connector.books
+        books.clear()
+        books.row, books.connector = row, connector
+        return books
 
     def start(self, invoice, **fields):
         """Start an online payment, as a customer's request does."""
@@ -153,6 +198,53 @@ class World:
         return ShippingOption.objects.create(
             issuer=self.issuer, slug=slug, **{"name": "Ground", "currency": self.issuer.currency,
                                               "amount": 750, **fields})
+
+    def plan(self, *prices, issuer=None, **fields):
+        """A monthly plan. `prices` are an amount since 2020, or (amount, first day) pairs."""
+        from mojo.apps.billing.models import Plan
+        from mojo.apps.billing.services import plans
+        issuer = issuer or self.issuer
+        plan = Plan.objects.create(issuer=issuer, **{
+            "slug": self._next(), "name": "Kiosk plan", "interval": "month", **fields})
+        for price in prices or (9900,):
+            amount, day = price if isinstance(price, tuple) else (price, "2020-01-01")
+            plan = plans.add_price(plan, issuer.currency, amount, day)
+        return plan
+
+    def subscribe(self, account, plan, starts_on=None, **fields):
+        """`today` is the first day, unless it is given."""
+        from datetime import date
+        from mojo.apps.billing.services import subscriptions
+        if starts_on:
+            fields.setdefault("today", date.fromisoformat(starts_on))
+        return subscriptions.subscribe(account, plan, starts_on=starts_on, **fields)
+
+    def run(self, account, *days):
+        """The billing run of one account, as it goes on each of these days. Its events
+        get that day too, because autopay counts from the day a payment failed."""
+        from datetime import date
+        from mojo.apps.billing.models import BillingEvent
+        from mojo.apps.billing.services import recurring
+        for day in days:
+            before = [event.pk for event in BillingEvent.objects.filter(account=account)]
+            recurring.run_account(account.pk, date.fromisoformat(day))
+            BillingEvent.objects.filter(account=account).exclude(pk__in=before).update(
+                created=f"{day}T12:00Z")
+
+    def save_method(self, sandbox, account, kind="card", **values):
+        """A method the customer saved. The first one is the default."""
+        from mojo.apps.billing.models import PaymentMethod
+        from mojo.apps.billing.services import methods
+        customer = methods.customer(account, sandbox.row)
+        ref = sandbox.add_method(customer.provider_ref, kind, **values)
+        methods.sync(customer)
+        return PaymentMethod.objects.get(provider_ref=ref)
+
+    def agree(self, account, starts_on="2020-01-01", **fields):
+        """Turn autopay on, for invoices due from `starts_on`."""
+        from datetime import date
+        from mojo.apps.billing.services import autopay
+        return autopay.turn_on(account, autopay.text(account)[1], today=date.fromisoformat(starts_on), **fields)
 
     def issued(self, account, amount=100, **fields):
         from mojo.apps.billing.services import invoices
@@ -223,10 +315,12 @@ def at_once(count, call):
 
 
 def assert_books(account):
-    """Recompute every balance on the account from its allocation rows."""
+    """Recompute every balance on the account from its allocation rows, and what it owes
+    from its accounting documents."""
     from django.db.models import Sum
-    from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt
-    account, credit = fresh(account), 0
+    from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAttempt
+    from mojo.apps.billing.services.accounting import documents
+    account, credit, all_owed, short = fresh(account), 0, 0, 0
     invoice_attempts = PaymentAttempt.objects.filter(account=account)
     for attempt in invoice_attempts:
         paid = [(p.amount, p.currency) for p in Payment.objects.filter(attempt=attempt)]
@@ -237,29 +331,51 @@ def assert_books(account):
         assert all(row["net"] >= 0 for row in rows), \
             f"payment {payment.pk} took back more of one kind than it put on an invoice: {list(rows)}"
         net = sum(row["net"] for row in rows)
-        expected = payment.amount - net if payment.state == "cleared" else 0
-        assert payment.unused_amount == expected, \
-            f"payment {payment.pk} unused is {payment.unused_amount}, rows say {expected}"
-        assert payment.state == "cleared" or net == 0, \
-            f"returned payment {payment.pk} still covers {net}"
+        refunded = sum(row.amount for row in payment.refunds.exclude(status="failed"))
+        returned = sum(row.taken_amount for row in payment.disputes.all())
+        if payment.state == "returned" and not payment.attempt_id:
+            returned = payment.amount       # by staff, always whole
+        assert (payment.refunded_amount, payment.returned_amount) == (refunded, returned), \
+            f"payment {payment.pk} says {payment.refunded_amount} and {payment.returned_amount} went back, " \
+            f"rows say {refunded} and {returned}"
+        assert (payment.state == "returned") == (returned > 0 and refunded + returned >= payment.amount), \
+            f"payment {payment.pk} is {payment.state} with {returned} returned and {refunded} refunded"
+        left = payment.amount - net - refunded - returned
+        assert (payment.unused_amount, payment.shortfall_amount) == (max(left, 0), max(-left, 0)), \
+            f"payment {payment.pk} has {payment.unused_amount} unused and is {payment.shortfall_amount} short, " \
+            f"rows say {left}"
         credit += payment.unused_amount
+        short += payment.shortfall_amount
+    billed = []
     for invoice in Invoice.objects.filter(account=account):
         net = invoice.allocations.aggregate(net=Sum("amount"))["net"] or 0
         assert invoice.state == "issued" or net == 0, \
             f"{invoice.state} invoice {invoice.pk} still holds {net}"
+        disputed = Dispute.objects.filter(
+            payment__allocations__invoice=invoice, kind="dispute", status="open").exists()
+        assert invoice.is_disputed == disputed, f"invoice {invoice.pk} says is_disputed {invoice.is_disputed}"
         rows = list(invoice.lines.all())
         goods = [row for row in rows if row.kind != "shipping"]
-        assert invoice.total_amount == sum(row.net_amount for row in rows), \
+        assert (invoice.total_amount, invoice.tax_amount) == (
+            sum(row.net_amount + row.tax_amount for row in rows), sum(row.tax_amount for row in rows)), \
             f"invoice {invoice.pk} total is {invoice.total_amount}, its lines add up to something else"
+        for row in rows if invoice.tax_status == "ready" else ():
+            assert row.tax_amount or row.zero_tax_reason, f"line {row.pk} has no tax, and nobody knows why"
         assert (invoice.subtotal_amount, invoice.discount_amount) == (
             sum(row.list_amount for row in goods), sum(row.discount_amount for row in goods)), \
             f"invoice {invoice.pk} subtotal and discount do not match its lines"
         for row in rows:
+            assert row.is_void == (invoice.state == "void"), \
+                f"line {row.pk} of a {invoice.state} invoice has is_void {row.is_void}"
+            if row.subscription_id and not row.is_void:
+                billed.append((row.subscription_id, row.period_start, row.period_end))
             assert row.discount_amount == sum(share["amount"] for share in row.discounts), \
                 f"line {row.pk} takes off {row.discount_amount}, its shares say {row.discounts}"
         credited = 0
         for note in invoice.credit_notes.all():
-            assert note.total_amount == sum(row.net_amount for row in note.lines.all()), \
+            back = list(note.lines.all())
+            assert (note.total_amount, note.tax_amount) == (
+                sum(row.net_amount + row.tax_amount for row in back), sum(row.tax_amount for row in back)), \
                 f"credit note {note.pk} is {note.total_amount}, its lines add up to something else"
             credited += note.total_amount
         assert invoice.credited_amount == credited, \
@@ -271,5 +387,16 @@ def assert_books(account):
         expected = invoice.total_amount - credited - net if invoice.state == "issued" else 0
         owed = invoice.balance_amount + invoice.written_off_amount
         assert owed == expected, f"invoice {invoice.pk} owes {owed}, rows say {expected}"
+        all_owed += owed
+    billed.sort()
+    for (one, _, end), (other, start, _) in zip(billed, billed[1:]):
+        assert one != other or end <= start, f"a day was billed twice: {billed}"
     assert account.credit_amount == credit, \
         f"account credit is {account.credit_amount}, its payments hold {credit}"
+    posted = 0
+    for document in documents.read(documents.events(account.issuer, account.mode).filter(account=account)):
+        assert document.total_amount == sum(line.amount for line in document.lines), \
+            f"the lines of an accounting document do not add up: {document}"
+        posted += document.total_amount
+    assert posted == all_owed - credit + short, \
+        f"accounting says the account owes {posted}, billing says {all_owed - credit + short}"

@@ -1,0 +1,4 @@
+{% extends "billing/email/base.html" %}{% load billing_text %}{% block content %}<p>Thank you. We received your payment of <strong>{{ amount|money:currency }}</strong> on {{ received_on|date:"j F Y" }}.</p>
+{% for bill in bills %}<p style="margin:16px 0 0;font-weight:600">Invoice {{ bill.number }}: {{ bill.amount|money:currency }}</p>
+{% include "billing/email/_button.html" with url=bill.url label="See the invoice and receipt" %}{% endfor %}{% if credit_amount %}<p>{{ credit_amount|money:currency }} of it is credit on your account.</p>
+{% endif %}{% endblock %}

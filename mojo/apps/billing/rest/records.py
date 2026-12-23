@@ -2,9 +2,10 @@ import mojo.decorators as md
 from mojo.apps.billing.errors import billing_errors
 from mojo.apps.billing.models import (
     ApprovalRequest, BillingAccount, BillingEvent, BillingProvider, CreditNote, Discount, Invoice,
-    IssuerProfile, Payment, PaymentAttempt, PendingItem, ProviderEvent, ShippingOption)
+    IssuerProfile, Payment, PaymentAttempt, PendingItem, Plan, ProviderEvent, ShippingOption,
+    Subscription)
 from mojo.apps.billing.models.invoice import PRICED
-from mojo.apps.billing.services import inputs, invoices
+from mojo.apps.billing.services import inputs, invoices, plans, shipping
 
 
 @md.URL('issuer')
@@ -61,6 +62,22 @@ def on_discount(request, pk=None):
 @billing_errors
 def on_pending_item(request, pk=None):
     return PendingItem.on_rest_request(request, pk)
+
+
+@md.URL('plan')
+@md.URL('plan/<int:pk>')
+@md.uses_model_security(Plan)
+@billing_errors
+def on_plan(request, pk=None):
+    return Plan.on_rest_request(request, pk)
+
+
+@md.URL('subscription')
+@md.URL('subscription/<int:pk>')
+@md.uses_model_security(Subscription)
+@billing_errors
+def on_subscription(request, pk=None):
+    return Subscription.on_rest_request(request, pk)
 
 
 @md.URL('shipping_option')
@@ -120,3 +137,17 @@ def on_preview(request):
     values = inputs.only(request.DATA, "account", *PRICED)
     values.pop("account")
     return {"status": True, "data": invoices.preview(account, **values)}
+
+
+@md.GET('options')
+@md.requires_auth()
+@billing_errors
+def on_options(request):
+    """The plans and shipping options an account can have. Staff of one business cannot
+    list those of the issuer, so it needs what creating an invoice needs."""
+    account = inputs.account(request, Invoice)
+    return {"status": True, "data": {
+        "plans": plans.options(account),
+        "shipping_options": [
+            {name: getattr(row, name) for name in ("slug", "name", "rule", "amount", "unit_amount")}
+            for row in shipping.available(account)]}}

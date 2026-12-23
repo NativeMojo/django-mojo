@@ -8,8 +8,10 @@ ACTIONS = {
     "return_payment": {"reason": "x"}, "credit": {"reason": "x"},
     "add_line": {**CHARGE, "reason": "x"}, "remove_line": lambda row: {"line": row.lines.first().pk},
     "add_discount": {"name": "Off", "percent_bps": 5000, "reason": "x"},
-    "remove_discount": {"discount": 1}, "set_shipping": {"option": "ground"},
-    "end": {"reason": "x"}, "remove": {"reason": "x"}}
+    "remove_discount": {"discount": 1}, "set_shipping": {"option": "ground"}, "rebill": {},
+    "end": {"reason": "x"}, "remove": {"reason": "x"},
+    "cancel": {"reason": "x", "ends_on": "2099-01-01"}, "undo_cancel": {"reason": "x"},
+    "stop_autopay": {"reason": "x"}}
 AUDIT = {   # the event each action writes, and what its data must hold
     "credit": ("credit_note.issued", {"amount": 100}),
     "add_line": ("invoice.line_added", {"total_amount": 150, "values": CHARGE}),
@@ -17,7 +19,11 @@ AUDIT = {   # the event each action writes, and what its data must hold
     "add_discount": ("invoice.discount_added", {"total_amount": 50}),
     "remove_discount": ("invoice.discount_removed", {"total_amount": 100, "values": {"discount": 1}}),
     "set_shipping": ("invoice.shipping_set", {"total_amount": 850}),
+    "rebill": ("invoice.created", {"total_amount": 9900}),
     "end": ("discount.ended", {}), "remove": ("pending_item.removed", {}),
+    "cancel": ("subscription.end_set", {"ends_on": "2099-01-01"}),
+    "undo_cancel": ("subscription.end_cleared", {"ends_on": None}),
+    "stop_autopay": ("autopay.turned_off", {"max_amount": 50}),
     "issue": ("invoice.issued", {"total_amount": 100}), "void": ("invoice.voided", {}),
     "write_off": ("invoice.written_off", {"amount": 100}),
     "use_credit": ("invoice.credit_used", {"amount": 5}),
@@ -25,7 +31,8 @@ AUDIT = {   # the event each action writes, and what its data must hold
 
 
 def _target(w, account, name):
-    from mojo.apps.billing.services import discounts, drafts, pending
+    from mojo.apps.billing.models import AutopayConsent
+    from mojo.apps.billing.services import discounts, drafts, invoices, pending, subscriptions
     if name in ("issue", "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping"):
         row = w.draft(account)
         if name == "remove_discount":
@@ -36,11 +43,23 @@ def _target(w, account, name):
         row = discounts.add_discount(account, name="Old", fixed_amount=1, starts_on="2099-01-01", reason="x")
     elif name == "remove":
         row = pending.add_pending(account, "Overage", 5, reason="x")
+    elif name in ("cancel", "undo_cancel"):
+        row = w.subscribe(account, w.plan())
+        if name == "undo_cancel":
+            subscriptions.cancel(row, ends_on="2099-01-01")
+    elif name == "stop_autopay":
+        row = account
+        if not AutopayConsent.objects.filter(account=account, revoked_at=None).exists():
+            AutopayConsent.objects.create(account=account, max_amount=50, text="x", starts_on="2020-01-01")
+    elif name == "rebill":
+        row = w.subscribe(account, w.plan())
+        row = invoices.void(subscriptions.bill(account, [row], row.starts_on), "x")
     else:
         row = w.issued(account)
         if name == "use_credit":
             w.pay(account, 50)
-    path = {"return_payment": "payment", "end": "discount", "remove": "pending_item"}.get(name, "invoice")
+    path = {"return_payment": "payment", "end": "discount", "remove": "pending_item",
+            "cancel": "subscription", "undo_cancel": "subscription", "stop_autopay": "account"}.get(name, "invoice")
     return row, f"{path}/{row.pk}"
 
 
@@ -85,15 +104,20 @@ def test_every_action(opts):
             f"a refused {name} changed something"
         done = boss.post(path, {name: good})
         assert done.status_code == 200, f"{name} must work: {done.json}"
-        assert done.json["data"]["revision"] == bt.fresh(row).revision > revision, \
-            f"{name} must return the record as it is now"
+        if name == "rebill":
+            assert done.json["data"]["id"] != row.pk, "a rebill returns the new draft"
+        else:
+            assert done.json["data"]["revision"] == bt.fresh(row).revision > revision, \
+                f"{name} must return the record as it is now"
         event = _events(account).first()
         assert _events(account).count() == before + 1 and event.user_id == person.pk, \
             f"{name} must write one event with the person who did it"
         kind, held = AUDIT[name]
         assert (event.kind, {**event.data, **held}, event.reason) == (
             kind, event.data, values.get("reason", "")) and row.pk in (
-            event.invoice_id, event.payment_id, event.data.get("discount"), event.data.get("pending_item")), \
+            event.invoice_id, event.payment_id, event.data.get("discount"), event.data.get("pending_item"),
+            event.data.get("subscription"), event.data.get("rebill_of"),
+            event.account_id if name == "stop_autopay" else None), \
             f"{name} wrote the wrong event: {event.kind} {event.data} {event.reason!r}"
         again = boss.post(path, {name: good})
         assert again.status_code == 200 and again.json["data"] == done.json["data"], \
@@ -114,7 +138,8 @@ def test_every_action(opts):
 def test_reason(opts):
     w = bt.World(opts, "act-why")
     account, boss = w.account(), w.staff()
-    for name in ("void", "write_off", "return_payment", "credit", "add_line", "add_discount", "end", "remove"):
+    for name in ("void", "write_off", "return_payment", "credit", "add_line", "add_discount", "end", "remove",
+                 "stop_autopay"):
         others = {k: v for k, v in ACTIONS[name].items() if k != "reason"}
         row, path = _target(w, account, name)
         revision = bt.fresh(row).revision

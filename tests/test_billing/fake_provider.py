@@ -13,17 +13,21 @@ class Driver:
         self.sandbox, self.secret = fake.Sandbox(made.account_ref), made.webhook_secret
         self.provider = fake.FakeProvider(mode="test", api_key=made.api_key, webhook_secret=self.secret)
 
-    def complete(self, ref, outcome):
+        for name in ("settle_refund", "dispute", "settle_dispute", "fund", "take_back", "keep", "pay_out"):
+            setattr(self, name, getattr(self.sandbox, name))
+
+    def complete(self, ref, outcome, amount=None):
+        kind = "bank" if outcome == "submitted" else None
         try:
-            self.sandbox.complete(ref, outcome)
+            self.sandbox.complete(ref, outcome, amount, method_kind=kind)
         except ValueError:
             return False
 
-    def add_method(self, customer, kind):
-        return self.sandbox.add_method(customer, kind)
+    def add_method(self, customer, kind, confirm=False):
+        return self.sandbox.add_method(customer, kind, confirm=confirm)
 
-    def pay_out(self):
-        return self.sandbox.pay_out()
+    def guest_page(self, ref):
+        return self.sandbox.payment(ref).guest
 
     def webhook(self, object_ref, age=0, object_kind="payment"):
         return self.sandbox.webhook(self.secret, object_kind, object_ref, age=age)
@@ -54,21 +58,21 @@ def test_interface(opts):
 @th.django_unit_test("providers: what a provider cannot do, live switch, no call in a transaction")
 def test_limits(opts):
     from django.db import transaction
-    from mojo.apps.billing.services.providers.base import (
-        STARTS, BillingProviderBase, ProviderRefused, payment_state)
+    from mojo.apps.billing.services.providers.base import BillingProviderBase, ProviderRefused, payment_state
 
     def refuse(*args):
         raise ProviderRefused("declined")
 
     class Small(BillingProviderBase):
-        capabilities = frozenset(("hosted_payment",))
+        capabilities = frozenset(("hosted_payment", "bank_transfer"))
     small = Small(mode="test", api_key="x")
     assert bt.refusal(small.call, "refund") == "not_supported", "a call it cannot do"
+    assert bt.refusal(small.check, "check_public_key") == "not_supported", "and so is a form it does not have"
     off, on = (Small(mode="live", api_key="x", live_enabled=value) for value in (False, True))
-    for name in STARTS & {"create_customer", "start_payment"}:
+    for name in ("create_customer", "start_payment", "start_transfer", "charge_funds"):
         assert bt.refusal(off.check, name) == "not_supported", f"live off must stop {name}"
         assert bt.refusal(on.check, name) is None, f"live on must allow {name}"
-    for name in ("get_payment", "find_payment", "cancel_payment", "verify_webhook", "check_connection"):
+    for name in ("get_payment", "find_payment", "get_funds", "cancel_payment", "verify_webhook", "check_connection"):
         assert bt.refusal(off.check, name) is None, f"live off must not stop {name}: money may be open there"
     small.get_payment = small.cancel_payment = refuse
     assert bt.refusal(small.call, "get_payment", "x") == "provider_unavailable", \
