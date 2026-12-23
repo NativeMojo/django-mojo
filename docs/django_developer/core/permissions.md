@@ -271,7 +271,7 @@ Use these when you need read-only access or scoped access within a domain:
 | `manage_security` | Security | Write access to incidents, rules, tickets, IP blocks |
 | `view_geofence` | Security | Read-only access to geofence config (system rules, allowlist, simulate, bypass holders) |
 | `manage_geofence` | Security | Write access to geofence system rules and IP allowlist |
-| `manage_aws` | Email | SES email templates, domains, mailboxes |
+| `manage_aws` | Email | SES email templates, domains, mailboxes. As a global grant, also AWS metrics, maintenance, capacity and [costs](../aws/costs.md) |
 | `manage_chat` | Communications | Create/manage chat rooms and membership |
 | `view_fileman` | Files | Read file manager records |
 | `manage_files` | Files | Upload and manage files |

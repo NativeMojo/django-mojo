@@ -41,6 +41,7 @@ Companion track for framework developers: [docs/django_developer/README.md](../d
 | [aws/cloudwatch](aws/cloudwatch.md) | Live AWS infrastructure metrics (EC2, RDS, ElastiCache) |
 | [aws/guardduty](aws/guardduty.md) | Public AWS SNS endpoint that receives signed GuardDuty findings |
 | [aws/s3](aws/s3.md) | Global S3 bucket inventory, private creation, access posture, and confirmed empty operations |
+| [aws/costs](aws/costs.md) | Last month's AWS cost, this month so far, the projected month end and cost by service — field meanings and every reason code |
 | [aws/maintenance](aws/maintenance.md) | Pending managed-service upgrades, applying one behind typed confirmation, and the django-mojo framework update |
 | [aws/capacity](aws/capacity.md) | Adding/removing an app node, an RDS reader, or a cache replica, resizing to a curated size, and batch plan/apply — five endpoints, the operation phase ladders, and every error code |
 | [aws/infrastructure_mode](aws/infrastructure_mode.md) | Which endpoints answer 403 `infrastructure_external`, the body shape, and how a client learns the installation's mode |
