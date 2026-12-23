@@ -189,8 +189,8 @@ This is a rule for the REST endpoints. A project's own Python calls, and its own
 - The call is tried first and undone. So something that cannot work is refused at once, and nobody is asked to approve it.
 - Whoever asked can never approve, even a superuser. For an issue, neither can anyone who created or changed that draft. They get `own_request`. Someone who only decided an earlier request for it can approve.
 - **Only a person asks, and only a person approves:** signed in, with their personal API key, or with a group API key that [acts as them](../account/api_keys.md#acting-as-a-member--user-and-override_user) (`override_user`).
-- Any other group key works below the limit only. A call that would wait gets `person_needed`, and nothing is saved. That includes every percent discount. The key can still change a draft, and reject a request. If it tries to approve one, it gets `own_request`.
-- So an integration that moves larger amounts uses a key that acts as a person. That person then counts as the one who asked, so somebody else approves.
+- Any other group key works below the limit only. A call that would wait gets `person_needed`, and no request is saved. That includes every percent discount. The key can still change a draft, and reject a request. If it tries to approve one, it gets `own_request`.
+- So an integration that moves larger amounts uses a key that acts as a person. That person then counts as the one who asked, so somebody else approves. Give `approve_money` to other people than those who make or hold such a key.
 - A request that such a key made with an earlier version can only be rejected. `approve` answers `person_needed`. A person can then ask again.
 - `approve_money` is enough to approve. Held on a group it covers that group's accounts. A `limit_change` has no account, so it needs the permission held globally.
 - A request that is approved but no longer works, or would now move another amount, becomes `failed`. An issue also fails when the draft changed after it was asked for.
