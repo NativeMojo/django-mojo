@@ -210,7 +210,7 @@ def test_shapes(opts):
         "subtotal_amount", "discount_amount", "shipping_amount", "credited_amount", "paid_amount",
         "po_number", "reference", "bill_to", "ship_to", "shipping_name", "issuer", "customer_note",
         "payment_instructions", "lines", "payments", "credit_notes", "can_pay_online", "pay_with", "account",
-        "is_disputed", "refunds", "transfer", "taxes", "tax_notes"}, \
+        "is_disputed", "refunds", "transfer", "taxes", "tax_notes", "replaces", "replaced_by"}, \
         f"invoice fields: {sorted(full)}"
     assert full["po_number"] == "PO-5" and full["issuer"] == {
         "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC",
