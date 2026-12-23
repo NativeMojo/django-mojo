@@ -16,7 +16,7 @@ from mojo.apps.billing.models import (
     BillingAccount, BillingEvent, Invoice, InvoiceLine, IssuerProfile, PaymentAttempt, Subscription)
 from mojo.apps.billing.models.payment_attempt import OPEN
 from mojo.apps.billing.services import (
-    attempts, autopay, drafts, invoices, ledger, subscriptions, taxes)
+    attempts, autopay, drafts, invoices, ledger, live, subscriptions, taxes)
 
 SIGNUP_OPEN = datetime.timedelta(days=3)
 
@@ -83,7 +83,10 @@ def run_account(account_id, today=None):
     Each invoice has its own transaction. One that fails stops no other, and the
     first failure is raised at the end. Between billing and issuing, outside any
     transaction, the tax of each draft is worked out."""
-    issuer = BillingAccount.objects.select_related("issuer").get(pk=account_id).issuer
+    account = BillingAccount.objects.select_related("issuer").get(pk=account_id)
+    if account.mode == "live":
+        live.require()
+    issuer = account.issuer
     today, failed = today or issuer.local_day(), []
 
     def step(call, *args, **values):

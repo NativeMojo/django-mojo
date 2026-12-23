@@ -24,7 +24,7 @@ from mojo.apps.billing.models import (
     NumberSequence, Payment, PaymentAllocation, PaymentAttempt, Plan, ShippingOption, Subscription,
     TaxExemption)
 from mojo.apps.billing.models.payment_attempt import OPEN
-from mojo.apps.billing.services import events, inputs, pricing
+from mojo.apps.billing.services import events, inputs, live, pricing
 
 
 def lock_account(account_id):
@@ -36,7 +36,8 @@ def fingerprint_of(kind, values):
 
 
 def begin(account_id, kind, key, values):
-    """Lock the account. Returns it, an earlier event with this key, and the fingerprint."""
+    """Lock the account. Returns it, an earlier event with this key, and the fingerprint.
+    Without an earlier one, live money must be set up."""
     account = lock_account(account_id)
     fingerprint = fingerprint_of(kind, values)
     event = None
@@ -45,6 +46,8 @@ def begin(account_id, kind, key, values):
             account=account, request_key=inputs.request_key(key)).first()
     if event is not None and event.fingerprint != fingerprint:
         raise BillingError("idempotency_conflict", "This request ID was used for something else")
+    if event is None and account.mode == "live" and kind not in live.STOPS:
+        live.require()
     return account, event, fingerprint
 
 

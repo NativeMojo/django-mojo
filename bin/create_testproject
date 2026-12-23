@@ -419,6 +419,11 @@ STATIC_URL = "/static/"
 # Billing: provider keys stay out of the request log, and the fake provider works.
 MOJO_SENSITIVE_BODY_PATHS = ["/api/billing"]
 BILLING_ALLOW_FAKE_PROVIDER = True
+# Live money needs a project that says who may give out these permissions.
+MEMBER_PERMS_PROTECTION = {
+    name: "sys.manage_users" for name in (
+        "view_billing", "manage_billing", "record_payments", "refund_payments", "approve_money")}
+APIKEY_PERMS_PROTECTION = dict(MEMBER_PERMS_PROTECTION)
 
 EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 

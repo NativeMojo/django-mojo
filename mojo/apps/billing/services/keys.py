@@ -4,7 +4,7 @@ from django.db import transaction
 from mojo.helpers import request as request_helper
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import BillingProvider
-from mojo.apps.billing.services import inputs, ledger, providers
+from mojo.apps.billing.services import inputs, ledger, live, providers
 from mojo.apps.billing.services.providers.base import ProviderRefused
 
 
@@ -34,6 +34,9 @@ def set_keys(provider, api_key=None, webhook_secret=None, public_key=None,
     if not sent:
         raise BillingError("invalid_field", "Send api_key, webhook_secret or public_key")
     row = BillingProvider.objects.get(pk=provider.pk)
+    if row.mode == "live" and live.missing():
+        raise BillingError("not_supported", "Name the billing permissions in MEMBER_PERMS_PROTECTION "
+                                            "and APIKEY_PERMS_PROTECTION first")
     ledger.check(row, expected_revision)
     found = None
     if "api_key" in sent:
