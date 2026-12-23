@@ -348,6 +348,17 @@ def test_switched_off_provider(opts):
     assert len(calls) == 1, "the schedule starts it"
 
 
+@th.django_unit_test("daily check: the fake provider remembers what the check still compares")
+def test_fake_remembers(opts):
+    from mojo.apps.billing.services import reconcile
+    w, sandbox, account = _world(opts, "rec-keep")
+    _paid(w, sandbox, w.issued(account, 5000))
+    oldest = reconcile.OVERLAP + datetime.timedelta(days=1)
+    for table in ("payments", "transactions"):
+        kept = sandbox.redis.ttl(f"{sandbox.key}:{table}")
+        assert kept > oldest.total_seconds(), f"{table} are gone after {kept} seconds, and then look wrong"
+
+
 @th.django_unit_test("daily check: one bad answer does not stop the others")
 def test_one_bad_answer(opts):
     w, sandbox, account = _world(opts, "rec-bad")

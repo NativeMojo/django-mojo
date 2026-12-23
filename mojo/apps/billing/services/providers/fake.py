@@ -1,6 +1,6 @@
 """A payment provider that moves no money, for tests and for trying billing out.
 
-Its state is in Redis for a day, so web, job and test processes see the same
+Its state is in Redis for a week, so web, job and test processes see the same
 payments. `Sandbox` plays the customer and the bank. It has no endpoint.
 """
 import datetime
@@ -17,7 +17,7 @@ from .base import (
     FAILURES, METHODS, BillingProviderBase, ProviderRefused, ProviderUnavailable, WebhookRefused,
     match_reversals, payment_state)
 
-KEEP = 86400
+KEEP = 7 * 86400            # longer than the daily check looks back
 SIGNATURE = "X-Fake-Signature"
 MAX_AGE = 300
 DISPUTE_FEE = 1500
