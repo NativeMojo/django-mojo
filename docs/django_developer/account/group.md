@@ -497,6 +497,16 @@ Without rights on the destination the update gets 403 and a
 `from_group_id`, `to_group_id`, `actor_id`. The two group ids are the group
 the row was stored in and the group it ends in, whichever of `group` and
 `group_id` the body used; a body that ends where it started logs nothing.
+A moved member keeps their permissions. So for each one they hold that
+`MEMBER_PERMS_PROTECTION` names, the caller must also be allowed to give it in
+the new group, or the update gets 403. Members without such permissions move
+as before.
+
+**Switching a member off keeps their permissions.** Setting `is_active` back
+to true brings them back, protected ones included, and anyone who manages
+members can do that. To end what a person may do for good, remove the
+permissions too. REST does not delete memberships; server code can. An
+[API key](api_keys.md#deactivation) keeps its permissions in the same way.
 
 A refused request writes nothing. During a REST save `set_permissions` leaves
 its write to the framework's single save, which runs only after the move,
@@ -545,7 +555,11 @@ Rules that follow from the design:
   `{"guest": "sys.manage_groups"}`. Note the gate's global short-circuit runs
   **before** the protection map is read: a user holding global `manage_groups`
   or `manage_users` can always set or clear the marker, regardless of any
-  `MEMBER_PERMS_PROTECTION` entry. The gate is also skipped for a **no-op** —
+  `MEMBER_PERMS_PROTECTION` entry. A group API key is not a global user: for a
+  permission the map names, the key must itself hold what the map asks, and it
+  never meets a `sys.` requirement. For any other permission its own
+  `manage_groups`/`manage_users` (or `groups`/`users`) is enough. A key that
+  acts as a person is judged by that person's membership in the group. The gate is also skipped for a **no-op** —
   submitting a key whose value matches the stored state changes nothing and so
   needs no authority. That matters because the admin UI submits every switch on
   every save; without it, populating `MEMBER_PERMS_PROTECTION` at all would

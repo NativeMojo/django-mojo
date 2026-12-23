@@ -25,7 +25,7 @@ MOJO provides two ways to authenticate programmatic access:
 
 **POST** `/api/group/apikey`
 
-Requires `manage_group`, `manage_groups`, or the combined `groups` permission (global or member-level).
+Requires `manage_group`, `manage_groups`, or the combined `groups` permission (global or member-level), in the group the key is for. Without it you get `403` and no key is created.
 
 ```json
 {
@@ -41,6 +41,12 @@ Requires `manage_group`, `manage_groups`, or the combined `groups` permission (g
 | `name` | Yes | Descriptive name for the key |
 | `permissions` | No | JSON **object** of granted permissions (default: empty). Must be a real object — any other shape, including a JSON-encoded string, is rejected with `400` |
 | `limits` | No | Positive per-key hard limits: `{endpoint_key: {"limit": N, "window": minutes}}`; use `"api"` for the global dispatcher ceiling |
+
+**Moving a key** to another group (`{"group": <new group id>}` on
+`POST /api/group/apikey/<id>`) needs that permission in both groups. You must
+also be allowed to give, in the new group, every protected permission the key
+holds, so such a key is usually moved by a platform administrator.
+Otherwise you get `403` and the key stays where it was.
 
 Six permissions are protected from ordinary group administrators:
 `geoip_sync`, `dnsman_acme_federation`, `edge_node`, `mojosec_ingest`,
@@ -314,6 +320,9 @@ Authorization: apikey <current-token>
 POST /api/group/apikey/7
 {"is_active": false}
 ```
+
+The key keeps its permissions, and anyone who manages keys in the group can
+switch it on again. To end its access for good, delete it.
 
 ---
 

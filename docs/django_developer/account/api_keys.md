@@ -72,6 +72,13 @@ deployment added there.
 
 **A key-backed session can never grant a protected permission.** Whatever its own permissions dict says, and regardless of the short-circuit described below, a request authenticated with an `ApiKey` is refused for any permission named in the effective protection map. Same reasoning as the acting-as block in `_can_manage_acting_user`: a confined credential must not be able to mint a successor carrying authority it does not legitimately hold. Unprotected permissions are unaffected, so key-provisions-key flows keep working.
 
+**The key's own group decides.** Over REST a key's permissions are judged in the group it ends up in, whatever order or name (`group`, `group_id`, `?group=`) the body uses:
+
+- **Creating** a key needs save permission in the group the key is for. A manager of a parent group has it for the groups below, and so does a group key that manages keys there.
+- **Moving** a key needs save permission in both groups (see [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)), and the right to give, in the new group, every protected permission (`APIKEY_PERMS_PROTECTION`) the key holds. Such a key is moved by someone who may assign that permission there, for example a global `manage_groups` holder, and never by another API key.
+
+Both answer 403 otherwise, and nothing is saved. On create, a `group_id` the caller cannot view is skipped, like any such foreign key, and the key is made in the request's own group. `ApiKey.create_for_group` is a trusted call and is not checked.
+
 **A no-op is never gated.** `set_permissions` checks each key in the incoming dict, but skips any whose value would not change the stored state. It reads the current state through `_get_permissions_dict()` rather than normalizing the column first — a `permissions` column holding a JSON *string* is a supported shape that `has_permission` authorizes off, and materializing it to `{}` before the gate would let an all-no-op payload wipe it with no authorization check at all. Without this, the admin UI would break: it submits the entire permission switch catalog on every save (including disabled switches), so an untouched protected permission rides along as `false` on every write — renaming a key, toggling `is_active`, creating any key at all — and gating that would return a bare 403. **Revoking** a protected permission still requires the authority to grant it, so this is not a loophole for stripping a federation key's access.
 
 **Who can assign a key's permissions (`APIKEY_PERMS_PROTECTION`):** a key's `permissions` are gated on write by `ApiKey.can_change_permission` (mirroring `GroupMember`). A `manage_users`/`manage_groups` holder may assign anything — as of the bare-category expansion (see [Core → Permissions](../core/permissions.md#category-permissions-broad-access)), a holder of the combined `users`/`groups` term qualifies too, since it includes `manage_users`/`manage_groups` by definition. **That short-circuit reads whatever identity is on the request**, so for a `User` session it is a genuine global grant, but for a key-backed session it reads the *key's own* group-bounded dict — which is why a key-backed session is refused outright for any **protected** permission (below), before the short-circuit is reached. Otherwise a group admin could mint key A with the unprotected `groups` term and have A mint key B carrying a protected one. Where the short-circuit does not apply, the requester must be **a member of the key's group** (a global holder of a protected perm who is *not* a member is denied — the membership check comes first) and hold the perm required by the `APIKEY_PERMS_PROTECTION` setting (a `{perm: required_perm}` dict — the row, the settings file and the framework floor merged as described above; `sys.`-prefixed requirements escalate to a global grant). This stops a group admin from self-minting a key with permissions they aren't entitled to grant. `ApiKey.create_for_group(...)` sets permissions directly (trusted internal call) and is not gated. The REST setter (`set_permissions`) accepts only a real dict — any other payload shape, including a JSON-encoded string, raises `ValueException` (400) rather than being silently ignored.
@@ -145,7 +152,8 @@ Enforced by `validate_acting_user`, on both the REST setter and
 - **A linked key cannot be moved to a group its member is not in.** `group` is
   an ordinary writable field; a REST save that changes it on a linked key
   re-runs the two rules above against the new group and answers 403 when the
-  member is not an active direct member there. An unlinked key moves as before.
+  member is not an active direct member there. An unlinked key has no member to
+  check.
 
 Two incidents are raised on the **link** (never on use — a linked key serving
 10k requests must not write 10k incidents): linking to a member holding
@@ -280,6 +288,10 @@ holding the token.
 
 Clearing `user` also clears `override_user`; a key set to assume nobody is not
 a valid state.
+
+A key that is switched off keeps its permissions, protected ones included, and
+anyone who manages keys in the group can switch it on again. To end its access
+for good, delete it.
 
 ## Creating Keys
 
@@ -472,4 +484,4 @@ new_token = api_key.rotate_token()
 - `sys.*` permissions are unconditionally denied
 - Expired or inactive keys return 401
 - Group scope is enforced at the dispatcher level — keys cannot access groups outside their hierarchy
-- The raw `token_hash` and `mojo_secrets` **columns** are never serialized — but note that the decrypted token is still reachable via the `token` graph above, so "the secret columns are hidden" is not the same as "the secret is unreachable"
+- The raw `token_hash` and `mojo_secrets` **columns** are not writable over REST; a posted value is ignored. They are never serialized — but note that the decrypted token is still reachable via the `token` graph above, so "the secret columns are hidden" is not the same as "the secret is unreachable"

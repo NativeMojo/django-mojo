@@ -188,8 +188,9 @@ class ApiKey(MojoSecrets, MojoModel):
         # token: the REST save would otherwise hand a posted `secrets` to
         # MojoSecrets.set_secrets. A declared list REPLACES the default.
         # The issuer record is written by the two setters only, never posted.
+        # The token's hash is written by generate_token only.
         NO_SAVE_FIELDS = ["id", "pk", "created", "uuid",
-                          "secrets", "mojo_secrets", "secret",
+                          "secrets", "mojo_secrets", "secret", "token_hash",
                           "user_linked_by", "user_linked_at",
                           "override_enabled_by", "override_enabled_at"]
         SENSITIVE_FIELDS = ["token_hash"]
@@ -392,6 +393,14 @@ class ApiKey(MojoSecrets, MojoModel):
         JSON-encoded string — is rejected with a 400."""
         if not isinstance(value, dict):
             raise merrors.ValueException("permissions must be a JSON object")
+        if self.__dict__.get("_rest_defer_permissions", False):
+            # A REST save: judged in on_rest_pre_save, in the final group.
+            self._rest_pending_permissions = value
+            return
+        self._apply_permissions(value)
+
+    def _apply_permissions(self, value):
+        """Judge and apply a permissions dict in this key's group."""
         request = self.active_request
         for perm, perm_value in value.items():
             # Read through the normalizer instead of resetting the column
@@ -619,8 +628,62 @@ class ApiKey(MojoSecrets, MojoModel):
             raise merrors.PermissionDeniedException()
         self.override_user = bool(value)
 
+    def on_rest_save(self, request, data_dict):
+        """Hold the posted permissions back until the key's group is final.
+
+        The body may name the group in any order and under two names, and a
+        permission is judged in the group it will count in. Same pattern as
+        GroupMember.
+        """
+        self._rest_defer_permissions = True
+        try:
+            return super().on_rest_save(request, data_dict)
+        finally:
+            for name in ("_rest_defer_permissions", "_rest_pending_permissions"):
+                self.__dict__.pop(name, None)
+
+    def _check_create_group(self, request):
+        """A new key needs save permission in the group it is for.
+
+        The create check ran in request.group. A body can name another group,
+        which is attached after only a VIEW check, so the model's own check
+        runs again there. An update that moves a key already gets this from
+        the framework.
+        """
+        caller_group = getattr(request, "group", None)
+        if request is None or getattr(caller_group, "pk", None) == self.group_id:
+            return
+        try:
+            allowed = type(self).rest_check_permission(
+                request, ["SAVE_PERMS", "VIEW_PERMS"], self)
+        finally:
+            request.group = caller_group
+        if not allowed:
+            raise merrors.PermissionDeniedException(
+                reason="creating an API key needs save permission on its group",
+                model_name=type(self).__name__,
+                branch="api_key_create_group",
+            )
+
+    def _check_move_permissions(self, request):
+        """A moved key takes its permissions along. The framework has already
+        checked save permission in the new group, which is enough for ordinary
+        permissions. A protected one must be one the requester may give there.
+        """
+        protection = _apikey_perms_protection()
+        held = [perm for perm, value in self._get_permissions_dict().items()
+                if value and (protection is None or perm in protection)]
+        if not all(self.can_change_permission(perm, True, request) for perm in held):
+            raise merrors.PermissionDeniedException(
+                reason="moving this API key needs the right to give its protected "
+                       "permissions in the new group",
+                model_name=type(self).__name__,
+                branch="api_key_move_permissions",
+            )
+
     def on_rest_pre_save(self, changed_fields, created):
-        """The one place a key's member, override switch and group are decided.
+        """The one place a key's group, permissions, member and override switch
+        are decided.
 
         Runs after the whole body is applied, on create and on update, and
         compares the final row with the stored one (nothing, on create). The
@@ -630,6 +693,10 @@ class ApiKey(MojoSecrets, MojoModel):
         the same reason. A refusal raises before the save, so the stored row
         is left as it was.
 
+          - A new key needs save permission in its own group.
+          - Posted permissions are judged in the final group. A key that moves
+            takes its permissions along, so the requester must be able to give
+            each protected one it holds in the new group.
           - A link is valid only for an active direct member of the key's
             own group (validate_acting_user), so a new member, or a move to
             another group, is checked against the final group.
@@ -645,6 +712,14 @@ class ApiKey(MojoSecrets, MojoModel):
             stored_user_id, stored_override, stored_group_id = type(
                 self).objects.filter(pk=self.pk).values_list(
                     "user_id", "override_user", "group_id").first()
+        moved = not created and stored_group_id != self.group_id
+        if created:
+            self._check_create_group(request)
+        elif moved:
+            self._check_move_permissions(request)
+        if "_rest_pending_permissions" in self.__dict__:
+            self._apply_permissions(self.__dict__.pop("_rest_pending_permissions"))
+
         user_changed = self.user_id != stored_user_id
         override_changed = bool(self.override_user) != bool(stored_override)
         if ((user_changed or override_changed)
@@ -665,7 +740,7 @@ class ApiKey(MojoSecrets, MojoModel):
             self.override_enabled_at = None
             return
 
-        if user_changed or (not created and stored_group_id != self.group_id):
+        if user_changed or moved:
             self.validate_acting_user(self.user, request)
 
         enabled = self.override_user and not stored_override

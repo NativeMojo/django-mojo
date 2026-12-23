@@ -71,6 +71,24 @@ def _member_perms_protection():
         Setting.resolve("MEMBER_PERMS_PROTECTION"))
 
 
+def _log_malformed_member_protection():
+    logit.error(
+        "MEMBER_PERMS_PROTECTION is malformed; refusing member-level "
+        "permission changes until it is fixed")
+
+
+def _key_meets_map(request, perm):
+    """May this group key give `perm`, as far as MEMBER_PERMS_PROTECTION goes?
+
+    It must itself hold what the map asks. A key never meets a `sys.` one.
+    """
+    protection = _member_perms_protection()
+    if protection is None:
+        _log_malformed_member_protection()
+        return False
+    return perm not in protection or request.user.has_permission(protection[perm])
+
+
 def _user_last_activity_freq():
     return settings.get("USER_LAST_ACTIVITY_FREQ", 300)
 
@@ -234,6 +252,8 @@ class GroupMember(models.Model, MojoModel):
             self._reject_create_outside_request_group()
         elif self.user_id != self.__dict__.get("_rest_from_user_id", self.user_id):
             raise merrors.ValueException("a membership's person cannot be changed")
+        elif self.group_id != self.__dict__.get("_rest_from_group_id", self.group_id):
+            self._check_move_permissions()
         # The body's `permissions`, judged against the final group now that
         # any move has passed its own check.
         if "_rest_pending_permissions" in self.__dict__:
@@ -264,6 +284,33 @@ class GroupMember(models.Model, MojoModel):
                 reason="a membership is created in the group the request names",
                 model_name=type(self).__name__,
                 branch="member_create_outside_request_group",
+            )
+
+    def _check_move_permissions(self):
+        """A moved member takes their permissions along. The framework has
+        already checked manage rights in the new group, which is enough for
+        ordinary permissions. A protected one must be one the requester may
+        give there. Same rule as ApiKey.
+        """
+        from mojo.helpers.request import is_key_backed_session, is_override_user_session
+        request = self.active_request
+        if request is None:
+            return
+        protection = _member_perms_protection()
+        stored = self.permissions if isinstance(self.permissions, dict) else {}
+        held = [perm for perm, value in stored.items()
+                if value and (protection is None or perm in protection)]
+        if is_key_backed_session(request) and not is_override_user_session(request):
+            # The key's own permissions count, also without manage_groups.
+            allowed = all(_key_meets_map(request, perm) for perm in held)
+        else:
+            allowed = all(self.can_change_permission(perm, True, request) for perm in held)
+        if not allowed:
+            raise merrors.PermissionDeniedException(
+                reason="moving this member needs the right to give their protected "
+                       "permissions in the new group",
+                model_name=type(self).__name__,
+                branch="member_move_permissions",
             )
 
     def _log_group_move(self, from_group):
@@ -297,13 +344,15 @@ class GroupMember(models.Model, MojoModel):
         # a real User there and this reads their untenanted platform-wide dict,
         # which would let tenant-page JS driving a staff visitor's token assign
         # member permissions inside the gated group. Authority falls through to
-        # the requester's own member row. A reference-mode or unlinked ApiKey
-        # is unaffected — request.user IS the key, so this reads the key's own
-        # group-bounded dict.
-        from mojo.helpers.request import is_override_user_session
+        # the requester's own member row. For a reference-mode or unlinked
+        # ApiKey request.user IS the key, so this reads the key's own
+        # group-bounded dict: enough for an ordinary permission. For one that
+        # MEMBER_PERMS_PROTECTION names, the key must hold what the map asks,
+        # like a member. A key never meets a `sys.` requirement.
+        from mojo.helpers.request import is_key_backed_session, is_override_user_session
         if not is_override_user_session(request) and request.user.has_permission(
                 ["manage_groups", "manage_users"]):
-            return True
+            return not is_key_backed_session(request) or _key_meets_map(request, perm)
         req_member = self.group.get_member_for_user(request.user, check_parents=True)
         if req_member is not None:
             member_perms_protection = _member_perms_protection()
@@ -311,9 +360,7 @@ class GroupMember(models.Model, MojoModel):
                 # Nobody knows which permissions were meant to be protected, so
                 # refuse every member-level change. Global managers returned
                 # above and can repair the setting.
-                logit.error(
-                    "MEMBER_PERMS_PROTECTION is malformed; refusing member-level "
-                    "permission changes until it is fixed")
+                _log_malformed_member_protection()
                 return False
             if perm in member_perms_protection:
                 return req_member.has_permission(member_perms_protection[perm])

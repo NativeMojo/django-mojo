@@ -193,7 +193,8 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
 
 - `APIKEY_PERMS_PROTECTION` — dict. Maps a permission key → the permission(s)
   the granter must hold to assign it to an `ApiKey`, gating
-  `ApiKey.set_permissions` on REST write. `sys.`-prefixed requirements escalate
+  `ApiKey.set_permissions` on REST write, and a move of the key to another
+  group. The granter is judged in the group the key ends up in. `sys.`-prefixed requirements escalate
   to a global grant. Stops a group admin from self-minting a key with
   permissions they aren't entitled to grant.
   **Three layers, merged.** The effective map is the platform-wide `Setting`
@@ -217,8 +218,8 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
   a non-JSON string, an object with one bad entry — nobody below a global
   `manage_groups`/`manage_users` holder can change any API-key permission, a
   key-backed session can grant none, and an error is logged on each refusal. A
-  save that changes no permission still works. `None`, `""` and `{}` read as
-  empty. A malformed row is repaired through the settings API by a
+  save that changes no permission still works, except moving a key that holds
+  any. `None`, `""` and `{}` read as empty. A malformed row is repaired through the settings API by a
   `manage_settings` holder; a malformed settings-file value needs a file edit
   and a restart. Saving a malformed row — including a JSON `null` — is refused
   with a 400 (`/api/settings`, `Setting.set`, any `save()`), and the key can
@@ -1082,7 +1083,15 @@ restart. See
   `manage_groups` may assign arbitrary member keys). Example — require a *global*
   `manage_jobs` to grant a member `manage_jobs`:
   `{"manage_jobs": "sys.manage_jobs"}` (the `sys.` prefix escalates the
-  requirement to the granter's global permission). Unlike
+  requirement to the granter's global permission). Moving a member to another
+  group gives, there, what the member holds, so the map applies to that too. A
+  group API key that manages members answers to the map as well: it must hold
+  what the map asks, and it never meets a `sys.` requirement. So
+  where the map asks for a permission without `sys.`, name that permission in
+  `APIKEY_PERMS_PROTECTION` as well, to decide who may put it on a key. A key
+  that acts as a person is judged by that person's membership in the group, also
+  when they are a platform administrator. Holders of global `manage_groups`/`manage_users`
+  are not limited by the map. Unlike
   `APIKEY_PERMS_PROTECTION` this has **no framework floor** — it really is empty
   until you populate it. Populating it is safe: `set_permissions` skips any key
   whose value would not change the stored state, so a protected permission the
@@ -1103,8 +1112,8 @@ restart. See
   list (in the file also a tuple or set) of non-empty strings, keyed by a
   non-empty string; a list, tuple or set means "any of". If either source is anything else — a list, a number, a
   non-JSON string — every member-level permission change is refused (403) and
-  an error is logged, until a platform administrator fixes it; holders of
-  global `manage_groups`/`manage_users` are unaffected. `None`, `""` and `{}`
+  an error is logged, until a platform administrator fixes it, for group API
+  keys as well; holders of global `manage_groups`/`manage_users` are unaffected. `None`, `""` and `{}`
   read as empty. Saving a malformed row — including a JSON `null` — is refused
   with a 400 (`/api/settings`, `Setting.set`, any `save()`), and the key can
   be neither secret nor group-scoped.

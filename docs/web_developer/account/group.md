@@ -232,6 +232,19 @@ Use [category permissions](admin_portal.md#category-permissions-use-these-in-you
 }
 ```
 
+A deployment can protect some member permissions (`MEMBER_PERMS_PROTECTION`):
+only a caller who holds what that rule asks may give or take them, and others
+get `403`. Platform administrators are not limited by it. The rule applies
+here, on the invite endpoint, and when a member who holds such a permission is
+[moved to another group](#moving-a-member-to-another-group). It also applies
+to a group API key that manages members. A key that uses its own permissions
+never meets a rule that asks for a platform-wide permission. A key that acts
+as a person is judged by that person's membership in the group.
+
+Switching a member off (`"is_active": false`) keeps their permissions, and
+switching them on again brings those back. To end someone's access for good,
+remove their permissions too.
+
 A request's permission changes are saved together, in one save: if any one of
 them is refused (`403`) or an application's required member-save cleanup
 fails, none of them is saved and the request fails. Refresh the member before
@@ -253,7 +266,9 @@ permission; group managers cannot read it.
 membership in the group, or else the closest parent group you belong to. A
 closer membership replaces what you hold higher up. Without manage
 rights on the destination the request gets `403` and the membership stays
-where it was. An allowed move is recorded in the audit log.
+where it was. The member keeps their permissions, so if they hold a protected
+one you must also be allowed to give it in the new group. Otherwise the
+request gets `403` too. An allowed move is recorded in the audit log.
 
 A membership's person is fixed: sending `user` or `user_id` with a different
 person for an existing membership returns `400`, and nothing is saved. Sending
