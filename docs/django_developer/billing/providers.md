@@ -5,7 +5,7 @@
 A provider is the company that takes a card or bank payment. Billing talks to it through one interface, so nothing else in the app knows which one it is. There are two:
 
 - `fake` moves no money. It is for tests and for trying things out.
-- `stripe` is Stripe, with each business's own account. See [Set up Stripe](#set-up-stripe). Its module passes the [shared checks](#run-the-shared-checks) against a stand-in for Stripe. Before you rely on it, run the checks for a real sandbox too, described there.
+- `stripe` is Stripe, with each business's own account. See [Set up Stripe](#set-up-stripe). Its module passes the [shared checks](#run-the-shared-checks), and the checks in a real Stripe sandbox that are described there.
 
 ## How a payment works
 
