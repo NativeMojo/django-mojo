@@ -138,7 +138,7 @@ def test_list_queries(opts):
     from django.test.utils import CaptureQueriesContext
     from mojo.apps.billing.models import (
         AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, Notice, PaymentAttempt,
-        PaymentMethod, ProviderEvent, ShippingOption)
+        PaymentMethod, ProviderEvent, ShippingOption, TaxExemption, TaxRecord)
     from mojo.apps.billing.services import credits, discounts, pending
     from mojo.helpers import dates
     from tests.test_billing import _helpers as bt
@@ -165,6 +165,8 @@ def test_list_queries(opts):
         PaymentAttempt.objects.create(
             account=account, invoice=bill, provider=provider, payment_method=method, amount=5,
             currency="USD", status="failed", expires_at=dates.utcnow())
+        TaxExemption.objects.create(account=account, region="US-TX", reason="x", starts_on="2026-01-01")
+        TaxRecord.objects.create(invoice=bill, provider=provider, part="goods", kind="sale", reference=bt.new_key())
         ProviderEvent.objects.create(provider=provider, event_ref="x", kind="x", object_kind="payment")
         AccountingLink.objects.create(connection=w.books(account.issuer).row,
                                       event=BillingEvent.objects.get(invoice=bill, kind="invoice.issued"))
@@ -181,7 +183,7 @@ def test_list_queries(opts):
         return len(queries)
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
                  "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
-                 "notice", "accounting", "accounting_link"):
+                 "notice", "accounting", "accounting_link", "tax_exemption", "tax_record"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())

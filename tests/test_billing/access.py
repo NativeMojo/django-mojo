@@ -11,8 +11,8 @@ DECIDE = "approve_money"
 def _rows(w, account):
     """One of each record on an account, enough to try every request once."""
     from mojo.apps.billing.models import (
-        AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingEvent, BillingProvider,
-        GuestLink, Notice, PaymentAttempt)
+        AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
+        BillingProvider, GuestLink, Notice, PaymentAttempt, TaxExemption, TaxRecord)
     from mojo.apps.billing.services import credits, discounts, invoices, pending, subscriptions
     from mojo.helpers import dates
     w.pay(account, 50)
@@ -24,7 +24,11 @@ def _rows(w, account):
     books, _ = AccountingConnection.objects.get_or_create(
         issuer_id=account.issuer_id, kind="fake", mode="test", starts_on="2020-01-01")
     issued = BillingEvent.objects.get(invoice=third, kind="invoice.issued")
+    BillingAccount.objects.filter(pk=account.pk).update(tax_number="XB1")
     return dict(
+        exemption=TaxExemption.objects.create(account=account, region="US-TX", reason="x", starts_on="2020-01-01"),
+        told=TaxRecord.objects.create(invoice=third, provider=provider, part="goods", kind="sale",
+                                      reference=bt.new_key(), status="failed"),
         books=books, sent=AccountingLink.objects.create(connection=books, event=issued),
         attempt=PaymentAttempt.objects.create(account=account, invoice=third, provider=provider, amount=5,
                                               currency="USD", status="failed", expires_at=dates.utcnow()),
@@ -54,7 +58,17 @@ def _requests(account, rows, group):
     yield "read credit note", f"credit_note/{rows['note'].pk}", None
     yield "read approval", f"approval/{rows['ask'].pk}", None
     yield "read notice", f"notice/{rows['notice'].pk}", None
+    exemption, told = rows["exemption"], rows["told"]
+    yield "read exemption", f"tax_exemption/{exemption.pk}", None
+    yield "read tax record", f"tax_record/{told.pk}", None
     new = {**where, "account": account.pk, "reason": "x"}
+    yield "create exemption", "tax_exemption", {**new, "region": "US-TX", "starts_on": "2020-01-01"}
+    yield "edit exemption", f"tax_exemption/{exemption.pk}", {
+        **where, "reason": "Changed", "expected_revision": bt.fresh(exemption).revision}
+    yield "retry", f"tax_record/{told.pk}", {**where, "retry": True}
+    yield "calculate_tax", f"invoice/{draft.pk}", {**where, "calculate_tax": True}
+    yield "confirm_tax_number", f"account/{account.pk}", {
+        **where, "confirm_tax_number": bt.action(account, reason="x")}
     yield "read options", f"options?account={account.pk}", None
     yield "preview", "preview", {**where, "account": account.pk, "lines": bt.lines(5)}
     yield "create discount", "discount", {
@@ -103,13 +117,14 @@ def _send(caller, path, body, group):
 def _stored(account):
     from mojo.apps.billing.models import (
         AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, CreditNote, Discount,
-        GuestLink, Invoice, Notice, Payment, PendingItem, Subscription)
+        GuestLink, Invoice, Notice, Payment, PendingItem, Subscription, TaxExemption, TaxRecord)
     return [list(BillingAccount.objects.filter(pk=account.pk).values()),
             list(AccountingLink.objects.filter(event__account=account).order_by("pk").values()),
+            list(TaxRecord.objects.filter(invoice__account=account).order_by("pk").values()),
             list(GuestLink.objects.filter(invoice__account=account).order_by("pk").values())] + [
         list(model.objects.filter(account=account).order_by("pk").values())
         for model in (Invoice, Payment, BillingEvent, Discount, PendingItem, CreditNote, ApprovalRequest,
-                      Subscription, AutopayConsent, Notice)]
+                      Subscription, AutopayConsent, Notice, TaxExemption)]
 
 
 def _family(w):
@@ -175,10 +190,11 @@ def test_lists(opts):
     def seen(caller, path, **params):
         got = caller.get(path, size=100, **params)
         rows = got.json["data"] if got.status_code == 200 else []
-        return {names.get(row["id" if path == "account" else "account_id"]) for row in rows}
+        return {names.get(row["id"] if path == "account" else (
+            row["invoice"] if path == "tax_record" else row)["account_id"]) for row in rows}
     for who, caller in _callers(w, groups["own"]).items():
         for path in ("account", "invoice", "payment", "event", "discount", "pending_item", "credit_note",
-                     "approval", "attempt", "subscription", "notice"):
+                     "approval", "attempt", "subscription", "notice", "tax_exemption", "tax_record"):
             mine = seen(caller, path)
             assert "own" in mine and mine <= {"own", "child"}, f"{who} listing {path} saw {mine}"
             assert seen(caller, path, group=groups["child"].pk) == {"child"}, \
@@ -233,7 +249,8 @@ def test_each_permission(opts):
     account = w.account(group)
     rows = _rows(w, account)
     reads = {"read account", "read invoice", "read payment", "read approval", "read attempt"}
-    office = reads | {"read discount", "read charge", "read credit note", "read subscription", "read notice"}
+    office = reads | {"read discount", "read charge", "read credit note", "read subscription", "read notice",
+                      "read exemption", "read tax record"}
     money_in = {"record payment", "return_payment"}
     before = _stored(account)
     for perms, allowed in ((["view_billing"], office), (["record_payments"], reads | money_in),
@@ -272,7 +289,8 @@ def test_no_delete(opts):
                  f"pending_item/{rows['charge'].pk}", f"credit_note/{rows['note'].pk}",
                  f"approval/{rows['ask'].pk}", f"notice/{rows['notice'].pk}", f"shipping_option/{w.option().pk}",
                  f"plan/{rows['subscription'].plan_id}", f"subscription/{rows['subscription'].pk}",
-                 f"accounting/{rows['books'].pk}", f"accounting_link/{rows['sent'].pk}"):
+                 f"accounting/{rows['books'].pk}", f"accounting_link/{rows['sent'].pk}",
+                 f"tax_exemption/{rows['exemption'].pk}", f"tax_record/{rows['told'].pk}"):
         assert boss.delete(path).status_code in (403, 404, 405), f"DELETE {path} must be refused"
     event = boss.get("event", account=account.pk).json["data"][0]["id"]
     assert boss.post(f"event/{event}", {"reason": "x"}).status_code in (403, 404, 405), \
@@ -282,6 +300,8 @@ def test_no_delete(opts):
                      ).status_code in (403, 404, 405), "a credit note is made by its invoice only"
     assert boss.post(f"credit_note/{rows['note'].pk}", {"reason": "y"}).status_code in (403, 404, 405), \
         "and is never edited"
+    assert boss.post("tax_record", {"invoice": rows["third"].pk, "kind": "sale", "reference": "x"}
+                     ).status_code in (403, 404, 405), "a tax record is made by its invoice only"
     for path in ("notice", f"notice/{rows['notice'].pk}", "accounting_link"):
         got = boss.post(path, {"account": account.pk, "recipient": "x@example.com", "sent_at": "2026-12-01T00:00Z"})
         assert got.status_code in (403, 404, 405), f"only billing writes a {path}: {got.status_code}"

@@ -4,3 +4,4 @@ from .webhook import *
 from .guest import *
 from .notice import *
 from .accounting import *
+from .tax import *

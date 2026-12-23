@@ -82,8 +82,11 @@ class BillingAccount(Revisioned, MojoModel):
                     "tax_number_confirmed"],
                 "extra": [("autopay_terms", "autopay")],
                 "graphs": {"issuer": "basic", "default_payment_method": "default"}},
-            "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount"],
-                         "extra": [("group_id", "group"), ("_can", "can")]},
+            "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount",
+                                    "billing_address", "shipping_address", "tax_number",
+                                    "tax_number_confirmed"],
+                         "extra": [("group_id", "group"), ("_can", "can"),
+                                   ("_exemptions", "tax_exemptions")]},
         }
 
     def on_rest_pre_save(self, changed_fields, created):

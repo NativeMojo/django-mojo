@@ -7,7 +7,7 @@ from mojo.apps.billing.errors import BillingError, billing_errors
 from mojo.apps.billing.models import (
     BillingAccount, Invoice, PaymentAttempt, PaymentMethod, Subscription)
 from mojo.apps.billing.services import (
-    attempts, autopay, inputs, methods, payments, providers, subscriptions)
+    attempts, autopay, inputs, methods, payments, providers, subscriptions, taxes)
 from mojo.apps.billing.services.customer import (
     CHANGE, PAY, VIEW, accounts, chosen, find, invoices, overview)
 
@@ -39,9 +39,11 @@ def on_my_accounts(request):
     """With `can`, which says what this caller may do there."""
     def rights(rows):
         rows = list(rows)
+        exemptions = taxes.shown_exemptions(rows)
         pay, change = (set(accounts(request, perm).filter(
             pk__in=[row.pk for row in rows]).values_list("pk", flat=True)) for perm in (PAY, CHANGE))
         for row in rows:
+            row._exemptions = exemptions[row.pk]
             row._can = {"pay": row.pk in pay,
                         "cancel": row.pk in change and row.issuer.customer_can_cancel}
         return rows

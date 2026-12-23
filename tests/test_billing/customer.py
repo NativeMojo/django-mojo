@@ -3,7 +3,7 @@ from testit import helpers as th
 from tests.test_billing import _helpers as bt
 
 SEE = "view_account_billing"
-SECRETS = ("NOTE-SECRET", "REFERENCE-SECRET", "WHY-SECRET", "STAFF-SECRET")
+SECRETS = ("NOTE-SECRET", "REFERENCE-SECRET", "WHY-SECRET", "STAFF-SECRET", "EXEMPT-SECRET", "PAPER-SECRET")
 
 
 def _bills(w, account):
@@ -155,6 +155,7 @@ def test_one_not_found(opts):
 @th.django_unit_test("customer: private text never appears, whatever is asked for")
 def test_nothing_private(opts):
     from mojo.apps.account.models import User
+    from mojo.apps.billing.models import TaxExemption
     w = bt.World(opts, "cust-priv")
     group = w.group()
     account = w.account(group)
@@ -162,6 +163,8 @@ def test_nothing_private(opts):
     User.objects.filter(pk=clerk.pk).update(display_name="STAFF-SECRET")
     bills = _bills(w, account)
     bills["shown"].append(_priced(w, account))
+    TaxExemption.objects.create(account=account, region="US-TX", reason="EXEMPT-SECRET",
+                                certificate_number="PAPER-SECRET", starts_on="2020-01-01")
     done = w.signed_in(clerk).post("payment", bt.payment_body(
         account, 5, reference="REFERENCE-SECRET", invoices=[{"invoice": bills["shown"][0].pk}]))
     assert done.status_code == 200, f"the clerk records a payment: {done.json}"
@@ -191,7 +194,9 @@ def test_shapes(opts):
     paid, void, forgiven = _bills(w, account)["shown"]
     caller = w.signed_in(w.member(group, SEE))
     row = caller.get("my/accounts").json["data"][0]
-    assert set(row) == {"uuid", "name", "mode", "currency", "credit_amount", "group", "can"}, f"account fields: {sorted(row)}"
+    assert set(row) == {
+        "uuid", "name", "mode", "currency", "credit_amount", "group", "can", "billing_address", "shipping_address",
+        "tax_number", "tax_number_confirmed", "tax_exemptions"}, f"account fields: {sorted(row)}"
     listed = {"uuid", "number", "status", "mode", "currency", "tax_amount", "total_amount", "balance_amount", "issued_on",
               "due_on", "revision", "needs_approval", "charge_on"}
     rows = {row["uuid"]: row for row in caller.get("my/invoices").json["data"]}
