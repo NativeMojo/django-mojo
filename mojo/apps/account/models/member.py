@@ -240,6 +240,8 @@ class GroupMember(models.Model, MojoModel):
             self._reject_create_outside_request_group()
         elif self.user_id != self.__dict__.get("_rest_from_user_id", self.user_id):
             raise merrors.ValueException("a membership's person cannot be changed")
+        elif self.group_id != self.__dict__.get("_rest_from_group_id", self.group_id):
+            self._check_key_move()
         # The body's `permissions`, judged against the final group now that
         # any move has passed its own check.
         if "_rest_pending_permissions" in self.__dict__:
@@ -270,6 +272,27 @@ class GroupMember(models.Model, MojoModel):
                 reason="a membership is created in the group the request names",
                 model_name=type(self).__name__,
                 branch="member_create_outside_request_group",
+            )
+
+    def _check_key_move(self):
+        """A group key that moves a member gives, in the new group, the
+        protected permissions the member holds, so it must meet the map there.
+        """
+        from mojo.helpers.request import is_key_backed_session
+        request = self.active_request
+        if not is_key_backed_session(request):
+            return
+        stored = self.permissions if isinstance(self.permissions, dict) else {}
+        held = [perm for perm, value in stored.items() if value]
+        protection = _member_perms_protection()
+        if protection is not None:
+            held = [perm for perm in held if perm in protection]
+        if not all(self.can_change_permission(perm, True, request) for perm in held):
+            raise merrors.PermissionDeniedException(
+                reason="moving this member needs the right to give their protected "
+                       "permissions in the new group",
+                model_name=type(self).__name__,
+                branch="member_key_move_permissions",
             )
 
     def _log_group_move(self, from_group):

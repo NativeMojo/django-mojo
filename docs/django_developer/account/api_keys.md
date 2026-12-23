@@ -77,7 +77,7 @@ deployment added there.
 - **Creating** a key needs save permission in the group the key is for. A manager of a parent group has it for the groups below, and so does a group key that manages keys there.
 - **Moving** a key needs save permission in both groups (see [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)), and the right to give, in the new group, every permission the key holds. A key that holds a protected permission is therefore moved by someone who may assign that permission there, for example a global `manage_groups` holder.
 
-Both answer 403 otherwise, and nothing is saved. `ApiKey.create_for_group` is a trusted call and is not checked.
+Both answer 403 otherwise, and nothing is saved. On create, a `group_id` the caller cannot view is skipped, like any such foreign key, and the key is made in the request's own group. `ApiKey.create_for_group` is a trusted call and is not checked.
 
 **A no-op is never gated.** `set_permissions` checks each key in the incoming dict, but skips any whose value would not change the stored state. It reads the current state through `_get_permissions_dict()` rather than normalizing the column first — a `permissions` column holding a JSON *string* is a supported shape that `has_permission` authorizes off, and materializing it to `{}` before the gate would let an all-no-op payload wipe it with no authorization check at all. Without this, the admin UI would break: it submits the entire permission switch catalog on every save (including disabled switches), so an untouched protected permission rides along as `false` on every write — renaming a key, toggling `is_active`, creating any key at all — and gating that would return a bare 403. **Revoking** a protected permission still requires the authority to grant it, so this is not a loophole for stripping a federation key's access.
 
@@ -152,7 +152,8 @@ Enforced by `validate_acting_user`, on both the REST setter and
 - **A linked key cannot be moved to a group its member is not in.** `group` is
   an ordinary writable field; a REST save that changes it on a linked key
   re-runs the two rules above against the new group and answers 403 when the
-  member is not an active direct member there. An unlinked key moves as before.
+  member is not an active direct member there. An unlinked key has no member to
+  check.
 
 Two incidents are raised on the **link** (never on use — a linked key serving
 10k requests must not write 10k incidents): linking to a member holding

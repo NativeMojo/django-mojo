@@ -1077,8 +1077,11 @@ restart. See
   `manage_jobs` to grant a member `manage_jobs`:
   `{"manage_jobs": "sys.manage_jobs"}` (the `sys.` prefix escalates the
   requirement to the granter's global permission). A group API key that manages
-  members answers to the map too: it must hold what the map asks, and it never
-  meets a `sys.` requirement. Holders of global `manage_groups`/`manage_users`
+  members answers to the map too, also when it moves a member to another group:
+  it must hold what the map asks, and it never meets a `sys.` requirement. So
+  where the map asks for a permission without `sys.`, name that permission in
+  `APIKEY_PERMS_PROTECTION` as well, to decide who may put it on a key. A key
+  that acts as a person is judged as that person is. Holders of global `manage_groups`/`manage_users`
   are not limited by the map. Unlike
   `APIKEY_PERMS_PROTECTION` this has **no framework floor** — it really is empty
   until you populate it. Populating it is safe: `set_permissions` skips any key

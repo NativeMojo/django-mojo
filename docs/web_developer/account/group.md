@@ -234,9 +234,11 @@ Use [category permissions](admin_portal.md#category-permissions-use-these-in-you
 
 A deployment can protect some member permissions (`MEMBER_PERMS_PROTECTION`):
 only a caller who holds what that rule asks may give or take them, and others
-get `403`. This also applies to a group API key that manages members, here and
-on the invite endpoint. A key never meets a rule that asks for a platform-wide
-permission. Use an administrator's session for those.
+get `403`. Platform administrators are not limited by it. It also applies to a
+group API key that manages members: here, on the invite endpoint, and when it
+moves a member who holds such a permission to another group. A key that uses
+its own permissions never meets a rule that asks for a platform-wide
+permission. A key that acts as a person is judged as that person is.
 
 A request's permission changes are saved together, in one save: if any one of
 them is refused (`403`) or an application's required member-save cleanup

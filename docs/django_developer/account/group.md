@@ -497,6 +497,8 @@ Without rights on the destination the update gets 403 and a
 `from_group_id`, `to_group_id`, `actor_id`. The two group ids are the group
 the row was stored in and the group it ends in, whichever of `group` and
 `group_id` the body used; a body that ends where it started logs nothing.
+A group API key that moves a member must also meet `MEMBER_PERMS_PROTECTION`,
+in the new group, for each permission the member holds that the map names.
 
 A refused request writes nothing. During a REST save `set_permissions` leaves
 its write to the framework's single save, which runs only after the move,
@@ -549,7 +551,8 @@ Rules that follow from the design:
   permission the map names, the key must itself hold what the map asks, and it
   never meets a `sys.` requirement. For any other permission its own
   `manage_groups`/`manage_users` (or `groups`/`users`) is enough. A key that
-  acts as a person is judged by that person's membership in the group. The gate is also skipped for a **no-op** —
+  acts as a person is judged as that person is, by their membership in the
+  group. The gate is also skipped for a **no-op** —
   submitting a key whose value matches the stored state changes nothing and so
   needs no authority. That matters because the admin UI submits every switch on
   every save; without it, populating `MEMBER_PERMS_PROTECTION` at all would

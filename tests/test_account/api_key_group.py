@@ -70,16 +70,13 @@ class _World:
 
     def cleanup(self):
         from mojo.apps.account.models import ApiKey, Group, GroupMember, User
-        from mojo.apps.incident.models.event import Event
         self.client.logout()
         ids = [g.pk for g in self.groups]
         ApiKey.objects.filter(group_id__in=ids).delete()
         GroupMember.objects.filter(group_id__in=ids).delete()
         for group in reversed(self.groups):
             Group.objects.filter(pk=group.pk).delete()
-        uids = [u.pk for u in self.users]
-        Event.objects.filter(uid__in=uids, category="group_move_denied").delete()
-        User.objects.filter(pk__in=uids).delete()
+        User.objects.filter(pk__in=[u.pk for u in self.users]).delete()
 
 
 def _group_of(key):
@@ -129,8 +126,9 @@ def test_create_keeps_its_reach(opts):
         w.use_key(parent, groups=True)
         status, answer = w.post(PATH, name="akg by key", group_id=child.pk)
         assert status == 200 and w.named(child, "akg by key") == 1, f"a parent's key: {status} {answer}"
-        w.post(PATH, name="akg by key", group_id=stranger.pk)
-        assert w.named(stranger, "akg by key") == 0, "a key never reaches outside its own groups"
+        status, answer = w.post(PATH, name="akg skipped", group_id=stranger.pk)
+        assert (status, w.named(stranger, "akg skipped"), w.named(parent, "akg skipped")) == (200, 0, 1), \
+            f"a group it cannot see is skipped, and the key is made in its own: {status} {answer}"
     finally:
         w.cleanup()
 

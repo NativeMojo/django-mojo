@@ -291,8 +291,6 @@ changes the row's owning group (the direct `group` FK, or the local FK a
 framework re-runs the model's own `["SAVE_PERMS", "VIEW_PERMS"]` check with
 the row in its **destination** group, using the nearest-membership
 resolution above (#12924). A move to no group needs the platform-wide permission.
-An `ApiKey` also takes its permissions along, so the caller must be allowed to
-[assign each of them](../account/api_keys.md) in the new group.
 
 Without it the update is refused with **403**, nothing is saved, and a
 `group_move_denied` incident is filed (`model_name`, `model_id`,
@@ -301,6 +299,13 @@ counts as a refused move too, instead of the silent `fk_attach_denied` skip.
 Single, batch and assistant updates all reach this check through
 `on_rest_save`. `?group=` naming the row's current group is still a no-op
 (#9250). Server code that saves the model directly is not checked.
+
+An `ApiKey` takes its permissions along, so the caller must also be allowed to
+[assign each of them](../account/api_keys.md) in the new group. A group API key
+that moves a `GroupMember` must meet
+[`MEMBER_PERMS_PROTECTION`](../helpers/settings_reference.md#member) for the
+member's protected permissions. Both refusals are a 403 too, filed as
+`user_permission_denied`.
 
 ### `GROUP_FIELD` — naming a non-`group` or indirect owning FK
 
