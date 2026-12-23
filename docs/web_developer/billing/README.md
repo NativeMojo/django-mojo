@@ -161,7 +161,7 @@ POST /api/billing/my/pay/<invoice uuid>
 | `idempotency_key` | Required | New for each try. A double click with the same one gets the same page. |
 | `return_url` | Required, but not with `transfer` | Where the provider sends the customer back to. It must be on the issuer's `return_origins`. |
 | `method` | Optional | The `uuid` of a saved method, to charge it at once. Without it the customer gets a page. |
-| `pay_with` | Optional | `card` or `bank_debit`: the page or form offers only that. It must be in the invoice's `pay_with`, or the answer is 422 `over_limit`. Not together with `method` or `transfer`. |
+| `pay_with` | Optional | `card` or `bank_debit`: the page or form offers only that. The business must take it at this amount, or the answer is 422 `over_limit`. The invoice's `pay_with` says that for the whole balance. Not together with `method` or `transfer`. |
 | `amount` | Optional | To pay a part. The balance without it, and never more. |
 | `embedded` | Optional, `false` | `true` for [a form in your own page](#a-payment-form-in-your-own-page) instead of the provider's. `form` is then set, and `redirect_url` is `null`. |
 | `transfer` | Optional, `false` | `true` to pay by [bank transfer](#bank-transfers). `redirect_url` and `form` are `null`, and `payment.transfer` says where to send the money. |

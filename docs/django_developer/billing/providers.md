@@ -138,7 +138,7 @@ Both need `configure_billing`, held globally, and a login within 15 minutes. Fro
 
 Do this in the business's own Stripe account, once for test and once for live:
 
-1. **Payment methods.** Switch on cards, ACH Direct Debit and Bank transfers. Leave the reconciliation of bank transfers automatic. A card or debit that is off is missing on the page, whatever the issuer's limits say. Leave `bank_transfer_min_amount` empty while Bank transfers are off.
+1. **Payment methods.** Switch on cards, ACH Direct Debit and Bank transfers. Leave the reconciliation of bank transfers automatic. A card or debit that is off is missing on the page, whatever the issuer's limits say. But `pay_with` still lists it, and a payment held to it is refused, so set its `card_max_amount` or `bank_debit_max_amount` to `0`. Leave `bank_transfer_min_amount` empty while Bank transfers are off.
 2. **A key.** A secret key (`sk_test_`, `sk_live_`) works. A restricted key (`rk_`) needs the rights below, and nobody has tried one yet.
    - Write: customers, Checkout Sessions, PaymentIntents, payment methods, refunds
    - Read: the account, the balance and its transactions, charges, disputes, payouts, SetupIntents, mandates, and the cash balance of customers
