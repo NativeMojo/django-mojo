@@ -10,7 +10,8 @@ class BillingAccount(Revisioned, MojoModel):
     """Who pays one issuer, in one currency. Owned by one group or one user.
 
     `credit_amount` is the unused money on the account's payments. Only
-    services.ledger writes it.
+    services.ledger writes it. `tax_number` changes the tax only once staff looked it
+    up and confirmed it.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -32,6 +33,8 @@ class BillingAccount(Revisioned, MojoModel):
     po_number = models.CharField(max_length=64, blank=True, default="")
     internal_notes = models.TextField(blank=True, default="")
     credit_amount = models.BigIntegerField(default=0, validators=MONEY)
+    tax_number = models.CharField(max_length=32, blank=True, default="")
+    tax_number_confirmed = models.BooleanField(default=False)
     default_payment_method = models.ForeignKey(
         "billing.PaymentMethod", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
 
@@ -57,11 +60,11 @@ class BillingAccount(Revisioned, MojoModel):
         SAVE_PERMS = ["manage_billing"]
         CAN_DELETE = False
         DENY_AI = True
-        POST_SAVE_ACTIONS = ["stop_autopay"]
+        POST_SAVE_ACTIONS = ["stop_autopay", "confirm_tax_number"]
         SEARCH_FIELDS = ["name", "email", "po_number"]
         JSON_REPLACE_FIELDS = ["billing_address", "shipping_address"]
         NO_SAVE_FIELDS = ["modified", "revision", "issuer", "group", "user", "currency", "mode",
-                          "credit_amount", "default_payment_method"]
+                          "credit_amount", "tax_number_confirmed", "default_payment_method"]
         GRAPHS = {
             "name": {"fields": ["id", "uuid", "name"]},
             "basic": {"fields": [
@@ -75,12 +78,17 @@ class BillingAccount(Revisioned, MojoModel):
                     "id", "uuid", "revision", "created", "modified", "group", "user", "name",
                     "email", "extra_emails", "billing_address", "shipping_address", "currency",
                     "mode", "terms_days",
-                    "po_number", "internal_notes", "credit_amount"],
+                    "po_number", "internal_notes", "credit_amount", "tax_number",
+                    "tax_number_confirmed"],
                 "extra": [("autopay_terms", "autopay")],
                 "graphs": {"issuer": "basic", "default_payment_method": "default"}},
             "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount"],
                          "extra": [("group_id", "group"), ("_can", "can")]},
         }
+
+    def on_rest_pre_save(self, changed_fields, created):
+        if "tax_number" in changed_fields:
+            self.tax_number_confirmed = False
 
     def lock_stored(self):
         from mojo.apps.billing.services import ledger
@@ -101,13 +109,19 @@ class BillingAccount(Revisioned, MojoModel):
         autopay.turn_off(self, request=self.active_request, **values)
         self.refresh_from_db()
 
+    def on_action_confirm_tax_number(self, value):
+        """Staff looked the number up themselves."""
+        from mojo.apps.billing.services import inputs, taxes
+        taxes.confirm_number(self, request=self.active_request, **inputs.action(value, "reason"))
+        self.refresh_from_db()
+
     @classmethod
     def create_from_request(cls, request, **kwargs):
         from mojo.apps.account.models import Group, User
         from mojo.apps.billing.services import accounts, inputs
         data = inputs.only(request.DATA, "group", "user", "name", "issuer", "currency", "mode",
                            "email", "extra_emails", "billing_address", "shipping_address",
-                           "terms_days", "po_number", "internal_notes")
+                           "terms_days", "po_number", "internal_notes", "tax_number")
         group, user = data.pop("group", None), data.pop("user", None)
         if (group is None) == (user is None):
             raise BillingError("invalid_field", "Send a group or a user, not both")

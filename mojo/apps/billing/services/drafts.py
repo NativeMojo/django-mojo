@@ -11,9 +11,10 @@ from django.db import transaction
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Discount, Invoice, InvoiceLine, PendingItem
 from mojo.apps.billing.services import (
-    discounts, inputs, ledger, pending, pricing, shipping, sources)
+    discounts, inputs, ledger, pending, pricing, shipping, sources, taxes)
 
-PRICES = ["list_amount", "discount_amount", "waived_amount", "net_amount", "discounts"]
+PRICES = ["list_amount", "discount_amount", "waived_amount", "net_amount", "discounts",
+          *taxes.LINE_FIELDS]
 
 
 def _line(position, values):
@@ -52,7 +53,7 @@ def _iso(day):
 
 
 def price(invoice, lines):
-    """Set every amount on a draft. Returns its lines, shipping last."""
+    """Set every amount on a draft, before tax. Returns its lines, shipping last."""
     lines = [line for line in lines if line.kind != pricing.SHIPPING]
     if invoice.shipping:
         lines.append(shipping.line(invoice.shipping, lines, _next(lines, "position")))
@@ -72,8 +73,7 @@ def price(invoice, lines):
     invoice.subtotal_amount = sum(line.list_amount for line in goods)
     invoice.discount_amount = sum(line.discount_amount for line in goods)
     invoice.shipping_amount = sum(line.net_amount for line in lines[len(goods):])
-    invoice.total_amount = (invoice.subtotal_amount - invoice.discount_amount
-                            + invoice.shipping_amount)
+    taxes.reset(invoice, lines)
     inputs.clean(invoice)
     return lines
 
@@ -84,7 +84,7 @@ def build(account, lines=None, discounts=None, shipping=None, ship_to=None, incl
     `day`, or today, and with `include_pending` what waits for the next invoice.
     `made` are ready subscription lines. They come first, and with `include_pending`
     the project's own lines for their periods follow."""
-    invoice = Invoice(account=account, issuer_id=account.issuer_id, mode=account.mode,
+    invoice = Invoice(account=account, issuer=account.issuer, mode=account.mode,
                       currency=account.currency, ship_to={} if ship_to is None else ship_to, **fields)
     include_pending = inputs.flag(include_pending, "include_pending")
     rows = list(made)

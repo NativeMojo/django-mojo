@@ -73,7 +73,7 @@ def line_tax(ref, tax=0, taxable=0, name="", percent=0, reason="", line_ref=""):
 class TaxProvider:
     is_remote = True
     needs_category = False
-    max_lines = None            # in one part
+    max_lines = None            # in one part, without the shipping line
 
     def __init__(self, rates=(), row=None, transport=None):
         self.rates = rates

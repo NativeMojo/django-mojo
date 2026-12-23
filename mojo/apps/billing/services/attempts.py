@@ -11,10 +11,10 @@ from django.db.models import F, Q
 
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates, logit
-from mojo.apps.billing.errors import BillingError, PaymentInProgress
+from mojo.apps.billing.errors import BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt, PaymentMethod
 from mojo.apps.billing.models.payment_attempt import AUTOPAY, GUEST
-from mojo.apps.billing.services import inputs, ledger, methods, payments, providers
+from mojo.apps.billing.services import inputs, ledger, methods, payments, providers, taxes
 from mojo.apps.billing.services.providers.base import ProviderRefused, ProviderUnavailable
 
 EXPIRES = datetime.timedelta(minutes=30)
@@ -28,8 +28,9 @@ MAX_DUE = 200
 
 def run(call):
     """Run a money call. When an open payment is in its way, close that payment
-    at the provider and run the call again."""
-    closed = set()
+    at the provider and run the call again. When a draft needs its tax first, work
+    that out, once. Neither can be done inside a transaction."""
+    closed, asked = set(), False
     while True:
         try:
             return call()
@@ -38,6 +39,11 @@ def run(call):
                 raise
             closed.add(busy.attempt.pk)
             close_open(busy.attempt)
+        except TaxNeeded as need:
+            if connection.in_atomic_block or asked:
+                raise
+            asked = True
+            taxes.prepare(need.invoice, must=True)
 
 
 def start_payment(invoice, return_url, method=None, amount=None, key=None, expected_revision=None,

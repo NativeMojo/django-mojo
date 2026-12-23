@@ -27,6 +27,7 @@ KINDS = frozenset((
     "autopay.failed", "payment.action_required",
     "link.created", "link.revoked",
     "accounting.created", "accounting.updated",
+    "exemption.created", "exemption.updated", "account.tax_number_confirmed",
 ))
 _handlers = {}
 

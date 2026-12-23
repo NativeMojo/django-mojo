@@ -2,7 +2,7 @@ from django.db import models
 from django.db.models import Q
 
 from mojo.models import MojoModel
-from .revisioned import CURRENCY, MAX_AMOUNT, MODES, new_uuid
+from .revisioned import CURRENCY, MAX_AMOUNT, MODES, MONEY, new_uuid
 
 
 class CreditNote(models.Model, MojoModel):
@@ -18,6 +18,7 @@ class CreditNote(models.Model, MojoModel):
     mode = models.CharField(max_length=8, choices=MODES)
     currency = models.CharField(max_length=3, validators=CURRENCY)
     number = models.CharField(max_length=48)
+    tax_amount = models.BigIntegerField(default=0, validators=MONEY)
     total_amount = models.BigIntegerField()
     reason = models.CharField(max_length=500)
     customer_note = models.TextField(blank=True, default="")
@@ -44,20 +45,22 @@ class CreditNote(models.Model, MojoModel):
         SEARCH_FIELDS = ["number", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "account", "issuer", "invoice", "mode", "currency", "number",
-            "total_amount", "reason", "customer_note", "issued_on", "lines"]
+            "tax_amount", "total_amount", "reason", "customer_note", "issued_on", "lines"]
         GRAPHS = {
             "basic": {"fields": ["id", "uuid", "account_id", "invoice_id", "mode", "currency",
-                                 "number", "total_amount", "issued_on"]},
+                                 "number", "tax_amount", "total_amount", "issued_on"]},
             "list": {
                 "fields": ["id", "uuid", "created", "account_id", "invoice_id", "mode",
-                           "currency", "number", "total_amount", "reason", "issued_on"],
+                           "currency", "number", "tax_amount", "total_amount", "reason",
+                           "issued_on"],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": ["id", "uuid", "created", "modified", "account_id", "invoice_id", "mode",
-                           "currency", "number", "total_amount", "reason", "customer_note",
-                           "issued_on"],
+                           "currency", "number", "tax_amount", "total_amount", "reason",
+                           "customer_note", "issued_on"],
                 "graphs": {"issuer": "basic", "lines": "default"}},
-            "customer": {"fields": ["number", "issued_on", "total_amount", "customer_note"]},
+            "customer": {"fields": ["number", "issued_on", "tax_amount", "total_amount",
+                                    "customer_note"]},
         }
 
     @classmethod

@@ -7,6 +7,13 @@ from objict import objict
 STAFF = ["view_billing", "manage_billing", "record_payments"]
 PAGE = "https://shop.example.com/billing"      # where a customer comes back to
 JOBS = "mojo.apps.billing.asyncjobs."
+# XA-NO taxes everything, XA-SO taxes no software, XA-ZE has no such tax, XB has VAT.
+TAX_RATES = [
+    {"region": "XA-NO", "name": "Sales tax", "percent": "8.25"},
+    {"region": "XA-SO", "name": "Sales tax", "percent": "10"},
+    {"region": "XA-SO", "category": "software", "name": "Sales tax", "percent": "0", "zero_reason": "product_exempt"},
+    {"region": "XA-ZE", "name": "Sales tax", "percent": "0", "zero_reason": "no_tax_here"},
+    {"region": "XB", "name": "VAT", "percent": "20.00", "reverse_charge": True}]
 
 
 def new_key():
@@ -24,9 +31,11 @@ def reset(name):
         AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
         BillingProvider, CreditNote, CreditNoteLine, Discount, GuestLink, Invoice, InvoiceLine, IssuerProfile,
         Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod, PendingItem, Plan,
-        PlanPrice, ProviderCustomer, ProviderEvent, ShippingOption, Subscription)
+        PlanPrice, ProviderCustomer, ProviderEvent, ShippingOption, Subscription, TaxExemption, TaxRecord)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
+    TaxRecord.objects.filter(invoice__account__in=accounts).delete()
+    TaxExemption.objects.filter(account__in=accounts).delete()
     Notice.objects.filter(account__in=accounts).delete()
     AccountingLink.objects.filter(connection__issuer__in=issuers).delete()
     BillingEvent.objects.filter(issuer__in=issuers).delete()
@@ -77,12 +86,19 @@ class Caller:
 
 
 class World:
-    def __init__(self, opts, name, **issuer):
+    def __init__(self, opts, name, tax="", **issuer):
+        """With `tax` the business adds it: at its own TAX_RATES (`fixed`), or at the same
+        rates by the fake tax service, whose sandbox is `self.tax`."""
         self.name = f"bill-{name}-"
         self.client = opts.client
         self.count = 0
         reset(self.name)
-        self.issuer = self.new_issuer(**issuer)
+        self.issuer = self.new_issuer(**{"tax_provider": tax, "tax_rates": TAX_RATES if tax else [], **issuer})
+        if tax == "fake":
+            from mojo.apps.billing.services.tax.fake import TaxSandbox
+            row = self.provider().row
+            self.tax = TaxSandbox(row.account_ref)
+            self.tax.row = row
 
     def _next(self):
         self.count += 1
@@ -322,8 +338,11 @@ def assert_books(account):
             f"{invoice.state} invoice {invoice.pk} still holds {net}"
         rows = list(invoice.lines.all())
         goods = [row for row in rows if row.kind != "shipping"]
-        assert invoice.total_amount == sum(row.net_amount for row in rows), \
+        assert (invoice.total_amount, invoice.tax_amount) == (
+            sum(row.net_amount + row.tax_amount for row in rows), sum(row.tax_amount for row in rows)), \
             f"invoice {invoice.pk} total is {invoice.total_amount}, its lines add up to something else"
+        for row in rows if invoice.tax_status == "ready" else ():
+            assert row.tax_amount or row.zero_tax_reason, f"line {row.pk} has no tax, and nobody knows why"
         assert (invoice.subtotal_amount, invoice.discount_amount) == (
             sum(row.list_amount for row in goods), sum(row.discount_amount for row in goods)), \
             f"invoice {invoice.pk} subtotal and discount do not match its lines"
@@ -336,7 +355,9 @@ def assert_books(account):
                 f"line {row.pk} takes off {row.discount_amount}, its shares say {row.discounts}"
         credited = 0
         for note in invoice.credit_notes.all():
-            assert note.total_amount == sum(row.net_amount for row in note.lines.all()), \
+            back = list(note.lines.all())
+            assert (note.total_amount, note.tax_amount) == (
+                sum(row.net_amount + row.tax_amount for row in back), sum(row.tax_amount for row in back)), \
                 f"credit note {note.pk} is {note.total_amount}, its lines add up to something else"
             credited += note.total_amount
         assert invoice.credited_amount == credited, \

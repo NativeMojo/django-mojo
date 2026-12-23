@@ -1,5 +1,5 @@
 """A stored amount as text. Amounts are whole numbers of a currency's smallest unit."""
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 # ISO 4217. Every currency that is not listed has two.
 DECIMALS = {
@@ -12,6 +12,12 @@ _KNOWN = {code: places for places, codes in DECIMALS.items() for code in codes.s
 
 def decimals(currency):
     return _KNOWN.get(currency, 2)
+
+
+def convert(amount, currency, to, rate):
+    """`amount` in the currency `to`. `rate` is text: what one of `currency` is worth."""
+    found = Decimal(amount).scaleb(decimals(to) - decimals(currency)) * Decimal(rate)
+    return int(found.quantize(Decimal(1), ROUND_HALF_UP))
 
 
 def _format(amount, currency, comma=""):

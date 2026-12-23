@@ -25,3 +25,5 @@ from .guest_link import GuestLink
 from .notice import Notice
 from .accounting_connection import AccountingConnection
 from .accounting_link import AccountingLink
+from .tax_exemption import TaxExemption
+from .tax_record import TaxRecord

@@ -6,10 +6,12 @@ EDITABLE = {
                       "invoice_prefix", "credit_prefix", "terms_days", "payment_instructions",
                       "logo_url", "brand_color", "footer",
                       "second_approval_amount", "return_origins", "auto_issue_days",
-                      "customer_can_cancel", "is_active"},
+                      "customer_can_cancel", "tax_provider", "tax_rates", "default_tax_category",
+                      "tax_ids", "ships_from", "reverse_charge_note", "tax_exchange_rates",
+                      "is_active"},
     "BillingProvider": {"is_active"},
     "BillingAccount": {"name", "email", "extra_emails", "billing_address", "shipping_address",
-                       "terms_days", "po_number", "internal_notes"},
+                       "terms_days", "po_number", "internal_notes", "tax_number"},
     "ShippingOption": {"slug", "name", "speed", "description", "currency", "rule", "amount",
                        "unit_amount", "free_over_amount", "min_days", "max_days", "regions",
                        "tax_category", "accounting_code", "is_active"},
@@ -18,6 +20,8 @@ EDITABLE = {
     "Invoice": {"reference", "po_number", "customer_note", "internal_notes",
                 "payment_instructions"},
     "AccountingConnection": {"starts_on", "is_active"},
+    "TaxExemption": {"reason", "certificate_number", "certificate_file", "starts_on",
+                     "expires_on", "is_active"},
 }
 READ = {"view_billing", "manage_billing", "record_payments"}
 OFFICE = {"view_billing", "manage_billing"}
@@ -46,6 +50,8 @@ PERMS = {   # who may read, who may write
     "Notice": (OFFICE, {"manage_billing"}),
     "AccountingConnection": (SETUP, {"configure_billing"}),
     "AccountingLink": (OFFICE, {"manage_billing"}),
+    "TaxExemption": (OFFICE, {"manage_billing"}),
+    "TaxRecord": (OFFICE, {"manage_billing"}),
 }
 
 
@@ -99,7 +105,9 @@ def test_graphs(opts):
         ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Invoice, InvoiceLine,
         PaymentAttempt, PaymentMethod, Plan, Subscription)
     private = {"id", "internal_notes", "reason", "discounts", "shipping", "account", "account_id", "issuer_id", "email", "group", "user",
-               "provider", "provider_id", "provider_ref", "accounting_code"}
+               "provider", "provider_id", "provider_ref", "accounting_code",
+               "tax_provider", "tax_status", "tax_problem", "tax_warning", "tax_facts", "tax_fingerprint",
+               "tax_tried_at", "tax_part", "tax_line_ref", "zero_tax_reason", "tax_category"}
     for model in (BillingAccount, Invoice, InvoiceLine, CreditNote, PaymentAttempt, PaymentMethod,
                   Plan, Subscription):
         assert "customer" in model.RestMeta.GRAPHS, f"{model.__name__} needs a customer graph"

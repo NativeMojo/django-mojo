@@ -13,6 +13,7 @@ class IssuerProfile(Revisioned, MojoModel):
 
     At or above `second_approval_amount`, someone else must approve. Empty means never.
     The invoices subscriptions make are issued after `auto_issue_days`. Empty means by staff.
+    `tax_provider` names a service in services.tax. Empty means that no tax is added.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -38,6 +39,15 @@ class IssuerProfile(Revisioned, MojoModel):
     return_origins = models.JSONField(blank=True, default=list)
     auto_issue_days = models.PositiveSmallIntegerField(null=True, blank=True)
     customer_can_cancel = models.BooleanField(default=False)
+    tax_provider = models.CharField(max_length=32, blank=True, default="")
+    tax_rates = models.JSONField(blank=True, default=list)      # for `fixed`
+    default_tax_category = models.CharField(max_length=64, blank=True, default="")
+    tax_ids = models.JSONField(blank=True, default=list)
+    # Empty means the head office that the tax service knows.
+    ships_from = models.JSONField(blank=True, default=dict)
+    reverse_charge_note = models.CharField(
+        max_length=255, blank=True, default="Reverse charge: the customer accounts for the tax.")
+    tax_exchange_rates = models.JSONField(blank=True, default=list)
     is_active = models.BooleanField(default=True)
 
     class RestMeta:
@@ -48,7 +58,8 @@ class IssuerProfile(Revisioned, MojoModel):
         DENY_AI = True
         POST_SAVE_ACTIONS = []
         SEARCH_FIELDS = ["slug", "legal_name"]
-        JSON_REPLACE_FIELDS = ["address", "return_origins"]
+        JSON_REPLACE_FIELDS = ["address", "return_origins", "tax_rates", "tax_ids", "ships_from",
+                               "tax_exchange_rates"]
         NO_SAVE_FIELDS = ["revision", "modified"]
         GRAPHS = {
             "basic": {"fields": ["id", "slug", "legal_name"]},
@@ -58,7 +69,9 @@ class IssuerProfile(Revisioned, MojoModel):
                 "timezone", "currency", "invoice_prefix", "credit_prefix", "terms_days",
                 "payment_instructions", "logo_url", "brand_color", "footer",
                 "second_approval_amount", "return_origins",
-                "auto_issue_days", "customer_can_cancel", "is_active"]},
+                "auto_issue_days", "customer_can_cancel", "tax_provider", "tax_rates",
+                "default_tax_category", "tax_ids", "ships_from", "reverse_charge_note",
+                "tax_exchange_rates", "is_active"]},
         }
 
     def local_day(self, now=None):
@@ -69,7 +82,10 @@ class IssuerProfile(Revisioned, MojoModel):
         return group_hierarchy.lock_rows(IssuerProfile.objects.filter(pk=self.pk)).get()
 
     def on_rest_pre_save(self, changed_fields, created):
+        from mojo.apps.billing.services import tax
         fresh_auth.require_fresh(self.active_request, 900)
+        if self.tax_provider:
+            tax.find_class(self.tax_provider)
         if IssuerProfile.objects.exclude(pk=self.pk).filter(slug=self.slug).exists():
             raise BillingError("already_exists", "That slug is taken")
         if not created:

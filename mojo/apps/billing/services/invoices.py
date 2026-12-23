@@ -8,34 +8,49 @@ from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Invoice, Payment, PaymentAllocation
-from mojo.apps.billing.services import autopay, documents, drafts, inputs, ledger, pricing
+from mojo.apps.billing.services import (
+    attempts, autopay, documents, drafts, inputs, ledger, pricing, taxes)
+from mojo.apps.billing.services.tax.base import TaxProblem, TaxUnavailable
 
 
-def _fields(account, reference="", po_number=None, due_on=None, customer_note="",
-            internal_notes="", payment_instructions=""):
+def _fields(account, reference="", po_number=None, due_on=None, supplied_on=None,
+            customer_note="", internal_notes="", payment_instructions=""):
     return {"reference": reference, "customer_note": customer_note,
             "internal_notes": internal_notes, "payment_instructions": payment_instructions,
             "po_number": account.po_number if po_number is None else po_number,
-            "due_on": None if due_on is None else inputs.day(due_on, "due_on")}
+            "due_on": None if due_on is None else inputs.day(due_on, "due_on"),
+            "supplied_on": None if supplied_on is None else inputs.day(supplied_on, "supplied_on")}
 
 
 def preview(account, lines=None, discounts=None, shipping=None, ship_to=None,
             include_pending=False):
-    """What `create_invoice` would charge. Takes no lock and saves nothing."""
+    """What `create_invoice` would charge, with its tax. Takes no lock and saves nothing.
+
+    When the tax cannot be worked out now, `tax_amount` is None and the total is before
+    tax. Not inside a transaction, unless the business has tax rates of its own."""
     invoice, rows = drafts.build(account, lines, discounts, shipping, ship_to, include_pending)
+    asked = taxes.question(invoice, rows, account.issuer.local_day())
+    try:
+        if asked:
+            taxes.apply(invoice, rows, asked, taxes.ask(asked))
+    except (TaxProblem, TaxUnavailable) as err:
+        taxes.set_problem(invoice, asked, err.problem)
     return {"currency": invoice.currency,
             **{name: getattr(invoice, name) for name in (
                 "subtotal_amount", "discount_amount", "shipping_amount", "total_amount",
-                "discounts", "shipping", "ship_to")},
+                "tax_status", "tax_problem", "tax_warning", "discounts", "shipping", "ship_to")},
+            "tax_amount": None if invoice.tax_problem else invoice.tax_amount,
+            "taxes": taxes.summary(rows),
             "lines": [line.to_dict("preview") for line in rows]}
 
 
 @transaction.atomic
 def create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None,
                    include_pending=False, key=None, request=None, **fields):
-    """Create a draft. It has no number and owes nothing yet.
+    """Create a draft. It has no number and owes nothing yet. Its tax is worked out by
+    `issue`, or before that by `taxes.prepare`.
 
-    `fields` are `reference`, `po_number`, `due_on`, `customer_note`,
+    `fields` are `reference`, `po_number`, `due_on`, `supplied_on`, `customer_note`,
     `internal_notes` and `payment_instructions`."""
     account, event, fingerprint = ledger.begin(account.pk, "invoice.created", key, {
         "account": account.pk, "lines": lines, "discounts": discounts, "shipping": shipping,
@@ -50,10 +65,18 @@ def create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=N
     return invoice
 
 
-@transaction.atomic
 def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
     """Turn a draft into a bill: freeze both parties, date it and number it.
-    Its amounts are the draft's. Nothing is priced again."""
+    Its amounts are the draft's. Nothing is priced again.
+
+    Its tax is worked out first, when that was not done for today. If that changes the
+    total and an `expected_revision` is given, the answer is `record_changed`. Inside a
+    transaction it cannot ask, and raises `tax_needed`: call `taxes.prepare` before."""
+    return attempts.run(lambda: _issue(invoice, due_on, key, expected_revision, request))
+
+
+@transaction.atomic
+def _issue(invoice, due_on, key, expected_revision, request):
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "invoice.issued", key, {"invoice": invoice.pk, "due_on": due_on})
     if event:
@@ -62,8 +85,10 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
     ledger.check(row, expected_revision, "draft")
     if not row.lines.exclude(kind=pricing.SHIPPING).exists():
         raise BillingError("wrong_state", "This invoice has no lines")
+    issuer, row.account = row.issuer, account
+    row.issued_on = issuer.local_day()
+    taxes.check(row, row.issued_on)
     drafts.keep_unused(row)
-    issuer = row.issuer
     row.bill_to = {"name": account.name, "address": account.billing_address, "email": account.email}
     row.issued_by_profile = {"name": issuer.legal_name, "address": issuer.address,
                              "email": issuer.email, "timezone": issuer.timezone,
@@ -71,7 +96,6 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
                              "footer": issuer.footer}
     row.template_version = documents.VERSION
     row.payment_instructions = row.payment_instructions or issuer.payment_instructions
-    row.issued_on = dates.get_local_time(issuer.timezone).date()
     if due_on is not None:
         row.due_on = inputs.day(due_on, "due_on")
     elif row.due_on is None:
@@ -80,6 +104,7 @@ def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
     if row.due_on < row.issued_on:
         raise BillingError("invalid_field", "due_on is before the issue date")
     row.state = "issued"
+    taxes.freeze(row)
     row.number = ledger.next_number(issuer, row.mode, "invoice")
     ledger.recount_invoice(row)
     ledger.finish(account, "invoice.issued", fingerprint, key, request, invoice=row,
@@ -116,6 +141,7 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
     ledger.recount_invoice(row)
     if used:
         ledger.recount_account(account)
+    taxes.reversals(row)
     ledger.finish(account, "invoice.voided", fingerprint, key, request, reason=reason, invoice=row)
     return row
 
