@@ -29,8 +29,8 @@ Everything marked **Later** is a design contract and does not exist yet. Online 
 |---|---|---|
 | 400 | `invalid_field` | A value is missing, wrong or unknown. `error` says which. |
 | 400 | `idempotency_key_required` | Send a request ID |
-| 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider, a pay link or an accounting connection, the server's settings do not allow it. On `send`, email is switched off. `error` says which. |
-| 403 | `own_request` | Someone else must approve this request |
+| 400 | `not_supported` | This account cannot pay online, or its provider cannot do this. On a `live` account, the server is not set up for [live money](../../django_developer/billing/access.md#who-can-grant-them) yet. On `my/cancel`, customers of this business cannot end a subscription themselves. On a provider, a pay link or an accounting connection, the server's settings do not allow it. On `send`, email is switched off. `error` says which. |
+| 403 | `own_request` | Another person must approve this request, signed in or with a key that acts as them |
 | 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On `guest/`, a link that does not work, for whatever reason. On a new subscription, a plan that is not there or takes no new ones. |
 | 409 | `record_changed` | Someone else changed it. Reload. On `my/autopay`, the words changed: show them again. |
 | 409 | `idempotency_conflict` | This request ID was used for something else |
@@ -58,7 +58,7 @@ Give the group's API key the billing permissions the integration needs, and call
 | Read accounts, subscriptions, invoices, payments, online payment attempts, discounts and credit notes | `view_billing` |
 | Create accounts, start and end subscriptions, price, create, issue and email invoices, give discounts, tax exemptions and credit notes | `manage_billing` |
 | Record payments, returns and goodwill | `record_payments` |
-| Approve or reject what waits for a second person | `approve_money` |
+| Approve or reject what waits for a second person. To approve, the key must act as a person (`override_user`). | `approve_money` |
 | Let customers pay online, use autopay and approve charges from its own pages, through the [`my/` endpoints](#customer-endpoints) | `view_account_billing` and `pay_account_billing` |
 | Let customers end a subscription there | `change_account_plan` |
 
@@ -417,7 +417,7 @@ The page itself is `GET /api/billing/pay` and the same for everyone. It reads th
 |---|---|---|
 | `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `pay_with`, `balance_text` (such as `USD 120.00`), `back`, and `html` with `invoice` and `receipt` |
 | `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision`, and `transfer` to pay by [bank transfer](#bank-transfers) | `redirect_url` and `payment` (`status`, `amount`, `currency`, `transfer`). Always the full balance. |
-| `POST /api/billing/guest/payment` | `token` | `status`, `amount`, `currency` and `transfer` of the last payment started from a link to this invoice |
+| `POST /api/billing/guest/payment` | `token` | `status`, `amount`, `currency` and `transfer` of the last payment started from a link to this invoice. A link that only prints answers 404. |
 
 - `html` is ready to show and safe to put in a page. It brings its own styles. `receipt` is empty until money was paid. While a [bank transfer](#bank-transfers) is expected, `invoice` starts with a sentence that says so, whoever chose it. It is not printed. `guest/payment` has the details, only of one that was started from a link. Ask it once when your page opens, so that someone who comes back finds them again.
 - `pay_with` is as on the [full invoice](#pay-an-invoice-online). It is empty, and `can_pay` is `false`, when the link cannot pay.
@@ -838,7 +838,7 @@ POST /api/billing/invoice/56
 
 ### Second approval
 
-When the issuer has a `second_approval_amount`, these can wait for someone else: recording, returning or refunding a payment, goodwill, `credit`, `issue`, creating a discount or a waiting charge, and raising the limit itself. For `issue`, all discounts and `charge` lines entered on that invoice count together, so splitting one does not avoid the limit. The [exact rules](../../django_developer/billing/access.md#second-approval) are in the developer pages. The reply is then:
+When the issuer has a `second_approval_amount`, these can wait for another person: recording, returning or refunding a payment, goodwill, `credit`, `issue`, creating a discount or a waiting charge, and raising the limit itself. For `issue`, all discounts and `charge` lines entered on that invoice count together, so splitting one does not avoid the limit. The [exact rules](../../django_developer/billing/access.md#second-approval) are in the developer pages. The reply is then:
 
 ```json
 {"status": true, "data": {"approval": {
@@ -850,7 +850,7 @@ When the issuer has a `second_approval_amount`, these can wait for someone else:
 - Show that it waits, and keep the request ID. The same call with the same ID returns this request while it waits, and the record itself once it is approved. After it was rejected, failed or expired, the ID still returns that request. Ask again with a new one. An issuer edit has no request ID: the same edit finds the waiting request.
 - To decide, post `{"approve": {...}}` or `{"reject": {..., "reason": "..."}}` to `approval/<id>`, with `idempotency_key` and the request's own `expected_revision`. The reply is the approval, not the money record.
 - **`approve` can answer 200 without doing it.** Read `status`: `approved`, with the new or changed record in `result_id`, or `failed`, with the reason in `error`. Nothing moved when it failed.
-- Whoever asked gets 403 `own_request` on `approve`, and so does anyone who created or changed that draft when it is about an `issue`. Whoever asked can still `reject` it to take it back, if they have `approve_money`.
+- Whoever asked gets 403 `own_request` on `approve`, and so does anyone who created or changed that draft when it is about an `issue`. So does a group API key, unless it acts as a person (`override_user`). Whoever asked can still `reject` it to take it back, if they have `approve_money`.
 - List what waits with `state=waiting`. A request older than 7 days still has that `state`, but shows `status` `expired`.
 
 | Field of `approval` | Notes |

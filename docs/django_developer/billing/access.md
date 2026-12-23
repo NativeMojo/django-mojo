@@ -27,13 +27,30 @@ The billing app protects its own records. The framework knows nothing about bill
 
 ### Who can grant them
 
-The normal framework rules decide. A project tightens them with the settings the framework already has: `USER_PERMS_PROTECTION`, `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`.
+The normal framework rules decide. A project tightens them with two settings the framework already has, `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`.
 
-**Set these before turning billing on.** An account belongs to the paying customer's group. A project whose customers manage their own members or keys must decide who may grant `view_billing`, `manage_billing`, `record_payments`, `refund_payments` and `approve_money` in those groups. `view_billing` shows internal notes and events. Customers need only `view_account_billing`, and `pay_account_billing` for whoever pays.
+**Billing takes live money only when both of them name the five staff permissions.** An account belongs to the paying customer's group, and groups can manage their own members and keys. So the project says first who may give these out:
 
-- In `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`, `"record_payments": "sys.manage_billing"` asks for the granter's global `manage_billing`.
-- In `USER_PERMS_PROTECTION`, write the plain name: `"record_payments": "manage_billing"`.
+```python
+MEMBER_PERMS_PROTECTION = {
+    "view_billing": "sys.manage_users",
+    "manage_billing": "sys.manage_users",
+    "record_payments": "sys.manage_users",
+    "refund_payments": "sys.manage_users",
+    "approve_money": "sys.manage_users",
+}
+APIKEY_PERMS_PROTECTION = dict(MEMBER_PERMS_PROTECTION)
+```
+
+- Put them in the settings file, beside what the project already protects there. A database setting can add a name, but anyone who may edit settings can take it out again.
+- `sys.` asks for a global permission of whoever gives it. Billing only looks whether each name is there. What it asks for is the project's choice. The one above leaves it to the people who manage all users. With `sys.manage_billing`, whoever sends the invoices could also give out `record_payments` in a group they belong to.
 - To give a member, or a customer's or partner's key, a protected permission, staff need global `manage_users` or `manage_groups`, or must be a member of that group (or one above it) and also meet the requirement.
+- **The settings take nothing away.** They count from the next change on. So look once which members and keys hold one of the five already, and remove what they should not have.
+- Whoever manages a group can read its keys. So a key with staff permissions belongs to a partner's group or your own, above the customers' groups.
+- Leave the five out of `USER_PERMS_PROTECTION`. Without an entry, a global permission can only be given by someone with `users` or `manage_users`. An entry replaces that rule.
+- Customers need only `view_account_billing`, and `pay_account_billing` for whoever pays. `view_billing` shows internal notes and events.
+
+**Until then,** calls on a live account are refused with `not_supported`: recording a payment, issuing, credit, discounts, a new subscription, and everything a provider would start. The [billing run](calls.md#the-billing-run) leaves the account alone, and a `live` provider takes no keys. The server's log says which names are missing. Test accounts need none of this. These always work: reading, turning autopay off, ending a subscription, stopping a pay link, and recording what a provider says about money it took or sent back.
 
 ### Tax
 
@@ -143,7 +160,7 @@ Recording, returning or refunding a payment, goodwill included, saying which pay
 
 ### Second approval
 
-An issuer may set `second_approval_amount`. At or above it, a call becomes an [`ApprovalRequest`](records.md#second-approval), and nothing moves until someone else with `approve_money` approves it. Without a limit nothing waits.
+An issuer may set `second_approval_amount`. At or above it, a call becomes an [`ApprovalRequest`](records.md#second-approval), and nothing moves until another person with `approve_money` approves it. Without a limit nothing waits.
 
 This is a rule for the REST endpoints. A project's own Python calls, and its own change of the limit, are trusted and never wait, unless the project uses [`run_or_ask`](calls.md#examples).
 
@@ -160,7 +177,8 @@ This is a rule for the REST endpoints. A project's own Python calls, and its own
 - The limit is one plain number, compared in the smallest unit of each account's own currency. An amount of zero never waits.
 - The amount is added to what already went through on that account in the last 24 hours without a second person, for the same kind only. So splitting does not avoid the limit. Waiting requests, what a second person approved, and a project's own Python calls do not count.
 - The call is tried first and undone. So something that cannot work is refused at once, and nobody is asked to approve it.
-- Whoever asked can never approve, even a superuser. For an issue, neither can anyone who created or changed that draft. Someone who only decided an earlier request for it still can. The others get `own_request`. A key linked to a person counts as that person. An unlinked key counts as itself.
+- Whoever asked can never approve, even a superuser. For an issue, neither can anyone who created or changed that draft. Someone who only decided an earlier request for it still can. They get `own_request`.
+- **Only a person approves:** signed in, or with a group API key that acts as them (`override_user`). Any other key gets `own_request`. Every key can ask, and with `approve_money` it can reject. What a linked key asked for counts as asked by its person. An unlinked key names nobody, so whoever makes or holds the keys that record payments should not hold `approve_money` too.
 - `approve_money` is enough to approve. Held on a group it covers that group's accounts. A `limit_change` has no account, so it needs the permission held globally.
 - A request that is approved but no longer works, or would now move another amount, becomes `failed`. An issue also fails when the draft changed after it was asked for.
 - When an [online payment](calls.md#an-open-online-payment) is on its way for that invoice, `approve` answers `payment_in_progress` and the request keeps waiting. The same goes for an issue whose [tax](calls.md#when-there-is-no-answer) nobody can work out now. When the tax has changed since it was asked for, the draft did too, and the request fails.

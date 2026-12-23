@@ -98,7 +98,7 @@ Make refunds in billing, not on the provider's site, except for [money no paymen
 2. Set the issuer's `return_origins`, the web addresses a customer may come back to. Until it is set, nobody can save a method, or pay online except from a [pay link](calls.md#pay-links-and-printed-bills).
 3. [Add the provider and its keys](#add-the-row-and-its-keys).
 4. [Send its webhooks to billing](#webhooks).
-5. For live money, set `BILLING_LIVE_ENABLED`.
+5. For live money, set `BILLING_LIVE_ENABLED`, and [say who may give out the staff permissions](access.md#who-can-grant-them). A `live` provider takes no keys before that.
 6. Give the customers `view_account_billing` and `pay_account_billing`. A group API key can hold them too.
 7. Make sure jobs and scheduled tasks run. Webhooks, events, the sweep and the [daily check](#the-daily-check) need them.
 
