@@ -23,7 +23,8 @@ TRANSFER_OPTIONS = (
     f"payment_method_options[{TRANSFER}][funding_type]",
     f"payment_method_options[{TRANSFER}][bank_transfer][type]")
 PAGE = (
-    "mode", "customer", "currency", "success_url", "cancel_url", "client_reference_id", "metadata[*]",
+    "mode", "customer", "currency", "success_url", "cancel_url", "ui_mode", "return_url",
+    "redirect_on_completion", "client_reference_id", "metadata[*]",
     "payment_intent_data[metadata][*]", "payment_intent_data[description]", "expires_at",
     "line_items[][quantity]", "line_items[][price_data][currency]", "line_items[][price_data][unit_amount]",
     "line_items[][price_data][product_data][name]", "allowed_payment_method_types[]",
@@ -182,7 +183,11 @@ class Account:
             kind == TRANSFER or kind == DEBIT and amount <= 99_999_999)
 
     def _make_page(self, params):
+        in_form = params.get("ui_mode") == "embedded_page"
         for name in ("success_url", "cancel_url"):
+            if in_form and name in params:
+                raise StripeError(400, f"`{name}` is not supported with `ui_mode: embedded_page`.")
+        for name in ("return_url",) if in_form else ("success_url", "cancel_url"):
             if not params[name].startswith("https://"):
                 raise StripeError(400, "Not a valid URL", code="url_invalid", param=name)
         self._find("customer", params["customer"])
@@ -212,7 +217,8 @@ class Account:
                                        "hours from Checkout Session creation.", param="expires_at")
             values.update(amount_total=amount, currency=currency, expires_at=int(params["expires_at"]))
         row = self._make("cs_test", "checkout.session", payment_method_types=kinds, **values)
-        row["url"] = f"https://checkout.stripe.com/c/pay/{row['id']}"
+        row.update(url=None if in_form else f"https://checkout.stripe.com/c/pay/{row['id']}",
+                   client_secret=f"{row['id']}_secret_{new_id('made_up')}" if in_form else None)
         return row
 
     def _expire(self, params, ref):
@@ -220,7 +226,7 @@ class Account:
         if row["status"] != "open":
             raise StripeError(400, 'Only Checkout Sessions with a status in ["open"] can be expired. This Checkout '
                                    f"Session has a status of `{row['status']}`.")
-        row.update(status="expired", url=None)
+        row.update(status="expired", url=None, client_secret=None)
         if row["payment_intent"]:
             self._end(self.objects[row["payment_intent"]], "automatic")
         return row
@@ -243,7 +249,7 @@ class Account:
         if error:
             self._refuse(intent, kind, error)
             return intent
-        page.update(status="complete", url=page["url"] if kind == TRANSFER else None)
+        page.update(status="complete", url=page["url"] if kind == TRANSFER else None, client_secret=None)
         self._take(intent, kind)
         return intent
 

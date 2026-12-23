@@ -92,7 +92,7 @@ class BillingProvider(MojoSecrets, Revisioned, MojoModel):
     def on_action_set_keys(self, value):
         from mojo.apps.billing.services import inputs, keys
         fresh_auth.require_fresh(self.active_request, 900)
-        values = inputs.action(value, "api_key", "webhook_secret")
+        values = inputs.action(value, "api_key", "webhook_secret", "public_key")
         values.pop("key")       # sending it twice is refused by the revision
         keys.set_keys(self, request=self.active_request, **values)
         self.refresh_from_db()

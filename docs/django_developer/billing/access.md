@@ -85,7 +85,7 @@ There is no endpoint for totals. The standard lists add up: `GET /api/billing/in
 - The name of whoever did something is never stored. `actor_name`, `requested_by_name` and `decided_by_name` are read from the person each time, so they go when the person is erased. Only staff see them.
 - The request ID and fingerprint on an event and on an approval request are in `SENSITIVE_FIELDS`, so they can be neither read nor searched, and no graph lists them. A certificate number is only in the `default` graph of its tax exemption, not in `list` or `basic`. An autopay consent, with the address it came from, and a guest link have no REST access at all.
 - `NO_SAVE_FIELDS` lists every field that is not meant to be edited, including `group`, `account`, `mode`, `state`, `revision` and all money fields. A test fails when a model field is neither on that list nor on the short list of editable fields, so a new field is never editable by accident.
-- The framework calls a `set_<name>` method for any matching key in the request, so a billing model has one only for an editable field, and for `expected_revision`. `BillingProvider` uses `MojoSecrets` and inherits `set_secret` and `set_secrets`, so it lists `secret`, `secrets` and `mojo_secrets` in `NO_SAVE_FIELDS`. Its keys change only through the `set_keys` action, and a reply shows only `has_keys`.
+- The framework calls a `set_<name>` method for any matching key in the request, so a billing model has one only for an editable field, and for `expected_revision`. `BillingProvider` uses `MojoSecrets` and inherits `set_secret` and `set_secrets`, so it lists `secret`, `secrets` and `mojo_secrets` in `NO_SAVE_FIELDS`. Its keys change only through the `set_keys` action. A reply shows `has_keys` and the `public_key`, which is no secret.
 
 ### Changes
 
@@ -258,7 +258,7 @@ How it works is in [providers.md](providers.md).
 - `return_url` must be on the issuer's `return_origins`, or be the page of our own pay links. No open redirects.
 - Money is recorded only from a fresh read of the provider. The provider's account, mode, customer, our reference, the amount and the currency must all match the attempt.
 - The provider's mode and account are checked when keys are saved. Test keys are refused in `live` rows, and live keys in `test` rows.
-- Keys can be replaced but never read back. Error text shown to users is billing's own and never includes a provider's.
+- Keys can be replaced but never read back, except the `public_key`, which every payment form shows. The `client_secret` of a form goes only to the caller of `my/pay`, and is not stored or logged. Error text shown to users is billing's own and never includes a provider's.
 - A webhook has no signed-in caller, so only a valid signature counts. It only says which record to read.
 - Autopay always charges the full balance, after the account's credit. So does a guest.
 - A [daily check](providers.md#the-daily-check) confirms that the key still belongs to the stored account, and that each payment is there with its amount.

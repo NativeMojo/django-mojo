@@ -132,6 +132,37 @@ def check_payment(driver):
     assert _raises(ProviderRefused, provider.call, "cancel_payment", first.ref), "too late to cancel"
 
 
+def check_form(driver):
+    """The same payment, as a form inside the project's own page."""
+    provider = driver.provider
+    if "embedded_form" not in provider.capabilities:
+        return
+    from mojo.apps.billing.services.providers.base import ProviderRefused
+    customer = _customer(driver)
+    asked = dict(reference=uuid.uuid4().hex, embedded=True, expires_at=dates.utcnow() + datetime.timedelta(minutes=30))
+    first = _start(driver, customer, **asked)
+    assert (first.status, first.redirect_url) == ("action_required", None) and first.form_secret, \
+        f"it waits for the customer in a form, not on a page: {first}"
+    for again in (_start(driver, customer, **asked), provider.call("get_payment", first.ref),
+                  _find(driver, asked["reference"], customer)):
+        assert (again.ref, again.form_secret) == (first.ref, first.form_secret), \
+            f"the same form, so it can be closed and opened again: {again}"
+    driver.complete(first.ref, "declined")
+    assert provider.call("get_payment", first.ref).form_secret == first.form_secret, "after a declined card too"
+    driver.complete(first.ref, "succeeded")
+    paid, closed = provider.call("get_payment", first.ref), _start(driver, customer, embedded=True)
+    assert (paid.status, paid.form_secret) == ("succeeded", ""), f"no form once it is paid: {paid}"
+    provider.call("cancel_payment", closed.ref)
+    closed = provider.call("get_payment", closed.ref)
+    assert (closed.status, closed.form_secret) == ("canceled", ""), f"nor when it was closed: {closed}"
+    if "bank_transfer" in provider.capabilities:
+        waiting = _paid(driver, customer, "transfer", embedded=True)
+        assert waiting.instructions_url and not waiting.form_secret, f"nor once a transfer is waited for: {waiting}"
+    page = _start(driver, customer)
+    assert page.redirect_url and page.form_secret == "", f"and a page is not a form: {page}"
+    assert _raises(ProviderRefused, provider.check_public_key, provider.api_key), "a secret key is no public one"
+
+
 def check_find_by_customer(driver):
     """A lost answer is found again by our reference, among all the customer has."""
     if "hosted_payment" not in driver.provider.capabilities:
@@ -488,6 +519,6 @@ def check_webhooks(driver):
 
 
 CHECKS = [
-    check_basics, check_offers, check_payment, check_find_by_customer, check_guest_page, check_final,
+    check_basics, check_offers, check_payment, check_form, check_find_by_customer, check_guest_page, check_final,
     check_money_back, check_disputes, check_saved_methods, check_refunds, check_transfer, check_funds,
     check_funds_returned, check_payouts, check_webhooks]

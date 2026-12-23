@@ -62,7 +62,7 @@ Each one prices the draft again and returns it.
 
 | `attempts` | What it does |
 |---|---|
-| `start_payment(invoice, return_url, method=None, amount=None, key=None, expected_revision=None, request=None)` | Start an online payment and return the `PaymentAttempt`. Its `_redirect_url` is the page to send the customer to, or `None` when nothing is left for them to do. `method` is the `uuid` of a saved method, which is charged at once. Without `amount` it pays the balance. An open page for the same invoice is closed first. |
+| `start_payment(invoice, return_url, method=None, amount=None, key=None, expected_revision=None, request=None, embedded=False)` | Start an online payment and return the `PaymentAttempt`. Its `_redirect_url` is the page to send the customer to, or `None` when nothing is left for them to do. With `embedded` they pay [in the project's own page](providers.md#a-payment-form-in-the-projects-page): `_form` has what it needs, and `_redirect_url` is `None`. `method` is the `uuid` of a saved method, which is charged at once. Without `amount` it pays the balance. An open page for the same invoice is closed first. |
 | `sync(attempt)` | Read the payment at the provider and apply the answer. Returns the attempt as it is now. Safe to repeat. |
 | `run(call)` | Run a money call. Close an open online payment that is in its way, and work out the tax of a draft that needs it. See [below](#an-open-online-payment). |
 | `close_open(attempt)` | Close one open attempt at the provider and return it, or raise `PaymentInProgress` |
@@ -290,6 +290,8 @@ if attempt._redirect_url:
     ...                                         # send the customer there
 attempt.status                                  # "action_required", or "succeeded" for a saved card
 ```
+
+To keep the customer on the project's page, use [the provider's form](providers.md#a-payment-form-in-the-projects-page).
 
 **A plan**, billed on the 1st, with a higher price from March on:
 

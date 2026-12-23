@@ -165,7 +165,8 @@ class World:
         row = BillingProvider.objects.create(issuer=issuer, kind="fake", mode="test")
         sandbox = fake.Sandbox(made.account_ref)
         sandbox.secret = made.webhook_secret
-        sandbox.row = keys.set_keys(row, api_key=made.api_key, webhook_secret=made.webhook_secret)
+        sandbox.row = keys.set_keys(row, api_key=made.api_key, webhook_secret=made.webhook_secret,
+                                    public_key=made.public_key)
         return sandbox
 
     def books(self, issuer=None, starts_on="2020-01-01"):

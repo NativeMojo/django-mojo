@@ -146,6 +146,32 @@ def test_page(opts):
 
 
 @th.requires_extra("stripe_sandbox")
+@th.django_unit_test("stripe sandbox: the form for a project's own page, read again, and closed")
+def test_form(opts):
+    from mojo.apps.billing.services.providers.base import METHODS, ProviderUnavailable
+    shop, now = Shop(), _now()
+    customer = shop.customer()
+    values = dict(
+        reference=uuid.uuid4().hex, customer_ref=customer, amount=5000000, currency="USD", description="INV-TEST",
+        return_url="https://shop.example.com/?group=1#/orders/27", expires_at=now + datetime.timedelta(minutes=30),
+        methods=list(METHODS))
+    form = shop.call("start_payment", embedded=True, **values)
+    assert (form.status, form.redirect_url) == ("action_required", None) and form.form_secret, "a form, and no page"
+    for found in (shop.call("start_payment", embedded=True, **values), shop.call("get_payment", form.ref),
+                  shop.call("find_payment", values["reference"], customer, now)):
+        assert (found.ref, found.form_secret) == (form.ref, form.form_secret), "the same form each time"
+    try:
+        shop.call("start_payment", **values)
+        refused = False
+    except ProviderUnavailable:
+        refused = True
+    assert refused, "the same key cannot open a page as well"
+    shop.call("cancel_payment", form.ref)
+    state = shop.call("get_payment", form.ref)
+    assert (state.status, state.form_secret) == ("canceled", ""), "closed, it has no form any more"
+
+
+@th.requires_extra("stripe_sandbox")
 @th.django_unit_test("stripe sandbox: saved cards and bank accounts, paid, declined, asked for and returned")
 def test_card_and_debit(opts):
     shop, now = Shop(), _now()

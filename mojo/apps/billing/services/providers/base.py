@@ -10,7 +10,7 @@ from objict import objict
 from mojo.apps.billing.errors import BillingError
 
 NEEDS = {       # method: the capability it belongs to. Any other is required.
-    "start_payment": "hosted_payment",
+    "start_payment": "hosted_payment", "check_public_key": "embedded_form",
     "charge_saved_method": "charge_saved_method",
     "start_save_method": "save_method", "list_methods": "save_method",
     "remove_method": "save_method",
@@ -57,8 +57,8 @@ class WebhookRefused(Exception):
 
 def payment_state(ref, reference, account_ref, mode, customer_ref, amount, currency, status,
                   method_kind="other", payment_ref=None, failure_code="", redirect_url=None,
-                  cleared_at=None, instructions_url=None, received_amount=0, transaction_ref="",
-                  refunds=(), disputes=()):
+                  form_secret="", cleared_at=None, instructions_url=None, received_amount=0,
+                  transaction_ref="", refunds=(), disputes=()):
     """A payment as the provider has it now, with its refunds and disputes.
 
     status: `action_required`, `submitted`, `succeeded`, `failed` or `canceled`.
@@ -69,6 +69,8 @@ def payment_state(ref, reference, account_ref, mode, customer_ref, amount, curre
     reference: the one we gave. Empty for a payment billing did not start.
     payment_ref: what a refund or a payout names, when it is not `ref`.
     transaction_ref: its row in `list_transactions`, empty while there is none.
+    form_secret: what a page needs to show this payment's own form, while that is open. It
+    then has no `redirect_url`.
 
     A bank transfer that is still waited for is `action_required` with an
     `instructions_url` and no `redirect_url`. `received_amount` is what has arrived
@@ -89,7 +91,7 @@ def payment_state(ref, reference, account_ref, mode, customer_ref, amount, curre
         ref=ref, reference=reference, account_ref=account_ref, mode=mode, status=status,
         customer_ref=customer_ref, amount=amount, currency=currency,
         method_kind=method_kind if method_kind in METHOD_KINDS else "other",
-        payment_ref=payment_ref or ref, redirect_url=redirect_url,
+        payment_ref=payment_ref or ref, redirect_url=redirect_url, form_secret=form_secret,
         failure_code=failure_code if not failure_code or failure_code in FAILURES else "other",
         cleared_at=cleared_at, instructions_url=instructions_url, received_amount=received_amount,
         transaction_ref=transaction_ref, refunds=list(refunds), disputes=list(disputes),
@@ -144,6 +146,10 @@ class BillingProviderBase:
         """`account_ref` and `mode` of the key."""
         raise NotImplementedError
 
+    def check_public_key(self, public_key):
+        """Refuse one that is not for this mode. A page needs it to show the form. Asks nobody."""
+        raise NotImplementedError
+
     def create_customer(self, reference, name, email):
         """The customer's reference. The same `reference` never makes a second one.
         `name` and `email` may be empty."""
@@ -154,11 +160,12 @@ class BillingProviderBase:
         raise NotImplementedError
 
     def start_payment(self, reference, customer_ref, amount, currency, description, return_url,
-                      expires_at, methods, guest=False):
+                      expires_at, methods, guest=False, embedded=False):
         """Open a page to pay on with `methods`, some of what `offers` says. The same
         `reference` never opens a second one. A `guest` is not signed in: the page must
         not show, use or save a payment method, nor show an email. `customer_ref` is then
-        a customer of its own, which has none."""
+        a customer of its own, which has none. With `embedded` it is a form inside the
+        project's own page: `form_secret` and no `redirect_url`."""
         raise NotImplementedError
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,

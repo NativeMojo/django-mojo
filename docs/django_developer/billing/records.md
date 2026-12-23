@@ -324,11 +324,12 @@ The money is off the payment in every status but `failed`.
 
 [providers.md](providers.md) explains how these work together, and what each attempt status means.
 
-**BillingProvider**, an issuer's account at a payment provider: `uuid`, `issuer`, `kind`, `mode`, `is_active`, `account_ref`, `revision`. Secrets: `api_key`, `webhook_secret`.
+**BillingProvider**, an issuer's account at a payment provider: `uuid`, `issuer`, `kind`, `mode`, `is_active`, `account_ref`, `public_key`, `revision`. Secrets: `api_key`, `webhook_secret`.
 
 - At most one active row per issuer and `mode`. A row has no group.
 - `kind` names a [provider](providers.md) billing knows: `fake` or `stripe`.
 - `account_ref` is the account the keys belong to at the provider. It is filled in when they are saved.
+- `public_key` lets a project's page show the provider's [form](providers.md#a-payment-form-in-the-projects-page). It is not a secret. Only `set_keys` changes it.
 - `checked_through` is how far the [daily check](providers.md#the-daily-check) has come, and empty before the first one.
 - [Tax](calls.md#tax-interface) uses the keys of these rows too, also of one that is switched off.
 

@@ -38,7 +38,8 @@ def new_account(mode="test", account_ref=None):
     """Keys for a new account, or more keys for the same one."""
     account_ref = account_ref or f"facct_{secrets.token_hex(12)}"
     return objict(account_ref=account_ref, webhook_secret=f"fwh_{secrets.token_hex(24)}",
-                  api_key=f"fk_{mode}_{account_ref[6:]}_{secrets.token_hex(24)}")
+                  api_key=f"fk_{mode}_{account_ref[6:]}_{secrets.token_hex(24)}",
+                  public_key=f"fpk_{mode}_{secrets.token_hex(24)}")
 
 
 def _now():
@@ -99,7 +100,8 @@ class Sandbox:
         row = dict({
             "ref": f"fcs_test_{secrets.token_hex(29)}", "payment_ref": f"fpi_{secrets.token_hex(12)}",
             "created": _now(), "cleared_at": None, "transaction_ref": "", "failure_code": "",
-            "is_transfer": False, "received_amount": 0, "refunds": [], "disputes": []},
+            "form_secret": "", "is_transfer": False, "received_amount": 0, "refunds": [],
+            "disputes": []},
             **values, status=status)
         if status == "succeeded":
             self._clear(row)
@@ -328,8 +330,8 @@ class Sandbox:
 
 class FakeProvider(BillingProviderBase):
     capabilities = frozenset((
-        "hosted_payment", "charge_saved_method", "save_method", "refund", "transactions",
-        "payouts", "bank_transfer"))
+        "hosted_payment", "embedded_form", "charge_saved_method", "save_method", "refund",
+        "transactions", "payouts", "bank_transfer"))
 
     def __init__(self, **values):
         super().__init__(**values)
@@ -354,6 +356,10 @@ class FakeProvider(BillingProviderBase):
             raise ProviderRefused()
         return objict(account_ref=self.sandbox.account_ref, mode=self.key_mode)
 
+    def check_public_key(self, public_key):
+        if not public_key.startswith(f"fpk_{self.mode}_"):
+            raise ProviderRefused()
+
     def create_customer(self, reference, name, email):
         with self.sandbox.lock():
             found = self.sandbox.find("customers", reference=reference)
@@ -370,8 +376,11 @@ class FakeProvider(BillingProviderBase):
             "ref", "reference", "account_ref", "mode", "customer_ref", "amount", "currency",
             "status", "method_kind", "payment_ref", "failure_code", "transaction_ref", "refunds")}
         if row.status == "action_required":
-            name = "instructions_url" if row.is_transfer else "redirect_url"
-            values[name] = f"https://pay.fake.invalid/{row.ref}"
+            if row.form_secret and not row.is_transfer:
+                values["form_secret"] = row.form_secret
+            else:
+                name = "instructions_url" if row.is_transfer else "redirect_url"
+                values[name] = f"https://pay.fake.invalid/{row.ref}"
             values["received_amount"] = row.received_amount
         disputes = [objict(row, **{name: _time(row[name]) for name in (
             "due_at", "opened_at", "closed_at")}) for row in row.disputes]
@@ -392,9 +401,10 @@ class FakeProvider(BillingProviderBase):
         return list(METHODS) if currency == "USD" else ["card"]
 
     def start_payment(self, reference, customer_ref, amount, currency, description, return_url,
-                      expires_at, methods, guest=False):
+                      expires_at, methods, guest=False, embedded=False):
         return self._open(reference, "action_required", customer_ref=customer_ref, amount=amount,
-                          currency=currency, method_kind="card", methods=methods, guest=guest)
+                          currency=currency, method_kind="card", methods=methods, guest=guest,
+                          form_secret=f"fcs_secret_{secrets.token_hex(24)}" if embedded else "")
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,
                             description, return_url):

@@ -149,7 +149,7 @@ POST /api/billing/my/pay/<invoice uuid>
 ```json
 {"status": true, "data": {
   "payment": {"uuid": "5b0c...", "status": "waiting", "amount": 12000, "currency": "USD", "transfer": null},
-  "redirect_url": "https://..."}}
+  "redirect_url": "https://...", "form": null}}
 ```
 
 | Field | You send | Notes |
@@ -158,11 +158,12 @@ POST /api/billing/my/pay/<invoice uuid>
 | `return_url` | Required | Where the provider sends the customer back to. It must be on the issuer's `return_origins`. |
 | `method` | Optional | The `uuid` of a saved method, to charge it at once. Without it the customer gets a page. |
 | `amount` | Optional | To pay a part. The balance without it, and never more. |
+| `embedded` | Optional, `false` | `true` for [a form in your own page](#a-payment-form-in-your-own-page) instead of the provider's. `form` is then set, and `redirect_url` is `null`. |
 | `expected_revision` | Optional | The invoice's `revision`, to refuse when the bill changed since it was shown |
 
 An unknown field is refused.
 
-1. If `redirect_url` is set, send the customer there. They type their card or bank details on the provider's page. If it is `null`, there is nothing for them to do.
+1. If `redirect_url` is set, send the customer there. They type their card or bank details on the provider's page. If it is `null` and `form` is too, there is nothing for them to do.
 2. Keep `payment.uuid`. Coming back to `return_url` proves nothing, so ask `my/payment/<uuid>` until `status` is no longer `waiting`.
 3. Read the invoice again.
 
@@ -180,9 +181,97 @@ An unknown field is refused.
 
 - The page can be used for 30 minutes. It offers what the business takes at this amount: card, bank debit or bank transfer.
 - Starting another payment with a new `idempotency_key` closes the first page. When the first payment is already on its way, the answer is 409 `payment_in_progress`.
-- A repeat with the `idempotency_key` of a closed payment returns that payment, with `redirect_url` `null`. It never starts a new one.
+- A repeat with the `idempotency_key` of a closed payment returns that payment, with `redirect_url` and `form` `null`. It never starts a new one.
 - After 503 `provider_unavailable`, send the same request again. The same `idempotency_key` never charges twice.
 - After 422 `payment_refused`, show `error` and use a new `idempotency_key`.
+
+#### A payment form in your own page
+
+With `"embedded": true` the customer pays without leaving your page. The answer has a `form` for the provider's script, which today is Stripe's:
+
+```json
+"form": {"provider": "stripe", "client_secret": "...", "public_key": "pk_test_..."}
+```
+
+The business sets this up first: [its public key, https, the page's content policy and Apple Pay](../../django_developer/billing/providers.md#a-payment-form-in-the-projects-page).
+
+```html
+<script src="https://js.stripe.com/endive/stripe.js"></script>
+
+<p id="pay-note" role="status"></p>
+<div id="pay-form"></div>
+<button id="pay-close" hidden>Close</button>
+```
+
+`call` is your own function that sends the request with the customer's login and returns the JSON, also of a refusal. `done` shows the result and reads the invoice again.
+
+```javascript
+const at = id => document.getElementById(id);
+const keys = {};                                    // one request ID for each invoice
+let form = null;
+
+async function pay(invoice, embedded = Boolean(window.Stripe)) {
+  closeForm();
+  keys[invoice] = keys[invoice] || crypto.randomUUID();
+  const got = await call("POST", `/api/billing/my/pay/${invoice}`, {
+    idempotency_key: keys[invoice], embedded, return_url: "https://app.example.com/billing"});
+  if (got.error_code === "not_supported" && embedded) return pay(invoice, false);
+  if (got.error_code === "payment_refused") delete keys[invoice];
+  if (!got.status) { at("pay-note").textContent = got.error; return; }
+  const {payment, redirect_url, form: values} = got.data;
+  sessionStorage.setItem("payment", payment.uuid);  // for when they come back to return_url
+  if (values) return showForm(invoice, payment.uuid, values);
+  if (redirect_url) { location.assign(redirect_url); return; }
+  return follow(invoice, payment.uuid);
+}
+
+async function showForm(invoice, payment, values) {
+  try {
+    form = await Stripe(values.public_key).createEmbeddedCheckoutPage({
+      fetchClientSecret: async () => values.client_secret,
+      onComplete: () => { closeForm(); follow(invoice, payment); },
+    });
+    form.mount("#pay-form");
+    at("pay-close").hidden = false;
+  } catch (err) {                                   // it cannot be shown here
+    delete keys[invoice];
+    return pay(invoice, false);
+  }
+}
+
+function closeForm() {
+  if (form) form.destroy();
+  form = null;
+  at("pay-close").hidden = true;
+  at("pay-note").textContent = "";
+}
+
+async function follow(invoice, payment) {
+  at("pay-note").textContent = "Checking your payment...";
+  for (let turn = 0; turn < 40; turn++) {
+    const got = await call("GET", `/api/billing/my/payment/${payment}`);
+    if (got.status && got.data.status !== "waiting") {
+      delete keys[invoice];                         // the next payment is a new one
+      at("pay-note").textContent = "";
+      return done(invoice, got.data);
+    }
+    await new Promise(next => setTimeout(next, 3000));
+  }
+  at("pay-note").textContent = "We are still checking your payment. You can leave this page.";
+}
+
+at("pay-close").addEventListener("click", closeForm);
+```
+
+- **`onComplete` does not mean paid.** It only means that the customer is finished with the form, so ask `my/payment` now. Its `status` is the result: `pending` for a bank debit, `awaiting_transfer` for a bank transfer, `cleared` when it is paid.
+- **While you ask,** say "Checking your payment" and show no pay button. After two minutes say that it is still being checked, and that they can leave. The invoice shows the result later.
+- **Closing the form** takes no money and cancels nothing. Show the pay button again. Opening it sends the same `idempotency_key`, which gives the same form for as long as it is open, 30 minutes from the start. If the payment went through while they closed it, or the time is over, `form` is `null` and `follow` shows what happened.
+- **A way to pay can leave your page** when it needs the bank's own site. The customer then comes back to `return_url`. There, ask `my/payment` for the stored `uuid`, as after the provider's page.
+- **Use the provider's page instead** when the answer is `not_supported`, when the script did not load, or when the form cannot be shown. The code above does. After `not_supported` the same `idempotency_key` can be used. Once a form was given, use a new one: with the old one the answer is `idempotency_conflict`. The new one closes the form first, so nobody can pay twice.
+- Show one form at a time: the script refuses a second one. Disable your pay button from the click until the form is closed. On a phone, give the form the full width.
+- A saved `method` is charged without a form. When its bank wants the customer, `redirect_url` is set, also with `embedded`.
+- `client_secret` opens this one payment. Do not put it in an address, a log or storage.
+- The `fake` provider for tests gives a `form` too, but has no script to show it.
 
 #### Bank transfers
 
@@ -826,10 +915,11 @@ A [daily check](../../django_developer/billing/providers.md#the-daily-check) fil
 | `mode` | Required | `live` or `test` |
 | `is_active` | Optional, `true` | The only field that can be edited. Off stops new payments. An issuer has at most one active provider for each `mode`. |
 | `has_keys`, `account_ref` | No | Whether keys are set, and whose account they are for |
+| `public_key` | No | For [a payment form](#a-payment-form-in-your-own-page) in the project's page. Not a secret. Empty until `set_keys` sets it. |
 | `checked_through` | No | How far the daily check has come. When it is more than two days ago, the provider gives no answer or refuses the key. On one provider, not in a list. |
 | `capabilities`, `webhook_path` | No | What it can do, and where it sends its webhooks. On one provider, not in a list. |
 
-`{"set_keys": {"idempotency_key": "...", "expected_revision": 1, "api_key": "...", "webhook_secret": "..."}}` tries the key at the provider and saves it. Send one or both, the `api_key` first. A key that the provider does not accept, for the other `mode`, or for another account than before is `invalid_field`. Keys are never returned. A repeat answers `record_changed`. While the server's settings do not keep request bodies out of its logs, creating a provider and setting keys are refused with `not_supported`.
+`{"set_keys": {"idempotency_key": "...", "expected_revision": 1, "api_key": "...", "webhook_secret": "...", "public_key": "..."}}` tries the `api_key` at the provider and saves what you send. Send any of the three, the `api_key` first. A key that the provider does not accept, for the other `mode`, or for another account than before is `invalid_field`. Only the `public_key` is ever returned. A repeat answers `record_changed`. While the server's settings do not keep request bodies out of its logs, creating a provider and setting keys are refused with `not_supported`.
 
 **`provider_event`** is a webhook the provider sent: `provider_id`, `event_ref`, `kind`, `object_kind`, `object_ref`, `status` (`received`, `done`, `ignored`, `held`) and `error`. List what needs a person with `status=held`.
 

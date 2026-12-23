@@ -63,19 +63,21 @@ def allowed(invoice, amount, provider=None):
 
 
 def start_payment(invoice, return_url, method=None, amount=None, key=None, expected_revision=None,
-                  request=None, source=""):
+                  request=None, source="", embedded=False):
     """Start paying an invoice. Without `amount` it pays the balance. `method` is
     the uuid of a saved method. The attempt's `_redirect_url` is where to send the
     customer, or None when nothing is left for them to do. `source` is `guest`
-    for someone who is not signed in.
+    for someone who is not signed in. With `embedded` the customer stays on the
+    project's page: `_form` is what that needs to show the provider's form, and
+    `_redirect_url` is None. A saved method needs no form.
 
     The same `key` returns the same attempt, and never charges twice."""
     attempt, is_new = run(lambda: _open(
-        invoice, return_url, method, amount, key, expected_revision, request, source))
-    return go_on(attempt, is_new, return_url)
+        invoice, return_url, method, amount, key, expected_revision, request, source, embedded))
+    return go_on(attempt, is_new, return_url, embedded)
 
 
-def go_on(attempt, is_new, return_url=None):
+def go_on(attempt, is_new, return_url=None, embedded=False):
     """Call the provider for an attempt that `create` saved, or for a repeat of its request."""
     if not is_new:
         # A closed or expired one is never started again.
@@ -84,15 +86,17 @@ def go_on(attempt, is_new, return_url=None):
         attempt = sync(attempt)
         if attempt.status not in ("created", "unknown"):
             return attempt          # the provider has it, or a person must look first
-    return start(attempt, return_url)
+    return start(attempt, return_url, embedded)
 
 
 @transaction.atomic
-def _open(invoice, return_url, method, amount, key, expected_revision, request, source=""):
+def _open(invoice, return_url, method, amount, key, expected_revision, request, source="",
+          embedded=False):
     """Save the attempt before anyone is called. Returns it, and whether it is new."""
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "payment.started", key,
-        {"invoice": invoice.pk, "method": method, "amount": amount, "source": source})
+        {"invoice": invoice.pk, "method": method, "amount": amount, "source": source,
+         "embedded": embedded})
     if event:
         inputs.return_url(return_url, account.issuer)       # a repeat may use it too
         return PaymentAttempt.objects.get(uuid=event.data["attempt"]), False
@@ -104,7 +108,12 @@ def _open(invoice, return_url, method, amount, key, expected_revision, request, 
     if not 0 < amount <= row.balance_amount:
         raise BillingError("over_limit", "More than the invoice owes")
     provider = providers.active(account)
-    providers.connect(provider).check("start_payment" if method is None else "charge_saved_method")
+    client = providers.connect(provider)
+    client.check("start_payment" if method is None else "charge_saved_method")
+    if embedded and method is None:
+        client.check("check_public_key")
+        if not provider.public_key:
+            raise BillingError("not_supported", "Set the public key first")
     inputs.return_url(return_url, row.issuer)
     saved = None if method is None else _own_method(account, provider, method)
     ways = allowed(row, amount, provider)
@@ -138,7 +147,7 @@ def _own_method(account, provider, uuid):
     return found
 
 
-def start(attempt, return_url=None):
+def start(attempt, return_url=None, embedded=False):
     """Ask the provider to take the money. Without a `return_url` the customer is not there."""
     provider = providers.connect(attempt.provider)
     values = dict(reference=attempt.uuid, amount=attempt.amount, currency=attempt.currency,
@@ -157,7 +166,7 @@ def start(attempt, return_url=None):
             state = provider.call(
                 "start_payment", expires_at=attempt.expires_at, return_url=return_url,
                 methods=allowed(attempt.invoice, attempt.amount, attempt.provider),
-                guest=attempt.source == GUEST, **values)
+                guest=attempt.source == GUEST, embedded=embedded, **values)
     except (ProviderRefused, ProviderUnavailable) as err:
         if _no_answer(attempt, getattr(err, "failure_code", None)):
             raise
@@ -319,6 +328,9 @@ def _apply(attempt, state):
         else:
             row.provider_ref = state.ref
             row._redirect_url = state.redirect_url
+            if state.form_secret:
+                row._form = {"provider": row.provider.kind, "client_secret": state.form_secret,
+                             "public_key": row.provider.public_key}
             row._transaction_ref = state.transaction_ref
             APPLY[state.status](account, row, state)
         if row.status == "submitted" or was == "submitted":

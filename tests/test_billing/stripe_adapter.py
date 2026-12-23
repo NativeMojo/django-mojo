@@ -168,6 +168,32 @@ def test_always_sent_options(opts):
     assert len(driver.stripe.server.calls) == calls, "so it is not asked"
 
 
+@th.django_unit_test("stripe adapter: the form inside a project's own page")
+def test_form(opts):
+    driver, reference = Driver(), uuid.uuid4().hex
+    customer, ends = driver.customer(), dates.utcnow() + datetime.timedelta(minutes=30)
+    asked = dict(reference=reference, methods=["card", "bank_debit", "bank_transfer"], expires_at=ends)
+    driver.start(customer, **asked)
+    page = driver.sent("POST checkout/sessions")
+    calls = len(driver.stripe.server.calls)
+    assert _refused(driver.start, customer, embedded=True, **asked) == "no answer", "one key is one shape at Stripe"
+    assert len(driver.stripe.server.calls) > calls, "Stripe itself says so"
+    back = {page.pop(name) for name in ("success_url", "cancel_url")}
+    other = {**asked, "reference": uuid.uuid4().hex}
+    form = driver.start(customer, embedded=True, **other)
+    sent = json.loads(json.dumps(driver.sent("POST checkout/sessions")).replace(other["reference"], reference))
+    assert back == {suite.PAGE} and sent == {
+        **page, "ui_mode": "embedded_page", "return_url": suite.PAGE, "redirect_on_completion": "if_required"}, \
+        f"all that a page is sent, but for the way back: {sent}"
+    assert form.form_secret == driver.stripe.objects[form.ref]["client_secret"], "what Stripe's script needs"
+    for mode, api_key in (("test", KEY), ("live", "sk_live_stand_in")):
+        provider = Driver(mode=mode, api_key=api_key, live_enabled=True).provider
+        other_mode = "live" if mode == "test" else "test"
+        assert _refused(provider.check_public_key, f"pk_{mode}_x") is None, f"a public key for {mode} money"
+        for wrong in (f"pk_{other_mode}_x", f"sk_{mode}_x", "x"):
+            assert _refused(provider.check_public_key, wrong) == "other", f"{mode}: {wrong}"
+
+
 @th.django_unit_test("stripe adapter: the page to save a method")
 def test_setup_page(opts):
     driver = Driver()

@@ -162,6 +162,62 @@ def test_repeat(opts):
     bt.assert_books(account)
 
 
+@th.django_unit_test("online payment: the provider's form on the project's own page")
+def test_form(opts):
+    from mojo.apps.billing.models import BillingEvent, PaymentAttempt
+    from mojo.apps.billing.services import attempts
+    w, sandbox, account = _world(opts, "att-form")
+    bill, key = w.issued(account), bt.new_key()
+    first = w.start(bill, key=key, embedded=True)
+    assert first._redirect_url is None and first._form == {
+        "provider": "fake", "public_key": sandbox.row.public_key,
+        "client_secret": sandbox.payment(first.provider_ref).form_secret}, f"all that a page needs: {first._form}"
+    again = w.start(bill, key=key, embedded=True)
+    assert (again.pk, again._form) == (first.pk, first._form), "closed and opened again, it is the same form"
+    assert sandbox.calls().count("start_payment") == 1, f"asked for once: {sandbox.calls()}"
+    assert bt.refusal(w.start, bill, key=key) == "idempotency_conflict", "a page is another request than a form"
+    second = w.start(bill, embedded=True)
+    assert bt.fresh(first).status == "canceled" and second._form["client_secret"] != first._form["client_secret"], \
+        "a new try closes the form"
+    assert w.start(bill, key=key, embedded=True)._form is None, "and a closed try has none"
+    page = w.start(bill)
+    assert bt.fresh(second).status == "canceled" and page._form is None and page._redirect_url, "a page has no form"
+    assert _payable(sandbox) == [page.provider_ref], "and only the newest can take money"
+    for how in ("timeout_before", "timeout_after"):
+        bill, key = w.issued(account), bt.new_key()
+        sandbox.fail_next("start_payment", how)
+        assert bt.refusal(w.start, bill, key=key, embedded=True) == "provider_unavailable", f"{how}: say so"
+        assert w.start(bill, key=key, embedded=True)._form, f"{how}: the same request gets the form"
+    last = PaymentAttempt.objects.get(invoice=bill)
+    secret = sandbox.payment(last.provider_ref).form_secret
+    sandbox.complete(last.provider_ref, "succeeded")
+    last = attempts.sync(last)
+    assert (last.status, last._form, _money(bill)) == ("succeeded", None, ("paid", 0, 0)), f"then paid: {last._form}"
+    stored = [str(row) for rows in (PaymentAttempt, BillingEvent) for row in rows.objects.filter(account=account).values()]
+    assert secret and not [row for row in stored if secret in row], "the form's secret is stored nowhere"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("online payment: no form without a public key, and none for a saved method")
+def test_no_form(opts):
+    from mojo.apps.billing.models import BillingProvider, PaymentAttempt
+    w, sandbox, account = _world(opts, "att-noform")
+    bill, key = w.issued(account), bt.new_key()
+    page = w.start(bill)
+    BillingProvider.objects.filter(pk=sandbox.row.pk).update(public_key="")
+    assert bt.refusal(w.start, bill, key=key, embedded=True) == "not_supported", "nothing to show it with"
+    assert PaymentAttempt.objects.filter(invoice=bill).count() == 1, "it leaves no try behind"
+    assert bt.fresh(page).status == "action_required", "and closes none"
+    assert w.start(bill, key=key)._redirect_url, "the same request without a form gets the provider's page"
+    card, bill = w.save_method(sandbox, account), w.issued(account)
+    paid = w.start(bill, method=card.uuid, embedded=True)
+    assert (paid.status, paid._form, paid._redirect_url) == ("succeeded", None, None), "a saved card is charged at once"
+    asks, bill = w.save_method(sandbox, account, confirm=True), w.issued(account)
+    waits = w.start(bill, method=asks.uuid, embedded=True)
+    assert waits._form is None and waits._redirect_url, "and the page of its bank is a page"
+    bt.assert_books(account)
+
+
 @th.django_unit_test("online payment: two starts at once leave one page that can take money")
 def test_at_once(opts):
     from mojo.apps.billing.models import PaymentAttempt

@@ -9,8 +9,8 @@ A provider is the company that takes a card or bank payment. Billing talks to it
 
 ## How a payment works
 
-1. `attempts.start_payment` saves a `PaymentAttempt`, then asks the provider for a page to pay on. A saved method is charged at once, normally without a page.
-2. The customer pays on the provider's page. Card and bank details never reach the project.
+1. `attempts.start_payment` saves a `PaymentAttempt`, then asks the provider for a page to pay on, or for [a form in the project's own page](#a-payment-form-in-the-projects-page). A saved method is charged at once, normally without either.
+2. The customer pays there. Card and bank details never reach the project.
 3. A webhook arrives, the customer comes back, or the [sweep](#the-sweep) runs. Each one only makes billing **read the payment again**, with `attempts.sync`.
 4. When that read says the money arrived, billing creates the `Payment` and puts it on the invoice.
 
@@ -110,16 +110,17 @@ POST /api/billing/provider
 
 POST /api/billing/provider/3
 {"set_keys": {"idempotency_key": "<uuid>", "expected_revision": 1,
-              "api_key": "...", "webhook_secret": "..."}}
+              "api_key": "...", "webhook_secret": "...", "public_key": "..."}}
 ```
 
-Both need `configure_billing`, held globally, and a login within 15 minutes. From Python use `keys.set_keys(provider, api_key=None, webhook_secret=None)`.
+Both need `configure_billing`, held globally, and a login within 15 minutes. From Python use `keys.set_keys(provider, api_key=None, webhook_secret=None, public_key=None)`.
 
 - An issuer has at most one active provider for `live` and one for `test`. An account always uses the active one of its own issuer and `mode`. Without one, or without keys, the answer is `not_supported`.
 - The new `api_key` is tried before it is saved. It is refused when the provider does not accept it, when it is for the other `mode`, or when it belongs to another account at the provider than the one already stored.
 - To move to another account at the provider, switch this row off and add a new one. `is_active` off only stops new payments. Open ones are still read through the old row.
-- Send one key or both, but the `api_key` first. After a change of `webhook_secret`, a webhook signed with the old one is refused. Nothing is lost: the provider sends it again, and the sweep reads open attempts anyway.
-- Keys are stored encrypted and never sent back. Replies show `has_keys`.
+- Send the keys you want to change, but the `api_key` first. After a change of `webhook_secret`, a webhook signed with the old one is refused. Nothing is lost: the provider sends it again, and the sweep reads open attempts anyway.
+- `api_key` and `webhook_secret` are stored encrypted and never sent back. Replies show `has_keys`.
+- `public_key` is only for [a form in the project's page](#a-payment-form-in-the-projects-page). It is not a secret, and replies show it. It is refused when it is for the other `mode`. Billing cannot tell whose account it is for, so take it from the same place as the `api_key`.
 - Give each issuer its own account at the provider. A payout holds all the money of the account it comes from, so an account that two issuers share would put the same payouts in the books of both.
 
 ### Set up Stripe
@@ -130,6 +131,7 @@ Do this in the business's own Stripe account, once for test and once for live:
 2. **A key.** A secret key (`sk_test_`, `sk_live_`) works. A restricted key (`rk_`) needs the rights below, and nobody has tried one yet.
    - Write: customers, Checkout Sessions, PaymentIntents, payment methods, refunds
    - Read: the account, the balance and its transactions, charges, disputes, payouts, SetupIntents, mandates, and the cash balance of customers
+   - For [a form in the project's page](#a-payment-form-in-the-projects-page), also the publishable key (`pk_test_`, `pk_live_`) as `public_key`. Stripe shows it next to the secret one.
 3. **A webhook** to the address in [Webhooks](#webhooks), for `checkout.session.*`, `payment_intent.*`, `setup_intent.*`, `payment_method.*`, `charge.*`, `refund.*`, `cash_balance.funds_available` and `customer_cash_balance_transaction.created`. Its signing secret is the `webhook_secret`. Any other event is stored as `ignored`.
 4. **Payouts** on an automatic schedule. Stripe does not say what is in a payout that somebody makes by hand, so billing cannot send it to accounting.
 5. **Customer emails.** Switch off Stripe's own receipts when billing [emails the customers](calls.md#customer-emails), or they get two.
@@ -138,6 +140,45 @@ Do this in the business's own Stripe account, once for test and once for live:
 Billing takes bills through Stripe in US, Canadian and Australian dollars, pounds, euros and yen. Bank debits and transfers are for US dollars only. One debit can be up to 999,999.99, and one card payment up to 9,999,999.99.
 
 [Stripe Tax](README.md#turn-on-tax) uses the key of the issuer's own `stripe` row: the active one, or else the newest with a key. A restricted key then also needs write access to tax calculations and transactions, and read access to the tax settings and registrations.
+
+### A payment form in the project's page
+
+By default the customer goes to the provider's page and comes back. With `embedded=True` they pay in a form inside the project's own page instead:
+
+```python
+attempt = attempts.start_payment(
+    bill, "https://app.example.com/billing", key=str(uuid.uuid4()), request=request, embedded=True)
+attempt._form           # {"provider": "stripe", "client_secret": "...", "public_key": "pk_test_..."}
+attempt._redirect_url   # None
+```
+
+From the browser it is `my/pay` with `embedded`. The [REST pages](../../web_developer/billing/README.md#a-payment-form-in-your-own-page) have the JavaScript to copy, and say what to do when the customer has paid, closes the form or cannot see it.
+
+The form is Stripe's own, so card and bank details still never reach the project. What the project has to set up:
+
+1. **The `public_key`** of the issuer's provider row. Without it, or with a provider that has no form, the answer is `not_supported`. No attempt is saved, so send the same request without `embedded` for the provider's page.
+2. **https,** also for the page itself. Only with a test key does plain `http://localhost` work.
+3. **Stripe's script** from `https://js.stripe.com/endive/stripe.js`, loaded by the page. Never bundle it or serve a copy.
+4. **The page's content policy,** when it has one. It must allow:
+
+   ```
+   script-src  https://js.stripe.com https://*.js.stripe.com https://checkout.stripe.com
+   frame-src   https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com https://checkout.stripe.com
+   connect-src https://api.stripe.com https://checkout.stripe.com
+   img-src     https://*.stripe.com
+   ```
+
+   Stripe's integration security guide has the current list.
+5. **Not in a frame.** A page that is itself inside an iframe cannot show the form.
+6. **Apple Pay** needs the page's domain registered in the Stripe account, among its payment method domains, once for test and once for live. Without it the form works, but does not offer Apple Pay.
+
+- The form takes the same ways to pay, limits and 30 minutes as the page. It shows no saved methods. A saved `method` needs no form: `embedded` changes nothing there, and when its bank wants the customer, `_redirect_url` is set as always.
+- **The same request gives the same form** while it is open, so a customer can close it and open it again. With another key the form is closed at the provider before the new one opens. The same key with and without `embedded` is refused with `idempotency_conflict`.
+- `return_url` is still required and checked. A way to pay that needs the bank's own site brings the customer back there.
+- `client_secret` opens this one payment. Give it to that customer's page only, and do not store or log it. Billing does neither.
+- [Pay links](calls.md#pay-links-and-printed-bills) and [saving a method](#saved-methods) always use the provider's page.
+
+**Not tried yet:** a real form in a browser, a bank debit or a transfer in it, and Apple Pay. What Stripe answers to these requests was tried in its sandbox. Pay with a test card in your own page before you go live.
 
 ### Webhooks
 
@@ -293,10 +334,11 @@ issuer.return_origins = ["https://shop.example.com"]
 issuer.set_expected_revision(issuer.revision)
 issuer.atomic_save()
 
-made = fake.new_account()                       # account_ref, api_key, webhook_secret
+made = fake.new_account()                       # account_ref, api_key, webhook_secret, public_key
 row = BillingProvider(issuer=issuer, kind="fake", mode="test")
 row.atomic_save()
-row = keys.set_keys(row, api_key=made.api_key, webhook_secret=made.webhook_secret)
+row = keys.set_keys(
+    row, api_key=made.api_key, webhook_secret=made.webhook_secret, public_key=made.public_key)
 
 account = accounts.get_account(group=group, issuer=issuer, mode="test", create=True, name="Acme Ltd")
 bill = invoices.issue(invoices.create_invoice(
@@ -310,7 +352,7 @@ attempts.sync(attempt).status                   # "succeeded"
 invoices.status(bill).status                    # "paid"
 ```
 
-The page it gives is not a real address. `Sandbox` does what the customer or the bank would do:
+The page it gives is not a real address, and with `embedded=True` there is a `_form` but no script to show it. `Sandbox` does what the customer or the bank would do:
 
 | `complete(ref, outcome)` | From | What it plays |
 |---|---|---|
@@ -350,7 +392,8 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | Required | `find_payment(reference, customer_ref, since)` | The same, by our `reference`. The other two say where to look: the customer it was started for, and when. |
 | Required | `cancel_payment(ref)` | Nothing. Refused when it is too late. Billing reads again either way. |
 | Required | `verify_webhook(body, headers)` | `event_ref`, `kind`, `object_kind`, `object_ref`, `account_ref`, `mode` |
-| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at, methods, guest=False)` | A payment state. `methods` is some of what `offers` says. |
+| `hosted_payment` | `start_payment(reference, customer_ref, amount, currency, description, return_url, expires_at, methods, guest=False, embedded=False)` | A payment state. `methods` is some of what `offers` says. |
+| `embedded_form` | `check_public_key(public_key)` | Nothing. Refused when it is not for this `mode`. It asks nobody, so call it directly, without `call`. With this capability `start_payment` can be asked for `embedded=True`: a form for the project's page, with a `form_secret` and no `redirect_url`. |
 | `charge_saved_method` | `charge_saved_method(reference, customer_ref, method_ref, amount, currency, description, return_url)` | A payment state |
 | `save_method` | `start_save_method(customer_ref, return_url)` | The address of the page |
 | `save_method` | `list_methods(customer_ref)` | Rows of `ref`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `needs_action` |
@@ -384,6 +427,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | `instructions_url`, `received_amount` | For a bank transfer that is waited for (`action_required`, without a `redirect_url`): the page that says where to send it, and how much has arrived |
 | `failure_code` | One of the codes [above](#what-an-attempts-status-means). Any other word becomes `other`. |
 | `redirect_url` | The page to send the customer to, or `None` |
+| `form_secret` | What the provider's script needs to show the form of an `embedded` payment. The same each time while the form is open, otherwise empty. |
 | `cleared_at` | When the money arrived. Its day in the issuer's time zone is the payment's `received_on`. |
 
 ### Run the shared checks

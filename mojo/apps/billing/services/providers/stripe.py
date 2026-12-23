@@ -90,8 +90,8 @@ def _event_object(name, data):
 
 class StripeProvider(BillingProviderBase):
     capabilities = frozenset((
-        "hosted_payment", "charge_saved_method", "save_method", "refund", "transactions",
-        "payouts", "bank_transfer"))
+        "hosted_payment", "embedded_form", "charge_saved_method", "save_method", "refund",
+        "transactions", "payouts", "bank_transfer"))
 
     def __init__(self, *, transport=None, **values):
         super().__init__(**values)
@@ -119,6 +119,10 @@ class StripeProvider(BillingProviderBase):
     def _mode(self, row):
         return "live" if row["livemode"] else "test"
 
+    def check_public_key(self, public_key):
+        if not public_key.startswith(f"pk_{self.mode}_"):
+            raise ProviderRefused()
+
     def create_customer(self, reference, name, email):
         return self.api.post(
             "customers", idempotency_key=reference, name=name or None, email=email or None,
@@ -135,22 +139,26 @@ class StripeProvider(BillingProviderBase):
             names.append("bank_transfer")
         return names
 
-    def _page(self, key, types, return_url, **values):
+    def _page(self, key, types, return_url, embedded=False, **values):
+        if embedded:        # the customer leaves the form only for a method that needs it
+            back = dict(ui_mode="embedded_page", return_url=return_url,
+                        redirect_on_completion="if_required")
+        else:
+            back = dict(success_url=return_url, cancel_url=return_url)
         return self.api.post(
-            "checkout/sessions", idempotency_key=key, success_url=return_url, cancel_url=return_url,
-            allowed_payment_method_types=types,
+            "checkout/sessions", idempotency_key=key, allowed_payment_method_types=types,
             payment_method_options={name: OPTIONS[name] for name in types if name in OPTIONS},
-            wallet_options={"link": {"display": "never"}}, **values)
+            wallet_options={"link": {"display": "never"}}, **back, **values)
 
     def start_payment(self, reference, customer_ref, amount, currency, description, return_url,
-                      expires_at, methods, guest=False):
+                      expires_at, methods, guest=False, embedded=False):
         if not methods:         # Stripe would choose them itself
             raise ProviderRefused()
         if guest:       # what an earlier guest typed on a page
             self.api.post(f"customers/{customer_ref}", name="", email="", address="", phone="")
         ours = {REFERENCE: reference}
         page = self._page(
-            reference, [TYPES[name] for name in methods], return_url, mode="payment",
+            reference, [TYPES[name] for name in methods], return_url, embedded, mode="payment",
             customer=customer_ref, client_reference_id=reference, metadata=ours,
             payment_intent_data={"metadata": ours, "description": description},
             line_items=[{"quantity": 1, "price_data": {
@@ -256,7 +264,8 @@ class StripeProvider(BillingProviderBase):
         if status == "processing":
             return dict(status="submitted")
         if page and page["status"] == "open":
-            return dict(status="action_required", redirect_url=page["url"])
+            return dict(status="action_required", redirect_url=page["url"],
+                        form_secret=page["client_secret"] or "")
         if page and page["status"] == "expired":
             return dict(status="canceled")
         if status == "requires_action":

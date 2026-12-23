@@ -86,13 +86,16 @@ def on_my_invoice(request, uuid):
 @md.requires_auth()
 @billing_errors
 def on_my_pay(request, uuid):
-    """Start a payment. `redirect_url` is where to send the customer, if anywhere."""
+    """Start a payment. `redirect_url` is where to send the customer, if anywhere. With
+    `embedded`, `form` is what the page needs to show the provider's form instead."""
     invoice = find(invoices(request, PAY), uuid)
-    values = _values(request, "return_url", "method", "amount")
+    values = _values(request, "return_url", "method", "amount", "embedded")
+    embedded = inputs.flag(values.pop("embedded", False), "embedded")
     attempt = attempts.start_payment(
-        invoice, values.pop("return_url", None), request=request, **values)
+        invoice, values.pop("return_url", None), request=request, embedded=embedded, **values)
     return {"status": True, "data": {
-        "payment": attempt.to_dict("customer"), "redirect_url": attempt._redirect_url}}
+        "payment": attempt.to_dict("customer"), "redirect_url": attempt._redirect_url,
+        "form": attempt._form}}
 
 
 @md.GET('my/payment/<str:uuid>')

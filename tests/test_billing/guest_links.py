@@ -286,7 +286,8 @@ def test_tries(opts):
     assert codes == [400] * 10 + [429], f"this business has no provider, and the 11th try is stopped: {codes}"
     assert _guest(opts, "pay", other, **body).status_code == 400, "another link has its own count"
     for wrong in ({}, {"idempotency_key": bt.new_key()}, {"expected_revision": 1},
-                  {**body, "amount": 5}, {**body, "method": "x"}, {**body, "return_url": bt.PAGE}):
+                  {**body, "amount": 5}, {**body, "method": "x"}, {**body, "return_url": bt.PAGE},
+                  {**body, "embedded": True}):
         got = _guest(opts, "pay", other, **wrong)
         assert got.status_code == 400 and bt.answer(got)[1] != "not_supported", f"{wrong}: {got.json}"
 
