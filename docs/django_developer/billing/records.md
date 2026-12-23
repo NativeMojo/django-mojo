@@ -81,7 +81,7 @@ Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 
 - A plan is billed in advance. With `calendar_month` it is billed on the 1st, and only a monthly plan can have it. Without it, a plan is billed on the day of the month or year its subscription started.
 - `interval` and `calendar_month` cannot change later. For another rhythm, make another plan.
-- `name`, `tax_category` and `accounting_code` are copied to the invoice line.
+- `name`, `tax_category` and `accounting_code` are copied to the invoice line. The `tax_category` is copied again each time the tax of a draft is worked out.
 - Switched off, it takes no new subscriptions. Those it has go on.
 
 **PlanPrice**, what a plan costs from a day on: `plan` (related name `prices`), `currency`, `unit_amount`, `starts_on`.
@@ -170,7 +170,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - `is_void` is set when the invoice is voided. The database allows one line per subscription and `period_start` that is not void, so no period is ever billed twice.
 - `list_amount` is `quantity x unit_amount`, rounded once per line with halves up. For a [part period](pricing.md#part-periods) it is the share of that for the days used. `waived_amount` is shipping that became free. `net_amount = list_amount - discount_amount - waived_amount`. The invoice total is the sum of the net amounts and the tax.
 - `discounts` says which discount took what: `key`, `name` and `amount`.
-- `tax_category` says what is sold, in the words of the [tax service](calls.md#where-a-line-is-taxed). Empty takes the plan's, or else the issuer's.
+- `tax_category` says what is sold, in the words of the [tax service](calls.md#where-a-line-is-taxed). Empty takes the issuer's.
 - `tax_amount` comes on top of `net_amount`. `taxable_amount` is the part of `net_amount` that is taxed, and `tax_percent` all rates on it together, as text such as `8.25`. `tax_name` is what the tax is called. A line without tax has a [`zero_tax_reason`](calls.md#where-a-line-is-taxed).
 - `tax_part` and `tax_line_ref` find the line in the calculation of the tax service.
 - `accounting_code` is free text that says where the business books the line. See [where it comes from](accounting.md#accounting-codes). Only staff see it.

@@ -453,7 +453,7 @@ Ending one gives no money back. Credit the days that were billed with a [credit 
 | `tax_exchange_rates` | `[]` | Up to 50 of `{"country": "XX", "from": "USD", "to": "EUR", "rate": "0.8"}`. The tax of that country is also printed in the currency `to`. |
 | `is_active` | `true` | Off also stops the invoices of its subscriptions |
 
-Edits need `expected_revision`. An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`, and is replaced as a whole. For the tax, `country` and `region` must be codes, such as `US` and `CA`. The lists are replaced as a whole too. `null` clears an optional field. On an issuer, a `null` `timezone`, `currency`, prefix or `terms_days` goes back to its default.
+Edits need `expected_revision`. An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`, and is replaced as a whole. For the tax, `country` must be its two-letter code and `region` the short code of the state or region, such as `XX` and `YY`. The lists are replaced as a whole too. `null` clears an optional field. On an issuer, a `null` `timezone`, `currency`, prefix or `terms_days` goes back to its default.
 
 ### Invoices
 
@@ -514,7 +514,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `description` | Optional | |
 | `quantity`, `unit_amount` | Required | `quantity` is above zero with up to four decimals. `unit_amount` cannot be negative: use a discount. |
 | `kind` | Optional | `item` (the default), `subscription` or `charge`. `shipping` comes from the shipping option. An `item` is taxed where it is shipped to, the other two where the customer is. |
-| `tax_category` | Optional | What is sold, in the words of the [tax service](#tax). Empty takes the plan's, or else the issuer's `default_tax_category`. |
+| `tax_category` | Optional | What is sold, in the words of the [tax service](#tax). Empty takes the issuer's `default_tax_category`. A subscription's line has the one of its plan. |
 | `accounting_code` | Optional | Free text. Where the business books this line. Subscription, shipping and waiting-charge lines bring their own. Customers never see it. |
 | `detail` | Optional | An object of at most 4 KB. Customers see it. |
 | `list_amount`, `discount_amount`, `waived_amount`, `net_amount` | No | `net_amount` is the first less the other two. `waived_amount` is shipping that became free. |
@@ -541,7 +541,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `create_link` | Nothing more | A [pay link](#pay-by-link) to an issued invoice. **The reply is `url` and `expires_at`**, not the invoice. Show the `url` at once: it cannot be read again, and a repeat makes a new link. It lasts 30 days, from the due date when that is later than today. `not_supported` until the server has its `BASE_URL`. |
 | `revoke_links` | Nothing more | Stops every link to this invoice |
 | `send` | Nothing more | [Emails](#emails) an issued invoice again, to every address of the account. The invoice does not change. It goes out a moment later, as a new `notice`. `not_supported` while email is off, `invalid_field` when the account has no address. |
-| `calculate_tax` | `true` | "Try again" for the [tax](#tax) of a draft. `tax_unavailable` or `tax_problem` when there is still no answer. |
+| `calculate_tax` | `true` | "Try again" for the [tax](#tax) of a draft. It does nothing when that was worked out today for what is on it now, unless there is a `tax_warning`. `tax_unavailable` or `tax_problem` when there is still no answer. |
 
 The first five work on a draft only and price it again, with its tax.
 
@@ -582,7 +582,7 @@ A draft that is `waiting` or `held` has a `tax_amount` of 0, or of the last answ
 After correcting an account, a plan or the issuer, send `{"calculate_tax": true}` to the draft.
 
 - **`taxes`** has one row for each rate: `name`, `percent` (text), `taxable_amount` and `amount`. They add up to `tax_amount`.
-- **`tax_warning`** is `true` when a line has no tax because the business is not registered there, or because the tax service does not know that place. The invoice is issued all the same. Show staff a warning, and list them with `tax_warning=true`.
+- **`tax_warning`** is `true` when a line has no tax because the business is not registered there, or because the tax service does not know that place. The invoice is issued all the same. Show staff a warning, and list them with `tax_warning=true`. After the business registered there, send `calculate_tax` to a draft.
 - **`tax_facts`** has `parts` (which places were asked about), `notes` and `converted`, the tax in a second currency: `country`, `currency`, `rate`, `amount`.
 - **`zero_tax_reason`** says why a line has no tax: `not_registered`, `not_supported`, `no_tax_here`, `nontaxable` (its category says so), `product_exempt`, `customer_exempt`, `reverse_charge` (the customer accounts for the tax), `zero_rated`, `too_small`, `no_amount` (the line costs nothing). Customers do not get the first two.
 

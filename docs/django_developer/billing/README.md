@@ -51,11 +51,13 @@ Billing adds no tax until the issuer has a `tax_provider`. It does not say where
 
 Stripe charges for recorded sales, and an invoice can be two of them. Look at its prices first.
 
+Do not use it for accounts in ISK or UGX. Stripe reads those amounts in hundredths, so its tax reports would show each sale 100 times too small.
+
 **For both:**
 
 1. Make sure customers have an address, with codes for `country` and `region`. A draft without a usable one is held.
 2. Put the business's own tax numbers in `tax_ids`. They are printed on every bill.
-3. Preview an invoice for a customer in each place where the business collects tax, and check the figures. Then look at the invoices with a `tax_warning`: those customers are in a place where the business is not registered.
+3. Preview an invoice for a customer in each place where the business collects tax, and check the figures. Then look at the invoices with a `tax_warning`: those customers are in a place where the business is not registered. After you register there, use the action `calculate_tax` on their drafts.
 4. Add the [exemptions](access.md#tax) of customers who have a certificate, and confirm the tax numbers of business customers in other countries.
 5. Make sure jobs and scheduled tasks run. They ask again after an outage and report the sales.
 

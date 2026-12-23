@@ -143,7 +143,7 @@ Each one prices the draft again and returns it.
 
 ### What goes on a draft
 
-`create_invoice` and `preview` take the same input and give the same price.
+`create_invoice` and `preview` take the same input and give the same price before [tax](#tax). `preview` also asks for the tax. A new draft gets it from `taxes.prepare`, or when it is issued.
 
 - `lines`: each has `description`, `quantity`, `unit_amount`, and optionally `kind` (`item`, `subscription` or `charge`), `tax_category`, `accounting_code` and `detail`. `kind` is `item` unless you send another. It also decides [which address the tax follows](#where-a-line-is-taxed). A negative `unit_amount` is refused. Use a discount.
 - `discounts`: for this invoice only. Each has `name`, `percent_bps` or `fixed_amount`, `reason`, and optionally `covers`. The account's own discounts in force today are always added.
@@ -162,7 +162,7 @@ import uuid
 from mojo.apps.billing.models import Plan, ShippingOption
 from mojo.apps.billing.services import (
     accounts, approvals, attempts, credits, discounts, drafts, invoices, payments, pending, plans,
-    recurring, subscriptions)
+    recurring, subscriptions, taxes)
 
 lines = [{"description": "Reader", "quantity": 1, "unit_amount": 12000}]
 ```
@@ -203,6 +203,7 @@ price["shipping_amount"], price["total_amount"]  # (0, 12000)
 order = {"lines": lines, "shipping": {"option": "ground"}, "ship_to": home, "include_pending": True}
 price = invoices.preview(account, **order)
 bill = invoices.create_invoice(account, reference="ORDER-7", **order)
+bill = taxes.prepare(bill)                      # only for a business that adds tax
 bill.total_amount == price["total_amount"]      # True
 ```
 
@@ -434,8 +435,8 @@ Prices never include tax. The tax comes on top of what is left after discounts, 
 | `subscription` and `charge` | The account's billing address, else its shipping address |
 
 - When the two are different places, the invoice has two *parts*. Each is a calculation and a record of its own. A part has at most 100 lines with Stripe, so a very long invoice has more.
-- With `fixed` the address needs a country, and a region where the rates name one. Stripe also needs the state and the postal code where the rate depends on them.
-- **Category.** What is sold decides the rate. A line's `tax_category` counts first, then the one its plan has today, then the issuer's `default_tax_category`. For Stripe it is one of [its tax codes](https://docs.stripe.com/tax/tax-codes), such as `txcd_10103001`, and a line without one is held. For `fixed` it is any word that `tax_rates` uses. Shipping needs none.
+- With `fixed` the address needs the two-letter code of its country, and the code of its region where the rates name one. Stripe also needs the state and the postal code where the rate depends on them.
+- **Category.** What is sold decides the rate. A subscription's line goes by the `tax_category` its plan has today, so correcting the plan corrects its drafts. Any other line has its own. Without one, the issuer's `default_tax_category` counts. For Stripe it is one of [its tax codes](https://docs.stripe.com/tax/tax-codes), such as `txcd_10103001`, and a line without one is held. For `fixed` it is any word that `tax_rates` uses. Shipping needs none.
 - **`nontaxable`** is billing's own category, for a line that is never taxed. No service is asked about it.
 - **Exemptions.** A [`TaxExemption`](records.md#who-is-billing-and-who-pays) of the place counts from its first to its last day, by the day of issue.
 - **Tax numbers.** A business customer in another country may have to account for the tax itself. That happens only with a `tax_number` that staff [confirmed](access.md#tax), written with its country letters first. Billing does not check it anywhere. With Stripe only UK and EU VAT numbers count. Any other is printed on the bill and never sent.
@@ -485,7 +486,7 @@ Or wrap all of it in [`attempts.run`](#an-open-online-payment). With `fixed` rat
 |---|---|---|
 | Empty | The business adds no tax | |
 | `needed` | Nobody has asked yet | `prepare` or `issue` asks |
-| `ready` | Worked out, for the day it was asked | It can be issued that day |
+| `ready` | Worked out, for the day it was asked | It can be issued that day. After a new registration at the tax service, `calculate_tax` asks again for a draft with a `tax_warning`. |
 | `waiting` | `tax_problem` is `no_answer`, or `not_set_up`: no key, a key that is refused, no head office at the service, or live money while `BILLING_LIVE_ENABLED` is off | A job asks again every 5 minutes. Then the [billing run](#the-billing-run) issues its own drafts, and staff the others. |
 | `held` | Someone must correct what `tax_problem` names | Once that is done, the next billing run asks again for a draft that it is about to issue. For any other `issue` does, or the action `calculate_tax`. |
 
