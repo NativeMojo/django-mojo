@@ -190,7 +190,7 @@ The form is Stripe's own, so card and bank details still never reach the project
 - `client_secret` opens this one payment. Give it to that customer's page only, and do not store or log it. Billing does neither.
 - [Pay links](calls.md#pay-links-and-printed-bills) and [saving a method](#saved-methods) always use the provider's page.
 
-**Tried** in Stripe's sandbox with a real browser on 22 December 2026: cards, a card that asks to confirm, and a bank debit. The customer stays on the page each time. Apple Pay is not tried. Pay with a test card in your own page before you go live.
+**Tried** in Stripe's sandbox with a real browser on 22 December 2026: cards, a card that asks to confirm, a bank debit, and a bank transfer from a button beside the form. The customer stays on the page each time. Apple Pay is not tried. Pay with a test card in your own page before you go live.
 
 ### Webhooks
 
