@@ -236,6 +236,8 @@ def test_result(opts):
         assert set(got) == {"status", "amount", "currency", "transfer"}, f"{sorted(got)}"
         assert (got["amount"], got["transfer"]) == (100, None), f"{got}"
         return got["status"], links.show(link)["status"], links.show(link)["can_pay"]
+    assert bt.answer(_guest(opts, "payment", _link(bill, can_pay=False, minutes=15)[1])) == GONE, \
+        "a link for printing shows no payment"
     link = links.find(token)
     assert status() == ("waiting", "open", True), f"coming back proves nothing: {status()}"
     for outcome, expected in (("submitted", ("pending", "processing", False)),

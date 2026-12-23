@@ -8,6 +8,7 @@ from django.db import connection
 from objict import objict
 
 from mojo.apps.billing.errors import BillingError
+from mojo.apps.billing.services import live
 
 NEEDS = {       # method: the capability it belongs to. Any other is required.
     "start_payment": "hosted_payment", "check_public_key": "embedded_form",
@@ -125,8 +126,11 @@ class BillingProviderBase:
         need = NEEDS.get(name)
         if need is not None and need not in self.capabilities:
             raise BillingError("not_supported", "The payment provider cannot do this")
-        if name in STARTS and self.mode == "live" and not self.live_enabled:
-            raise BillingError("not_supported", "Live payments are switched off")
+        if name in STARTS and self.mode == "live":
+            if not self.live_enabled:
+                raise BillingError("not_supported", "Live payments are switched off")
+            if live.missing():
+                raise BillingError("not_supported", "Live billing is not set up yet")
 
     def call(self, name, /, *args, **kwargs):
         if connection.in_atomic_block:

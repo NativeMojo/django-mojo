@@ -96,7 +96,7 @@ Make refunds in billing, not on the provider's site, except for [money no paymen
 
 1. List the billing path in `MOJO_SENSITIVE_BODY_PATHS`. Adding a provider or its keys is refused with `not_supported` until it is there.
 2. Set the issuer's `return_origins`, the web addresses a customer may come back to. Until it is set, nobody can save a method, or pay online except from a [pay link](calls.md#pay-links-and-printed-bills).
-3. [Add the provider and its keys](#add-the-row-and-its-keys).
+3. [Add the provider and its keys](#add-the-row-and-its-keys). A `live` one takes keys after both permission settings [name what they should](access.md#who-can-grant-them).
 4. [Send its webhooks to billing](#webhooks).
 5. For live money, set `BILLING_LIVE_ENABLED`.
 6. Give the customers `view_account_billing` and `pay_account_billing`. A group API key can hold them too.

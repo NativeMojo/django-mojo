@@ -35,13 +35,6 @@ class _Undo(Exception):
     pass
 
 
-def who(user_id, actor):
-    """The person or key behind a call. A key linked to a person is that person."""
-    if user_id is not None:
-        return "user", user_id
-    return ("key", actor["api_key_id"]) if actor.get("api_key_id") else None
-
-
 def _note(event, **found):
     """Add to the event a call just wrote, in the same transaction."""
     event.data.update(found)
@@ -56,7 +49,17 @@ def _recent(event):
         data__has_key="limit_amount").values_list("data__limit_amount", flat=True))
 
 
+def _person(request):
+    """The person behind a request: signed in, or whom a key acts as. A group key that
+    only names a person, or nobody, has none."""
+    key = getattr(request, "api_key", None)
+    return None if key is not None and not key.override_user else _resolve_stamp_actor(request)
+
+
 def _save_request(request, issuer, kind, values, reason="", **fields):
+    if _person(request) is None:    # or nobody could tell whether someone else approves it
+        raise BillingError("person_needed", "This needs a second person, so a person must ask for "
+                           "it. Sign in, or use an API key that acts as a person")
     row = ApprovalRequest(
         issuer=issuer, kind=kind, values=values, reason=reason,
         requested_by=_resolve_stamp_actor(request), requested_actor=ledger.actor_of(request),
@@ -121,13 +124,13 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
 
 
 def _involved(row):
-    """Everyone who may not approve: whoever asked, and for a draft whoever worked
+    """The people who may not approve: whoever asked, and for a draft whoever worked
     on it. Deciding an earlier request for it is not work on it."""
-    calls = [(row.requested_by_id, row.requested_actor)]
+    people = {row.requested_by_id}
     if row.kind == "invoice_issue":
-        calls += BillingEvent.objects.filter(invoice=row.invoice).exclude(
-            kind__startswith="approval.").values_list("user", "actor")
-    return {who(*call) for call in calls}
+        people.update(BillingEvent.objects.filter(invoice=row.invoice).exclude(
+            kind__startswith="approval.").values_list("user", flat=True))
+    return people
 
 
 def _decide(row, state, request, reason="", **found):
@@ -160,9 +163,12 @@ def approve(approval, request, expected_revision=None):
     if row.shown_status() != "waiting":
         raise BillingError("wrong_state", f"This request is {row.shown_status()}")
     ledger.check(row, expected_revision)
-    user = _resolve_stamp_actor(request)
-    if who(user and user.pk, ledger.actor_of(request)) in _involved(row) | {None}:
-        raise BillingError("own_request", "Someone who was not part of this must approve it")
+    if row.requested_actor.get("user_id") is None:      # saved before a person had to ask
+        raise BillingError("person_needed", "An API key asked for this, not a person. Reject it, "
+                           "and let a person ask again")
+    user = _person(request)
+    if user is None or user.pk in _involved(row):
+        raise BillingError("own_request", "A person who was not part of this must approve it")
     try:
         with transaction.atomic():
             result = _raise_limit(row, request) if row.kind == "limit_change" \

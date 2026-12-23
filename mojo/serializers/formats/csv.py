@@ -1,5 +1,6 @@
 import csv
 import io
+import re
 from decimal import Decimal
 from datetime import datetime, date
 from django.http import StreamingHttpResponse, HttpResponse
@@ -7,6 +8,8 @@ from django.db.models import Model, QuerySet
 from mojo.helpers import logit
 
 logger = logit.get_logger("csv_formatter", "csv_formatter.log")
+# Phone numbers, amounts and lists of them, such as +1 (555) 123-4567 or -$5.00.
+SIGNED_NUMBER = re.compile(r"[+-][\d .,;()/%$€£¥-]*")
 
 
 def _active_request():
@@ -398,15 +401,20 @@ class CsvFormatter:
         elif isinstance(value, (int, float)):
             return str(value)
 
-        # Handle collections
-        elif isinstance(value, (list, tuple)):
-            return '; '.join(str(item) for item in value)
-        elif isinstance(value, dict):
-            return str(value)  # Could be enhanced with better dict formatting
+        # Everything else is text, lists and dicts included
+        if isinstance(value, (list, tuple)):
+            value = '; '.join(str(item) for item in value)
+        return self._as_text(str(value))
 
-        # Default string conversion
-        else:
-            return str(value)
+    def _as_text(self, text):
+        """
+        Keep a spreadsheet from running text as a formula: it gets a leading
+        apostrophe. Phone numbers and negative amounts stay as they are.
+        """
+        start = text.lstrip()
+        if start.startswith(("=", "+", "-", "@")) and not SIGNED_NUMBER.fullmatch(start):
+            return f"'{text}"
+        return text
 
     def _auto_detect_fields(self, sample_item):
         """

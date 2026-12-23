@@ -172,7 +172,8 @@ def write_off(invoice, reason=None, key=None, expected_revision=None, request=No
 
 @use_primary()
 def status(invoice):
-    """Whether an invoice is paid, and whether goods may leave: `funds_cleared`.
+    """Whether an invoice is paid, and whether goods may leave: `funds_cleared`. It is
+    also yes for a paid test invoice, so check `mode` too.
 
     Only payments that still pay it count. It is no while one of them is held, is short
     of money that was sent back, has an open dispute, or may be the bank transfer that a

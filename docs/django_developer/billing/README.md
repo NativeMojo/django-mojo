@@ -12,10 +12,10 @@ Online payment and Stripe Tax have been tried in test mode only. Do not use them
 
 1. Add `"mojo.apps.billing"` to `INSTALLED_APPS` and migrate.
 2. List its path in `MOJO_SENSITIVE_BODY_PATHS`, for example `["/api/billing"]`. Without it, a failed request keeps its body in an incident, and no provider can be added. Billing warns at startup when it is missing.
-3. Decide who may grant the billing permissions. See [Who can grant them](access.md#who-can-grant-them).
-4. Check who already holds `view_billing`. It opens the staff records, including internal notes. Give customers `view_account_billing` instead.
+3. Name the five staff permissions in `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`, and `groups`, `manage_groups`, `users` and `manage_users` in the second one too. Billing takes no live money before that, also after an update of a project that has live accounts. An account is live unless you make it with `mode="test"`. See [Who can grant them](access.md#who-can-grant-them).
+4. Check which people and keys already hold one of the five, and which keys hold one of the other four. The settings take nothing away. `view_billing` opens the staff records, including internal notes. Give customers `view_account_billing` instead.
 5. Create an issuer, the company that sends the invoices, with `POST /api/billing/issuer`.
-6. If large amounts need a second person, set the issuer's `second_approval_amount` and give `approve_money` to whoever may approve. See [Second approval](access.md#second-approval).
+6. If large amounts need a second person, set the issuer's `second_approval_amount` and give `approve_money` to whoever may approve. An integration that asks for such amounts needs an API key that acts as a person. See [Second approval](access.md#second-approval).
 7. If customers pay online, add a [provider](providers.md#turn-it-on).
 8. For [pay links](calls.md#pay-links-and-printed-bills) and printing, set `BASE_URL` to the public address of this server, and the issuer's `logo_url`, `brand_color` and `footer` as you like.
 9. To email customers their bills, also set up a mailbox that can send and `BILLING_EMAIL_ENABLED = True`. See [Turn on email](#turn-on-email).
@@ -78,11 +78,12 @@ invoice = invoices.issue(invoice)
 payments.record_payment(
     account, 50000, "check", "2026-12-01", key=str(uuid.uuid4()), invoices=[{"invoice": invoice.pk}])
 
-if invoices.status(invoice).funds_cleared:
+status = invoices.status(invoice)
+if status.mode == "live" and status.funds_cleared:
     ...                                         # ship the goods. Ask again right before they leave
 ```
 
-Money can go back at any time, so never store that answer. When to ask, and why it can be no, is in [Has it been paid?](calls.md#has-it-been-paid).
+A test invoice is paid with test money, so always check `mode` too. Money can go back at any time, so never store that answer. When to ask, and why it can be no, is in [Has it been paid?](calls.md#has-it-been-paid).
 
 Amounts are whole numbers in the currency's smallest unit: `50000` is 500.00 US dollars, and 50,000 yen, because yen has no smaller unit. See [Money and currency](records.md#money-and-currency). Discounts, shipping, credit notes and the rest have their own [examples](calls.md#examples).
 
@@ -105,6 +106,8 @@ billing.on("invoice.paid", start_the_job)       # called with the BillingEvent, 
 billing.on("subscription.started", turn_service_on)
 billing.on("subscription.ended", turn_service_off)
 ```
+
+A test account sends the same events, so check `event.account.mode == "live"` before you turn anything on.
 
 See [Events for projects](calls.md#events-for-projects).
 

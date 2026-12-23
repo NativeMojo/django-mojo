@@ -5,6 +5,7 @@ from mojo import errors as me
 STATUS = {
     "invalid_field": 400,
     "own_request": 403,
+    "person_needed": 403,
     "idempotency_key_required": 400,
     "not_supported": 400,
     "not_found": 404,

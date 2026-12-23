@@ -508,19 +508,10 @@ def test_a_key_cannot_mint_a_key_with_a_protected_perm(opts):
     user, group, email, password = _make_group_admin(
         opts, "mint", {"manage_group": True, "manage_members": True})
     try:
-        # Step 1: a group admin legitimately mints a key holding `groups`.
-        _login(opts, email, password)
-        resp = opts.client.post("/api/group/apikey", {
-            "group": group.pk,
-            "name": "fed_key_launderer",
-            "permissions": {"groups": True},
-        })
-        assert resp.status_code == 200, (
-            f"minting a key with the unprotected `groups` perm must still "
-            f"work, got {resp.status_code}: {opts.client.last_response.body}"
-        )
-        token_a = resp.response.data.token
-        assert token_a, f"create echo must carry the raw token: {resp.response.data!r}"
+        # Step 1: a key holding `groups`. Made here in code, because a project may
+        # protect `groups` for keys (the test project does).
+        _key, token_a = ApiKey.create_for_group(
+            group=group, name="fed_key_launderer", permissions={"groups": True})
 
         # Step 2: as that key, try to mint a key carrying the protected perm.
         _use_apikey(opts, token_a)
@@ -559,14 +550,8 @@ def test_a_key_can_still_grant_unprotected_perms(opts):
     user, group, email, password = _make_group_admin(
         opts, "mintok", {"manage_group": True, "manage_members": True})
     try:
-        _login(opts, email, password)
-        resp = opts.client.post("/api/group/apikey", {
-            "group": group.pk,
-            "name": "fed_key_parent",
-            "permissions": {"groups": True},
-        })
-        assert resp.status_code == 200, f"setup key failed: {opts.client.last_response.body}"
-        token_a = resp.response.data.token
+        _key, token_a = ApiKey.create_for_group(
+            group=group, name="fed_key_parent", permissions={"groups": True})
 
         _use_apikey(opts, token_a)
         resp = opts.client.post("/api/group/apikey", {

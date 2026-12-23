@@ -86,3 +86,5 @@ GET /api/myapp/book?download_format=csv&filename=my_books.csv
 ```
 
 Supported formats vary by resource. The response will be a file download with the appropriate `Content-Type`.
+
+In a CSV, text starting with `=`, `+`, `-` or `@` has a leading apostrophe, so that a spreadsheet shows it and does not run it. Numbers, dates, phone numbers and amounts such as `-$5.00` have none.

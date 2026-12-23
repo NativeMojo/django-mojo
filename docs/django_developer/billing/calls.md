@@ -262,7 +262,7 @@ def on_order_cancel(request):
     return {"status": True, "data": {"credit_note": note.number}}
 ```
 
-Below the limit it credits the invoice. Otherwise `billing_errors` answers 200 with `data.approval`, and the credit note is made when someone else approves it, over REST or with `approvals.approve(approval, request)`. `attempts.run` closes an online payment that is still open on the invoice.
+Below the limit it credits the invoice. Otherwise `billing_errors` answers 200 with `data.approval`, and the credit note is made when another person approves it, over REST or with `approvals.approve(approval, request)`. A group key that [does not act as a person](access.md#second-approval) gets 403 `person_needed` instead. `attempts.run` closes an online payment that is still open on the invoice.
 
 **Tax**, with a rate that the business types in, here 8.25% on everything sent to one place:
 
@@ -335,7 +335,7 @@ def on_sign_up(request):
 
 - With `pay_first` it starts today. The first period is billed at once, due today, and the state stays `pending`.
 - `pay_invoice` is the invoice's `uuid`. The page sends it to [`my/pay`](../../web_developer/billing/README.md#pay-an-invoice-online). It is `None` when nothing is owed, and then service has started.
-- **Turn service on when `subscription.started` arrives.** It is sent when the invoice is paid, however that happened. When it was paid by bank, that is when the money has arrived. The days before are not given back. When the first period is over by then, the next one starts on that day.
+- **Turn service on when `subscription.started` arrives,** and `event.account.mode` is `live`. It is sent when the invoice is paid, however that happened. When it was paid by bank, that is when the money has arrived. The days before are not given back. When the first period is over by then, the next one starts on that day.
 - A sign-up that is not paid within 3 days is closed: its invoice is voided and it ends, with `subscription.ended`. It stays open while a payment page is open, a [bank transfer](providers.md#bank-transfers) is expected or money is on its way, or when a part was paid or credited. Then a person decides: take the rest of the money, or credit the invoice in full and `cancel` the sign-up.
 - A sign-up's invoice takes the account's discounts, but no waiting charges and no lines of your own.
 - With [tax](#tax), `subscribe` asks the tax service while nothing is saved. When there is no answer it raises `tax_unavailable` and nothing exists. Send the same `key` again later. Do not call it inside a transaction of your own: there it can only work with rates the business typed in, and otherwise raises `tax_needed`.
@@ -745,7 +745,8 @@ def paid(event):
 
 
 def start(order):
-    if invoices.status(order.invoice).funds_cleared:
+    status = invoices.status(order.invoice)
+    if status.mode == "live" and status.funds_cleared:
         ...                                     # tell the warehouse, once. It asks again at the door
 ```
 
@@ -835,7 +836,7 @@ Later: `subscription.changed` and `subscription.change_scheduled` (#14835), and 
 |---|---|---|
 | `BILLING_EMAIL_ENABLED` | `False` | Send [customer emails](#customer-emails). While it is off, the `send` action is refused too. |
 
-The `BILLING_` settings are read from the settings file only, not from database settings. Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
+The `BILLING_` settings are read from the settings file only, not from database settings. Live money also needs the framework's `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION` to name [the permissions only staff give out](access.md#who-can-grant-them). Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
 
 ## Later calls
 

@@ -327,6 +327,8 @@ class RestMeta:
 
 Request via `?download_format=csv` or `?download_format=csv_detailed`. The response will be a file download rather than JSON.
 
+Text that a spreadsheet would run as a formula gets a leading apostrophe in the file. That is text starting with `=`, `+`, `-` or `@`. Numbers, dates, phone numbers and amounts such as `-$5.00` stay as they are.
+
 ## Response Envelope
 
 All list responses are wrapped in:

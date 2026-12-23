@@ -89,10 +89,11 @@ def pay(link, key, expected_revision, request=None, page=None, transfer=False):
 
 
 def payment(link):
-    """The last payment started from a link to this invoice, read again."""
+    """The last payment started from a link to this invoice, read again. A link that
+    only prints shows none."""
     attempt = PaymentAttempt.objects.filter(
         invoice=link.invoice_id, source=GUEST).order_by("-pk").first()
-    if attempt is None:
+    if attempt is None or not link.can_pay:
         raise BillingError("not_found", "No payment was started here")
     return attempts.refresh(attempt)
 
