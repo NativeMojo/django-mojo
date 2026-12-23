@@ -262,6 +262,8 @@ def test_invoices(opts):
     done = caller.post(path, _body(expected_revision=waits.revision)).json["data"]
     assert done == caller.get(f"my/invoice/{waits.uuid}").json["data"], "the answer is the invoice"
     assert shown(waits) == (False, bt.fresh(waits).due_on.isoformat()), "approved, it is charged"
+    _due(waits, w.issuer.local_day() - datetime.timedelta(days=3))
+    assert shown(waits) == (False, w.issuer.local_day().isoformat()), "approved late, it is charged today"
     assert bt.answer(caller.post(path, _body())) == (409, "wrong_state"), "once"
 
     w.pay(account, 500)

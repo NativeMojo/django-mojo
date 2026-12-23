@@ -243,7 +243,8 @@ def charge_dates(invoices):
             can[row.account_id] = None if _is_closed(row.account) else find_method(row.account)
         past, method = history[row.pk], can[row.account_id]
         if method and _may_pay(method, row) and not past.is_open and not past.returned:
-            found[row.pk] = _next_day(row, past.tries)
+            day = _next_day(row, past.tries)
+            found[row.pk] = day and max(day, row.issuer.local_day())    # a day that is over is today
     return found
 
 
