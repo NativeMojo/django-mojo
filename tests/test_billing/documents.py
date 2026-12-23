@@ -5,10 +5,16 @@ from pathlib import Path
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
 
-EXPECTED = Path(__file__).with_name("invoice_v1.expected.html")
 LOOK = {"logo_url": "https://cdn.example.com/logo.png", "brand_color": "#0f766e",
         "footer": "Acme Ltd, registered in Wales\nCompany 01234567"}
 HOME = {"line1": "1 High Street", "city": "Cardiff", "postal_code": "CF10 1AA", "country": "GB"}
+# Two rates in one place. In the other the customer accounts for the tax.
+TAX = {
+    "tax_ids": [{"name": "VAT number", "value": "XB 999 9999 73"}],
+    "tax_rates": [{"region": "XA-NO", "name": "Sales tax", "percent": "8.25"},
+                  {"region": "XA-NO", "category": "food", "name": "Sales tax", "percent": "2"},
+                  {"region": "XB", "name": "VAT", "percent": "20", "reverse_charge": True}],
+    "tax_exchange_rates": [{"country": "XA", "from": "USD", "to": "GBP", "rate": "0.8"}]}
 
 
 def _world(opts, name, **issuer):
@@ -38,13 +44,82 @@ def _full(w):
     return bt.fresh(bill)
 
 
+def _taxed(w):
+    """Goods and food for one place, and a service for a business in another, whose number
+    staff confirmed. On fixed days far ahead."""
+    from mojo.apps.billing.models import CreditNote, Invoice
+    from mojo.apps.billing.services import credits, invoices, taxes
+    account = w.account(name="Customer & Co", mode="test", tax_number="XB123456789", billing_address={
+        "line1": "5 Station Road", "city": "Newtown", "postal_code": "N1 1AA", "country": "XB"}, shipping_address={
+            "line1": "Unit 3", "city": "Northville", "region": "NO", "postal_code": "10001", "country": "XA"})
+    taxes.confirm_number(account, "Looked it up")
+    w.option(name="Courier", amount=1500)
+    bill = invoices.issue(invoices.create_invoice(bt.fresh(account), [
+        {"description": "Kiosk", "quantity": 2, "unit_amount": 50000},
+        {"description": "Coffee, 10 kg", "quantity": 1, "unit_amount": 8000, "tax_category": "food"},
+        {"description": "Remote setup", "kind": "charge", "quantity": 1, "unit_amount": 20000}],
+        discounts=[{"name": "Partner", "percent_bps": 1000, "covers": ["item"], "reason": "x"}],
+        shipping={"option": "ground"}, supplied_on="2036-12-30"))
+    Invoice.objects.filter(pk=bill.pk).update(issued_on="2037-01-01", due_on="2037-01-31")
+    credits.credit(bill, "x", [{"line": bill.lines.first().pk, "amount": 10000}], customer_note="One was scratched")
+    CreditNote.objects.filter(invoice=bill).update(issued_on="2037-01-05")
+    w.pay(account, 50000, bill, method_kind="bank", received_on="2037-01-07")
+    return bt.fresh(bill)
+
+
+def _check_page(version, bill):
+    from mojo.apps.billing.models import Invoice
+    from mojo.apps.billing.services import documents
+    Invoice.objects.filter(pk=bill.pk).update(template_version=version)
+    pages = documents.render(bt.fresh(bill))
+    expected = Path(__file__).with_name(f"invoice_v{version}.expected.html")
+    assert "\n".join((pages["invoice"], pages["receipt"])) == expected.read_text(), \
+        f"invoice_v{version}.html changed, so old invoices would print differently. Add a new version instead."
+
+
 @th.django_unit_test("printed invoice: version 1 is exactly the stored page")
 def test_version_one(opts):
+    _check_page(1, _full(_world(opts, "doc-one")))
+
+
+@th.django_unit_test("printed invoice: version 2 is exactly the stored page, with two rates and a reverse charge")
+def test_version_two(opts):
+    _check_page(2, _taxed(_world(opts, "doc-two", tax="fixed", **TAX)))
+
+
+@th.django_unit_test("printed invoice: the tax of each line, of each rate, and in another currency")
+def test_tax(opts):
     from mojo.apps.billing.services import documents
-    pages = documents.render(_full(_world(opts, "doc-one")))
-    got = "\n".join((pages["invoice"], pages["receipt"]))
-    assert got == EXPECTED.read_text(), \
-        "invoice_v1.html changed, so old invoices would print differently. Add invoice_v2.html instead."
+    bill = _taxed(_world(opts, "doc-tax", tax="fixed", **TAX))
+    got = documents.values(bill)
+    # 90000 and 1500 at 8.25% are 7549, 7200 at 2% is 144
+    assert [(line["tax_percent"], line["tax_amount"]) for line in got["lines"]] == [
+        ("8.25", 7425), ("2", 144), ("", 0)], f"a line without tax has no rate: {got['lines']}"
+    assert got["taxes"] == [{"name": "Sales tax", "percent": "8.25", "taxable_amount": 91500, "amount": 7549},
+                            {"name": "Sales tax", "percent": "2", "taxable_amount": 7200, "amount": 144}], \
+        f"shipping is in its rate: {got['taxes']}"
+    assert got["total_amount"] == sum(got[f"{name}_amount"] for name in ("subtotal", "shipping", "tax")) \
+        - got["discount_amount"] == 126393, f"the page adds up: {got}"
+    assert (got["tax_date"].isoformat(), got["tax_notes"], got["bill_to"]["tax_number"], got["business"]["tax_ids"]) \
+        == ("2036-12-30", ["Reverse charge: the customer accounts for the tax."], "XB123456789", TAX["tax_ids"]), \
+        f"what a VAT invoice needs: {got}"
+    assert got["tax_converted"] == [{"country": "XA", "currency": "GBP", "rate": "0.8", "amount": 6154}], \
+        f"76.93 at 0.8 is 61.54: {got['tax_converted']}"
+    assert (got["credit_notes"][0]["tax_amount"], got["credit_notes"][0]["total_amount"]) == (825, 10825), "8.25%"
+
+
+@th.django_unit_test("printed invoice: without tax there is not a word about it")
+def test_no_tax(opts):
+    from mojo.apps.billing.services import documents, invoices
+    w = _world(opts, "doc-none")
+    page = documents.render(bt.fresh(w.issued(w.account())))["invoice"].partition("</style>")[2]
+    assert "tax" not in page.lower(), f"this business adds none: {page}"
+    w = _world(opts, "doc-none", tax="fixed", tax_rates=[
+        {"region": "XB", "name": "VAT", "percent": "0", "zero_reason": "zero_rated"}])
+    zero, exempt = (documents.render(bt.fresh(invoices.issue(w.draft(w.account(billing_address={"country": country}))))
+                                     )["invoice"].partition("</style>")[2] for country in ("XB", "XC"))
+    assert "VAT 0%" in zero and "Tax 0%: USD 0.00" in zero, f"a rate of 0 is shown: {zero}"
+    assert "tax" not in exempt.lower(), f"a place where the business is not registered is not: {exempt}"
 
 
 @th.django_unit_test("printed invoice: an old one keeps its look and its version")
@@ -86,17 +161,19 @@ def test_values(opts):
     assert set(got) == {
         "number", "status", "is_test", "currency", "issued_on", "due_on", "po_number", "reference",
         "customer_note", "payment_instructions", "business", "bill_to", "ship_to", "shipping_name", "lines",
+        "tax_date", "tax_amount", "taxes", "tax_notes", "tax_converted",
         "subtotal_amount", "discount_amount", "shipping_list_amount", "shipping_amount", "total_amount",
         "credited_amount", "goodwill_amount", "paid_amount", "closed_amount", "balance_amount", "payments",
         "credit_notes"}, f"{sorted(got)}"
     inside = {name: set(got[name][0] if isinstance(got[name], list) else got[name])
               for name in ("business", "bill_to", "lines", "payments", "credit_notes")}
     assert inside == {
-        "business": {"name", "address", "email", "footer", "logo_url", "brand_color", "text_color"},
-        "bill_to": {"name", "address"},
-        "lines": {"description", "period", "quantity", "unit_amount", "list_amount", "discount_amount", "net_amount"},
+        "business": {"name", "address", "email", "footer", "logo_url", "brand_color", "text_color", "tax_ids"},
+        "bill_to": {"name", "address", "tax_number"},
+        "lines": {"description", "period", "quantity", "unit_amount", "list_amount", "discount_amount", "net_amount",
+                  "tax_amount", "tax_percent"},
         "payments": {"received_on", "method", "amount"},
-        "credit_notes": {"number", "issued_on", "total_amount", "customer_note"}}, f"{inside}"
+        "credit_notes": {"number", "issued_on", "tax_amount", "total_amount", "customer_note"}}, f"{inside}"
     for private in ("ap@example.com", bill.uuid, bill.account.uuid, "-BOOKS"):
         assert private not in str(got), f"a printed page would have {private}"
     assert got["bill_to"]["address"] == ["5 Main St", "Floor 2", "Austin, TX 78701", "US"], f"{got['bill_to']}"
@@ -104,15 +181,20 @@ def test_values(opts):
 
 @th.django_unit_test("printed invoice: text people typed is never markup")
 def test_escaped(opts):
-    from mojo.apps.billing.services import documents, invoices
+    from mojo.apps.billing.services import documents, invoices, taxes
     bad = "<script>alert(1)</script>"
-    w = _world(opts, "doc-escape", legal_name=bad, address={"line1": bad}, footer=bad, payment_instructions=bad)
-    account = w.account(name=bad, billing_address={"city": bad})
-    draft = invoices.create_invoice(account, bt.lines(100, description=bad), reference=bad, po_number=bad,
-                                    customer_note=bad)
+    w = _world(opts, "doc-escape", legal_name=bad, address={"line1": bad}, footer=bad, payment_instructions=bad,
+               tax="fixed", tax_ids=[{"name": bad, "value": bad}], reverse_charge_note=bad, tax_rates=[
+                   {"region": "XB", "name": bad, "percent": "20"},
+                   {"region": "XB", "category": "x", "name": bad, "percent": "20", "reverse_charge": True}])
+    account = w.account(name=bad, billing_address={"city": bad, "country": "XB"}, tax_number=bad)
+    taxes.confirm_number(account, "x")
+    draft = invoices.create_invoice(
+        bt.fresh(account), [*bt.lines(100, description=bad), *bt.lines(100, description=bad, tax_category="x")],
+        reference=bad, po_number=bad, customer_note=bad)
     page = documents.render(bt.fresh(invoices.issue(draft)))["invoice"]
-    assert "<script" not in page and page.count("&lt;script&gt;") == 10, \
-        f"each of the ten is shown as typed: {page.count('&lt;script&gt;')}"
+    assert "<script" not in page and page.count("&lt;script&gt;") == 16, \
+        f"each of the sixteen is shown as typed: {page.count('&lt;script&gt;')}"
 
 
 @th.django_unit_test("printed invoice: the amounts add up, and goodwill is not money paid")

@@ -8,9 +8,9 @@ import datetime
 from django.template.loader import render_to_string
 
 from mojo.apps.billing.models.payment import METHODS
-from mojo.apps.billing.services import pricing
+from mojo.apps.billing.services import pricing, taxes
 
-VERSION = 1
+VERSION = 2
 
 
 def render(invoice):
@@ -33,7 +33,7 @@ def values(invoice):
     return {
         "number": invoice.number, "status": invoice.page_status(),
         "is_test": invoice.mode == "test", "currency": invoice.currency,
-        "issued_on": invoice.issued_on, "due_on": invoice.due_on,
+        "issued_on": invoice.issued_on, "due_on": invoice.due_on, "tax_date": invoice.supplied_on,
         "po_number": invoice.po_number, "reference": invoice.reference,
         "customer_note": invoice.customer_note,
         "payment_instructions": invoice.payment_instructions,
@@ -41,15 +41,19 @@ def values(invoice):
             "name": issuer["name"], "address": _address(issuer["address"]),
             "email": issuer["email"], "footer": issuer.get("footer", ""),
             "logo_url": issuer.get("logo_url", ""), "brand_color": color,
-            "text_color": text_on(color)},
+            "text_color": text_on(color), "tax_ids": issuer.get("tax_ids", [])},
         "bill_to": {"name": invoice.bill_to["name"],
-                    "address": _address(invoice.bill_to["address"])},
+                    "address": _address(invoice.bill_to["address"]),
+                    "tax_number": invoice.bill_to.get("tax_number", "")},
         "ship_to": _address(invoice.ship_to), "shipping_name": invoice.shipping_label(),
         "lines": [_line(row) for row in lines if row.kind != pricing.SHIPPING],
         "subtotal_amount": invoice.subtotal_amount, "discount_amount": invoice.discount_amount,
         "shipping_list_amount": sum(
             row.list_amount for row in lines if row.kind == pricing.SHIPPING),
-        "shipping_amount": invoice.shipping_amount, "total_amount": invoice.total_amount,
+        "shipping_amount": invoice.shipping_amount, "tax_amount": invoice.tax_amount,
+        "taxes": taxes.summary(lines), "tax_notes": invoice.tax_words(),
+        "tax_converted": invoice.tax_facts.get("converted", []),
+        "total_amount": invoice.total_amount,
         "credited_amount": invoice.credited_amount,
         "goodwill_amount": sum(row["amount"] for row in received) - sum(
             row["amount"] for row in paid),
@@ -59,12 +63,14 @@ def values(invoice):
                       "method": dict(METHODS)[row["method_kind"]], "amount": row["amount"]}
                      for row in paid],
         "credit_notes": [{"number": row.number, "issued_on": row.issued_on,
-                          "total_amount": row.total_amount, "customer_note": row.customer_note}
+                          "tax_amount": row.tax_amount, "total_amount": row.total_amount,
+                          "customer_note": row.customer_note}
                          for row in invoice.credit_notes.order_by("pk")],
     }
 
 
 def _line(row):
+    """`tax_percent` is empty when the line has no tax. 0 is a rate."""
     period = None
     if row.period_start:        # `period_end` is the first day after it
         period = {"first": row.period_start,
@@ -72,7 +78,8 @@ def _line(row):
     return {"description": row.description, "period": period,
             "quantity": f"{row.quantity.normalize():f}", "unit_amount": row.unit_amount,
             "list_amount": row.list_amount, "discount_amount": row.discount_amount,
-            "net_amount": row.net_amount}
+            "net_amount": row.net_amount, "tax_amount": row.tax_amount,
+            "tax_percent": row.tax_percent if taxes.is_taxed(row) else ""}
 
 
 def _address(value):

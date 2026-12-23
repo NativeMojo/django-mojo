@@ -188,11 +188,16 @@ def set_problem(invoice, asked, problem):
     invoice.tax_problem, invoice.tax_fingerprint = problem, asked.fingerprint
 
 
+def is_taxed(line):
+    """It has a rate, also when that is 0 or came to nothing."""
+    return bool(line.tax_amount or line.taxable_amount and line.tax_name)
+
+
 def summary(lines):
     """The tax of each name and percent."""
     found = {}
     for line in lines:
-        if line.tax_amount or line.taxable_amount and line.tax_name:
+        if is_taxed(line):
             row = found.setdefault((line.tax_name, line.tax_percent), {
                 "name": line.tax_name, "percent": line.tax_percent, "taxable_amount": 0,
                 "amount": 0})
