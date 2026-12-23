@@ -1,6 +1,6 @@
 # Billing calls and events
 
-> Everything up to and including [Settings](#settings) is built. From [Later calls](#later-calls) on it is a design contract. The number is the maestro task that adds it. See [README.md](README.md).
+> Everything up to and including [Settings](#settings) is built, online payment in test mode only. From [Later calls](#later-calls) on it is a design contract. The number is the maestro task that adds it. See [README.md](README.md).
 
 ## Built
 
@@ -18,7 +18,7 @@ Import the module you need from `mojo.apps.billing.services`.
 | `issue(invoice, due_on=None, key=None, expected_revision=None, request=None)` | Freeze both parties, date it and number it. The amounts stay as they were on the draft, and its [tax](#issue-with-tax) is worked out first when that was not done for today. A draft without lines is refused. |
 | `void(invoice, reason, key=None, expected_revision=None, request=None)` | Cancel a draft or an issued invoice. Refused while payment money is on it, while an [online payment](#an-open-online-payment) is open, or when it has a credit note. Credit used on it goes back. Charges and discounts that were waiting for the next invoice wait again. |
 | `write_off(invoice, reason, key=None, expected_revision=None, request=None)` | Stop expecting the rest of the balance |
-| `status(invoice)` | Whether it is paid and its money has cleared. See [below](#has-it-been-paid). |
+| `status(invoice)` | Whether it is paid, and whether goods may leave. See [below](#has-it-been-paid). |
 
 | `drafts` | What it does |
 |---|---|
@@ -55,12 +55,27 @@ Each one prices the draft again and returns it.
 | `use_credit(invoice, amount=None, key=None, expected_revision=None, request=None)` | Pay an invoice from the account's credit. Without `amount` it uses as much as it can. |
 | `return_payment(payment, reason, key=None, expected_revision=None, request=None)` | Take back a payment that bounced or was a mistake. Every invoice it paid opens again. Refused for a payment that came through a provider, because the provider reports that one. |
 
+| `refunds` | What it does. See [Refunds](providers.md#refunds). |
+|---|---|
+| `create(payment, reason, key, amount=None, expected_revision=None, request=None)` | Send money of an online payment back to the customer, and return the `Refund`. Without `amount` it is all that is left of the payment. The money is off the payment at once, and a job asks the provider after the commit. |
+| `send(refund)` | What that job does: ask the provider, unless it has this refund already, and read what became of it. Returns the refund as it is now. Safe to repeat. |
+
 | `attempts` | What it does |
 |---|---|
 | `start_payment(invoice, return_url, method=None, amount=None, key=None, expected_revision=None, request=None)` | Start an online payment and return the `PaymentAttempt`. Its `_redirect_url` is the page to send the customer to, or `None` when nothing is left for them to do. `method` is the `uuid` of a saved method, which is charged at once. Without `amount` it pays the balance. An open page for the same invoice is closed first. |
 | `sync(attempt)` | Read the payment at the provider and apply the answer. Returns the attempt as it is now. Safe to repeat. |
 | `run(call)` | Run a money call. Close an open online payment that is in its way, and work out the tax of a draft that needs it. See [below](#an-open-online-payment). |
 | `close_open(attempt)` | Close one open attempt at the provider and return it, or raise `PaymentInProgress` |
+| `allowed(invoice, amount)` | The ways to pay this much online: some of `card`, `bank_debit` and `bank_transfer`. See [the limits](providers.md#which-way-to-pay-and-how-much). |
+
+| `funds` | What it does. See [Bank transfers](providers.md#bank-transfers). |
+|---|---|
+| `use_transfer(invoice, key=None, expected_revision=None, request=None)` | Pay an invoice with a bank transfer that arrived and that no payment took, at most its balance. Returns the `PaymentAttempt`, with `source` `staff`. Refused with `wrong_state` when no money arrived, or while a returned transfer of the account has no payment. |
+| `sync(customer)` | Read a `ProviderCustomer`'s waiting transfers and unused money again. Safe to repeat. |
+
+| `disputes` | What it does |
+|---|---|
+| `set_payment(dispute, payment, key=None, expected_revision=None, request=None)` | Say which payment a returned bank transfer had paid. `payment` is its id. It must be a bank payment of the same account and provider. See [A returned bank transfer](providers.md#when-a-bank-takes-money-back). |
 
 | `plans` | What it does |
 |---|---|
@@ -318,7 +333,7 @@ def on_sign_up(request):
 - With `pay_first` it starts today. The first period is billed at once, due today, and the state stays `pending`.
 - `pay_invoice` is the invoice's `uuid`. The page sends it to [`my/pay`](../../web_developer/billing/README.md#pay-an-invoice-online). It is `None` when nothing is owed, and then service has started.
 - **Turn service on when `subscription.started` arrives.** It is sent when the invoice is paid, however that happened. When it was paid by bank, that is when the money has arrived. The days before are not given back. When the first period is over by then, the next one starts on that day.
-- A sign-up that is not paid within 3 days is closed: its invoice is voided and it ends, with `subscription.ended`. It stays open while money is on its way, or when a part was paid or credited. Then a person decides: take the rest of the money, or credit the invoice in full and `cancel` the sign-up.
+- A sign-up that is not paid within 3 days is closed: its invoice is voided and it ends, with `subscription.ended`. It stays open while a payment page is open, a [bank transfer](providers.md#bank-transfers) is expected or money is on its way, or when a part was paid or credited. Then a person decides: take the rest of the money, or credit the invoice in full and `cancel` the sign-up.
 - A sign-up's invoice takes the account's discounts, but no waiting charges and no lines of your own.
 - With [tax](#tax), `subscribe` asks the tax service while nothing is saved. When there is no answer it raises `tax_unavailable` and nothing exists. Send the same `key` again later. Do not call it inside a transaction of your own: there it can only work with rates the business typed in, and otherwise raises `tax_needed`.
 
@@ -396,15 +411,31 @@ attempts.run(cancel_order)
 - Inside an open transaction `run` closes nothing and lets `payment_in_progress` through. When you cannot wrap the transaction, catch `PaymentInProgress` (from `mojo.apps.billing.errors`) after the rollback and call `attempts.close_open(err.attempt)`. Then try again.
 - `run` does the same for `tax_needed`: it works out the [tax](#issue-with-tax) of the draft, once, and runs the call again.
 - `payment_in_progress` also comes through when the money is already on its way, when nobody can tell yet, or when the attempt is `held`. Then the call has to wait. `provider_unavailable` means that the provider did not answer.
+- A [bank transfer](providers.md#bank-transfers) that is expected is open too, for weeks, and `run` closes it like a page. When its money comes later, or a part had arrived, `funds.use_transfer` can still use it.
 - The customer may pay just before the page closes. Then the payment is recorded, and your call sees a paid invoice. `close_open` returns the attempt, so look at its `status`.
 - `write_off` ignores an open attempt.
 
 ### Has it been paid?
 
-`invoices.status(invoice)` returns `state`, `status`, `mode`, `currency`, `total_amount`, `balance_amount`, `credited_amount`, `pending_amount`, `is_paid`, `funds_cleared` and `hold_until`.
+`invoices.status(invoice)` returns `state`, `status`, `mode`, `currency`, `total_amount`, `balance_amount`, `credited_amount`, `pending_amount`, `is_paid`, `funds_cleared`, `hold_until`, `has_shortfall` and `is_disputed`.
 
 - `is_paid`: issued, no balance, nothing written off, and not wholly credited.
-- `funds_cleared`: paid, and no payment on it is still inside its `hold_until`. **Ship goods on this one.** Check `mode` too, so a test invoice never ships anything.
+- `funds_cleared`: goods may leave, because every payment that pays the invoice now is settled. **Ship goods on this one.** Check `mode` too, so a test invoice never ships anything.
+- **When to ask.** On `invoice.paid`, and once an hour for every order that still waits. The hourly question also finds the end of a `hold_until`, which sends no event, and invoices that no event names. [The example](#events-for-projects) has both.
+- **Ask again right before the goods leave,** in the same step that hands them over, and never store the answer. Money can go back at any time.
+- It is about what is left of the invoice after its credit notes. When `credited_amount` is not 0, look at what was credited of each line first, and do not send that.
+
+When `funds_cleared` is false, one of these says why:
+
+| Reason | What it means | What ends it |
+|---|---|---|
+| `is_paid` is false | Something is still owed, or everything was credited | A payment. After a full credit, nothing. |
+| `hold_until` has a time | A payment on it can still be taken back. The latest one counts. | That time |
+| `has_shortfall` | Money that paid it was sent back, and no credit note says for what yet. It does not mean that the customer paid too little. When that payment pays other invoices too, all of them wait, because nobody knows which goods it was for. | A credit note for what was sent back. When the customer still wants those goods, credit the whole invoice, make a new one and [use the credit](#built) on it. |
+| `is_disputed` | The customer's bank asks for the money of a payment on it back. Or it took a bank transfer back, and staff have not said yet which payment that was. | The end of the dispute, or `set_payment` |
+
+- Only payments that still pay the invoice count. An invoice that lost its money in a dispute and was paid again with other money is clear, while the dispute goes on. An invoice paid with credit from a disputed payment waits. So this `is_disputed` is not the field of the same name on the invoice, which [autopay](#autopay) looks at.
+- None of them changes `is_paid`, the balance or autopay, so nobody is charged again.
 - `pending_amount` is money on its way through a provider. It pays nothing yet, so `is_paid` stays false.
 - It is one query. It takes no lock and never commits, so it is safe inside your own transaction. It reads the primary database.
 
@@ -511,8 +542,6 @@ An invoice issued after an outage has the date of the day it is issued.
 - A `failed` one was refused. `error` says why. Staff correct the cause there and use its action `retry`.
 - `fixed` reports nothing, and has no records.
 
-**A Stripe payment must never carry the tax or its calculation.** Stripe would report that sale a second time. Send it the total only.
-
 | Incident category | When |
 |---|---|
 | `billing:tax_waiting` | The service gives no answer, and drafts have waited for over 15 minutes |
@@ -599,11 +628,12 @@ A held invoice stays held when credit brings it under the limit. When the custom
 | The bank wants the customer to confirm | Closes the try and gives up. It sends `payment.action_required`. |
 | No answer | Tries nothing else for 24 hours, or until the [sweep](providers.md#the-sweep) finds out. When nothing was charged by then, it charges again. |
 
-- **Giving up** sets the invoice to `failed` and sends `autopay.failed`. After `payment.action_required` it sends no second event. Giving up comes with the first run after the last try. It also gives up when there is no usable default method (`no_method`), and when a payment on the invoice was taken back (`returned`).
+- **Giving up** sets the invoice to `failed` and sends `autopay.failed`. After `payment.action_required` it sends no second event. Giving up comes with the first run after the last try. It also gives up when there is no usable default method, or the business does not take [this much](providers.md#which-way-to-pay-and-how-much) with it (`no_method`), and when a payment on the invoice was taken back (`returned`).
 - After that the invoice is not charged again, also not when the customer turns autopay off and on. They can pay it themselves. The next invoice is charged as usual.
 - **Billing never stops service.** Listen for `autopay.failed` and `payment.action_required`, and decide.
 - A customer who turns it off stops every charge that has not been started.
-- A lost dispute or an unauthorized bank return will turn autopay off (Later, #14833).
+- An invoice is not charged while a [bank transfer](providers.md#bank-transfers) is expected for it, or while a payment on it is disputed.
+- A lost dispute or a returned bank debit [turns autopay off](providers.md#when-a-bank-takes-money-back).
 
 ## Pay links and printed bills
 
@@ -638,13 +668,14 @@ With `BILLING_EMAIL_ENABLED` on, billing emails the customer after some of its o
 | `invoice.issued`, `invoice.send_requested` | The invoice | It is void |
 | `payment.cleared` | A receipt: one for the payment, with a link to each invoice it paid | The payment was returned |
 | `payment.failed`, `payment.action_required` | The payment failed, why, and a link to pay | The invoice is void or owes nothing, or another payment for it is on its way |
-| `payment.returned`, by the bank | The same, about the invoice it was for, or one that its money paid later as credit | The same |
+| `payment.returned`, when a bank debit or transfer came back | The same, about the invoice it was for, or one that its money paid later as credit | The same |
 | `autopay.failed`, only for `no_method` | The same | The same |
+| `refund.succeeded` | A refund, also one that was made at the provider: how much, and a link to the invoice, unless that is void | The refund failed after all |
 
-- Nothing else sends an email. Not a return that staff record, which is often a correction, and not goodwill. Not `autopay.held`, because the invoice email says it. And not an `autopay.failed` for another reason: it comes after a failed payment or a return.
+- Nothing else sends an email. Not a return that staff record, which is often a correction, and not goodwill. Not a card dispute, because the customer asked for it, and not a `use_transfer` that failed, because staff tried it. Not `autopay.held`, because the invoice email says it. And not an `autopay.failed` for another reason: it comes after a failed payment or a return.
 - **The invoice email says what happens next**: there is nothing to pay, a payment is on its way or autopay is charging it now, the default method will be charged on a day, the charge waits for approval, or how to pay. It is worked out when the email is sent. When the customer cannot pay online, it shows the invoice's `payment_instructions`.
 - A charge that waits can only be approved after signing in. The email says so, and offers the link to pay instead.
-- To email an invoice again, call `notices.send_invoice` or use the `send` action. A receipt or a failed payment is not sent again.
+- To email an invoice again, call `notices.send_invoice` or use the `send` action. The other emails are not sent again.
 
 **The sender.** Billing sends from the `Mailbox` with the issuer's `email`. Without one it takes the default mailbox of that address's domain, and then the system's. The mailbox must allow outbound mail, on a verified domain. Answers go to the issuer's `email`.
 
@@ -652,7 +683,7 @@ With `BILLING_EMAIL_ENABLED` on, billing emails the customer after some of its o
 
 **Each email goes out once.** A [`Notice`](records.md#history-and-accounting) is saved for each event and address before the email is sent, and gets its `sent_at` when the mail service has taken it. When the service refuses, or gives no clear answer, nobody knows whether the email went out. So it is not sent again by itself. Billing files `billing:email_unknown`, and the other addresses still get theirs. A person looks at it, and can send the invoice again. So an email can be missing. Very rarely the mail service delivers one twice.
 
-**Your own wording.** Put a file of the same name in your own templates folder: `billing/email/invoice`, `receipt` and `payment_failed`, each as `.html` and `.txt`, with `billing/email/base.html` around the pages. Start a `.txt` with `{% autoescape off %}`, or a name like "A & B" comes out wrong. The subject is fixed.
+**Your own wording.** Put a file of the same name in your own templates folder: `billing/email/invoice`, `receipt`, `payment_failed` and `refund`, each as `.html` and `.txt`, with `billing/email/base.html` around the pages. Start a `.txt` with `{% autoescape off %}`, or a name like "A & B" comes out wrong. The subject is fixed.
 
 | Value | What it is |
 |---|---|
@@ -662,6 +693,7 @@ With `BILLING_EMAIL_ENABLED` on, billing emails the customer after some of its o
 | On an invoice | `how`, which is `nothing`, `on_its_way`, `autopay`, `approval`, `online` or `instructions`, and `charge_on`, `due_on`, `total_amount`, `balance_amount`, `payment_instructions` |
 | On a receipt | `amount`, `received_on`, and `credit_amount`, what is left of it as credit |
 | On a failed payment | `reason`, `amount`, and `balance_amount`, what the invoice still owes |
+| On a refund | `amount`, and `number`, the invoice's. `bills` is empty when that is void. |
 
 To send emails of your own instead, leave the setting off, listen for the events and call `links.make`.
 
@@ -679,18 +711,40 @@ class ShopConfig(AppConfig):
     def ready(self):
         from mojo.apps import billing
         from shop import orders
-        billing.on("invoice.paid", orders.start)
+        billing.on("invoice.paid", orders.paid)
 ```
 
 ```python
-# shop/orders.py
+# shop/orders.py. `Order` is your own, with the invoice it waits for.
 from mojo.apps.billing.services import invoices
 
 
-def start(event):
-    if invoices.status(event.invoice).funds_cleared:
-        ...                                     # ship the goods, once
+def paid(event):
+    for order in Order.objects.filter(invoice=event.invoice, state="waiting"):
+        start(order)
+
+
+def start(order):
+    if invoices.status(order.invoice).funds_cleared:
+        ...                                     # tell the warehouse, once. It asks again at the door
 ```
+
+**An order that waits** is asked about once an hour, because nothing is sent when a `hold_until` ends:
+
+```python
+# shop/cronjobs.py
+from mojo.decorators.cron import schedule
+
+
+@schedule(minutes="20")
+def start_waiting_orders():
+    for order in Order.objects.filter(state="waiting").select_related("invoice"):
+        orders.start(order)
+```
+
+Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes after it is published, so it would never run.
+
+**An order that is being packed.** To stop it, listen to `refund.started`, `dispute.opened` and `payment.returned`. An event names one invoice at most, so ask `status` again for every open order of `event.account`.
 
 - The handler gets the `BillingEvent`: `kind`, `created`, `account`, `invoice`, `payment`, `user`, `reason` and `data`. See [the record](records.md#history-and-accounting).
 - It runs in a job, after the change is committed. A change that is rolled back sends nothing.
@@ -716,7 +770,11 @@ def start(event):
 | `payment.pending` | Its money is on its way |
 | `payment.failed` | It did not go through, or was canceled on its way. `data.failure_code` says why. |
 | `payment.cleared` | Money was received: recorded by staff or an integration, or confirmed by the provider |
-| `payment.returned` | A payment was taken back, by staff or by the bank |
+| `payment.returned` | A payment, or a part of one, was taken back, by staff or by the bank. From a bank `data.amount` is how much, `data.dispute` the `uuid` of the [dispute](records.md#money-that-goes-back), and `data.dispute_kind` `dispute` or `return`. |
+| `payment.return_reversed` | The bank gave some of that back. The same `data`. |
+| `dispute.opened`, `dispute.closed` | The customer's bank opened a dispute about a card payment, or it is over. `data.status` is `open`, `won` or `lost`, and `data.due_at` the last moment to answer. |
+| `refund.started` | Money is being sent back, and is off the payment. `data.source` is `provider` when it was made there. Also `data.refund`, its `uuid`, and `data.amount`. |
+| `refund.succeeded`, `refund.failed` | It was sent, or it failed and the money is back on the payment. A failure can come days after a success. |
 | `credit.granted`, `credit.taken_back` | Goodwill was given, or taken back |
 | `method.saved`, `method.removed` | A saved method. `data.is_default` or `data.was_default` says whether it is or was the default. |
 | `method.default_changed` | Someone chose another default, or a method that needed action became the first usable one |
@@ -737,16 +795,17 @@ def start(event):
 | `autopay.held`, `autopay.approved` | An invoice waits for the customer's approval, or has it. `data.amount`, and `data.why`: `limit` or `unusual`. |
 | `autopay.failed` | No more tries for this invoice. `data.failure_code` is the last one, or `returned` or `no_method`. Also `data.amount` and `data.tries`. |
 | `payment.action_required` | The bank wants the customer to confirm an autopay charge, and nothing was taken. Ask them to pay the invoice. `data.attempt` and `data.amount`. |
+| `payout.paid` | No account. The provider sent money to the business's bank, and the [daily check](providers.md#the-daily-check) knows what is in it. `data.payout` is its id. Also `data.amount`, below zero when it took money, `data.currency` and `data.mode`. |
 
-- `invoice.paid` does not say that the money is safe. Before shipping, ask `invoices.status()`, as above. When a payment has a `hold_until`, nothing is sent when it ends (Later, #14833), so look again after `hold_until`.
+- `invoice.paid` does not say that the money is safe. Before shipping, ask `invoices.status()`, as above.
 - Working out the tax of a draft, and reporting it, send no event.
 - `invoice.paid` and `invoice.reopened` come beside the event of the call that caused them, and name no person.
 - `invoice.created` has `data.recurring_on`, the billing date, when subscriptions made the invoice, and `data.rebill_of` when it bills a voided one again.
 - Every `subscription.` event but the first two has `data.ends_on`, or `null` there.
 - `payment.started`, `payment.pending`, `payment.failed`, and `payment.cleared` and `payment.returned` from a provider, carry `data.attempt`, the attempt's `uuid`. A payment page that is closed without money sends nothing.
-- A `payment.cleared` that staff or an integration recorded, and every `payment.returned`, name no `invoice`, because one payment can pay several. Read `event.payment.allocations`.
+- A `payment.cleared` that staff or an integration recorded, and a `payment.returned` by staff, name no `invoice`. The other events about an online payment, its refunds and its disputes name the invoice it was started for. A payment can pay others too, from what is left of it, so read `event.payment.allocations`.
 
-Later: `payment.hold_ended`, `refund.succeeded`, `refund.failed`, `dispute.opened` and `dispute.closed` (#14833), `subscription.changed` and `subscription.change_scheduled` (#14835), and `invoice.overdue`, `invoice.final_notice`, `subscription.past_due` and `subscription.renewal_notice` (#14837).
+Later: `subscription.changed` and `subscription.change_scheduled` (#14835), and `invoice.overdue`, `invoice.final_notice`, `subscription.past_due` and `subscription.renewal_notice` (#14837).
 
 ## Settings
 
@@ -760,10 +819,6 @@ The `BILLING_` settings are read from the settings file only, not from database 
 
 ## Later calls
 
-| Money | What it does |
-|---|---|
-| `refund(payment, amount, reason, key, credit_note=None)` | Return unused money (#14833) |
-
 | Plans and accounts | What it does |
 |---|---|
 | `change(subscription, plan=None, quantity=None, custom_unit_amount=None, force=False, preview=False, expected_revision=None, key=None)` | Change a plan. `preview=True` returns the cost and date and saves nothing. (#14835) |
@@ -772,10 +827,9 @@ The `BILLING_` settings are read from the settings file only, not from database 
 
 - Later calls follow the built ones: `key`, `expected_revision` and `request` mean the same, and each locks the account first.
 - Plain records, such as accounting connections and tax exemptions, are saved with ordinary REST edits and have no call. Secrets can be set, never read.
-- Refunds and forced plan changes will use `run_or_ask` too. See [access.md](access.md#second-approval).
+- Forced plan changes will use `run_or_ask` too. See [access.md](access.md#second-approval).
 
 ### Later in the billing run
 
 - Reminders before and after the due date, with `invoice.overdue` and `invoice.final_notice`, and a notice before a yearly renewal (#14837). An account on hold is not charged.
 - Changes of plan that wait for the next period (#14835).
-- Checks of provider records, payout totals and the money rules (#14833).

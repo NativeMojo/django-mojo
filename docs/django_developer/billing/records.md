@@ -4,9 +4,9 @@
 
 ## Shared rules
 
-- Every record except `NumberSequence` has `id`, `created` and `modified`. Accounts, subscriptions, invoices, credit notes, payments, events, providers, attempts and saved methods also have a random `uuid`. Staff endpoints use `id`. Customers, guests and providers only ever see the `uuid`.
+- Every record except `NumberSequence` has `id`, `created` and `modified`. Accounts, subscriptions, invoices, credit notes, payments, refunds, disputes, payouts, events, providers, attempts and saved methods also have a random `uuid`. Staff endpoints use `id`. Customers, guests and providers only ever see the `uuid`.
 - `mode` is `test` or `live`. Test and live rows never mix in one account, invoice, payment or number sequence.
-- Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, tax exemptions, approval requests, providers, attempts and accounting connections have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
+- Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, tax exemptions, approval requests, refunds, disputes, providers, attempts and accounting connections have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
 - Foreign keys use `PROTECT`, and nothing is ever deleted except a line taken off a draft. Only links to the person who acted do not protect: `BillingEvent.user`, `AutopayConsent.user`, and `requested_by` and `decided_by` on an approval request. Deleting that person empties them. The stored `actor` still holds the id, for a consent the one on its event. A group or user that has a billing account cannot be deleted either.
 - Provider keys use `MojoSecrets`, and no card or bank number is ever stored.
 - A unique rule over a field that can be empty uses a partial constraint or `nulls_distinct=False`, because PostgreSQL otherwise allows duplicates.
@@ -20,7 +20,7 @@
 
 ## Who is billing, and who pays
 
-**IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `logo_url`, `brand_color`, `footer`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `tax_provider`, `tax_rates`, `default_tax_category`, `tax_ids`, `ships_from`, `reverse_charge_note`, `tax_exchange_rates`, `is_active`, `revision`.
+**IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `logo_url`, `brand_color`, `footer`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `card_max_amount`, `bank_debit_max_amount`, `bank_transfer_min_amount`, `bank_hold_days`, `transfer_wait_days`, `tax_provider`, `tax_rates`, `default_tax_category`, `tax_ids`, `ships_from`, `reverse_charge_note`, `tax_exchange_rates`, `is_active`, `revision`.
 
 - `timezone` decides the issue date, when an invoice becomes overdue, which day it is for the [billing run](calls.md#the-billing-run), and which days are in an [accounting spreadsheet](accounting.md#the-spreadsheet), where it says what to do after a change.
 - `currency` is only the default for new accounts.
@@ -30,7 +30,8 @@
 - `logo_url` (`https` only), `brand_color` (such as `#0f766e`) and `footer` are for the page and the printed bill. Each invoice keeps its own copy.
 - `auto_issue_days` is how many days an invoice made by the billing run stays a draft, counted from the day it was made. `0` issues it in the same run. Empty means staff issue it.
 - `customer_can_cancel` lets customers end their own subscriptions. It is off by default.
-- Later: `card_max_amount`, `ach_hold_days` (#14833), `upgrade_when`, `change_timing` (#14835), `reminder_days` (#14837).
+- `card_max_amount`, `bank_debit_max_amount` and `bank_transfer_min_amount` limit [which way a customer may pay online](providers.md#which-way-to-pay-and-how-much). `bank_hold_days` is how long goods wait after a bank payment, and `transfer_wait_days` how long a bill waits for a bank transfer after its due date.
+- Later: `upgrade_when`, `change_timing` (#14835), `reminder_days` (#14837).
 
 Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 
@@ -56,6 +57,7 @@ Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 - `shipping_address` is where goods go when an invoice with shipping names no `ship_to`. Without one, `billing_address` is used.
 - `credit_amount` is the unused money on the account's payments. See [Credit](#credit).
 - `tax_number` is the customer's own, with its country letters first. It is printed on every bill from then on. It can change the tax only while `tax_number_confirmed` is on, which staff set with [`confirm_number`](calls.md#built). Changing the number switches that off again.
+- Staff also get `unplaced_amount`: money sent by bank transfer that is still at the provider. It is [not credit](providers.md#bank-transfers).
 - `default_payment_method` is one of its [saved methods](#money-through-a-provider), or empty.
 - Later: `contact_name`, `phone`, `customer_can_change_plan` (#14835), `on_hold`, `hold_reason` (#14837). `allow_parent_access` and `parent_access_group`, the parent the staff member approved, have no task yet.
 
@@ -142,7 +144,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 
 ## Invoices
 
-**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `supplied_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `recurring_on`, `autopay_state`, `template_version`, `tax_status`, `tax_problem`, `tax_warning`, `tax_provider`, `tax_fingerprint`, `tax_tried_at`, `tax_facts`, `revision`.
+**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `supplied_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `recurring_on`, `autopay_state`, `is_disputed`, `template_version`, `tax_status`, `tax_problem`, `tax_warning`, `tax_provider`, `tax_fingerprint`, `tax_tried_at`, `tax_facts`, `revision`.
 
 - `total_amount = subtotal_amount - discount_amount + shipping_amount + tax_amount`. `subtotal_amount` is the full price of every line but shipping, and `discount_amount` is what discounts take off those lines. `shipping_amount` is what shipping costs after its own discount.
 - `discounts` and `shipping` are the draft's own copies of each discount and of the shipping option. Each discount has a `key` (its number on this invoice), `discount` (the id of the account's discount, or empty when it was given to this invoice only), `name`, `percent_bps`, `fixed_amount`, `covers` and `reason`. Only staff see these two fields.
@@ -155,6 +157,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - `pending_amount` is money on its way through a provider. It lowers no balance until it arrives.
 - `recurring_on` is the billing date, on an invoice that subscriptions made. One invoice covers every subscription of the account due that day. It is empty on any other invoice.
 - `autopay_state` says how [autopay](calls.md#autopay) stands: empty (nothing in the way), `held` (waits for the customer's approval), `approved`, or `failed` (no more tries).
+- `is_disputed` is set while the customer's bank has an open [dispute](providers.md#when-a-bank-takes-money-back) about a payment that is or was on it. It changes no status and no balance.
 - `template_version` is the [template](calls.md#pay-links-and-printed-bills) it was issued with, so it always prints the same.
 - `tax_status` and `tax_problem` say [how the tax of a draft stands](calls.md#when-there-is-no-answer). An issued invoice has `ready`, or nothing when no tax was added. The database refuses any other.
 - `tax_warning` means that a line has no tax because the business is not registered in that place, or the tax service does not know it. It stays on the issued invoice, for staff only.
@@ -187,7 +190,7 @@ A credit note is the only way to reduce an issued invoice. It is never edited.
 - It credits part of some lines, or all that is left on every line. No line is credited beyond its `net_amount`.
 - What you ask for is before tax. The tax of it is given back on top, at the [original rate](pricing.md#tax), and `total_amount` is both.
 - `number` comes from its own sequence, such as `CN-00001`. `issued_on` is the date in the issuer's time zone.
-- It first lowers what the invoice still owes, a written-off part included. If more than that was credited, the rest was already paid. That money comes off the invoice and becomes the account's credit: goodwill first, then the newest payment.
+- It first lowers what the invoice still owes, a written-off part included. If more than that was credited, the rest was already paid. That money comes off the invoice: first from a payment that is [short](#money-that-goes-back) of money, up to what it is short of. The rest becomes the account's credit, goodwill first, then the newest payment.
 - An invoice with a credit note cannot be voided. Credit the rest instead.
 - Customers see the number, date, amount and `customer_note`. `reason` is for staff.
 - Later: `period_start` and `period_end` on a line, the days a forced credit covers (#14835).
@@ -217,29 +220,28 @@ A credit note is the only way to reduce an issued invoice. It is never edited.
 
 Filter lists on the stored fields, not on `status`. For example `state=issued&balance_amount__gt=0` lists what is owed, and `due_on__lt=<date>` narrows it to what is late.
 
-Later, #14833: `disputed`, a separate flag.
-
 ### Writing off
 
 `write_off` stops expecting the rest of the balance. The invoice stays issued. If money arrives later, it can still be recorded against the invoice and shrinks the write-off. So does a credit note. If that later payment is returned, its part is owed again, not written off again.
 
 ## Money received
 
-**Payment**: `uuid`, `account`, `method_kind` (`bank`, `card`, `check`, `cash`, `other`, `goodwill`), `amount`, `unused_amount`, `currency`, `state`, `reference`, `received_on`, `hold_until`, `attempt`, `provider_ref`, `revision`.
+**Payment**: `uuid`, `account`, `method_kind` (`bank`, `card`, `check`, `cash`, `other`, `goodwill`), `amount`, `unused_amount`, `refunded_amount`, `returned_amount`, `shortfall_amount`, `currency`, `state`, `reference`, `received_on`, `hold_until`, `attempt`, `provider_ref`, `revision`.
 
 - One payment can pay several invoices of the same account.
 - `reference` is staff only, for example a check number.
 - `attempt` and `provider_ref` are set only on money that came [through a provider](#money-through-a-provider). `provider_ref` is what the provider calls the payment. `card` is used only for such a payment.
-- `hold_until` says the money may still come back. The invoice counts as paid, but `funds_cleared` stays false until then. It is set when the payment is recorded and cannot be changed. To correct it, return the payment and record it again.
+- `hold_until` says the money may still come back. The invoice counts as paid, but `funds_cleared` stays false until then. It is set when the payment is recorded and cannot be changed. To correct it, return the payment and record it again. An online bank payment gets it from the issuer's `bank_hold_days`.
+- `refunded_amount`, `returned_amount` and `shortfall_amount` are explained [below](#money-that-goes-back).
 - Billing does not refuse a second payment that looks like the first, because two equal transfers on one day are normal. The request ID stops the same request from counting twice.
-- Later, #14833: `available_on`, `fee_amount`, `net_amount`, `payout`, `returned_amount`, `returned_at`, `return_code` and `return_reason`. Who recorded a payment is on its `BillingEvent`.
+- Who recorded a payment is on its `BillingEvent`.
 
 | `state` | Meaning | Pays an invoice? |
 |---|---|---|
 | `cleared` | Money was received: recorded by staff or an integration, or confirmed by a provider | Yes |
-| `returned` | The whole amount was taken back, for example a bounced check or a bank debit the bank reversed. Final. | No. Every invoice it paid opens again. |
+| `returned` | All of it is gone, and at least a part was taken back, for example a bounced check or a bank debit that came back. Only a dispute that is won makes it `cleared` again. | No. Every invoice it paid opens again. |
 
-**PaymentAllocation**: `payment`, `invoice`, `amount`, `kind`. Money moved between a payment and an invoice.
+**PaymentAllocation**: `payment`, `invoice`, `amount`, `kind`, `dispute`. Money moved between a payment and an invoice. `dispute` is set when a bank moved it.
 
 - Rows are only added, never edited. `amount` is signed: a negative row takes money back.
 - `kind` is `payment` when the money was assigned as it was recorded, and `credit` when it was left over and used later. Money taken back carries the kind it was given with. Voiding an invoice gives back `credit` money and is refused while `payment` money is on it.
@@ -248,7 +250,7 @@ Later, #14833: `disputed`, a separate flag.
 
 Credit is the money left on an account's payments after their invoices are paid. There is no separate credit record.
 
-- `Payment.unused_amount` is the payment's amount less what is allocated. It is 0 once returned.
+- `Payment.unused_amount` is the payment's amount less what is allocated and what went back. It is never below 0.
 - `BillingAccount.credit_amount` is the sum of its payments' `unused_amount`. It cannot go below zero.
 - Using credit takes from the oldest payment first, by `received_on`.
 - When a payment is returned, invoices paid with credit from it open again too.
@@ -256,20 +258,56 @@ Credit is the money left on an account's payments after their invoices are paid.
 
 ### Balances
 
-`balance_amount`, `unused_amount` and `credit_amount` are stored, but `services/ledger.py` always recomputes them from the allocation rows and credit notes, under one lock on the account. So is `credited_amount`. They are never added to or subtracted from, so they cannot drift.
+`balance_amount`, `unused_amount`, `shortfall_amount` and `credit_amount` are stored, but `services/ledger.py` always recomputes them from the allocation rows, credit notes, refunds and disputes, under one lock on the account. So are `credited_amount`, `refunded_amount` and `returned_amount`. They are never added to or subtracted from, so they cannot drift.
 
 `written_off_amount` is the exception. `write_off` adds to it, later money or a credit note shrinks it, and voiding clears it. It cannot be rebuilt from the allocation rows.
+
+### Money that goes back
+
+`unused_amount - shortfall_amount = amount - allocations - refunded_amount - returned_amount`. One of the two on the left is always 0. This holds for every payment, in every state.
+
+- `refunded_amount` is what the business sent back: its refunds, without the failed ones.
+- `returned_amount` is what a bank took back: the `taken_amount` of its disputes. After staff return a payment it is the whole amount.
+- `shortfall_amount` is what the payment lacks of what its invoices got. That happens when more was sent back than it had left, also when a bank takes back what was refunded before. A credit note takes from such a payment first.
+
+Taking money back uses what the payment has left, then its allocations, newest first. What is missing after that is the shortfall. When a dispute is won, each invoice gets back what that dispute took from it, as far as it still owes that or it was written off. The rest comes off the shortfall, and then it is credit.
+
+**Refund**, money sent back from an online payment: `uuid`, `account`, `payment`, `amount`, `currency`, `reason`, `source` (`staff`, `provider`), `status`, `provider_ref`, `failure_code`, `revision`. `source` says whether it was [sent from billing](providers.md#refunds) or [made at the provider](providers.md#money-sent-back-at-the-provider). Our `uuid` goes to the provider with it, so a refund is known again even when our own call got no answer. One without it was made there.
+
+| `status` | Meaning |
+|---|---|
+| `created` | The provider has not confirmed it |
+| `submitted` | On its way |
+| `action_required` | The customer must fill in the provider's form first, for example to get a bank transfer back |
+| `succeeded` | Sent. For some weeks it can still fail. |
+| `failed` | It did not arrive, and the money is back on the payment |
+
+The money is off the payment in every status but `failed`.
+
+**Dispute**, money that a customer's bank took back or may take back: `uuid`, `provider`, `account`, `payment`, `provider_ref`, `kind` (`dispute`, `return`), `amount`, `taken_amount`, `currency`, `reason`, `status` (`open`, `won`, `lost`), `due_at`, `opened_at`, `closed_at`, `revision`.
+
+- `kind` is `dispute` for a card payment the customer disputes, and `return` for a bank debit or transfer that came back, which is always `lost`.
+- `amount` is what it is about. `taken_amount` is what is gone now: 0 while the bank only asks, and 0 again after a win.
+- `due_at` is the last moment to answer, at the provider.
+- `payment` is empty when nobody knows yet [which payment](providers.md#when-a-bank-takes-money-back) a returned bank transfer had paid. One transfer that had paid several has a row for each, with the same `provider_ref`.
+
+**Payout**, money the provider sends to the business: `uuid`, `provider`, `provider_ref`, `amount` (below zero when it takes money), `currency`, `status` (`pending`, `paid`, `failed`), `arrives_on`, `contents` (`waiting`, `complete`, `mismatch`, `not_listed`). **PayoutItem**: `payout`, `provider_ref`, `kind` (`payment`, `refund`, `return`, `fee`, `other`), `payment`, `gross_amount`, `fee_amount`, `net_amount`. Only the [daily check](providers.md#the-daily-check) writes them.
+
+- `contents` says whether the items are here: `waiting` not yet, `complete` all of them, and they add up, `mismatch` they do not, `not_listed` never, because somebody made the payout by hand at the provider.
+- An item's `gross_amount` less its `fee_amount` is its `net_amount`, and those add up to the payout. Below zero the money left the business.
+- `kind` is `payment` also for the money that leaves again when a bank debit fails. `return` is a dispute, or one that was won. `fee` is a fee of its own, not for one payment. `other` is anything else.
+- `payment` is ours, and empty for a sale that billing did not make.
 
 ## Second approval
 
 **ApprovalRequest**, a call that waits for a second person: `issuer`, `account` (empty for a limit change), `invoice` or `payment` when the call is about one, `kind`, `values`, `amount`, `currency`, `reason`, `state`, `expires_at`, `requested_by`, `requested_actor`, `decided_by`, `decided_actor`, `decided_at`, `decision_reason`, `error`, `result_id`, `request_key`, `fingerprint`, `revision`.
 
-- `kind` is `manual_payment`, `goodwill`, `payment_return`, `credit_note`, `discount`, `pending_item`, `invoice_issue` or `limit_change`. [Second approval](access.md#second-approval) says when each one waits.
+- `kind` is `manual_payment`, `goodwill`, `payment_return`, `refund`, `credit_note`, `discount`, `pending_item`, `invoice_issue` or `limit_change`. [Second approval](access.md#second-approval) says when each one waits.
 - `values` is the input of the call. Nothing has moved and no money record exists yet. Approving runs the call again with this input, and checks everything again.
 - `amount` is empty for a percent discount and a limit change.
-- `result_id` is the id of what the call made or changed: a payment, credit note, discount, waiting charge, invoice or issuer.
+- `result_id` is the id of what the call made or changed: a payment, refund, credit note, discount, waiting charge, invoice or issuer.
 - `request_key` and `fingerprint` make a retry find the same request. Neither is ever returned or searchable.
-- Later: the kinds `refund` (#14833) and `forced_change` (#14835). A forced change and its credit happen together, priced on the approval day. If that price is higher than the amount approved, a new request is needed.
+- Later: the kind `forced_change` (#14835). A forced change and its credit happen together, priced on the approval day. If that price is higher than the amount approved, a new request is needed.
 
 | `status` | Meaning |
 |---|---|
@@ -288,55 +326,25 @@ Credit is the money left on an account's payments after their invoices are paid.
 **BillingProvider**, an issuer's account at a payment provider: `uuid`, `issuer`, `kind`, `mode`, `is_active`, `account_ref`, `revision`. Secrets: `api_key`, `webhook_secret`.
 
 - At most one active row per issuer and `mode`. A row has no group.
-- `kind` names a provider billing knows. Today that is only `fake`.
+- `kind` names a [provider](providers.md) billing knows: `fake` or `stripe`.
 - `account_ref` is the account the keys belong to at the provider. It is filled in when they are saved.
+- `checked_through` is how far the [daily check](providers.md#the-daily-check) has come, and empty before the first one.
 - [Tax](calls.md#tax-interface) uses the keys of these rows too, also of one that is switched off.
 
-**ProviderCustomer**, what a provider calls one of our accounts: `account`, `provider`, `provider_ref`, `checked_at`, `revision`. One per account and provider. This row, and never client input, ties a provider's customer to ours. It has no endpoint.
+**ProviderCustomer**, what a provider calls one of our accounts: `account`, `provider`, `is_guest`, `provider_ref`, `unplaced_amount`, `checked_at`, `revision`. An account has one of its own at a provider, and one for guests, who pay from a [pay link](calls.md#pay-links-and-printed-bills). So a guest never sees anything of the account. `unplaced_amount` is money sent by bank transfer that [no payment took](providers.md#bank-transfers). This row, and never client input, ties a provider's customer to ours. It has no endpoint.
 
 **PaymentMethod**, a card or bank account the provider keeps: `uuid`, `account`, `provider`, `provider_ref`, `kind` (`card`, `bank`, `other`), `brand`, `last4`, `exp_month`, `exp_year`, `status` (`active`, `needs_action`, `removed`). `removed` is final.
 
-**PaymentAttempt**, one try at paying an invoice: `uuid`, `account`, `invoice`, `provider`, `payment_method` (empty for a page), `amount`, `currency`, `status`, `provider_ref`, `failure_code`, `source`, `expires_at`, `checked_at`, `revision`.
+**PaymentAttempt**, one try at paying an invoice: `uuid`, `account`, `invoice`, `provider`, `payment_method` (empty for a page), `customer` (whom the provider was asked to charge), `amount`, `currency`, `status`, `provider_ref`, `failure_code`, `source`, `instructions_url`, `received_amount`, `expires_at`, `checked_at`, `revision`.
 
 - An attempt is not money. A `Payment` is made only when the provider confirms it, and names the attempt.
 - `status` is `created`, `action_required`, `submitted`, `unknown` or `held` while it is open, then `succeeded`, `failed` or `canceled`. At most one attempt per invoice is open, enforced by the database.
-- `source` is `autopay` when [autopay](calls.md#autopay) made it, `guest` when it was started from a [pay link](calls.md#pay-links-and-printed-bills), and otherwise empty.
-- `expires_at` is 30 minutes after it was made, or 24 hours for autopay. `checked_at` is when the provider was last asked.
+- `source` is `autopay` when [autopay](calls.md#autopay) made it, `guest` when it was started from a [pay link](calls.md#pay-links-and-printed-bills), `staff` when staff [used a bank transfer](providers.md#bank-transfers) that had arrived, and otherwise empty.
+- `instructions_url` is set once the customer chose a bank transfer, and `received_amount` is what arrived of it so far.
+- `expires_at` is 30 minutes after it was made, 24 hours for autopay, and some days after the due date for a bank transfer. `checked_at` is when the provider was last asked.
 - Money that arrives for a void or already paid invoice stays on the `Payment` as credit, and files an incident.
 
 **ProviderEvent**, a signed webhook: `provider`, `event_ref`, `kind`, `object_kind`, `object_ref`, `status` (`received`, `done`, `ignored`, `held`), `error`. Unique on provider and event reference. It only says what to read again, so its body is not kept.
-
-### Later records
-
-Refunds, disputes, part returns and payouts are #14833. The rest of this section, with the money rules, is a design contract.
-
-- `returned_amount` on a payment will record how much was taken back. A part loss leaves the payment `cleared` and reopens only that amount. The state becomes `returned` when it reaches the full amount. Today a part return moves nothing and [waits for a person](providers.md#when-a-person-is-needed).
-- A bank debit can still come back after it cleared. The issuer's `ach_hold_days` is for that. Today a payment through a provider has no `hold_until`.
-
-| Record | Allowed moves |
-|---|---|
-| Payment | `cleared -> returned`; `returned -> cleared` only when a loss is reversed |
-| Refund | `submitted -> succeeded`, `failed` or `unknown`; `unknown -> succeeded` or `failed`; `succeeded -> failed` when the bank rejects it later |
-| Dispute | `open -> won` or `lost`; `lost -> won` |
-
-A reversed loss lowers `returned_amount` and puts the money back with new allocation rows. History is never edited.
-
-**Refund**: `uuid`, `payment` (related name `refunds`), `credit_note`, `amount`, `currency`, `reason`, `source` (`staff`, `provider`), `status` (`submitted`, `succeeded`, `failed`, `unknown`), `provider_ref`, `idempotency_key`, `requested_by`, `approval`.
-
-**Dispute**: `uuid`, `payment`, `provider_ref`, `amount`, `fee_amount`, `reason`, `status` (`open`, `won`, `lost`), `evidence_due_at`, `opened_at`, `closed_at`.
-
-**Payout**: `uuid`, `provider`, `mode`, `provider_ref`, `amount`, `currency`, `status` (`pending`, `paid`, `failed`), `arrives_on`, `trace_ref`. **PayoutItem**: `payout`, `kind` (`payment`, `refund`, `dispute`, `fee`, `adjustment`), the source row, `gross_amount`, `fee_amount`, `net_amount`, `direction`. Items must add up to the payout before it is sent to accounting.
-
-### Money rules for these parts
-
-- A payment's `amount = net allocations + unused_amount + refunds + returned - shortfall`. `shortfall` is what is missing when a bank takes back money already refunded. This covers `cleared` and `returned` payments. A check runs daily.
-- A refund spends only unused money from that payment. A goodwill payment can never be paid out as cash.
-- New unused money on a payment first repays that payment's shortfall. A refund can never exceed the smaller of the payment's unused money and the account's credit.
-- Creating a refund takes the money in the same transaction, before the provider is called. A failed refund gives it back.
-- A refund is refused before `hold_until` or while the payment has an open dispute.
-- A part return first takes unused money from that payment, then its allocations, newest first. Anything still missing is recorded as a shortfall.
-- When a loss is reversed, the money first repays the shortfall, then goes back to the invoices the loss reopened, and only then becomes credit.
-- An open dispute flags the invoice. A lost dispute returns that amount and reopens the balance.
 
 ## History and accounting
 
@@ -359,8 +367,8 @@ A reversed loss lowers `returned_amount` and puts the money back with new alloca
 **Notice**, one email about one event to one address: `event`, `account`, `invoice`, `recipient`, `sent_at`. Unique on event and recipient. Written before the [email](calls.md#customer-emails) goes out, and only by billing.
 
 - `sent_at` is when the mail service took it. Without it nobody knows whether the email arrived, so it is never sent again by itself. Staff see `status` `sent` or `unknown`.
-- `invoice` is empty on a receipt for several invoices, or for none.
-- `kind` is worked out from the event: `invoice`, `receipt` or `payment_failed`.
+- `invoice` is empty on a receipt for several invoices, or for none, and on a refund when the invoice is void.
+- `kind` is worked out from the event: `invoice`, `receipt`, `payment_failed` or `refund`.
 
 **TaxRecord**, a sale, or a reversal of one, that a [tax service](calls.md#what-the-tax-service-is-told) must be told: `invoice`, `credit_note`, `provider`, `part`, `kind` (`sale`, `reversal`), `reference`, `calculation_ref`, `remote_ref`, `posted_at`, `status` (`waiting`, `recorded`, `failed`), `error`, `tried_at`. `reference` is unique.
 

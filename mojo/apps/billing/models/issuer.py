@@ -1,3 +1,6 @@
+import datetime
+
+import pytz
 from django.core.validators import RegexValidator, URLValidator
 from django.db import models
 
@@ -39,6 +42,14 @@ class IssuerProfile(Revisioned, MojoModel):
     return_origins = models.JSONField(blank=True, default=list)
     auto_issue_days = models.PositiveSmallIntegerField(null=True, blank=True)
     customer_can_cancel = models.BooleanField(default=False)
+    # Which payments may come this way online, in the bill's currency. An empty maximum is
+    # no limit, and 0 never. Without a minimum nobody is offered a bank transfer.
+    card_max_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
+    bank_debit_max_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
+    bank_transfer_min_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
+    # How long goods wait after a bank payment, and a bill for a transfer after its due date.
+    bank_hold_days = models.PositiveSmallIntegerField(default=5)
+    transfer_wait_days = models.PositiveSmallIntegerField(default=14)
     tax_provider = models.CharField(max_length=32, blank=True, default="")
     tax_rates = models.JSONField(blank=True, default=list)      # for `fixed`
     default_tax_category = models.CharField(max_length=64, blank=True, default="")
@@ -69,14 +80,21 @@ class IssuerProfile(Revisioned, MojoModel):
                 "timezone", "currency", "invoice_prefix", "credit_prefix", "terms_days",
                 "payment_instructions", "logo_url", "brand_color", "footer",
                 "second_approval_amount", "return_origins",
-                "auto_issue_days", "customer_can_cancel", "tax_provider", "tax_rates",
-                "default_tax_category", "tax_ids", "ships_from", "reverse_charge_note",
-                "tax_exchange_rates", "is_active"]},
+                "auto_issue_days", "customer_can_cancel", "card_max_amount",
+                "bank_debit_max_amount", "bank_transfer_min_amount", "bank_hold_days",
+                "transfer_wait_days", "tax_provider", "tax_rates", "default_tax_category",
+                "tax_ids", "ships_from", "reverse_charge_note", "tax_exchange_rates",
+                "is_active"]},
         }
 
     def local_day(self, now=None):
         """The day it is in the issuer's time zone."""
         return dates.get_local_time(self.timezone, now).date()
+
+    def end_of_day(self, day):
+        """The last moment of a day in the issuer's time zone."""
+        return pytz.timezone(self.timezone).localize(
+            datetime.datetime.combine(day, datetime.time.max))
 
     def lock_stored(self):
         return group_hierarchy.lock_rows(IssuerProfile.objects.filter(pk=self.pk)).get()

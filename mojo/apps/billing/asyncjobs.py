@@ -5,8 +5,10 @@ from mojo.apps import jobs
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates
 from mojo.apps.billing.models import (
-    AccountingConnection, BillingEvent, Invoice, IssuerProfile, ProviderEvent, TaxRecord)
-from mojo.apps.billing.services import attempts, events, recurring, tax_records, taxes, webhooks
+    AccountingConnection, BillingEvent, BillingProvider, Invoice, IssuerProfile, ProviderEvent,
+    Refund, TaxRecord)
+from mojo.apps.billing.services import (
+    attempts, events, reconcile, recurring, refunds, tax_records, taxes, webhooks)
 from mojo.apps.billing.services.accounting import queue
 
 WAIT = datetime.timedelta(minutes=5)
@@ -27,6 +29,10 @@ def send_event(job):
     if event is not None and events.has_handler(event.kind):
         events.send(event)
         BillingEvent.objects.filter(pk=event.pk).update(sent_at=dates.utcnow())
+
+
+def send_refund(job):
+    refunds.send(Refund.objects.get(pk=job.payload["refund"]))
 
 
 def run_due(job):
@@ -82,9 +88,21 @@ def _tell_staff(issuer, category, details, rows):
                                 window=86400, issuer=issuer.pk, count=len(found), ids=found[:MAX_ROWS])
 
 
+def check_providers(job):
+    """Once a day: one job for each provider whose money can move."""
+    for row in reconcile.due():
+        jobs.publish("mojo.apps.billing.asyncjobs.check_provider", {"provider": row.pk},
+                     max_retries=0, idempotency_key=f"billing-check-{row.pk}-{dates.utcnow():%Y%m%d}")
+
+
+def check_provider(job):
+    reconcile.run(BillingProvider.objects.get(pk=job.payload["provider"]))
+
+
 def sweep(job):
     """What a webhook, a job or a time limit missed."""
     attempts.sweep(attempts.due())
+    refunds.sweep(refunds.due())
     again(ProviderEvent.objects.filter(status="received"), "handle_event", "billing:webhook_stuck",
           "A payment webhook could not be handled for 3 days")
     again(BillingEvent.objects.filter(sent_at=None), "send_event", "billing:event_unsent",

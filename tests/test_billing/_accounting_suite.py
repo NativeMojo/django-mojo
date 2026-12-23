@@ -34,9 +34,12 @@ def _built(account, kind):
 
 def _sent(driver, account, kind):
     """That document as the books hold it, which is as it was sent."""
-    document = _built(account, kind)
+    return _send(driver, _built(account, kind))
+
+
+def _send(driver, document):
     remote = driver.connector.send(document)
-    assert remote, f"sending a {kind} must give its reference there"
+    assert remote, f"sending a {document.kind} must give its reference there"
     held = [row for row in driver.read() if row.reference == document.reference]
     assert held == [document], f"the books hold {held}, sent was {document}"
     return held[0]
@@ -263,6 +266,67 @@ def check_goodwill_taken_back(driver, w):
     _taken_back(driver, w, "goodwill", method_kind="goodwill", reason="Outage")
 
 
+def check_disputed_payment(driver, w):
+    """Case 7: what goes back and comes again has documents of its own."""
+    from mojo.apps.billing.services import attempts, credits, refunds
+    sandbox, account = w.provider(), w.account(mode="test")
+    bill = w.issued(account, 5000)
+    attempt = w.start(bill)
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempts.sync(attempt)
+    before = _sent(driver, account, "payment")
+
+    def sent(kind, line_kind, amount):
+        attempts.sync(attempt)
+        held = _sent(driver, account, kind)
+        assert _head(held, "corrects", "date", "total_amount") == {
+            "corrects": before.reference, "date": _day(w), "total_amount": amount}, f"{kind}: {held}"
+        assert [(line.kind, line.amount) for line in held.lines] == [(line_kind, amount)], f"{kind}: {held.lines}"
+        assert _built(account, "payment") == before, f"{kind}: the payment stays one of 50.00"
+    ref = sandbox.dispute(attempt.provider_ref, 3000)
+    sent("payment_return", "returned", 3000)
+    sandbox.settle_dispute(ref, "won")
+    sent("payment_return_reversed", "returned", -3000)
+    sandbox.complete(attempt.provider_ref, "refunded", 2000)
+    sent("refund", "refunded", 2000)
+    sandbox.settle_refund(attempts.sync(attempt).payment.refunds.get().provider_ref, "failed")
+    sent("refund_failed", "refunded", -2000)
+    credits.credit(bill, "Late", lines=[{"line": bill.lines.get().pk, "amount": 1500}])
+    refunds.send(refunds.create(attempt.payment, "Late", bt.new_key()))
+    sent("refund", "refunded", 1500)
+
+
+def check_payout(driver, w):
+    """Case 9, and one that the provider took from the bank."""
+    import datetime
+    from mojo.apps.billing.models import Payout, PayoutItem
+    from mojo.apps.billing.services import ledger
+    from mojo.apps.billing.services.accounting import documents
+    provider = w.provider().row
+
+    def sent(ref, *items):
+        payout = Payout.objects.create(
+            provider=provider, provider_ref=ref, amount=sum(gross - fee for _, gross, fee in items), currency="USD",
+            status="paid", contents="complete", arrives_on=datetime.date(2026, 12, 4))
+        PayoutItem.objects.bulk_create([PayoutItem(
+            payout=payout, provider_ref=str(i), kind=kind, gross_amount=gross, fee_amount=fee, net_amount=gross - fee)
+            for i, (kind, gross, fee) in enumerate(items)])
+        ledger.record(None, issuer_id=w.issuer.pk, kind="payout.paid", data={"payout": payout.pk, "mode": "test"})
+        held = _send(driver, documents.build([documents.events(w.issuer, "test").last()])[0])
+        return held, [(line.kind, line.description, line.amount) for line in held.lines]
+    held, rows = sent("po_1", ("payment", 5000, 175), ("payment", 21000, 168), ("payment", 13000, 104),
+                      ("payment", -13000, 296), ("refund", -2000, 0), ("return", -5000, 1500))
+    assert _head(held, "kind", "mode", "currency", "date", "recorded_on", "provider_ref", "customer_ref",
+                 "customer_name", "corrects", "total_amount") == {
+        "kind": "payout", "mode": "test", "currency": "USD", "date": "2026-12-04", "recorded_on": _day(w),
+        "provider_ref": "po_1", "customer_ref": "", "customer_name": "", "corrects": "", "total_amount": 16757}, \
+        f"money that reached the bank, and no customer's: {held}"
+    assert rows == [("payment", "Payments", 26000), ("refund", "Refunds", -2000), ("return", "Taken back", -5000),
+                    ("fee", "Fees", -2243)], f"what was in it, then its fees: {rows}"
+    held, rows = sent("po_2", ("fee", -300, 0), ("other", -50, 5))
+    assert (held.total_amount, rows) == (-355, [("other", "Other", -50), ("fee", "Fees", -305)]), f"{rows}"
+
+
 def check_once(driver, w):
     account = w.account(mode="test")
     w.issued(account)
@@ -306,7 +370,8 @@ def check_total(driver, w):
 
 
 CHECKS = [check_invoice, check_part_month, check_credit_note, check_void, check_tax, check_payment, check_goodwill,
-          check_returned_payment, check_goodwill_taken_back, check_once, check_find, check_mode, check_total]
+          check_returned_payment, check_goodwill_taken_back, check_disputed_payment, check_payout,
+          check_once, check_find, check_mode, check_total]
 
 
 def run(driver, opts, name):

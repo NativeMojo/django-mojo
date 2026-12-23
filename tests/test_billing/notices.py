@@ -264,6 +264,51 @@ def test_receipt(opts):
     assert len(_tell(_event(account, "payment.cleared"))) == 1, "an online payment has one too"
 
 
+@th.django_unit_test("email: a refund that was sent says so, wherever it was made")
+def test_refund(opts):
+    from mojo.apps.billing.models.notice import KINDS
+    from mojo.apps.billing.services import attempts, credits, invoices, links, refunds
+    w = _world(opts, "mail-back")
+    sandbox, account = w.provider(), w.account(mode="test")
+
+    def check(bill, amount, subject, opens):
+        mail, = _tell(_event(bill, "refund.succeeded"))
+        assert mail.subject == subject, f"{mail.subject}"
+        _says(mail, f"sent you {amount} back for invoice {bill.number}." if not opens else amount,
+              f"back for invoice {bill.number}.", "The money goes back to your card or bank account.")
+        assert [links.find(token).invoice_id for token in _tokens(mail)] == opens, "with the link, when it can be opened"
+        assert (_notices(account)[-1].shown_kind(), _notices(account)[-1].to_dict("default")["kind"]) == ("refund",) * 2, \
+            "and staff see which one it was"
+    bill = w.issued(account, 10000)
+    attempt = w.start(bill)
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempt = attempts.sync(attempt)
+    credits.credit(bill, "Late", lines=[{"line": bill.lines.get().pk, "amount": 4000}])
+    refund = refunds.send(refunds.create(attempt.payment, "Late", bt.new_key()))
+    check(bill, "USD 40.00", f"Refund for invoice {bill.number} from Acme Ltd", [bill.pk])
+    assert _tell(_event(bill, "refund.succeeded")) == [], "one email for it"
+    sandbox.settle_refund(refund.provider_ref, "failed")
+    attempts.sync(attempt)
+    assert not {"refund.started", "refund.failed"} & set(KINDS), "staff send it again, or talk to them"
+
+    sandbox.complete(attempt.provider_ref, "refunded", 1000)
+    attempts.sync(attempt)
+    sandbox.settle_refund(attempt.payment.refunds.latest("pk").provider_ref, "failed")
+    attempts.sync(attempt)
+    assert _tell(_event(bill, "refund.succeeded")) == [], "it failed before the email went out"
+
+    bill = w.issued(account)
+    attempt = w.start(bill)
+    attempts.run(lambda: invoices.void(bill, "Mistake"))
+    sandbox.change(attempt.provider_ref, status="action_required")
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempts.sync(attempt)
+    sandbox.complete(attempt.provider_ref, "refunded")
+    attempts.sync(attempt)
+    assert bt.fresh(bill).state == "void", "its money came too late, and staff sent it back at the provider"
+    check(bill, "USD 1.00", "Refund from Acme Ltd", [])
+
+
 @th.django_unit_test("email: a failed payment says why, and only once for one failure")
 def test_failed(opts):
     from mojo.apps.billing.models import BillingEvent

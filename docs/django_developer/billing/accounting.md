@@ -2,13 +2,13 @@
 
 > The documents, the spreadsheet, the queue and a fake connector for tests are built. No real accounting system can be connected yet. QuickBooks is #14839, and other parts marked **Later** name their task. See [README.md](README.md).
 
-Every change in what a customer owes becomes one document for accounting. Two things take the same documents: a [spreadsheet](#the-spreadsheet) for a range of days, which needs no setup, and a [connection](#a-connection) to an accounting system, which gets each document once.
+Every change in what a customer owes becomes one document for accounting, and so does every payout of the payment provider. Two things take the same documents: a [spreadsheet](#the-spreadsheet) for a range of days, which needs no setup, and a [connection](#a-connection) to an accounting system, which gets each document once.
 
 Billing never waits for accounting.
 
 ## The documents
 
-`services/accounting/documents.py` makes a document from a `BillingEvent`, so it exists from the moment the money call commits. A bill that was rolled back has none. An amount above zero means that the customer owes more, and below zero less.
+`services/accounting/documents.py` makes a document from a `BillingEvent`, so it exists from the moment the money call commits. A bill that was rolled back has none. An amount above zero means that the customer owes more, and below zero less. A `payout` is about the business's bank, not about a customer: above zero the money reached that bank, and below zero it was taken from it.
 
 | Event | `kind` | `date` | `total_amount` | Lines |
 |---|---|---|---|---|
@@ -16,11 +16,15 @@ Billing never waits for accounting.
 | `invoice.voided` | `void` | The day it was voided | less the total | Every line of the invoice document, turned round. A draft that is voided was never a bill, and has no document. |
 | `credit_note.issued` | `credit_note` | `issued_on` | less the total | One for each credited line, then one for each tax |
 | `payment.cleared` | `payment` | `received_on` | less the amount | One for each invoice it paid when it was recorded, and one for the rest, kept as credit |
-| `payment.returned` | `payment_return` | The day it was returned | plus the amount | One |
+| `payment.returned` | `payment_return` | The day it was returned | plus what was taken back | One |
+| `payment.return_reversed` | `payment_return_reversed` | The day the bank gave it back | less that amount | One |
+| `refund.started` | `refund` | The day it was made, or first seen when it was made at the provider | plus the amount | One |
+| `refund.failed` | `refund_failed` | The day it failed | less the amount | One |
 | `credit.granted` | `goodwill` | `received_on` | less the amount | As a payment |
 | `credit.taken_back` | `goodwill_return` | The day it was taken back | plus the amount | One |
+| `payout.paid` | `payout` | `arrives_on` | plus the amount | One for each kind of money in it, and one for its fees |
 
-All documents of an account add up to what it owes: the balances and written-off amounts of its invoices, less its credit. So these two are no documents: credit used on a later invoice, because the total owed stays the same, and a write-off, which the business's accountant decides on.
+All documents of an account add up to what it owes, and a payout belongs to none: the balances and written-off amounts of its invoices, less its credit, plus what its payments are [short of](records.md#money-that-goes-back). A shortfall is money that was sent back without a credit note, so somebody still has to say what it was for. These two are no documents: credit used on a later invoice, because the total owed stays the same, and a write-off, which the business's accountant decides on.
 
 On every document:
 
@@ -32,9 +36,9 @@ On every document:
 | `number` | The invoice's or credit note's own number |
 | `invoice_number` | The invoice that a void or a credit note is about |
 | `corrects` | The `reference` of the document that this one undoes or reduces |
-| `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money |
+| `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money. Empty on a `payout`. |
 | `due_on`, `po_number`, `project_reference` | From the invoice. `due_on` is on an `invoice` only. |
-| `method_kind`, `payment_reference`, `provider_ref` | From the payment. It has a `provider_ref` when it came through a provider. |
+| `method_kind`, `payment_reference`, `provider_ref` | From the payment. It has a `provider_ref` when it came through a provider. A `payout` has its own `provider_ref`. |
 | `reason` | The event's |
 
 On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start`, `period_end` (the first day after it) and `invoice_number`, the invoice that part of a payment went to. The lines of an `invoice` and a `void` also have `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` and `discounts`, a list of names. For tax there are `tax_name`, `tax_percent`, `taxable_amount` and `zero_tax_reason`. Amounts are whole numbers, days are ISO text, and `quantity` is text. What does not apply is empty, or `None` for an amount.
@@ -47,8 +51,10 @@ On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start
 - A credit can be for a part of a line, so its lines have no quantity and no prices.
 - A void turns `quantity` and every amount but `unit_amount`. The invoice's own document stays, so nothing disappears from the books.
 - Goodwill has its own kinds and is never money received.
-- The lines of a payment have the kinds `applied` and `credit`, and those of a return `returned`. None has an accounting code. Money that moves later does not change the document.
-- Later: refunds, fees, disputes, part returns and payouts (#14833).
+- The lines of a payment have the kinds `applied` and `credit`, those of a return and its reversal `returned`, and those of a refund `refunded`. None has an accounting code. Money that moves later does not change the document, also when a dispute takes it and gives it back.
+- What went back, or came again after that, has the payment's own document in `corrects`.
+- **A payout** has a line for each kind of money in it: `payment`, `refund`, `return` (taken by banks, and given back) and `other`. Those are before fees. The line `fee` is every fee in it, below zero. Together they are what reached the bank. A bank debit that failed is in `payment` twice, once each way, and only its fees are left. Which payments are in it is on the [payout](records.md#money-that-goes-back) itself.
+- A payout becomes a document once it is `paid` and [all of it is known](providers.md#the-daily-check). One that fails after that is corrected by hand.
 
 ## Accounting codes
 
@@ -72,7 +78,7 @@ text = export.export(issuer, "live", "2026-12-01", "2026-12-31")
 rows = export.totals(issuer, "live", "2026-12-01", "2026-12-31")
 ```
 
-`export` gives the file, one row for each line of each document. `totals` gives what it must add up to: `kind`, `currency`, `count` and `total_amount`. It adds up the invoices, credit notes and payments themselves, not the documents, so it checks the file. The columns and the REST endpoints are in the [REST API](../../web_developer/billing/README.md#accounting).
+`export` gives the file, one row for each line of each document. `totals` gives what it must add up to: `kind`, `currency`, `count` and `total_amount`. It adds up the invoices, credit notes, payments and payouts themselves, and for a part that went back the amount on its event, not the documents. So it checks the file. The columns and the REST endpoints are in the [REST API](../../web_developer/billing/README.md#accounting).
 
 - Both days are included, and it can cover at most 366 days. A document belongs to the day it was entered (`recorded_on`), in the issuer's time zone. So a payment typed in late is in the next file, once, and no file that was already sent changes.
 - After an issuer's `timezone` changes, its days begin at another moment, and a document from around midnight could be in no file, or in two. So start the next file one day earlier, and leave out every `reference` that the last file already had.
@@ -105,7 +111,7 @@ fake.Books(row.pk).documents()                  # what arrived
 
 **AccountingLink** is one document at one connection. A document waits until its link says `sent`. That is worked out each time, not stored, so nothing can be left out.
 
-1. Documents go oldest first, at most 200 in a run. When one cannot go, that customer's later ones wait behind it, because a credit note cannot arrive before its invoice. Other customers go on.
+1. Documents go oldest first, at most 200 in a run. When one cannot go, that customer's later ones wait behind it, because a credit note cannot arrive before its invoice. Other customers go on. A payout that cannot go holds later payouts only, and no customer's document holds a payout.
 2. The link is saved as `unknown` before the accounting system is called. A second run finds it and leaves the document alone.
 3. The answer makes it `sent`, with the `remote_ref`, or `failed`, with the reason in `error`.
 4. Without an answer it stays `unknown` and the run ends. After ten minutes a run looks for our `reference` there first, and sends the document only when it is not there.
@@ -139,8 +145,8 @@ Later, #14839. Each business connects its own QuickBooks Online company. These r
 
 1. Every issued invoice is sent, with our number and one line per invoice line.
 2. Sync adds records. A correction is a new credit note or reversing entry, never an edit or deletion.
-3. Card and bank payments through a provider go to a clearing account. Each payout becomes one deposit: payments, less refunds, disputes and fees. The clearing account should return to zero. A payment that came through a provider has a `provider_ref`.
-4. A lost dispute always posts its cash side: out of clearing and back onto the customer's unpaid invoice. Writing off the debt is always a person's decision.
+3. Card and bank payments through a provider go to a clearing account. Each `payout` document becomes one deposit: payments, less refunds, disputes and fees. The fees of a bank debit that failed, and a refund that failed and came back, are in it too. The clearing account should return to zero. A payment that came through a provider has a `provider_ref`.
+4. Money that a bank takes back posts its cash side the day it leaves, not when a dispute is lost: out of clearing and back onto the customer's unpaid invoice. Writing off the debt is always a person's decision.
 5. Voiding an invoice already sent posts a reversing credit. An invoice with a credit note cannot be voided.
 6. Manual checks and wires go to undeposited funds unless staff choose an account. Goodwill is not money and goes to no bank or clearing account.
 7. Nothing dated on or before `closed_through` is changed. A late correction is dated in the first open month and noted.

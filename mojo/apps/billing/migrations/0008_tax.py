@@ -10,7 +10,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('billing', '0006_accounting'),
+        ('billing', '0007_stripe'),
         ('fileman', '0026_mediablob_mediablobchunk'),
     ]
 

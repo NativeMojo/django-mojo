@@ -6,9 +6,10 @@ EDITABLE = {
                       "invoice_prefix", "credit_prefix", "terms_days", "payment_instructions",
                       "logo_url", "brand_color", "footer",
                       "second_approval_amount", "return_origins", "auto_issue_days",
-                      "customer_can_cancel", "tax_provider", "tax_rates", "default_tax_category",
-                      "tax_ids", "ships_from", "reverse_charge_note", "tax_exchange_rates",
-                      "is_active"},
+                      "customer_can_cancel", "card_max_amount", "bank_debit_max_amount",
+                      "bank_transfer_min_amount", "bank_hold_days", "transfer_wait_days", "tax_provider",
+                      "tax_rates", "default_tax_category", "tax_ids", "ships_from", "reverse_charge_note",
+                      "tax_exchange_rates", "is_active"},
     "BillingProvider": {"is_active"},
     "BillingAccount": {"name", "email", "extra_emails", "billing_address", "shipping_address",
                        "terms_days", "po_number", "internal_notes", "tax_number"},
@@ -25,8 +26,9 @@ EDITABLE = {
 }
 READ = {"view_billing", "manage_billing", "record_payments"}
 OFFICE = {"view_billing", "manage_billing"}
+MONEY = READ | {"refund_payments"}
 SETUP = OFFICE | {"configure_billing"}
-PERMS = {   # who may read, who may write
+PERMS = {   # who may read, who may write, and who may create when that differs
     "IssuerProfile": (SETUP, {"configure_billing"}),
     "BillingProvider": (SETUP, {"configure_billing"}),
     "ProviderEvent": (SETUP, {"configure_billing"}),
@@ -35,8 +37,12 @@ PERMS = {   # who may read, who may write
     "BillingAccount": (READ, {"manage_billing"}),
     "Invoice": (READ, {"manage_billing"}),
     "InvoiceLine": (READ, {"manage_billing"}),
-    "Payment": (READ, {"record_payments"}),
+    "Payment": (MONEY, {"record_payments", "refund_payments"}, {"record_payments"}),
     "PaymentAllocation": (READ, {"manage_billing"}),
+    "Refund": (MONEY, {"refund_payments"}),
+    "Dispute": (MONEY, {"record_payments"}),
+    "Payout": (OFFICE, {"manage_billing"}),
+    "PayoutItem": (OFFICE, {"manage_billing"}),
     "Discount": (OFFICE, {"manage_billing"}),
     "PendingItem": (OFFICE, {"manage_billing"}),
     "ShippingOption": (OFFICE, {"manage_billing"}),
@@ -45,7 +51,7 @@ PERMS = {   # who may read, who may write
     "Subscription": (OFFICE, {"manage_billing"}),
     "CreditNote": (OFFICE, {"manage_billing"}),
     "CreditNoteLine": (OFFICE, {"manage_billing"}),
-    "ApprovalRequest": (READ | {"approve_money"}, {"approve_money"}),
+    "ApprovalRequest": (MONEY | {"approve_money"}, {"approve_money"}),
     "BillingEvent": (OFFICE, {"manage_billing"}),
     "Notice": (OFFICE, {"manage_billing"}),
     "AccountingConnection": (SETUP, {"configure_billing"}),
@@ -66,9 +72,9 @@ def test_restmeta_is_closed(opts):
     assert found == set(PERMS), f"a billing model is missing from this test's lists: {found ^ set(PERMS)}"
     for model in _models():
         meta, name = model.RestMeta, model.__name__
-        view, save = PERMS[name]
+        view, save, create = (*PERMS[name], PERMS[name][1])[:3]
         assert set(meta.VIEW_PERMS) == view, f"{name} VIEW_PERMS changed: {meta.VIEW_PERMS}"
-        assert set(meta.SAVE_PERMS) == set(meta.CREATE_PERMS) == save, \
+        assert (set(meta.SAVE_PERMS), set(meta.CREATE_PERMS)) == (save, create), \
             f"{name} write permissions changed: {meta.SAVE_PERMS} {meta.CREATE_PERMS}"
         assert save <= view, f"{name}: people must read what they can write"
         assert meta.DENY_AI is True, f"{name} must stay out of the assistant"
@@ -137,8 +143,8 @@ def test_list_queries(opts):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
     from mojo.apps.billing.models import (
-        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, Notice, PaymentAttempt,
-        PaymentMethod, ProviderEvent, ShippingOption, TaxExemption, TaxRecord)
+        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, Dispute, Notice, PaymentAttempt,
+        PaymentMethod, Payout, PayoutItem, ProviderEvent, Refund, ShippingOption, TaxExemption, TaxRecord)
     from mojo.apps.billing.services import credits, discounts, pending
     from mojo.helpers import dates
     from tests.test_billing import _helpers as bt
@@ -146,7 +152,7 @@ def test_list_queries(opts):
     for _ in range(20):
         account = w.account(issuer=w.new_issuer())
         bill = w.issued(account)
-        w.pay(account, 100, bill)
+        paid = w.pay(account, 100, bill)
         credits.credit(bill, "x")
         discounts.add_discount(account, name="x", percent_bps=1, reason="x")
         pending.add_pending(account, "x", 5, reason="x")
@@ -167,6 +173,13 @@ def test_list_queries(opts):
             currency="USD", status="failed", expires_at=dates.utcnow())
         TaxExemption.objects.create(account=account, region="US-TX", reason="x", starts_on="2026-01-01")
         TaxRecord.objects.create(invoice=bill, provider=provider, part="goods", kind="sale", reference=bt.new_key())
+        Refund.objects.create(account=account, payment=paid, amount=5, currency="USD")
+        Dispute.objects.create(account=account, payment=paid, provider=provider, provider_ref="x", kind="dispute",
+                               amount=5, currency="USD")
+        payout = Payout.objects.create(provider=provider, provider_ref="x", amount=5, currency="USD",
+                                       status="paid", arrives_on=dates.utcnow().date())
+        PayoutItem.objects.create(payout=payout, provider_ref="x", kind="payment", payment=paid,
+                                  gross_amount=5, fee_amount=0, net_amount=5)
         ProviderEvent.objects.create(provider=provider, event_ref="x", kind="x", object_kind="payment")
         AccountingLink.objects.create(connection=w.books(account.issuer).row,
                                       event=BillingEvent.objects.get(invoice=bill, kind="invoice.issued"))
@@ -183,7 +196,8 @@ def test_list_queries(opts):
         return len(queries)
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
                  "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
-                 "notice", "accounting", "accounting_link", "tax_exemption", "tax_record"):
+                 "notice", "accounting", "accounting_link", "refund", "dispute", "payout", "payout_item",
+                 "tax_exemption", "tax_record"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())

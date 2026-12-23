@@ -3,16 +3,25 @@
 A driver stands between these checks and one provider's test account:
 
     driver.provider                      the BillingProviderBase object
-    driver.complete(ref, outcome)        play the customer or the bank. False when
+    driver.complete(ref, outcome, amount=None)
+                                         play the customer or the bank. False when
                                          the provider does not let it happen
     driver.add_method(customer, kind, confirm=False)
                                          save a method, returns its reference. With `confirm`
                                          its bank wants the customer for every charge.
-    driver.webhook(object_ref, age=0, object_kind="payment")
-                                         a signed webhook: body, headers
-    driver.pay_out()                     pay out what is waiting, returns its reference
     driver.guest_page(ref)               True when the page of this payment is for a guest: it
                                          shows, uses and saves no payment method, and shows no email
+    driver.settle_refund(ref, status)    a refund becomes `succeeded` or `failed`
+    driver.dispute(ref, amount=None, is_question=False)
+                                         the bank disputes a card payment, or only asks about it.
+                                         Returns the reference of the dispute
+    driver.settle_dispute(ref, status)   it becomes `won`, `lost`, or `open` after a question
+    driver.fund(customer, amount)        a bank transfer of this customer arrives
+    driver.take_back(customer, amount)   the bank takes one back
+    driver.keep(customer)                money unused for too long moves to the business
+    driver.pay_out(contents="ready")     pay out what is waiting, returns its reference
+    driver.webhook(object_ref, age=0, object_kind="payment")
+                                         a signed webhook: body, headers
 
 `outcome` is one of OUTCOMES in the fake provider. A check is skipped when the
 provider does not have the capability.
@@ -33,16 +42,24 @@ def _raises(error, call, *args, **kwargs):
     return False
 
 
-def _customer(driver):
-    return driver.provider.call(
-        "create_customer", reference=uuid.uuid4().hex, name="Customer", email="ap@example.com")
+def _customer(driver, **values):
+    return driver.provider.call("create_customer", **{
+        "reference": uuid.uuid4().hex, "name": "Customer", "email": "ap@example.com", **values})
 
 
 def _start(driver, customer, amount=1250, reference=None, **values):
-    return driver.provider.call(
-        "start_payment", reference=reference or uuid.uuid4().hex, customer_ref=customer,
-        amount=amount, currency="USD", description="INV-1", return_url=PAGE,
-        expires_at=dates.utcnow() + datetime.timedelta(minutes=30), **values)
+    return driver.provider.call("start_payment", **{
+        "reference": reference or uuid.uuid4().hex, "customer_ref": customer, "amount": amount, "currency": "USD",
+        "description": "INV-1", "return_url": PAGE, "methods": driver.provider.offers(amount, "USD"),
+        "expires_at": dates.utcnow() + datetime.timedelta(minutes=30), **values})
+
+
+def _paid(driver, customer=None, *outcomes, **values):
+    """A payment after these outcomes, as the provider has it then."""
+    payment = _start(driver, customer or _customer(driver), **values)
+    for outcome in outcomes or ("succeeded",):
+        driver.complete(payment.ref, outcome)
+    return driver.provider.call("get_payment", payment.ref)
 
 
 def _charge(driver, customer, method, amount=1250, reference=None, return_url=PAGE):
@@ -52,15 +69,38 @@ def _charge(driver, customer, method, amount=1250, reference=None, return_url=PA
         return_url=return_url)
 
 
+def _find(driver, reference, customer):
+    since = dates.utcnow() - datetime.timedelta(minutes=1)
+    return driver.provider.call("find_payment", reference, customer, since)
+
+
+def _funds(driver, customer):
+    return driver.provider.call("get_funds", customer, "USD")
+
+
+def _rows(driver, **match):
+    now, some = dates.utcnow(), datetime.timedelta(minutes=5)
+    return [row for row in driver.provider.call("list_transactions", now - some, now + some)
+            if all(row[name] == value for name, value in match.items())]
+
+
 def check_basics(driver):
     provider = driver.provider
     found = provider.call("check_connection")
     assert found.account_ref and found.mode == provider.mode, f"the key's account and mode: {found}"
     reference = uuid.uuid4().hex
-    refs = {provider.call("create_customer", reference=reference, name="A", email="a@example.com")
-            for _ in range(2)}
+    refs = {_customer(driver, reference=reference) for _ in range(2)}
     assert len(refs) == 1, "the same reference must not make a second customer"
     assert _customer(driver) not in refs, "another reference is another customer"
+
+
+def check_offers(driver):
+    from mojo.apps.billing.services.providers.base import METHODS
+    offers = driver.provider.offers
+    assert set(offers(1250, "USD")) <= set(METHODS) and "card" in offers(1250, "USD"), f"{offers(1250, 'USD')}"
+    assert ("bank_transfer" in offers(1250, "USD")) is ("bank_transfer" in driver.provider.capabilities), \
+        "a page may offer a transfer only when billing can follow it"
+    assert offers(0, "USD") == [], "nothing can take nothing"
 
 
 def check_payment(driver):
@@ -76,10 +116,9 @@ def check_payment(driver):
         reference, customer, 1250, "USD", account.account_ref, account.mode), f"it is what we asked for: {first}"
     assert _start(driver, customer, reference=reference).ref == first.ref, \
         "the same reference must not open a second payment"
-    for found in (provider.call("get_payment", first.ref), provider.call("find_payment", reference)):
+    for found in (provider.call("get_payment", first.ref), _find(driver, reference, customer)):
         assert (found.ref, found.status) == (first.ref, "action_required"), f"both reads find it: {found}"
-    assert provider.call("find_payment", uuid.uuid4().hex) is None, "an unknown reference is None"
-    assert provider.call("get_payment", f"{first.ref}x") is None, "and so is an unknown payment"
+    assert provider.call("get_payment", f"{first.ref}x") is None, "an unknown payment is None"
     assert driver.complete(first.ref, "declined") is not False, "a card can be declined"
     assert provider.call("get_payment", first.ref).status == "action_required", \
         "a declined card on an open page is not final"
@@ -93,17 +132,37 @@ def check_payment(driver):
     assert _raises(ProviderRefused, provider.call, "cancel_payment", first.ref), "too late to cancel"
 
 
-def check_guest_page(driver):
-    """Whoever holds a pay link is not signed in, so the page keeps the customer's cards to itself."""
+def check_find_by_customer(driver):
+    """A lost answer is found again by our reference, among all the customer has."""
     if "hosted_payment" not in driver.provider.capabilities:
         return
-    customer = _customer(driver)
+    customer, wanted = _customer(driver), {}
+    for n in range(3):
+        reference = uuid.uuid4().hex
+        wanted[reference] = _start(driver, customer, reference=reference).ref
+    if {"save_method", "charge_saved_method"} <= driver.provider.capabilities:
+        reference = uuid.uuid4().hex
+        wanted[reference] = _charge(driver, customer, driver.add_method(customer, "card"), reference=reference).ref
+    for reference, ref in wanted.items():
+        assert _find(driver, reference, customer).ref == ref, "each one is found, with a page or without"
+    assert _find(driver, uuid.uuid4().hex, customer) is None, "an unknown reference is None"
+    assert _find(driver, uuid.uuid4().hex, _customer(driver)) is None, "also for a customer without payments"
+
+
+def check_guest_page(driver):
+    """Whoever holds a pay link is not signed in, so nothing of the account shows on the page."""
+    if "hosted_payment" not in driver.provider.capabilities:
+        return
+    account = uuid.uuid4().hex
+    own = _customer(driver, reference=account)
+    guest = _customer(driver, reference=f"{account}-guest", name="", email="")
+    assert own != guest, "a guest pays as a customer of its own"
     if "save_method" in driver.provider.capabilities:
-        driver.add_method(customer, "card")
-    for guest in (True, False):
-        payment = _start(driver, customer, guest=guest)
-        assert payment.customer_ref == customer, f"the payment is the account's either way: {payment}"
-        assert driver.guest_page(payment.ref) is guest, f"guest={guest} opened the other kind of page"
+        driver.add_method(own, "card")
+    for customer, is_guest in ((guest, True), (own, False)):
+        payment = _start(driver, customer, guest=is_guest)
+        assert payment.customer_ref == customer, f"the payment names the customer it was started for: {payment}"
+        assert driver.guest_page(payment.ref) is is_guest, f"guest={is_guest} opened the other kind of page"
 
 
 def check_final(driver):
@@ -114,29 +173,68 @@ def check_final(driver):
     customer = _customer(driver)
     failed, canceled = _start(driver, customer), _start(driver, customer)
     driver.complete(failed.ref, "submitted")
-    assert driver.provider.call("get_payment", failed.ref).status == "submitted", "money on its way"
+    found = driver.provider.call("get_payment", failed.ref)
+    assert (found.status, found.cleared_at) == ("submitted", None), f"money on its way: {found}"
     driver.complete(failed.ref, "failed")
     driver.provider.call("cancel_payment", canceled.ref)
     for payment, status in ((failed, "failed"), (canceled, "canceled")):
-        driver.complete(payment.ref, "succeeded")
-        found = driver.provider.call("get_payment", payment.ref)
-        assert found.status == status, f"a {status} payment was completed: {found.status}"
-        assert status != "failed" or found.failure_code in FAILURES, f"with one of our reasons: {found.failure_code}"
-        assert found.redirect_url is None, f"a {status} payment must have no page"
+        for _ in range(2):
+            found = driver.provider.call("get_payment", payment.ref)
+            driver.complete(payment.ref, "succeeded")
+            assert found.status == status, f"a {status} payment was completed: {found.status}"
+            assert status != "failed" or found.failure_code in FAILURES, f"with one of our reasons: {found}"
+            assert found.redirect_url is None, f"a {status} payment must have no page"
 
 
 def check_money_back(driver):
-    """A bank return and a refund are told apart."""
+    """A bank debit taken back, and a refund made at the provider itself, are told apart."""
     if "hosted_payment" not in driver.provider.capabilities:
         return
-    customer = _customer(driver)
-    for outcome, expected in (("returned", (1250, 0)), ("refunded", (0, 1250))):
-        payment = _start(driver, customer)
-        driver.complete(payment.ref, "succeeded")
-        driver.complete(payment.ref, outcome)
-        found = driver.provider.call("get_payment", payment.ref)
-        assert (found.status, found.returned_amount, found.refunded_amount) == ("succeeded", *expected), \
-            f"{outcome}: {found}"
+    back = _paid(driver, None, "submitted", "succeeded", "returned")
+    assert (back.status, back.method_kind, back.returned_amount, back.refunded_amount) == (
+        "succeeded", "bank", 1250, 0), f"taken back by the bank: {back}"
+    (row,) = back.disputes
+    assert (row.kind, row.status, row.amount, row.taken_amount) == ("return", "lost", 1250, 1250), f"for good: {row}"
+    assert row.ref and row.opened_at.tzinfo is not None, f"with its reference and day: {row}"
+    back = _paid(driver, None, "succeeded", "refunded")
+    assert (back.status, back.returned_amount, back.refunded_amount) == ("succeeded", 0, 1250), f"refunded: {back}"
+    assert [row.reference for row in back.refunds] == [""], f"it has no reference of ours: {back.refunds}"
+
+
+def check_disputes(driver):
+    """What the bank took counts from the day it is gone, and no longer once we win."""
+    provider = driver.provider
+    if "hosted_payment" not in provider.capabilities:
+        return
+    paid = _paid(driver)
+
+    def read():
+        found = provider.call("get_payment", paid.ref)
+        assert found.status == "succeeded", f"a disputed payment is still a paid one: {found.status}"
+        return found
+    question = driver.dispute(paid.ref, is_question=True)
+    (row,) = read().disputes
+    assert (row.ref, row.kind, row.status, row.amount, row.taken_amount) == (question, "dispute", "open", 1250, 0), \
+        f"a question takes nothing: {row}"
+    driver.settle_dispute(question, "won")
+    assert ([row.status for row in read().disputes], read().returned_amount) == (["won"], 0), "answered, and closed"
+    driver.complete(paid.ref, "refunded", 250)
+    first = driver.dispute(paid.ref, 1000)
+    row = next(row for row in read().disputes if row.ref == first)
+    assert (row.status, row.taken_amount, read().returned_amount, read().refunded_amount) == ("open", 1000, 1000, 250), \
+        f"a dispute about what is left takes it at once: {row}"
+    assert row.due_at.tzinfo is not None and row.reason, f"with a day to answer by, and why: {row}"
+    driver.settle_dispute(first, "won")
+    row = next(row for row in read().disputes if row.ref == first)
+    assert (row.status, row.taken_amount, read().returned_amount) == ("won", 0, 0), f"a win gives it back: {row}"
+    if "transactions" in provider.capabilities:
+        assert [row.gross for row in _rows(driver, payment_ref=paid.payment_ref, kind="return")] in (
+            [1000, -1000], [-1000, 1000]), "out and in again, both as a return"
+    other = _paid(driver)
+    lost = driver.dispute(other.ref)
+    driver.settle_dispute(lost, "lost")
+    found = provider.call("get_payment", other.ref)
+    assert ([row.status for row in found.disputes], found.returned_amount) == (["lost"], 1250), f"lost: {found}"
 
 
 def check_saved_methods(driver):
@@ -178,43 +276,189 @@ def check_saved_methods(driver):
         assert _raises(ProviderRefused, _charge, driver, customer, card), "a removed method is refused"
 
 
+def _refund(driver, payment, amount, reference=None):
+    driver.provider.call("refund", reference=reference or uuid.uuid4().hex, payment_ref=payment.payment_ref,
+                         amount=amount, currency="USD", email="ap@example.com")
+
+
 def check_refunds(driver):
     provider = driver.provider
-    if "refund" not in provider.capabilities:
+    if not {"refund", "hosted_payment"} <= provider.capabilities:
+        return
+    from mojo.apps.billing.services.providers.base import FAILURES, ProviderRefused
+    paid, reference = _paid(driver), uuid.uuid4().hex
+    for _ in range(2):
+        _refund(driver, paid, 250, reference)
+    found = provider.call("get_payment", paid.ref)
+    (row,) = found.refunds
+    assert (row.reference, row.amount, row.status, row.failure_code) == (reference, 250, "succeeded", ""), f"{row}"
+    assert found.refunded_amount == 250, "the same reference must not refund twice"
+    assert _raises(ProviderRefused, _refund, driver, paid, 1001), "more than is left"
+    driver.settle_refund(row.ref, "failed")
+    found = provider.call("get_payment", paid.ref)
+    assert ([row.status for row in found.refunds], found.refunded_amount) == (["failed"], 0), \
+        f"one that went through can still fail, and the money is back: {found}"
+    assert found.refunds[0].failure_code in FAILURES, f"with one of our reasons: {found.refunds}"
+    _refund(driver, paid, 1250)
+    assert provider.call("get_payment", paid.ref).refunded_amount == 1250, "so all of it can be refunded"
+    debit = _paid(driver, None, "submitted", "succeeded")
+    _refund(driver, debit, 1250)
+    (row,) = provider.call("get_payment", debit.ref).refunds
+    assert row.status == "submitted", f"back to a bank account takes days: {row}"
+    driver.settle_refund(row.ref, "succeeded")
+    assert provider.call("get_payment", debit.ref).refunds[0].status == "succeeded", "then it is there"
+    disputed = _paid(driver)
+    driver.dispute(disputed.ref)
+    assert _raises(ProviderRefused, _refund, driver, disputed, 1), "the bank already has this money"
+
+
+def check_transfer(driver):
+    """A page can end in a promise to pay by bank transfer, days or weeks later."""
+    provider = driver.provider
+    if "bank_transfer" not in provider.capabilities:
         return
     from mojo.apps.billing.services.providers.base import ProviderRefused
-    payment = _start(driver, _customer(driver))
-    driver.complete(payment.ref, "succeeded")
-    paid, reference = provider.call("get_payment", payment.ref), uuid.uuid4().hex
-    done = [provider.call("refund", reference=reference, payment_ref=paid.payment_ref, amount=250,
-                          currency="USD") for _ in range(2)]
-    assert len({row.ref for row in done}) == 1, "the same reference must not refund twice"
-    assert provider.call("get_payment", payment.ref).refunded_amount == 250, "once"
-    for found in (provider.call("get_refund", ref=done[0].ref), provider.call("get_refund", reference=reference)):
-        assert (found.ref, found.amount, found.payment_ref) == (done[0].ref, 250, paid.payment_ref), f"{found}"
-    assert provider.call("get_refund", reference=uuid.uuid4().hex) is None, "an unknown one is None"
-    assert _raises(ProviderRefused, provider.call, "refund", reference=uuid.uuid4().hex,
-                   payment_ref=paid.payment_ref, amount=1001, currency="USD"), "more than is left"
+    customer = _customer(driver)
+    waiting = _paid(driver, customer, "transfer")
+
+    def read():
+        return provider.call("get_payment", waiting.ref)
+    assert (waiting.status, waiting.method_kind, waiting.received_amount) == ("action_required", "bank", 0), \
+        f"it waits for the transfer: {waiting}"
+    assert waiting.instructions_url.startswith("https://") and waiting.redirect_url is None, \
+        f"with the bank details, and nothing left to choose: {waiting}"
+    driver.fund(customer, 1000)
+    assert (read().status, read().received_amount, read().cleared_at) == ("action_required", 1000, None), \
+        f"a short one still waits: {read()}"
+    driver.fund(customer, 300)
+    paid = read()
+    assert (paid.status, paid.method_kind, paid.instructions_url) == ("succeeded", "bank", None), f"now paid: {paid}"
+    assert paid.cleared_at.tzinfo is not None and paid.transaction_ref, f"with a time: {paid}"
+    assert _funds(driver, customer).unused_amount == 50, "what was too much waits for the next one"
+    second = _paid(driver, customer, "transfer")
+    assert (second.received_amount, _funds(driver, customer).unused_amount) == (50, 0), \
+        f"which takes it at once: {second}"
+    third = _paid(driver, customer, "transfer")
+    driver.fund(customer, 1300)
+    found = [provider.call("get_payment", row.ref) for row in (second, third)]
+    assert [(row.status, row.received_amount) for row in found] == [("succeeded", 0), ("action_required", 100)], \
+        f"the one that waited longest goes first: {found}"
+    provider.call("cancel_payment", third.ref)
+    assert provider.call("get_payment", third.ref).status == "canceled", "a waiting one can be closed"
+    assert _funds(driver, customer).unused_amount == 100, "and its money is free again"
+    assert _raises(ProviderRefused, provider.call, "cancel_payment", second.ref), "a paid one cannot"
+    if "refund" in provider.capabilities:
+        _refund(driver, paid, 400)
+        (row,) = read().refunds
+        assert (row.status, read().refunded_amount) == ("action_required", 400), \
+            f"the customer must say where to, and it is gone from us already: {row}"
+
+
+def check_funds(driver):
+    provider = driver.provider
+    if "bank_transfer" not in provider.capabilities:
+        return
+    from mojo.apps.billing.services.providers.base import ProviderRefused
+    customer, reference = _customer(driver), uuid.uuid4().hex
+
+    def charge(amount, reference):
+        return provider.call("charge_funds", reference=reference, customer_ref=customer, amount=amount,
+                             currency="USD", description="INV-1")
+    found = _funds(driver, customer)
+    assert (found.unused_amount, found.reversals, found.kept) == (0, [], []), f"a new customer sent nothing: {found}"
+    driver.fund(customer, 1000)
+    assert _funds(driver, customer).unused_amount == 1000, "money that no payment waits for"
+    try:
+        charge(1001, uuid.uuid4().hex)
+        refused = None
+    except ProviderRefused as err:
+        refused = err.failure_code
+    assert refused == "insufficient_funds", f"more than there is: {refused}"
+    assert _funds(driver, customer).unused_amount == 1000, "and nothing was taken"
+    paid = [charge(600, reference) for _ in range(2)]
+    assert {(row.status, row.method_kind, row.amount, row.customer_ref, row.reference) for row in paid} == {
+        ("succeeded", "bank", 600, customer, reference)}, f"paid at once: {paid}"
+    assert len({row.ref for row in paid}) == 1 and paid[0].cleared_at, "the same reference pays once"
+    assert _find(driver, reference, customer).ref == paid[0].ref, "and is found again"
+    assert _funds(driver, customer).unused_amount == 400, "the rest is still there"
+    driver.keep(customer)
+    found = _funds(driver, customer)
+    assert (found.unused_amount, [row.amount for row in found.kept]) == (0, [400]), f"moved to the business: {found}"
+    assert found.kept[0].ref and found.kept[0].created.tzinfo is not None, f"it can be told apart: {found.kept}"
+
+
+def check_funds_returned(driver):
+    """A bank transfer that is taken back leaves the payment as it is, so only this shows it."""
+    if "bank_transfer" not in driver.provider.capabilities:
+        return
+    customer = _customer(driver)
+    driver.fund(customer, 1250)
+    driver.take_back(customer, 1250)
+    found = _funds(driver, customer)
+    assert (found.unused_amount, found.reversals) == (0, []), f"unused money that goes again was never ours: {found}"
+
+    def paid_transfers(count):
+        payer, rows = _customer(driver), []
+        for _ in range(count):
+            rows.append(_paid(driver, payer, "transfer"))
+            driver.fund(payer, 1250)
+        return payer, rows
+    payer, (payment,) = paid_transfers(1)
+    driver.take_back(payer, 1250)
+    (row,) = _funds(driver, payer).reversals
+    assert (row.amount, row.payment_ref) == (1250, payment.payment_ref), f"only one payment can be meant: {row}"
+    assert row.ref and row.created.tzinfo is not None, f"{row}"
+    found = driver.provider.call("get_payment", payment.ref)
+    assert (found.status, found.returned_amount) == ("succeeded", 0), f"the payment does not say so: {found}"
+    if "transactions" in driver.provider.capabilities:
+        (row,) = _rows(driver, kind="return", customer_ref=payer)
+        assert (row.gross, row.payment_ref) == (-1250, ""), f"the balance names the customer only: {row}"
+    payer, _ = paid_transfers(2)
+    driver.take_back(payer, 1250)
+    assert [row.payment_ref for row in _funds(driver, payer).reversals] == [""], "either of two could be meant"
+    payer, _ = paid_transfers(1)
+    _paid(driver, payer, "transfer")
+    driver.fund(payer, 700)
+    driver.take_back(payer, 700)
+    assert [row.payment_ref for row in _funds(driver, payer).reversals] == [""], \
+        "and so could the money on a payment that still waits"
 
 
 def check_payouts(driver):
     provider = driver.provider
     if not {"transactions", "payouts"} <= provider.capabilities:
         return
+    from mojo.apps.billing.services.providers.base import ProviderUnavailable
     since = dates.utcnow() - datetime.timedelta(minutes=5)
-    payment = _start(driver, _customer(driver))
-    driver.complete(payment.ref, "succeeded")
-    driver.complete(payment.ref, "refunded")
-    paid = provider.call("get_payment", payment.ref)
-    rows = [row for row in provider.call("list_transactions", since, dates.utcnow())
-            if row.payment_ref == paid.payment_ref]
+    reference, customer = uuid.uuid4().hex, _customer(driver)
+    paid = _paid(driver, customer, "succeeded", "refunded", reference=reference)
+    failed = _paid(driver, None, "submitted", "failed")
+    rows = _rows(driver, payment_ref=paid.payment_ref)
     assert {row.kind: row.gross for row in rows} == {"payment": 1250, "refund": -1250}, f"both: {rows}"
-    assert all(row.gross - row.fee == row.net for row in rows), f"gross less the fee is net: {rows}"
+    (row,) = [row for row in rows if row.kind == "payment"]
+    assert (row.reference, row.customer_ref, row.currency, row.ref) == (
+        reference, customer, "USD", paid.transaction_ref), f"it names our payment, and the payment names it: {row}"
+    assert row.fee > 0 and row.created.tzinfo is not None, f"with the fee and the day: {row}"
+    tried = _rows(driver, payment_ref=failed.payment_ref)
+    assert sorted((row.kind, row.gross) for row in tried) == [("payment", -1250), ("payment", 1250)], \
+        f"a debit that failed came and went: {tried}"
     ref = driver.pay_out()
-    payout = next(row for row in provider.call("list_payouts", since) if row.ref == ref)
+    (payout,) = [row for row in provider.call("list_payouts", since) if row.ref == ref]
+    assert (payout.currency, payout.status, payout.contents) == ("USD", "paid", "ready"), f"{payout}"
+    assert payout.created.tzinfo is not None and payout.arrives_on, f"with its days: {payout}"
     items = provider.call("get_payout_items", ref)
-    assert sum(row.net for row in items) == payout.amount, "the items add up to the payout"
-    assert {row.ref for row in rows} <= {row.ref for row in items}, "and hold what was paid out"
+    assert sum(row.net for row in items) == payout.amount, "the items add up to it, without its own row"
+    assert {row.ref for row in rows + tried} <= {row.ref for row in items}, "and hold what was paid out"
+    assert all(row.gross - row.fee == row.net for row in items), f"gross less the fee is net: {items}"
+    own = [row for row in _rows(driver, kind="other") if row.gross == -payout.amount]
+    assert len(own) == 1, "the balance itself shows the payout leaving"
+    for contents, status in (("not_listed", "paid"), ("waiting", "pending")):
+        _paid(driver)
+        ref = driver.pay_out(contents)
+        (payout,) = [row for row in provider.call("list_payouts", since) if row.ref == ref]
+        assert (payout.contents, payout.status) == (contents, status), f"{contents}: {payout}"
+        if contents == "not_listed":
+            assert _raises(ProviderUnavailable, provider.call, "get_payout_items", ref), "made by hand: no items"
 
 
 def check_webhooks(driver):
@@ -225,8 +469,9 @@ def check_webhooks(driver):
     assert (found.object_kind, found.object_ref, found.account_ref, found.mode) == (
         "payment", "some_ref", account.account_ref, account.mode), f"what it is about: {found}"
     assert found.event_ref and found.kind, f"and which event: {found}"
-    saved = provider.call("verify_webhook", *driver.webhook("some_customer", object_kind="methods"))
-    assert (saved.object_kind, saved.object_ref) == ("methods", "some_customer"), f"a saved method names whose: {saved}"
+    for kind in ("methods", "funds"):
+        saved = provider.call("verify_webhook", *driver.webhook("some_customer", object_kind=kind))
+        assert (saved.object_kind, saved.object_ref) == (kind, "some_customer"), f"{kind} name whose: {saved}"
     old, old_headers = driver.webhook("some_ref", age=3600)
     bad = {name: "x" for name in headers}
     for why, sent in (("a changed body", (body + b" ", headers)), ("no signature", (body, {})),
@@ -235,5 +480,7 @@ def check_webhooks(driver):
         assert _raises(WebhookRefused, provider.call, "verify_webhook", *sent), f"{why} must be refused"
 
 
-CHECKS = [check_basics, check_payment, check_guest_page, check_final, check_money_back, check_saved_methods,
-          check_refunds, check_payouts, check_webhooks]
+CHECKS = [
+    check_basics, check_offers, check_payment, check_find_by_customer, check_guest_page, check_final,
+    check_money_back, check_disputes, check_saved_methods, check_refunds, check_transfer, check_funds,
+    check_funds_returned, check_payouts, check_webhooks]

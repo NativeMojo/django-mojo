@@ -31,7 +31,7 @@ def on_pay_page(request):
 
 def _payment(attempt):
     return {"status": attempt.customer_status(), "amount": attempt.amount,
-            "currency": attempt.currency}
+            "currency": attempt.currency, "transfer": attempt.waiting_transfer()}
 
 
 @md.POST('guest/invoice')

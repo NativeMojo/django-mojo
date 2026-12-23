@@ -13,6 +13,7 @@ STATUS = {
     "wrong_state": 409,
     "already_exists": 409,
     "payment_in_progress": 409,
+    "dispute_open": 409,
     "tax_needed": 409,
     "over_limit": 422,
     "payment_refused": 422,

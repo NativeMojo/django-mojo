@@ -80,7 +80,7 @@ class BillingAccount(Revisioned, MojoModel):
                     "mode", "terms_days",
                     "po_number", "internal_notes", "credit_amount", "tax_number",
                     "tax_number_confirmed"],
-                "extra": [("autopay_terms", "autopay")],
+                "extra": [("autopay_terms", "autopay"), ("money_unplaced", "unplaced_amount")],
                 "graphs": {"issuer": "basic", "default_payment_method": "default"}},
             "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount",
                                     "billing_address", "shipping_address", "tax_number",
@@ -103,6 +103,13 @@ class BillingAccount(Revisioned, MojoModel):
         consent = autopay.find(self)
         return consent and {
             "max_amount": consent.max_amount, "starts_on": consent.starts_on.isoformat()}
+
+    def money_unplaced(self):
+        """Sent by bank transfer and still at the provider, where no payment took it. It is
+        not credit. Sent as `unplaced_amount`."""
+        from mojo.apps.billing.models import ProviderCustomer
+        return ProviderCustomer.objects.filter(account=self).aggregate(
+            total=models.Sum("unplaced_amount"))["total"] or 0
 
     def on_action_stop_autopay(self, value):
         """For a customer who asked. Only they can turn it on."""

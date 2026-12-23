@@ -192,7 +192,8 @@ def test_result(opts):
     def status():
         _look(mine)
         got = _guest(opts, "payment", token).json["data"]
-        assert set(got) == {"status", "amount", "currency"} and got["amount"] == 100, f"{got}"
+        assert set(got) == {"status", "amount", "currency", "transfer"}, f"{sorted(got)}"
+        assert (got["amount"], got["transfer"]) == (100, None), f"{got}"
         return got["status"], links.show(link)["status"], links.show(link)["can_pay"]
     link = links.find(token)
     assert status() == ("waiting", "open", True), f"coming back proves nothing: {status()}"
@@ -204,6 +205,38 @@ def test_result(opts):
         assert status() == expected, f"{outcome}: {status()}"
     assert _pay(link, bill).status == "action_required", "payable again after the bank took it back"
     bt.assert_books(account)
+
+
+@th.django_unit_test("pay link: an expected bank transfer shows a guest only their own details")
+def test_transfer(opts):
+    from mojo.apps.billing.services import attempts, links
+    w = bt.World(opts, "link-transfer", bank_transfer_min_amount=0)
+    sandbox, account = w.provider(), w.account(mode="test")
+    bill, words = w.issued(account, 5000), "A bank transfer is expected for this invoice"
+    link, token = _link(bill)
+    assert words not in links.show(link)["html"]["invoice"], "nobody chose one yet"
+    theirs = w.start(bill)
+    sandbox.complete(theirs.provider_ref, "transfer")
+    transfer = attempts.sync(theirs).waiting_transfer()
+    shown = _guest(opts, "invoice", token)
+    data = shown.json["data"]
+    assert data["html"]["invoice"].index(words) < data["html"]["invoice"].index("<article"), "before the bill"
+    assert set(data) == {"revision", "status", "can_pay", "balance_text", "html"}, f"the same five: {sorted(data)}"
+    assert (data["status"], data["can_pay"]) == ("open", True), "they may still pay in another way"
+    assert transfer["url"] not in str(shown.response), "the details are the signed-in customer's"
+    assert bt.answer(_guest(opts, "payment", token)) == GONE, "and so is the payment"
+
+    mine = _pay(link, bill)
+    assert words not in links.show(links.find(token))["html"]["invoice"], "a new try closes the other one"
+    sandbox.complete(mine.provider_ref, "transfer")
+    _look(mine)
+    sandbox.fund(attempts.sync(mine).customer.provider_ref, 2000)
+    attempts.sync(mine)
+    got = _guest(opts, "payment", token).json["data"]
+    assert (got["status"], got["transfer"]["missing_amount"]) == ("awaiting_transfer", 3000), f"{got}"
+    assert got["transfer"]["url"].startswith("https://") and set(got["transfer"]) == {
+        "url", "waits_until", "missing_amount"}, f"their own has the details: {got}"
+    assert (bt.fresh(mine).customer.is_guest, bt.fresh(theirs).customer.is_guest) == (True, False), "each has its own"
 
 
 @th.django_unit_test("pay link: 10 tries an hour for each link")

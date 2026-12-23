@@ -1,7 +1,9 @@
-"""What goes to accounting: one document for each event that changes what customers owe.
+"""What goes to accounting: one document for each event that changes what customers owe, and
+one for each payout of the payment provider.
 
 A document is plain data. An amount above zero means that the customer owes more, and
-below zero less. Days are ISO text. What does not apply is empty, or None for an amount.
+below zero less. A payout has no customer: above zero it reached the business's bank. Days
+are ISO text. What does not apply is empty, or None for an amount.
 """
 import datetime
 
@@ -9,7 +11,8 @@ import pytz
 from django.db.models import Prefetch, Q, prefetch_related_objects
 from objict import objict
 
-from mojo.apps.billing.models import BillingEvent, CreditNote, InvoiceLine, PaymentAllocation
+from mojo.apps.billing.models import (
+    BillingEvent, CreditNote, InvoiceLine, PaymentAllocation, Payout)
 from mojo.apps.billing.services import taxes
 
 # event: the document it is, and which way its total goes
@@ -19,9 +22,21 @@ KINDS = {
     "credit_note.issued": ("credit_note", -1),
     "payment.cleared": ("payment", -1),
     "payment.returned": ("payment_return", 1),
+    "payment.return_reversed": ("payment_return_reversed", -1),
+    "refund.started": ("refund", 1),
+    "refund.failed": ("refund_failed", -1),
     "credit.granted": ("goodwill", -1),
     "credit.taken_back": ("goodwill_return", 1),
+    "payout.paid": ("payout", 1),
 }
+# What the one line says of money that went back, or came again after that
+WENT_BACK = {"payment_return": ("returned", "Taken back"),
+             "goodwill_return": ("returned", "Taken back"),
+             "payment_return_reversed": ("returned", "No longer taken back"),
+             "refund": ("refunded", "Refunded"),
+             "refund_failed": ("refunded", "Refund that failed")}
+# The lines of a payout. Its fees come after them, all in one.
+PAID_OUT = (("payment", "Payments"), ("refund", "Refunds"), ("return", "Taken back"), ("other", "Other"))
 PAGE = 200
 
 
@@ -30,7 +45,7 @@ def events(issuer, mode, since=None, until=None):
     zone, both included."""
     rows = BillingEvent.objects.filter(
         ~Q(kind="invoice.voided", invoice__number=None),        # a draft was never a bill
-        issuer=issuer, account__mode=mode, kind__in=KINDS)
+        Q(account__mode=mode) | Q(account=None, data__mode=mode), issuer=issuer, kind__in=KINDS)
     if since is not None:
         rows = rows.filter(created__gte=_midnight(issuer, since))
     if until is not None:
@@ -58,12 +73,15 @@ def build(page):
     """A list of events as documents, in the same order."""
     prefetch_related_objects(
         page, "issuer", "account", "invoice__lines", Prefetch(
+            # Without what a dispute that was won put back.
             "payment__allocations", to_attr="applied", queryset=PaymentAllocation.objects.filter(
-                kind="payment", amount__gt=0).select_related("invoice").order_by("pk")))
+                kind="payment", amount__gt=0, dispute=None).select_related("invoice").order_by("pk")))
     notes = CreditNote.objects.prefetch_related("lines__invoice_line").in_bulk(
         [event.data["credit_note"] for event in page if event.kind == "credit_note.issued"])
+    payouts = Payout.objects.prefetch_related("items").in_bulk(
+        [event.data["payout"] for event in page if event.kind == "payout.paid"])
     made = _made(page)
-    return [_document(event, made, notes) for event in page]
+    return [_document(event, made, notes, payouts) for event in page]
 
 
 def _made(page):
@@ -76,17 +94,23 @@ def _made(page):
              else ("payment", row.payment_id)): row.uuid for row in found}
 
 
-def _document(event, made, notes):
+def _document(event, made, notes, payouts):
     kind, sign = KINDS[event.kind]
-    account, recorded_on = event.account, event.issuer.local_day(event.created).isoformat()
+    payout = payouts.get(event.data.get("payout"))
+    account = event.account or objict(
+        mode=event.data["mode"], currency=payout.currency, uuid="", name="")
+    recorded_on = event.issuer.local_day(event.created).isoformat()
     document = objict(
         kind=kind, reference=event.uuid, mode=account.mode, currency=account.currency,
         recorded_on=recorded_on, date=recorded_on, number="", invoice_number="", corrects="",
         customer_ref=account.uuid, customer_name=account.name, due_on="", po_number="",
         project_reference="", method_kind="", payment_reference="", provider_ref="",
         reason=event.reason, total_amount=0, lines=[])
-    if event.payment:
-        _money(document, event.payment, sign, made)
+    if payout:
+        _payout(document, payout)
+    elif event.payment:
+        # Until billing followed disputes, a payment was only returned whole.
+        _money(document, event.payment, sign * event.data.get("amount", event.payment.amount), made)
     else:
         _bill(document, event.invoice, sign, made, notes.get(event.data.get("credit_note")))
     return document
@@ -117,12 +141,12 @@ def _bill(document, invoice, sign, made, note):
                for row in taxes.summary(rows)])
 
 
-def _money(document, payment, sign, made):
+def _money(document, payment, amount, made):
     document.update(method_kind=payment.method_kind, payment_reference=payment.reference,
-                    provider_ref=payment.provider_ref, total_amount=sign * payment.amount)
-    if sign > 0:
+                    provider_ref=payment.provider_ref, total_amount=amount)
+    if document.kind in WENT_BACK:
         document.update(corrects=made["payment", payment.pk],
-                        lines=[_part("returned", "Taken back", payment.amount)])
+                        lines=[_part(*WENT_BACK[document.kind], amount)])
         return
     left = payment.amount - sum(row.amount for row in payment.applied)
     document.update(date=payment.received_on.isoformat(), lines=[
@@ -130,6 +154,21 @@ def _money(document, payment, sign, made):
         for row in payment.applied])
     if left > 0:
         document.lines.append(_part("credit", "Kept as credit", -left))
+
+
+def _payout(document, payout):
+    """What was in it, before fees, and then every fee of it."""
+    items = payout.items.all()
+    document.update(date=payout.arrives_on.isoformat(), provider_ref=payout.provider_ref,
+                    total_amount=payout.amount)
+    for kind, text in PAID_OUT:
+        amounts = [item.gross_amount for item in items if item.kind == kind]
+        if amounts:
+            document.lines.append(_part(kind, text, sum(amounts)))
+    fees = -sum(item.fee_amount for item in items) + sum(
+        item.gross_amount for item in items if item.kind == "fee")
+    if fees:
+        document.lines.append(_part("fee", "Fees", fees))
 
 
 def _part(kind, description, amount, invoice_number=""):

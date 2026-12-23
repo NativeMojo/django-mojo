@@ -29,9 +29,10 @@ def reset(name):
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
         AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
-        BillingProvider, CreditNote, CreditNoteLine, Discount, GuestLink, Invoice, InvoiceLine, IssuerProfile,
-        Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod, PendingItem, Plan,
-        PlanPrice, ProviderCustomer, ProviderEvent, ShippingOption, Subscription, TaxExemption, TaxRecord)
+        BillingProvider, CreditNote, CreditNoteLine, Discount, Dispute, GuestLink, Invoice, InvoiceLine,
+        IssuerProfile, Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod,
+        Payout, PayoutItem, PendingItem, Plan, PlanPrice, ProviderCustomer, ProviderEvent, Refund,
+        ShippingOption, Subscription, TaxExemption, TaxRecord)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
     TaxRecord.objects.filter(invoice__account__in=accounts).delete()
@@ -46,6 +47,10 @@ def reset(name):
     Discount.objects.filter(account__in=accounts).delete()
     ShippingOption.objects.filter(issuer__in=issuers).delete()
     PaymentAllocation.objects.filter(payment__account__in=accounts).delete()
+    PayoutItem.objects.filter(payout__provider__issuer__in=issuers).delete()
+    Payout.objects.filter(provider__issuer__in=issuers).delete()
+    Refund.objects.filter(account__in=accounts).delete()
+    Dispute.objects.filter(account__in=accounts).delete()
     InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
     Subscription.objects.filter(account__in=accounts).delete()
     PlanPrice.objects.filter(plan__issuer__in=issuers).delete()
@@ -312,9 +317,9 @@ def assert_books(account):
     """Recompute every balance on the account from its allocation rows, and what it owes
     from its accounting documents."""
     from django.db.models import Sum
-    from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt
+    from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAttempt
     from mojo.apps.billing.services.accounting import documents
-    account, credit, all_owed = fresh(account), 0, 0
+    account, credit, all_owed, short = fresh(account), 0, 0, 0
     invoice_attempts = PaymentAttempt.objects.filter(account=account)
     for attempt in invoice_attempts:
         paid = [(p.amount, p.currency) for p in Payment.objects.filter(attempt=attempt)]
@@ -325,17 +330,29 @@ def assert_books(account):
         assert all(row["net"] >= 0 for row in rows), \
             f"payment {payment.pk} took back more of one kind than it put on an invoice: {list(rows)}"
         net = sum(row["net"] for row in rows)
-        expected = payment.amount - net if payment.state == "cleared" else 0
-        assert payment.unused_amount == expected, \
-            f"payment {payment.pk} unused is {payment.unused_amount}, rows say {expected}"
-        assert payment.state == "cleared" or net == 0, \
-            f"returned payment {payment.pk} still covers {net}"
+        refunded = sum(row.amount for row in payment.refunds.exclude(status="failed"))
+        returned = sum(row.taken_amount for row in payment.disputes.all())
+        if payment.state == "returned" and not payment.attempt_id:
+            returned = payment.amount       # by staff, always whole
+        assert (payment.refunded_amount, payment.returned_amount) == (refunded, returned), \
+            f"payment {payment.pk} says {payment.refunded_amount} and {payment.returned_amount} went back, " \
+            f"rows say {refunded} and {returned}"
+        assert (payment.state == "returned") == (returned > 0 and refunded + returned >= payment.amount), \
+            f"payment {payment.pk} is {payment.state} with {returned} returned and {refunded} refunded"
+        left = payment.amount - net - refunded - returned
+        assert (payment.unused_amount, payment.shortfall_amount) == (max(left, 0), max(-left, 0)), \
+            f"payment {payment.pk} has {payment.unused_amount} unused and is {payment.shortfall_amount} short, " \
+            f"rows say {left}"
         credit += payment.unused_amount
+        short += payment.shortfall_amount
     billed = []
     for invoice in Invoice.objects.filter(account=account):
         net = invoice.allocations.aggregate(net=Sum("amount"))["net"] or 0
         assert invoice.state == "issued" or net == 0, \
             f"{invoice.state} invoice {invoice.pk} still holds {net}"
+        disputed = Dispute.objects.filter(
+            payment__allocations__invoice=invoice, kind="dispute", status="open").exists()
+        assert invoice.is_disputed == disputed, f"invoice {invoice.pk} says is_disputed {invoice.is_disputed}"
         rows = list(invoice.lines.all())
         goods = [row for row in rows if row.kind != "shipping"]
         assert (invoice.total_amount, invoice.tax_amount) == (
@@ -380,5 +397,5 @@ def assert_books(account):
         assert document.total_amount == sum(line.amount for line in document.lines), \
             f"the lines of an accounting document do not add up: {document}"
         posted += document.total_amount
-    assert posted == all_owed - credit, \
-        f"accounting says the account owes {posted}, billing says {all_owed - credit}"
+    assert posted == all_owed - credit + short, \
+        f"accounting says the account owes {posted}, billing says {all_owed - credit + short}"

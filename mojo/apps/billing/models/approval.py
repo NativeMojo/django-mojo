@@ -10,7 +10,7 @@ from .revisioned import CURRENCY, Revisioned
 
 KINDS = [
     ("manual_payment", "Manual payment"), ("goodwill", "Goodwill credit"),
-    ("payment_return", "Returned payment"), ("credit_note", "Credit note"),
+    ("payment_return", "Returned payment"), ("refund", "Refund"), ("credit_note", "Credit note"),
     ("discount", "Discount"), ("pending_item", "Charge for the next invoice"),
     ("invoice_issue", "Issue an invoice"), ("limit_change", "Approval limit"),
 ]
@@ -60,7 +60,8 @@ class ApprovalRequest(Revisioned, MojoModel):
 
     class RestMeta:
         GROUP_FIELD = "account__group"
-        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments", "approve_money"]
+        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments", "refund_payments",
+                      "approve_money"]
         CREATE_PERMS = ["approve_money"]
         SAVE_PERMS = ["approve_money"]
         CAN_CREATE = False

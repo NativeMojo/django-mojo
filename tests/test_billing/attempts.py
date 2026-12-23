@@ -194,7 +194,7 @@ def test_late_answer(opts):
         state = providers.connect(sandbox.row).call(
             "start_payment", reference=old.uuid, amount=100, currency="USD", description="x",
             customer_ref=methods.customer(account, sandbox.row).provider_ref, return_url=bt.PAGE,
-            expires_at=old.expires_at)
+            expires_at=old.expires_at, methods=["card"])
         sandbox.complete(state.ref, "succeeded")
         assert attempts.sync(old).status == "succeeded", "the webhook settles it"
         if how:
@@ -289,9 +289,9 @@ def test_late_money(opts):
     bt.assert_books(account)
 
 
-@th.django_unit_test("online payment: a full bank return opens the invoice again")
+@th.django_unit_test("online payment: what the bank takes back is owed again, a part or all of it")
 def test_returned(opts):
-    from mojo.apps.billing.models import Payment
+    from mojo.apps.billing.models import BillingEvent, Payment
     from mojo.apps.billing.services import attempts, payments
     w, sandbox, account = _world(opts, "att-return")
     bill = w.issued(account)
@@ -300,24 +300,68 @@ def test_returned(opts):
     attempts.sync(attempt)
     payment = Payment.objects.get(attempt=attempt)
     assert bt.refusal(payments.return_payment, payment, "x") == "wrong_state", "only the provider can say so"
-    sandbox.complete(attempt.provider_ref, "returned", 40)
-    assert attempts.sync(attempt)._problem == "part_returned", "a part needs a person"
-    assert _money(bill) == ("paid", 0, 0), "and moves nothing"
-    sandbox.complete(attempt.provider_ref, "returned", 60)
-    before = len(_kinds(account))
-    for _ in range(2):
-        attempt = attempts.sync(attempt)
-    assert _kinds(account)[before:] == ["invoice.reopened", "payment.returned"], f"{_kinds(account)[before:]}"
-    assert bt.fresh(payment).state == "returned" and _money(bill) == ("open", 100, 0), "owed again"
+    for part, events, money, state in (
+            (40, ["payment.returned", "invoice.reopened"], ("part_paid", 40, 0), "cleared"),
+            (60, ["payment.returned"], ("open", 100, 0), "returned")):
+        sandbox.complete(attempt.provider_ref, "returned", part)
+        before = len(_kinds(account))
+        for _ in range(2):
+            attempt = attempts.sync(attempt)
+            assert not attempt._problem, f"nobody has to look at it: {attempt._problem}"
+        assert _kinds(account)[before:] == events, f"{part}, once: {_kinds(account)[before:]}"
+        assert (_money(bill), bt.fresh(payment).state) == (money, state), f"{part} is owed again: {_money(bill)}"
+        bt.assert_books(account)
     assert attempt.customer_status() == "returned", "and the customer sees why"
-    bill = w.issued(account)
-    attempt = w.start(bill)
-    sandbox.complete(attempt.provider_ref, "succeeded")
-    attempts.sync(attempt)
-    sandbox.complete(attempt.provider_ref, "refunded")
-    assert attempts.sync(attempt)._problem == "refunded", "a refund is not a bank return"
-    assert _money(bill) == ("paid", 0, 0), "so nothing opens again"
-    bt.assert_books(account)
+    data = BillingEvent.objects.filter(payment=payment, kind="payment.returned").latest("pk").data
+    assert (data["amount"], data["dispute_kind"]) == (60, "return"), f"an event says how much: {data}"
+
+
+@th.django_unit_test("online payment, case 12: a refund made at the provider leaves the bill paid, and a credit note settles it")
+def test_refunded_at_provider(opts):
+    from mojo.apps.incident.models import Event
+    from mojo.apps.billing.models import BillingEvent, Payment
+    from mojo.apps.billing.services import attempts, credits
+    w, sandbox, account = _world(opts, "att-back")
+
+    def paid(bill, amount=None):
+        attempt = w.start(bill, amount=amount)
+        sandbox.complete(attempt.provider_ref, "succeeded")
+        attempts.sync(attempt)
+        return attempt, Payment.objects.get(attempt=attempt)
+
+    def look(attempt, payment):
+        for _ in range(2):
+            assert not attempts.sync(attempt)._problem, "nobody has to look at the webhook"
+        payment = bt.fresh(payment)
+        bt.assert_books(account)
+        return payment.state, payment.refunded_amount, payment.shortfall_amount, bt.fresh(account).credit_amount
+    bill = w.issued(account, 5000)
+    attempt, payment = paid(bill)
+    before = len(_kinds(account))
+    sandbox.complete(attempt.provider_ref, "refunded", 2000)
+    assert look(attempt, payment) == ("cleared", 2000, 2000, 0), "20.00 more was sent back than was left over"
+    assert _money(bill) == ("paid", 0, 0), "the bill stays paid, or autopay could take it again"
+    assert _kinds(account)[before:] == ["refund.started", "refund.succeeded"], f"{_kinds(account)[before:]}"
+    started = BillingEvent.objects.get(payment=payment, kind="refund.started")
+    assert (started.data["amount"], started.data["source"], started.invoice_id) == (2000, "provider", bill.pk), f"{started.data}"
+    refund = payment.refunds.get()
+    assert Event.objects.filter(category="billing:refund_outside", metadata__refund=refund.pk).count() == 1, "one incident"
+    credits.credit(bill, "Sent back", lines=[{"line": bill.lines.get().pk, "amount": 2000}])
+    assert look(attempt, payment) == ("cleared", 2000, 0, 0), "a credit note says what it was for"
+    assert _money(bill) == ("paid", 0, 0), "and gives no money"
+    sandbox.settle_refund(refund.provider_ref, "failed")
+    assert look(attempt, payment) == ("cleared", 0, 0, 2000), "it failed after that, so the money is credit"
+    assert Event.objects.filter(category="billing:refund_failed", metadata__refund=refund.pk).count() == 1, "with an incident"
+
+    account = w.account(mode="test")
+    bill = w.issued(account, 5000000)
+    attempt, payment = paid(bill, 2000000)
+    check = w.pay(account, 3000000, bill, received_on="2037-01-01")
+    sandbox.complete(attempt.provider_ref, "refunded", 500000)
+    assert look(attempt, payment) == ("cleared", 500000, 500000, 0), "5,000.00 of the first payment went back"
+    credits.credit(bill, "Sent back", lines=[{"line": bill.lines.get().pk, "amount": 500000}])
+    assert look(attempt, payment) == ("cleared", 500000, 0, 0), "so the credit note comes off that one"
+    assert bt.fresh(check).unused_amount == 0, "and not off the newer one, which would give the money twice"
 
 
 @th.django_unit_test("online payment: an answer that is not ours moves no money")
@@ -500,12 +544,6 @@ def test_contradictions(opts):
         sandbox.change(attempt.provider_ref, status=status)
         assert attempts.sync(attempt)._problem == "went_back", f"paid, and now {status}: a person must look"
         assert _money(bill) == ("paid", 0, 0), f"paid, and now {status}: nothing moves"
-    bill, attempt = started("succeeded")
-    sandbox.complete(attempt.provider_ref, "returned")
-    attempts.sync(attempt)
-    sandbox.change(attempt.provider_ref, returned_amount=0)
-    assert attempts.sync(attempt)._problem == "return_reversed", "a return that is undone needs a person"
-    assert _money(bill) == ("open", 100, 0), "and the invoice stays owed"
     bill, attempt = started()
     attempts.run(lambda: invoices.void(bill, "x"))
     sandbox.change(attempt.provider_ref, status="submitted")

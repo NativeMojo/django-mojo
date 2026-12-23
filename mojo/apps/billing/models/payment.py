@@ -17,7 +17,9 @@ class Payment(Revisioned, MojoModel):
     """Money received from an account.
 
     What is not allocated to an invoice stays in `unused_amount` and is the
-    account's credit. Only services.ledger writes it.
+    account's credit. `refunded_amount` was sent back, and `returned_amount` was taken
+    back by a bank or by staff. What it paid beyond the money that is left is
+    `shortfall_amount`. Only services.ledger writes these.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -28,6 +30,9 @@ class Payment(Revisioned, MojoModel):
     amount = models.BigIntegerField(
         validators=[MinValueValidator(1), MaxValueValidator(MAX_AMOUNT)])
     unused_amount = models.BigIntegerField(default=0, validators=MONEY)
+    refunded_amount = models.BigIntegerField(default=0, validators=MONEY)
+    returned_amount = models.BigIntegerField(default=0, validators=MONEY)
+    shortfall_amount = models.BigIntegerField(default=0, validators=MONEY)
     currency = models.CharField(max_length=3, validators=CURRENCY)
     state = models.CharField(max_length=8, choices=STATES, default="cleared", db_index=True)
     reference = models.CharField(max_length=128, blank=True, default="", db_index=True)
@@ -48,35 +53,42 @@ class Payment(Revisioned, MojoModel):
 
     class RestMeta:
         GROUP_FIELD = "account__group"
-        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments"]
+        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments", "refund_payments"]
         CREATE_PERMS = ["record_payments"]
-        SAVE_PERMS = ["record_payments"]
+        SAVE_PERMS = ["record_payments", "refund_payments"]     # each action checks its own
+        RETURN_PERMS = ["record_payments"]
+        REFUND_PERMS = ["refund_payments"]
         CAN_DELETE = False
         DENY_AI = True
-        POST_SAVE_ACTIONS = ["return_payment"]
+        POST_SAVE_ACTIONS = ["return_payment", "refund"]
         SEARCH_FIELDS = ["reference", "provider_ref", "account__name"]
         FILTER_RELATED = ["account__mode"]      # to leave out test money
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "method_kind", "amount", "unused_amount",
+            "refunded_amount", "returned_amount", "shortfall_amount",
             "currency", "state", "reference", "received_on", "hold_until", "attempt",
-            "provider_ref", "allocations"]
+            "provider_ref", "allocations", "refunds", "disputes"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "uuid", "revision", "account_id", "method_kind", "amount", "unused_amount",
+                "refunded_amount", "returned_amount", "shortfall_amount",
                 "currency", "state", "reference", "received_on", "hold_until", "attempt_id",
                 "provider_ref"]},
             "list": {
                 "fields": [
                     "id", "uuid", "revision", "created", "account_id", "method_kind", "amount",
-                    "unused_amount", "currency", "state", "reference", "received_on",
+                    "unused_amount", "refunded_amount", "returned_amount", "shortfall_amount",
+                    "currency", "state", "reference", "received_on",
                     "hold_until", "attempt_id", "provider_ref"],
                 "graphs": {"account": "basic"}},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "method_kind", "amount",
-                    "unused_amount", "currency", "state", "reference", "received_on",
+                    "unused_amount", "refunded_amount", "returned_amount", "shortfall_amount",
+                    "currency", "state", "reference", "received_on",
                     "hold_until", "attempt_id", "provider_ref"],
-                "graphs": {"account": "basic", "allocations": "default"}},
+                "graphs": {"account": "basic", "allocations": "default", "refunds": "basic",
+                           "disputes": "basic"}},
         }
 
     @classmethod
@@ -102,9 +114,16 @@ class Payment(Revisioned, MojoModel):
             reference=data.get("reference", ""), hold_until=data.get("hold_until"),
             reason=data.get("reason", "")))
 
-    def on_action_return_payment(self, value):
+    def _run_action(self, perms, kind, value, *names):
         from mojo.apps.billing.services import approvals, inputs
+        self.rest_check_permission_or_raise(self.active_request, perms, self)
         fresh_auth.require_fresh(self.active_request, 900)
-        approvals.run_or_ask(self.active_request, "payment_return", self,
-                             **inputs.action(value, "reason"))
+        approvals.run_or_ask(self.active_request, kind, self, **inputs.action(value, *names))
         self.refresh_from_db()
+
+    def on_action_return_payment(self, value):
+        self._run_action("RETURN_PERMS", "payment_return", value, "reason")
+
+    def on_action_refund(self, value):
+        """Send back what an online payment has left, or `amount` of it."""
+        self._run_action("REFUND_PERMS", "refund", value, "amount", "reason")
