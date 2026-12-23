@@ -313,6 +313,7 @@ def _apply(attempt, state):
         else:
             row.provider_ref = state.ref
             row._redirect_url = state.redirect_url
+            row._transaction_ref = state.transaction_ref
             APPLY[state.status](account, row, state)
         if row.status == "submitted" or was == "submitted":
             _save_with_pending(row)

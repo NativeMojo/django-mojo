@@ -7,7 +7,7 @@ from django.db.models.fields.json import KT
 from django.db.models.functions import Cast, Coalesce
 
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import CreditNote
+from mojo.apps.billing.models import CreditNote, Payout
 from mojo.apps.billing.services import inputs, money
 from . import documents
 from .base import AccountingConnector
@@ -91,9 +91,10 @@ def totals(issuer, mode, starts_on, ends_on):
     events, found = _events(issuer, mode, starts_on, ends_on), []
     for kind, (name, sign) in documents.KINDS.items():
         rows = events.filter(kind=kind).order_by()
-        if name == "credit_note":
-            ids = list(rows.values_list("data__credit_note", flat=True))
-            rows, currency, amount = CreditNote.objects.filter(pk__in=ids), "currency", "total_amount"
+        if name in ("credit_note", "payout"):
+            ids = list(rows.values_list(f"data__{name}", flat=True))
+            rows = (CreditNote if name == "credit_note" else Payout).objects.filter(pk__in=ids)
+            currency, amount = "currency", "total_amount" if name == "credit_note" else "amount"
         else:
             currency = "account__currency"
             amount = "invoice__total_amount" if name in ("invoice", "void") else Coalesce(

@@ -178,6 +178,39 @@ def test_one_customer_does_not_hold_another(opts):
     assert _held(books) == [("invoice", 2), ("invoice", 4)], f"only the first waits: {_held(books)}"
 
 
+@th.django_unit_test("accounting queue: a payout goes too, and no customer's trouble holds it")
+def test_payout(opts):
+    from mojo.apps.billing.models import BillingEvent, Payout, PayoutItem
+    from mojo.apps.billing.services import ledger
+    w = bt.World(opts, "que-payout")
+    books, provider = w.books(), w.provider().row
+    w.issued(w.account(mode="test"), 100)
+
+    def pay_out(amount):
+        row = Payout.objects.create(provider=provider, provider_ref=str(amount), amount=amount, currency="USD",
+                                    status="paid", contents="complete", arrives_on="2026-12-04")
+        PayoutItem.objects.create(payout=row, provider_ref="x", kind="payment", gross_amount=amount, fee_amount=0,
+                                  net_amount=amount)
+        ledger.record(None, issuer_id=w.issuer.pk, kind="payout.paid", data={"payout": row.pk, "mode": "test"})
+    pay_out(70)
+    pay_out(80)
+    books.fail_next("refused")
+    _run(books)
+    assert _held(books) == [("payout", 70), ("payout", 80)], f"the bill was refused: {_held(books)}"
+    link = _link(books, event__data__payout=Payout.objects.get(provider=provider, amount=70).pk)
+    boss = w.staff("view_billing")
+    data = boss.get(f"accounting_link/{link.pk}").json["data"]
+    assert (data["event"]["kind"], data["event"]["account"]) == ("payout.paid", None), f"it has no customer: {data}"
+    event = BillingEvent.objects.get(pk=link.event_id)
+    assert boss.get(f"event/{event.pk}").json["data"]["data"]["payout"], "global staff read its event"
+    pay_out(90)
+    pay_out(95)
+    books.fail_next("refused")
+    _run(books)
+    _run(books)
+    assert _held(books) == [("payout", 70), ("payout", 80)], "a later payout waits for one that was refused"
+
+
 @th.django_unit_test("accounting queue: a bill without a code goes, and so do its payment and the next bill")
 def test_empty_code_still_goes(opts):
     w = bt.World(opts, "que-empty")

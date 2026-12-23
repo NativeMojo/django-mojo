@@ -56,9 +56,10 @@ class PaymentAttempt(Revisioned, MojoModel):
 
     WAITS_FOR_TRANSFER = Q(status="action_required") & ~Q(instructions_url="")
 
-    # From the last read, never stored: the page to send the customer to, and
-    # why an answer was not used.
+    # From the last read, never stored: the page to send the customer to, its row in the
+    # provider's balance, and why an answer was not used.
     _redirect_url = None
+    _transaction_ref = ""
     _problem = ""
 
     class Meta:

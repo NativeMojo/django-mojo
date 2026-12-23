@@ -460,6 +460,18 @@ def test_transaction_kinds(opts):
     assert driver.provider.call("list_transactions", now - some, now + some)[0].kind == "other", "and what comes later"
 
 
+@th.django_unit_test("stripe adapter: a customer that somebody deleted at Stripe has no money")
+def test_deleted_customer(opts):
+    driver = Driver()
+    payer = driver.customer()
+    driver.fund(payer, 500)
+    assert driver.provider.call("get_funds", payer, "USD").unused_amount == 500, "it waits there"
+    del driver.stripe.objects[payer]
+    found = driver.provider.call("get_funds", payer, "USD")
+    assert (found.unused_amount, found.reversals, found.kept) == (0, [], []), \
+        f"or one deleted customer would stop every daily check: {found}"
+
+
 @th.django_unit_test("stripe adapter: a guest never sees what the guest before them typed")
 def test_guest_customer_is_emptied(opts):
     driver = Driver()

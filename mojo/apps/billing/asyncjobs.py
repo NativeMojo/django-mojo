@@ -4,8 +4,9 @@ import datetime
 from mojo.apps import jobs
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates
-from mojo.apps.billing.models import AccountingConnection, BillingEvent, ProviderEvent, Refund
-from mojo.apps.billing.services import attempts, events, recurring, refunds, webhooks
+from mojo.apps.billing.models import (
+    AccountingConnection, BillingEvent, BillingProvider, ProviderEvent, Refund)
+from mojo.apps.billing.services import attempts, events, reconcile, recurring, refunds, webhooks
 from mojo.apps.billing.services.accounting import queue
 
 WAIT = datetime.timedelta(minutes=5)
@@ -54,6 +55,17 @@ def sync_accounting(job):
     row = AccountingConnection.objects.filter(pk=job.payload["connection"], is_active=True).first()
     if row is not None:
         queue.run(row)
+
+
+def check_providers(job):
+    """Once a day: one job for each provider whose money can move."""
+    for row in reconcile.due():
+        jobs.publish("mojo.apps.billing.asyncjobs.check_provider", {"provider": row.pk},
+                     max_retries=0, idempotency_key=f"billing-check-{row.pk}-{dates.utcnow():%Y%m%d}")
+
+
+def check_provider(job):
+    reconcile.run(BillingProvider.objects.get(pk=job.payload["provider"]))
 
 
 def sweep(job):

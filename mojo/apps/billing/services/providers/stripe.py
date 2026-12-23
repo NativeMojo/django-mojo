@@ -371,7 +371,12 @@ class StripeProvider(BillingProviderBase):
 
     def get_funds(self, customer_ref, currency):
         currency = currency.lower()
-        cash = self.api.get(f"customers/{customer_ref}/cash_balance")
+        try:
+            cash = self.api.get(f"customers/{customer_ref}/cash_balance")
+        except StripeRefused as err:
+            if err.code == "resource_missing":      # somebody deleted this customer at Stripe
+                return objict(unused_amount=0, reversals=[], kept=[])
+            raise
         reversals, kept = [], []
         for row in self.api.pages(f"customers/{customer_ref}/cash_balance_transactions"):
             if row["currency"] != currency:
