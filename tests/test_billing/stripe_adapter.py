@@ -272,6 +272,16 @@ def test_customer_present(opts):
         driver.provider.call("cancel_payment", state.ref)
         found = driver.provider.call("get_payment", state.ref)
         assert (found.status, found.failure_code) == ("canceled", ""), f"closed, not failed: {found}"
+    # A card was declined, then the customer chose a transfer on the same page. The PaymentIntent
+    # keeps the failed charge.
+    page = driver.start(customer, methods=["card", "bank_transfer"])
+    driver.stripe.pay(driver.stripe.objects[page.ref], CARD, DECLINED)
+    driver.stripe.pay(driver.stripe.objects[page.ref], TRANSFER)
+    assert driver.provider.call("get_payment", page.ref).instructions_url, "it waits for the transfer"
+    driver.provider.call("cancel_payment", page.ref)
+    for _ in range(2):
+        found = driver.provider.call("get_payment", page.ref)
+        assert (found.status, found.failure_code) == ("canceled", ""), f"we closed it, so nothing failed: {found}"
     page = driver.start(customer)
     driver.provider.call("cancel_payment", page.ref)
     assert driver.stripe.objects[page.ref]["status"] == "expired", "an open page is closed as a page"

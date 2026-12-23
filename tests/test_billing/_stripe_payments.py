@@ -71,7 +71,7 @@ class Account:
                 ("POST payment_intents", self._make_intent, INTENT),
                 ("GET payment_intents", self._list("payment_intent"), ("customer", "created[gte]", *PAGING)),
                 ("GET payment_intents/{id}", self._get("payment_intent"), ()),
-                ("POST payment_intents/{id}/cancel", self._cancel, ()),
+                ("POST payment_intents/{id}/cancel", self._cancel, ("cancellation_reason",)),
                 ("POST refunds", self._make_refund,
                  ("payment_intent", "amount", "metadata[*]", "instructions_email")),
                 ("GET refunds", self._list("refund"), ("payment_intent", *PAGING)),
@@ -305,7 +305,7 @@ class Account:
                                    f"{intent['status']}.", code="payment_intent_unexpected_state")
         if intent["status"] == "processing":
             self.objects[intent["latest_charge"]]["status"] = "failed"
-        self._end(intent, None)
+        self._end(intent, params.get("cancellation_reason"))
         return intent
 
     def _end(self, intent, reason):

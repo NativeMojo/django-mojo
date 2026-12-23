@@ -23,6 +23,7 @@ MAX_AGE = 300
 LATER = datetime.timedelta(minutes=30)  # Stripe keeps a page open for at least this long
 EARLIER = datetime.timedelta(hours=1)   # its clock is not ours
 AUTHENTICATION = "authentication_required"
+DEAD = "abandoned"      # why we canceled it, in Stripe's words: it could not be paid any more
 
 DEBIT, TRANSFER = "us_bank_account", "customer_balance"
 TYPES = {"card": "card", "bank_debit": DEBIT, "bank_transfer": TRANSFER}
@@ -262,7 +263,8 @@ class StripeProvider(BillingProviderBase):
             return self._waiting(intent)
         if status == "canceled":
             code = charge.get("failure_code")
-            if code and code != AUTHENTICATION:         # closed by `_dead`
+            # A card that was declined before the customer chose a transfer is still there.
+            if code and intent["cancellation_reason"] == DEAD:
                 return dict(status="failed", failure_code=_failure(
                     {"code": code, "decline_code": (charge["outcome"] or {}).get("reason")}))
             return dict(status="canceled")
@@ -291,7 +293,7 @@ class StripeProvider(BillingProviderBase):
 
     def _close(self, intent_ref):
         try:
-            self.api.post(f"payment_intents/{intent_ref}/cancel")
+            self.api.post(f"payment_intents/{intent_ref}/cancel", cancellation_reason=DEAD)
         except StripeRefused:
             raise ProviderUnavailable()     # it has moved on, so it must be read again
 
