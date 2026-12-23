@@ -47,12 +47,17 @@ Body: _(empty or `{}`)_
       },
       "challenge": "<base64url-challenge>",
       "pubKeyCredParams": [
-        {"type": "public-key", "alg": -7}
+        {"type": "public-key", "alg": -7},
+        {"type": "public-key", "alg": -257}
       ],
-      "timeout": 60000,
-      "excludeCredentials": [],
-      "authenticatorSelection": {},
-      "attestation": "none"
+      "excludeCredentials": [
+        {"type": "public-key", "id": "<base64url-credential-id>"}
+      ],
+      "authenticatorSelection": {
+        "residentKey": "preferred",
+        "userVerification": "preferred",
+        "requireResidentKey": false
+      }
     },
     "expiresAt": "2024-01-01T12:05:00Z"
   }
@@ -60,6 +65,10 @@ Body: _(empty or `{}`)_
 ```
 
 Save `challenge_id` — you'll need it in step 2.
+
+- `pubKeyCredParams` lists every algorithm the server accepts (shortened above).
+- `excludeCredentials` lists the user's passkeys already registered on this host, so the same authenticator isn't registered twice. It is left out when there are none.
+- `authenticatorSelection` asks for a **discoverable** passkey where the authenticator can store one. That lets the user sign in with no username (see [Login Flow](#login-flow)). An authenticator that can't store one still registers a passkey; it then needs a username to sign in. Passkeys registered before this setting still work with a username.
 
 ### Step 2 — Call the Browser API
 
@@ -194,7 +203,10 @@ Origin: https://your-app.example.com
 }
 ```
 
-`username` can be a username or email address.
+`username` can be a username or email address. Leave it out (send `{}`) for a
+discoverable sign-in: `allowCredentials` then comes back empty and the browser
+offers every passkey it holds for this host. Only discoverable passkeys show
+up there; a passkey that isn't discoverable still needs the username.
 
 **Response:**
 
@@ -208,13 +220,10 @@ Origin: https://your-app.example.com
       "challenge": "<base64url-challenge>",
       "allowCredentials": [
         {
-          "id": "<base64url-credential-id>",
           "type": "public-key",
-          "transports": ["internal"]
+          "id": "<base64url-credential-id>"
         }
-      ],
-      "timeout": 60000,
-      "userVerification": "preferred"
+      ]
     },
     "expiresAt": "2024-01-01T12:05:00Z"
   }
