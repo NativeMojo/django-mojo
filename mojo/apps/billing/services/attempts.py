@@ -15,7 +15,8 @@ from mojo.apps.billing.errors import BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt, PaymentMethod
 from mojo.apps.billing.models.payment_attempt import AUTOPAY, GUEST, STAFF
 from mojo.apps.billing.services import disputes, inputs, ledger, methods, providers, refunds, taxes
-from mojo.apps.billing.services.providers.base import METHODS, ProviderRefused, ProviderUnavailable
+from mojo.apps.billing.services.providers.base import (
+    METHODS, TRANSFER_DETAILS, ProviderRefused, ProviderUnavailable)
 
 EXPIRES = datetime.timedelta(minutes=30)
 RETRY = datetime.timedelta(minutes=5)       # nobody knows yet, or it has expired
@@ -287,6 +288,19 @@ def refresh(attempt):
         except BillingError:
             pass
     return attempt
+
+
+def transfer_details(invoice):
+    """The bank details for the transfer this invoice waits for: `bank_name`, `account_holder`,
+    `routing_number`, `account_number` and `reference`. None when the provider only has the page
+    that `waiting_transfer()` names. They are read from the provider each time and never stored,
+    so keep them out of your own logs too."""
+    attempt = PaymentAttempt.objects.select_related("provider").filter(
+        PaymentAttempt.WAITS_FOR_TRANSFER, invoice=invoice).first()
+    if attempt is None:
+        raise BillingError("wrong_state", "This invoice waits for no bank transfer")
+    found = providers.connect(attempt.provider).call("get_transfer_details", attempt.provider_ref)
+    return found and {name: found.get(name) or "" for name in TRANSFER_DETAILS}
 
 
 def due(now=None):

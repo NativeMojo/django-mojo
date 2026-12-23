@@ -214,6 +214,7 @@ Standard refusals from the framework are unchanged: `error` and `code`, where `c
 | [Pay-by-link](#pay-by-link) | There is no signed-in caller |
 | Printing from the customer pages | The answer is a link, not a record |
 | `preview`, `options` and the three `accounting/` reads | They save nothing and have no record |
+| The bank details for a transfer | They are read from the provider and never stored, so that no graph, list or export can show them |
 | Autopay, approving a charge and ending a plan on the customer pages | They are the customer's own decisions. Staff can only stop autopay. |
 
 ## Customer pages
@@ -223,7 +224,7 @@ These are for a customer looking at their own account. They use thin handlers of
 | Permission on the group | Allows |
 |---|---|
 | `view_account_billing` | See accounts, issued and void invoices with their payments and credit notes, how an online payment is doing, masked saved methods, subscriptions, the next invoice and autopay. Print an invoice or receipt. |
-| `pay_account_billing` | Pay an invoice online or with the account's credit. Save, choose and remove payment methods. Turn autopay on and off, and approve a charge that waits. It does not open the pages that only read, so give `view_account_billing` with it. |
+| `pay_account_billing` | Pay an invoice online or with the account's credit. See the bank details for a transfer. Save, choose and remove payment methods. Turn autopay on and off, and approve a charge that waits. It does not open the pages that only read, so give `view_account_billing` with it. |
 | `change_account_plan` | End a subscription, when the issuer's `customer_can_cancel` is on. Later, #14835: change the plan or the quantity. |
 
 - The server finds the accounts from the caller: the active groups a person is a direct member of, or the group an API key belongs to. It never takes an account from a `group` parameter. Someone in several groups picks from the accounts already found for them.
@@ -286,6 +287,7 @@ How it works is in [providers.md](providers.md).
 
 - The browser never sends a currency, provider or account reference. A signed-in customer may ask to pay part of an invoice, and the server requires more than zero and no more than the balance.
 - Card and bank details are typed on the provider's page. They never reach the project.
+- The bank details that a customer sends a [transfer](providers.md#bank-transfers) to are the business's own at the provider. `my/transfer` gives them to who may pay the invoice, and `transfer` to staff with a permission that reads it. Billing never stores or logs them.
 - `return_url` must be on the issuer's `return_origins`, or be the page of our own pay links. No open redirects.
 - Money is recorded only from a fresh read of the provider. The provider's account, mode, customer, our reference, the amount and the currency must all match the attempt.
 - The provider's mode and account are checked when keys are saved. Test keys are refused in `live` rows, and live keys in `test` rows.

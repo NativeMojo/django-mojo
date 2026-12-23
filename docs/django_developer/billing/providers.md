@@ -49,6 +49,15 @@ attempt.waiting_transfer()      # {"url": "https://...", "waits_until": "2027-01
 
 `url` is the provider's page with the bank details. Open it in a new tab: it has no way back. That is why the provider's own page and form never offer a bank transfer. When money that this customer sent earlier covers the bill, it is paid at once, and there is nothing to wait for.
 
+To show the bank details on the project's own page, ask for them each time that page is shown:
+
+```python
+attempts.transfer_details(bill)
+# {"bank_name": "...", "account_holder": "...", "routing_number": "...", "account_number": "...", "reference": "..."}
+```
+
+It is `None` when the provider only has its page, so keep the link as the fallback. Billing never stores these, and they are in no graph, list, export or event. From the browser it is `my/transfer/<invoice uuid>` for somebody who may pay the invoice, and `transfer/<invoice id>` for staff who can read it. Both are refused with `not_supported` while `MOJO_SENSITIVE_BODY_PATHS` does not cover the billing path. An endpoint of your own that passes them on needs its path in that setting too, or they end up in the request log.
+
 A transfer can take weeks, so the attempt stays `action_required` with an end of its own: the last moment of the due date plus `transfer_wait_days`, or of today plus those days when the bill is late.
 
 - The bill stays open and payable. A new payment, a credit note, a void or a payment that staff record closes the transfer first, as any [open payment](calls.md#an-open-online-payment). Autopay does not start beside it.
@@ -413,6 +422,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | `save_method` | `remove_method(ref)` | Nothing. No error when it is already gone. |
 | `refund` | `refund(reference, payment_ref, amount, currency, email)` | Nothing. No error means accepted. `get_payment` says what became of it. |
 | `bank_transfer` | `start_transfer(reference, customer_ref, amount, currency, description, guest=False)` | A payment state. It waits with an `instructions_url`, or has `succeeded` when money that this customer sent earlier covers it. |
+| `bank_transfer` | `get_transfer_details(ref)` | Where to send a transfer that is waited for: `bank_name`, `account_holder`, `routing_number`, `account_number` and `reference`. Leave out what the provider does not say. `None` when it has only the page, or waits no more. |
 | `bank_transfer` | `get_funds(customer_ref, currency)` | Money sent by bank transfer: `unused_amount`, which no payment has taken; `reversals`, taken back by the bank after a payment had used it; `kept`, moved to the business unused |
 | `bank_transfer` | `charge_funds(reference, customer_ref, amount, currency, description)` | A payment state, paid from that unused money. With less than `amount` it takes nothing: `insufficient_funds`. |
 | `transactions` | `list_transactions(since, until)` | What moved the balance: rows with `kind`, `gross`, `fee` and `net` |

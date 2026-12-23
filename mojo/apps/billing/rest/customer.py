@@ -7,7 +7,7 @@ from mojo.apps.billing.errors import BillingError, billing_errors
 from mojo.apps.billing.models import (
     BillingAccount, Invoice, PaymentAttempt, PaymentMethod, Subscription)
 from mojo.apps.billing.services import (
-    attempts, autopay, inputs, methods, payments, providers, subscriptions, taxes)
+    attempts, autopay, inputs, keys, methods, payments, providers, subscriptions, taxes)
 from mojo.apps.billing.services.customer import (
     CHANGE, PAY, VIEW, accounts, chosen, find, invoices, overview)
 
@@ -109,6 +109,16 @@ def on_my_payment(request, uuid):
     mine = PaymentAttempt.objects.filter(account__in=accounts(request, VIEW))
     attempt = attempts.refresh(find(mine, uuid))
     return {"status": True, "data": attempt.to_dict("customer")}
+
+
+@md.GET('my/transfer/<str:uuid>')
+@md.requires_auth()
+@billing_errors
+def on_my_transfer(request, uuid):
+    """Where to send the bank transfer that an invoice waits for. Only for who may pay it."""
+    invoice = find(invoices(request, PAY), uuid)
+    keys.require_private_bodies()
+    return {"status": True, "data": attempts.transfer_details(invoice)}
 
 
 @md.GET('my/methods')

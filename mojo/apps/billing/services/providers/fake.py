@@ -33,6 +33,8 @@ OUTCOMES = {
 }
 PAYS = ("declined", "submitted", "succeeded", "failed")     # the customer chose what to pay with
 PAID_WITH = {"card": "card", "bank": "bank_debit"}
+TRANSFER_TO = {"bank_name": "Test Bank", "account_holder": "Test Business",
+               "routing_number": "110000000", "account_number": "000123456789"}
 SHOWN = {"card": {"brand": "visa", "last4": "4242"}, "bank": {"brand": "Test Bank", "last4": "6789"}}
 
 
@@ -421,6 +423,12 @@ class FakeProvider(BillingProviderBase):
                 self.sandbox.use_funds(row)
                 self.sandbox.put("payments", row.ref, row)
             return self._state(row)
+
+    def get_transfer_details(self, ref):
+        row = self.sandbox.payment(ref)
+        if row.status != "action_required" or not row.is_transfer:
+            return None
+        return objict(TRANSFER_TO, reference=row.ref[-12:].upper())
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,
                             description, return_url):

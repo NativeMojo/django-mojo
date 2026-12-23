@@ -6,8 +6,8 @@ Billing accounts, plans and subscriptions, invoices, discounts, shipping, tax, c
 
 | For | Endpoints |
 |---|---|
-| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`tax_exemption`, `tax_record`](#tax), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
-| Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
+| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`tax_exemption`, `tax_record`](#tax), [`transfer/<id>`](#bank-transfers), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
+| Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/transfer/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
 | Whoever has a pay link | [`pay`, `guest/invoice`, `guest/pay`, `guest/payment`](#pay-by-link) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
 
@@ -141,6 +141,7 @@ An invoice with `mode` `test` is not a real bill. Mark it clearly.
 |---|---|---|
 | `POST /api/billing/my/pay/<invoice uuid>` | `pay_account_billing` | Start a payment |
 | `GET /api/billing/my/payment/<payment uuid>` | `view_account_billing` | How it is doing |
+| `GET /api/billing/my/transfer/<invoice uuid>` | `pay_account_billing` | The bank details for a [transfer](#bank-transfers) it waits for |
 
 The full invoice has `pay_with`, the ways to pay its balance now: some of `card`, `bank_debit` and `bank_transfer`. Show a pay button for a card or a bank debit, and a second one for a [bank transfer](#bank-transfers), which needs no page. To give the card and the bank debit a button each, send the `pay_with` of the one they pressed. The list is empty, and `can_pay_online` is `false`, while money is on its way, while autopay is charging it, while a payment needs a person, or when the business takes no online payment of this amount. The list says how the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
 
@@ -315,6 +316,24 @@ When money that they sent earlier covers it, `status` is `cleared` at once. Othe
 - They can still pay in another way. Before they do, say: "A bank transfer is expected for this invoice. If you have sent it, do not pay again." Starting a payment ends the transfer.
 - After `waits_until` billing stops waiting, and `transfer` is `null`.
 - Money that arrives too late, or twice, is not lost and is not credit. The business sees it and decides.
+
+**To show the bank details on your own page**, instead of the link, ask for them while the invoice has a `transfer`:
+
+```
+GET /api/billing/my/transfer/<invoice uuid>
+```
+
+```json
+{"status": true, "data": {
+  "bank_name": "Test Bank", "account_holder": "Test Business", "routing_number": "110000000",
+  "account_number": "000123456789", "reference": "4F2A90C1D7E3"}}
+```
+
+- Show all five. A bank asks for the `account_holder`, and the `reference` is how the money finds this invoice. One that the provider does not say is empty.
+- `data` is `null` when the provider has only its own page, or when the money arrived a moment ago. Read the invoice again, and show the link if it still has a `transfer`.
+- 409 `wrong_state`: the invoice waits for no transfer. 503 `provider_unavailable`: show the link, or try again.
+- Only somebody who may pay the invoice gets them. Billing asks the provider each time and stores nothing, so they are in no other answer, list or export. Do not store or log them either.
+- Staff who can read the invoice use `GET /api/billing/transfer/<invoice id>`, with the same answer. A [pay link](#pay-by-link) gives only the link.
 
 `POST /api/billing/my/use_credit/<invoice uuid>` pays from the account's `credit_amount` instead. It needs `pay_account_billing` and an `idempotency_key`. Without `amount` it uses as much as it can. It returns the full invoice.
 
@@ -913,7 +932,7 @@ When the issuer has a `second_approval_amount`, these can wait for another perso
 | `amount`, `currency` | |
 | `failure_code` | `declined`, `insufficient_funds`, `expired_card`, `method_unusable` (this card or bank account can never be charged again), `canceled`, `other`, or empty. `action_required` when the customer's bank stopped an automatic charge. |
 | `source` | `autopay` for an automatic charge, `guest` for one from a [pay link](#pay-by-link), `staff` for a `use_transfer`, otherwise empty |
-| `transfer` | The bank transfer it waits for, or `null`: `url`, `waits_until`, `missing_amount` |
+| `transfer` | The bank transfer it waits for, or `null`: `url`, `waits_until`, `missing_amount`. The [bank details](#bank-transfers) are a call of their own. |
 | `provider_ref` | What the provider calls it |
 | `paid_with`, `brand`, `last4` | What the customer chose to pay with, as on the payment. Also while the money is on its way, and after it failed. |
 | `expires_at`, `checked_at` | When its page ends, and when the provider was last asked |

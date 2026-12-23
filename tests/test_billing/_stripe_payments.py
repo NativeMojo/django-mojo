@@ -17,6 +17,8 @@ import time
 from tests.test_billing._stripe_stand_in import PAGING, StandIn, StripeError, new_id, page as one_page
 
 CARD, DEBIT, TRANSFER = "card", "us_bank_account", "customer_balance"
+BANK = {"bank_name": "US Test Bank", "account_holder_name": "Test Business", "account_type": "checking",
+        "bank_address": {"country": "US"}, "account_holder_address": {"country": "US"}}
 SHOWN = {
     CARD: {"last4": "4242", "brand": "visa", "exp_month": 12, "exp_year": 2040},
     DEBIT: {"last4": "6789", "bank_name": "TEST BANK"}, TRANSFER: {}}
@@ -341,6 +343,12 @@ class Account:
             intent.update(status="requires_action", next_action={
                 "type": "display_bank_transfer_instructions", "display_bank_transfer_instructions": {
                     "amount_remaining": intent["amount"], "currency": intent["currency"],
+                    "type": "us_bank_transfer", "reference": f"REF{intent['id'][-8:].upper()}",
+                    "financial_addresses": [
+                        {"type": "swift", "supported_networks": ["swift"], "swift": {
+                            **BANK, "account_number": "999", "swift_code": "TESTUS00"}},
+                        {"type": "aba", "supported_networks": ["ach", "us_domestic_wire"], "aba": {
+                            **BANK, "account_number": "11119987600453127", "routing_number": "999999999"}}],
                     "hosted_instructions_url": f"https://payments.stripe.com/bank_transfers/instructions/{intent['id']}"}})
             self._apply(intent)
         elif kind == DEBIT:

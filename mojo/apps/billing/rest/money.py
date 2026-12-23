@@ -1,6 +1,18 @@
 import mojo.decorators as md
 from mojo.apps.billing.errors import billing_errors
-from mojo.apps.billing.models import Dispute, Payout, PayoutItem, Refund
+from mojo.apps.billing.models import Dispute, Invoice, Payout, PayoutItem, Refund
+from mojo.apps.billing.services import attempts, keys
+
+
+@md.GET('transfer/<int:pk>')
+@md.requires_auth()
+@billing_errors
+def on_transfer(request, pk):
+    """Where the customer sends the bank transfer that invoice `pk` waits for."""
+    invoice = Invoice.get_instance_or_404(pk)
+    Invoice.rest_check_permission_or_raise(request, "VIEW_PERMS", invoice)
+    keys.require_private_bodies()
+    return {"status": True, "data": attempts.transfer_details(invoice)}
 
 
 @md.URL('refund')

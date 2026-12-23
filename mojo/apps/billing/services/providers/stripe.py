@@ -218,6 +218,18 @@ class StripeProvider(BillingProviderBase):
             payment_method_data={"type": TRANSFER},
             payment_method_options={TRANSFER: OPTIONS[TRANSFER]})
 
+    def get_transfer_details(self, ref):
+        intent = self.api.get(f"payment_intents/{ref}")
+        transfer = (intent["next_action"] or {}).get("display_bank_transfer_instructions")
+        for row in transfer["financial_addresses"] if transfer else ():
+            if row["type"] == "aba":        # the others are for a sender abroad
+                bank = row["aba"]
+                return objict(
+                    bank_name=bank["bank_name"], account_holder=bank.get("account_holder_name"),
+                    routing_number=bank["routing_number"], account_number=bank["account_number"],
+                    reference=transfer["reference"])
+        return None
+
     def charge_funds(self, reference, customer_ref, amount, currency, description):
         state = self.start_transfer(reference, customer_ref, amount, currency, description)
         if state.status != "succeeded":

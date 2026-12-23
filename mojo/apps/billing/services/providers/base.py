@@ -18,16 +18,17 @@ NEEDS = {       # method: the capability it belongs to. Any other is required.
     "start_save_method": "save_method", "list_methods": "save_method",
     "remove_method": "save_method",
     "refund": "refund",
-    "start_transfer": "bank_transfer", "get_funds": "bank_transfer", "charge_funds": "bank_transfer",
+    "start_transfer": "bank_transfer", "get_transfer_details": "bank_transfer", "get_funds": "bank_transfer", "charge_funds": "bank_transfer",
     "list_transactions": "transactions",
     "list_payouts": "payouts", "get_payout_items": "payouts",
 }
 # With live payments off, what was started before can still be read and canceled.
 STARTS = {"create_customer", "start_payment", "start_transfer", "charge_saved_method",
           "start_save_method", "refund", "charge_funds"}
-READS = {"get_payment", "find_payment", "list_methods", "get_funds", "list_transactions",
-         "list_payouts", "get_payout_items"}
+READS = {"get_payment", "find_payment", "list_methods", "get_transfer_details", "get_funds",
+         "list_transactions", "list_payouts", "get_payout_items"}
 METHODS = ("card", "bank_debit")        # what a page can offer. A `bank_transfer` needs no page.
+TRANSFER_DETAILS = ("bank_name", "account_holder", "routing_number", "account_number", "reference")
 METHOD_KINDS = ("card", "bank", "other")
 FAILURES = {
     "declined": "The payment was declined",
@@ -188,6 +189,12 @@ class BillingProviderBase:
         """Ask for a bank transfer. It waits with an `instructions_url`, or is paid at once
         from money this customer sent earlier. The same `reference` never asks twice. A `guest`
         is as in `start_payment`."""
+        raise NotImplementedError
+
+    def get_transfer_details(self, ref):
+        """TRANSFER_DETAILS of a bank transfer that is waited for: where the customer sends the
+        money, and the `reference` that finds it. What the provider does not say is empty. None
+        when it only has the page behind `instructions_url`, or waits no more."""
         raise NotImplementedError
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,

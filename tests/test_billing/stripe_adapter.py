@@ -209,6 +209,14 @@ def test_transfer(opts):
     found = driver.provider.call("find_payment", reference, payer, since)
     assert found.instructions_url and found.ref == suite.transfer(driver, payer, reference).ref, f"found again: {found}"
     assert len(driver.stripe.rows("payment_intent")) == 1 and not driver.stripe.rows("checkout.session"), "one, no page"
+    where = driver.provider.call("get_transfer_details", found.ref)
+    assert where == {
+        "bank_name": "US Test Bank", "account_holder": "Test Business", "routing_number": "999999999",
+        "account_number": "11119987600453127", "reference": f"REF{found.ref[-8:].upper()}"}, \
+        f"the account for a sender in the country, and nothing else of it: {where}"
+    asked = driver.stripe.objects[found.ref]["next_action"]["display_bank_transfer_instructions"]
+    asked["financial_addresses"].pop()
+    assert driver.provider.call("get_transfer_details", found.ref) is None, "without one there is only the page"
 
 
 @th.django_unit_test("stripe adapter: the page to save a method")

@@ -370,7 +370,7 @@ def check_transfer(driver):
     provider = driver.provider
     if "bank_transfer" not in provider.capabilities:
         return
-    from mojo.apps.billing.services.providers.base import ProviderRefused
+    from mojo.apps.billing.services.providers.base import TRANSFER_DETAILS, ProviderRefused
     customer, reference = _customer(driver), uuid.uuid4().hex
     waiting = transfer(driver, customer, reference)
 
@@ -386,7 +386,14 @@ def check_transfer(driver):
     for again in (transfer(driver, customer, reference), _find(driver, reference, customer), read()):
         assert (again.ref, again.instructions_url) == (waiting.ref, waiting.instructions_url), \
             f"asked for twice, or found again, it is the same one: {again}"
+    def details(ref):
+        return provider.call("get_transfer_details", ref)
+    where = details(waiting.ref)
+    assert where is None or (set(where) == set(TRANSFER_DETAILS) and where.account_number and where.reference), \
+        f"where to send it, or nothing when it only has its page: {where and set(where)}"
+    assert where == details(waiting.ref), "the same each time"
     driver.fund(customer, 1000)
+    assert details(waiting.ref) == where, "and for the rest of a short one"
     assert (read().status, read().received_amount, read().cleared_at) == ("action_required", 1000, None), \
         f"a short one still waits: {read()}"
     driver.fund(customer, 300)
@@ -394,6 +401,7 @@ def check_transfer(driver):
     assert (paid.status, paid.method_kind, paid.instructions_url) == ("succeeded", "bank", None), f"now paid: {paid}"
     assert paid.cleared_at.tzinfo is not None and paid.transaction_ref, f"with a time: {paid}"
     _check_paid_with(driver, paid, "bank_transfer")
+    assert details(paid.ref) is None, "nobody should send money for one that is paid"
     assert _funds(driver, customer).unused_amount == 50, "what was too much waits for the next one"
     second = transfer(driver, customer)
     assert (second.received_amount, _funds(driver, customer).unused_amount) == (50, 0), \
@@ -405,6 +413,7 @@ def check_transfer(driver):
         f"the one that waited longest goes first: {found}"
     provider.call("cancel_payment", third.ref)
     assert provider.call("get_payment", third.ref).status == "canceled", "a waiting one can be closed"
+    assert details(third.ref) is None, "nor for one that is closed"
     assert _funds(driver, customer).unused_amount == 100, "and its money is free again"
     assert _raises(ProviderRefused, provider.call, "cancel_payment", second.ref), "a paid one cannot"
     driver.fund(customer, 1150)

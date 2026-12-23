@@ -496,3 +496,80 @@ def test_who_may(opts):
     got = w.key(group, "manage_billing").post(f"invoice/{bill.pk}", {"use_transfer": bt.action(bill)})
     assert got.status_code == 200 and got.json["data"]["balance_amount"] == 2000, f"a key of the group may: {got.json}"
     bt.assert_books(account)
+
+
+NUMBER = "000123456789"         # the fake bank's account
+
+
+@th.django_unit_test("bank details: read from the provider while the transfer is waited for, and kept nowhere")
+def test_details(opts):
+    from mojo.apps.billing.models import BillingEvent, PaymentAttempt
+    from mojo.apps.billing.services import attempts
+    w, sandbox, account = _world(opts, "trf-where")
+    bill = w.issued(account, 5000)
+    assert bt.refusal(attempts.transfer_details, bill) == "wrong_state", "nothing is waited for"
+    w.start(bill)
+    assert bt.refusal(attempts.transfer_details, bill) == "wrong_state", "nor with a page open"
+    attempt = _choose(w, bill)
+    where = attempts.transfer_details(bill)
+    assert where == {
+        "bank_name": "Test Bank", "account_holder": "Test Business", "routing_number": "110000000",
+        "account_number": NUMBER, "reference": attempt.provider_ref[-12:].upper()}, f"all a bank asks for: {where}"
+    sandbox.fund(attempt.customer.provider_ref, 2000)
+    attempts.sync(attempt)
+    assert attempts.transfer_details(bill) == where, "the rest goes to the same place"
+    stored = [list(model.objects.filter(account=account).values()) for model in (PaymentAttempt, BillingEvent)]
+    assert not any(value in str(stored) for value in (NUMBER, where["reference"])), "billing keeps none of it"
+    sandbox.fail_next("get_transfer_details", "timeout_before")
+    assert bt.refusal(attempts.transfer_details, bill) == "provider_unavailable", "try again"
+    sandbox.fund(attempt.customer.provider_ref, 3000)
+    assert attempts.transfer_details(bill) is None, "paid a moment ago: nobody should send more"
+    attempts.sync(attempt)
+    assert _owes(bill) == ("paid", 0) and bt.refusal(attempts.transfer_details, bill) == "wrong_state", "and it is over"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("bank details: only for who may pay the invoice and for staff, and in no log or list")
+def test_details_access(opts):
+    from django.db.models import Q
+    from mojo.apps.logit.models import Log
+    w, sandbox, _ = _world(opts, "trf-see")
+    see, pay = "view_account_billing", "pay_account_billing"
+    top = w.group()
+    group, person = w.group(top), w.user()
+    account, own = w.account(group, mode="test"), w.account(user=person, mode="test")
+    bill, theirs = w.issued(account, 5000), w.issued(own, 5000)
+    for row in (bill, theirs):
+        _choose(w, row)
+    payer, viewer = w.signed_in(w.member(group, pay)), w.staff("view_billing")
+    mine, staff = f"my/transfer/{bill.uuid}", f"transfer/{bill.pk}"
+    for who, caller, path in (
+            ("who may pay it", payer, mine), ("a key that may", w.key(group, pay), mine),
+            ("a person, for their own", w.signed_in(person), f"my/transfer/{theirs.uuid}"),
+            ("staff", viewer, staff), ("who records payments", w.staff("record_payments"), staff),
+            ("staff of this business", w.signed_in(w.member(top, "manage_billing")), staff),
+            ("its own key", w.key(group, "view_billing"), staff)):
+        got = caller.get(path)
+        assert got.status_code == 200 and got.json["data"]["account_number"] == NUMBER, f"{who}: {got.status_code}"
+    for who, caller, path in (
+            ("who may only look", w.signed_in(w.member(group, see)), mine),
+            ("a parent's member", w.signed_in(w.member(top, see, pay)), mine),
+            ("another customer", w.signed_in(w.member(w.group(), see, pay)), mine),
+            ("somebody's own invoice", payer, f"my/transfer/{theirs.uuid}"),
+            ("staff, on the customer's page", viewer, mine),
+            ("a draft", payer, f"my/transfer/{w.draft(account).uuid}"),
+            ("the customer, on the staff's", w.signed_in(w.member(group, see, pay)), staff),
+            ("staff of another business", w.signed_in(w.member(w.group(), *bt.STAFF)), staff),
+            ("who only sends refunds", w.staff("refund_payments"), staff),
+            ("nobody", bt.Caller(opts.client, "nope"), staff), ("nobody at all", bt.Caller(opts.client, "nope"), mine)):
+        got = caller.get(path)
+        assert got.status_code in (401, 403, 404) and NUMBER not in str(got.response), f"{who}: {got.status_code}"
+    assert bt.answer(payer.get(f"my/transfer/{w.issued(account).uuid}")) == (409, "wrong_state"), "none is waited for"
+    boss = w.staff()
+    for path in ("invoice", f"invoice/{bill.pk}", "attempt", "event", "account"):
+        for fields in ({}, {"graph": "default"}, {"download_format": "csv"}):
+            got = boss.get(path, **fields)
+            assert got.status_code == 200 and NUMBER not in str(got.response), f"{path} {fields} shows it"
+    found = Log.objects.filter(Q(log__contains=NUMBER) | Q(payload__contains=NUMBER))
+    assert not found.exists(), f"it is in the log: {list(found.values_list('path', 'kind'))[:3]}"
+    assert Log.objects.filter(path__endswith=mine).exists(), "the call itself is in the log, or this proves nothing"

@@ -5,6 +5,7 @@ page does it. Pressing Pay, and the form in Stripe's email about a refund, need 
 """
 import datetime
 import os
+import re
 import time
 import uuid
 
@@ -236,11 +237,14 @@ def test_card_and_debit(opts):
 def test_transfer(opts):
     shop = Shop()
     customer = shop.customer()
-    ref, _ = shop.transfer(customer, 5000)
+    ref, code = shop.transfer(customer, 5000)
     state = shop.call("get_payment", ref)
     assert (state.status, state.method_kind, state.received_amount) == ("action_required", "bank", 0), f"{state}"
     assert state.instructions_url.startswith("https://") and not state.redirect_url, f"where to send it: {state}"
     assert _paid_with(state) == ("bank_transfer", "", ""), f"only that it is a transfer: {state}"
+    where = shop.call("get_transfer_details", ref)
+    assert all(where.values()) and where.reference == code, f"each of them is there: {[k for k, v in where.items() if not v]}"
+    assert re.fullmatch("[0-9]{9}", where.routing_number) and where.account_number.isdigit(), "as a bank in the US wants it"
     shop.fund(customer, 3000)
     state = shop.read(ref, lambda state: state.received_amount == 3000, "a part arrives")
     assert state.status == "action_required", "and the rest is still waited for"
