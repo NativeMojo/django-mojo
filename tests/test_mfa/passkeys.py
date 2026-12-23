@@ -108,6 +108,41 @@ def test_passkey_seed_portal1(opts):
     opts.portal1_credential_id = credential["credential_id"]
 
 
+@th.django_unit_test("register begin asks for a discoverable credential (#7191)")
+def test_passkey_register_begin_discoverable(opts):
+    """Register begin must request residentKey/userVerification 'preferred'.
+
+    Without authenticatorSelection a security key makes a non-discoverable
+    credential, which username-less "Sign in with a passkey" can't find.
+    """
+    assert opts.client.login(TEST_USER, TEST_PASSWORD), "Login failed"
+    opts.client.headers["Origin"] = PORTAL1_ORIGIN
+    resp = opts.client.post("/api/account/passkeys/register/begin", {})
+
+    assert resp.status_code == 200, f"Unexpected status {resp.status_code}"
+    selection = resp.response.data.publicKey.get("authenticatorSelection")
+    assert selection, "register begin sent no authenticatorSelection"
+    assert dict(selection) == {
+        "residentKey": "preferred",
+        "userVerification": "preferred",
+        "requireResidentKey": False,
+    }, f"Unexpected authenticatorSelection: {dict(selection)}"
+
+
+@th.django_unit_test("register begin still excludes the user's existing passkey (#7191)")
+def test_passkey_register_begin_excludes_existing(opts):
+    """excludeCredentials must still list the passkey already on this portal."""
+    assert opts.portal1_credential_id, "Portal1 passkey not seeded"
+    assert opts.client.login(TEST_USER, TEST_PASSWORD), "Login failed"
+    opts.client.headers["Origin"] = PORTAL1_ORIGIN
+    resp = opts.client.post("/api/account/passkeys/register/begin", {})
+
+    assert resp.status_code == 200, f"Unexpected status {resp.status_code}"
+    excluded = resp.response.data.publicKey.get("excludeCredentials") or []
+    ids = [c.id for c in excluded]
+    assert opts.portal1_credential_id in ids, f"Existing passkey not excluded: {ids}"
+
+
 @th.django_unit_test("portal1: login begin returns allowCredentials")
 def test_passkey_login_begin_portal1(opts):
     """Login begin should return portal1 passkey in allowCredentials."""
@@ -238,6 +273,24 @@ def test_list_all_passkeys(opts):
     rp_ids = {p.rp_id for p in passkeys}
     assert "portal1.test" in rp_ids, "Should have portal1 passkey"
     assert "portal2.test" in rp_ids, "Should have portal2 passkey"
+
+
+@th.django_unit_test("rp_id is in the basic and default passkey graphs (#7191)")
+def test_passkey_graphs_include_rp_id(opts):
+    """Account pages show which host each passkey works on from rp_id."""
+    from mojo.apps.account.models import Passkey
+
+    for graph in ("basic", "default"):
+        fields = Passkey.RestMeta.GRAPHS[graph]["fields"]
+        assert "rp_id" in fields, f"rp_id missing from the {graph} graph"
+
+    assert opts.client.login(TEST_USER, TEST_PASSWORD), "Login failed"
+    opts.client.headers["Origin"] = PORTAL1_ORIGIN
+    resp = opts.client.get("/api/account/passkeys", params={"graph": "basic"})
+    assert resp.status_code == 200, f"Unexpected status {resp.status_code}"
+    rows = getattr(resp.response, "data", None) or []
+    assert rows, f"No passkeys in basic graph response: {resp.response}"
+    assert all(row.rp_id for row in rows), "basic graph row without rp_id"
 
 
 @th.django_unit_test("user can disable passkey")
