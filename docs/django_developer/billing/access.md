@@ -29,7 +29,7 @@ The billing app protects its own records. The framework knows nothing about bill
 
 The normal framework rules decide. A project tightens them with two settings the framework already has, `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`.
 
-**Billing takes live money only when both of them name the five staff permissions.** An account belongs to the paying customer's group, and groups can manage their own members and keys. So the project says first who may give these out:
+**Billing takes live money only when both of them name the five staff permissions, and the one for keys also names `groups`, `manage_groups`, `users` and `manage_users`.** An account belongs to the paying customer's group, and groups can manage their own members and keys. So the project says first who may give these out:
 
 ```python
 MEMBER_PERMS_PROTECTION = {
@@ -51,13 +51,14 @@ APIKEY_PERMS_PROTECTION = {
 - Put them in the settings file, beside what the project already protects there. A database setting can add a name, but anyone who may edit settings can take it out again.
 - `sys.` asks for a global permission of whoever gives it. Billing only looks whether each name is there. What it asks for is the project's choice. The one above leaves it to the people who manage all users or all groups, who can always give these. With `sys.manage_billing`, whoever sends the invoices could also give out `record_payments` in a group they belong to.
 - To give a member, or a customer's or partner's key, a protected permission, staff need global `manage_users` or `manage_groups`, or must be a member of that group (or one above it) and also meet the requirement.
-- The key setting also names the four permissions that let a key manage members and other keys, so staff give those out too. `set_keys` does not ask for these four: add them yourself.
-- **The settings take nothing away.** They count from the next change on. So look once which members and keys hold one of the names already, and remove what they should not have.
+- The four extra names let a key manage members and other keys, so staff give those out too. A group that made such keys itself now asks staff for a new one.
+- **The settings take nothing away.** They count from the next change on. So look once which members and keys hold one of the names already, the ones that are switched off included, and remove what they should not have.
+- When someone no longer needs a staff permission, take it away. Do not only switch off the member or the key.
 - Whoever manages a group can read its keys. So a key with staff permissions belongs to a partner's group or your own, above the customers' groups.
 - Leave the five out of `USER_PERMS_PROTECTION`. Without an entry, a global permission can only be given by someone with `users` or `manage_users`. An entry replaces that rule.
 - Customers need only `view_account_billing`, and `pay_account_billing` for whoever pays. `view_billing` shows internal notes and events.
 
-**Until then,** calls on a live account are refused with `not_supported`: recording a payment, issuing, credit, discounts, a new subscription, and everything a provider would start. The [billing run](calls.md#the-billing-run) does nothing for the account and files `billing:run_failed`, once a day. A `live` provider takes no keys, and the answer to `set_keys` says which names are missing. So does the server's log, when a payment or an invoice is refused. Test accounts need none of this.
+**Until then,** calls on a live account are refused with `not_supported`: recording a payment, issuing, credit, discounts, a new subscription, and everything a provider would start. The [billing run](calls.md#the-billing-run) does nothing for the account and files `billing:run_failed`, once a day. A `live` provider takes no keys, and the answer to `set_keys` says which names are missing in which setting. So does the server's log, when a payment or an invoice is refused. Test accounts need none of this.
 
 These always work: reading, turning autopay off, stopping a pay link, and recording what a provider says about money it took or sent back. So does ending a subscription that has started. An end on a later day is carried out by the billing run, once the project is set up.
 

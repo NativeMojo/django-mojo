@@ -836,7 +836,7 @@ Later: `subscription.changed` and `subscription.change_scheduled` (#14835), and 
 |---|---|---|
 | `BILLING_EMAIL_ENABLED` | `False` | Send [customer emails](#customer-emails). While it is off, the `send` action is refused too. |
 
-The `BILLING_` settings are read from the settings file only, not from database settings. Live money also needs the framework's `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION` to name [the staff permissions](access.md#who-can-grant-them). Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
+The `BILLING_` settings are read from the settings file only, not from database settings. Live money also needs the framework's `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION` to name [the permissions only staff give out](access.md#who-can-grant-them). Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
 
 ## Later calls
 

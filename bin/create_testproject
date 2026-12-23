@@ -423,7 +423,10 @@ BILLING_ALLOW_FAKE_PROVIDER = True
 MEMBER_PERMS_PROTECTION = {
     name: "sys.manage_users" for name in (
         "view_billing", "manage_billing", "record_payments", "refund_payments", "approve_money")}
-APIKEY_PERMS_PROTECTION = dict(MEMBER_PERMS_PROTECTION)
+APIKEY_PERMS_PROTECTION = {
+    **MEMBER_PERMS_PROTECTION,
+    **{name: "sys.manage_users" for name in ("groups", "manage_groups", "users", "manage_users")},
+}
 
 EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
 

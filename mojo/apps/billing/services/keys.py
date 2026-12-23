@@ -34,10 +34,9 @@ def set_keys(provider, api_key=None, webhook_secret=None, public_key=None,
     if not sent:
         raise BillingError("invalid_field", "Send api_key, webhook_secret or public_key")
     row = BillingProvider.objects.get(pk=provider.pk)
-    names = live.missing() if row.mode == "live" else ()
-    if names:
-        raise BillingError("not_supported", f"Name {', '.join(names)} in both MEMBER_PERMS_PROTECTION "
-                                            "and APIKEY_PERMS_PROTECTION first")
+    found = live.missing() if row.mode == "live" else ()
+    if found:
+        raise BillingError("not_supported", f"Live billing is not set up yet: {'; '.join(found)}")
     ledger.check(row, expected_revision)
     found = None
     if "api_key" in sent:

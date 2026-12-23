@@ -1,20 +1,32 @@
-"""Which staff permissions the project still has to name before it takes live money."""
+"""What the project's two settings still have to name before it takes live money."""
 from testit import helpers as th
 
 
-@th.django_unit_test("live money: both settings must name each staff permission")
+@th.django_unit_test("live money: what each of the two settings still has to name")
 def test_missing(opts):
     from mojo.apps.billing.services import live
-    everything = {name: "sys.manage_users" for name in live.GUARDED}
-    fewer = {name: rule for name, rule in everything.items() if name != "record_payments"}
-    for why, maps, expected in (
-            ("nothing is set", ({}, {}), list(live.GUARDED)),
-            ("only the one for members", (everything, {}), list(live.GUARDED)),
-            ("only the one for keys", ({}, everything), list(live.GUARDED)),
-            ("one that cannot be read", (everything, None), list(live.GUARDED)),
-            ("one permission is left out", (everything, fewer), ["record_payments"]),
-            ("each is in both", (everything, everything), []),
-            ("the project chose another rule", ({**everything, "view_billing": ["manage_group"]}, everything), [])):
+    five = {name: "sys.manage_users" for name in (
+        "view_billing", "manage_billing", "record_payments", "refund_payments", "approve_money")}
+    managers = {name: "sys.manage_users" for name in ("groups", "manage_groups", "users", "manage_users")}
+    nine = {**five, **managers}
+    members = f"MEMBER_PERMS_PROTECTION must name {', '.join(five)}"
+    keys = f"APIKEY_PERMS_PROTECTION must name {', '.join(nine)}"
+
+    def without(names, left_out):
+        return {name: rule for name, rule in names.items() if name != left_out}
+    cases = [
+        ("nothing is set", ({}, {}), [members, keys]),
+        ("only the one for members", (five, {}), [keys]),
+        ("only the one for keys", ({}, nine), [members]),
+        ("one that cannot be read", (five, None), [keys]),
+        ("keys name only the five", (five, five), [f"APIKEY_PERMS_PROTECTION must name {', '.join(managers)}"]),
+        ("both are complete", (five, nine), []),
+        ("the project chose another rule", ({**five, "view_billing": ["manage_group"]}, nine), [])]
+    cases += [(f"keys leave out {name}", (five, without(nine, name)), [f"APIKEY_PERMS_PROTECTION must name {name}"])
+              for name in nine]
+    cases += [(f"members leave out {name}", (without(five, name), nine), [f"MEMBER_PERMS_PROTECTION must name {name}"])
+              for name in five]
+    for why, maps, expected in cases:
         assert live.missing(*maps) == expected, f"{why}: {live.missing(*maps)}"
 
 

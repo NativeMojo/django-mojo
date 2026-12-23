@@ -12,8 +12,8 @@ Online payment and Stripe Tax have been tried in test mode only. Do not use them
 
 1. Add `"mojo.apps.billing"` to `INSTALLED_APPS` and migrate.
 2. List its path in `MOJO_SENSITIVE_BODY_PATHS`, for example `["/api/billing"]`. Without it, a failed request keeps its body in an incident, and no provider can be added. Billing warns at startup when it is missing.
-3. Name the five staff permissions in `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`. Billing takes no live money before that, also after an update of a project that has live accounts. An account is live unless you make it with `mode="test"`. See [Who can grant them](access.md#who-can-grant-them).
-4. Check which people and keys already hold one of the five. The settings take nothing away. `view_billing` opens the staff records, including internal notes. Give customers `view_account_billing` instead.
+3. Name the five staff permissions in `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`, and `groups`, `manage_groups`, `users` and `manage_users` in the second one too. Billing takes no live money before that, also after an update of a project that has live accounts. An account is live unless you make it with `mode="test"`. See [Who can grant them](access.md#who-can-grant-them).
+4. Check which people and keys already hold one of these names. The settings take nothing away. `view_billing` opens the staff records, including internal notes. Give customers `view_account_billing` instead.
 5. Create an issuer, the company that sends the invoices, with `POST /api/billing/issuer`.
 6. If large amounts need a second person, set the issuer's `second_approval_amount` and give `approve_money` to whoever may approve. See [Second approval](access.md#second-approval).
 7. If customers pay online, add a [provider](providers.md#turn-it-on).

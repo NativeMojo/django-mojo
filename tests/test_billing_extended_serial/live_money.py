@@ -18,25 +18,40 @@ def test_needs_both_settings(opts):
 
     def pay(who, account):
         return who.post("payment", bt.payment_body(account, 500, group=group.pk))
-    with th.server_settings(MEMBER_PERMS_PROTECTION={}, APIKEY_PERMS_PROTECTION={}):
-        for who, one in (("a member", caller), ("a key", key)):
-            got = pay(one, live)
-            assert bt.answer(got) == (400, "not_supported"), f"{who} and live money: {got.status_code} {got.json}"
-            assert pay(one, test).status_code == 200, f"{who} and test money: it moves nothing"
-        assert not Payment.objects.filter(account=live).exists(), "nothing was recorded"
-        off = caller.post("my/autopay", {"account": live.uuid, "enabled": False, "idempotency_key": bt.new_key()})
-        assert off.status_code == 200, f"a customer can always say no to autopay: {off.status_code} {off.json}"
-        for mode, words in (("live", "record_payments"), ("test", "api_key")):
-            made = office.post("provider", {"issuer": w.issuer.slug, "kind": "fake", "mode": mode}).json["data"]
-            row = BillingProvider.objects.get(pk=made["id"])
-            got = office.post(f"provider/{row.pk}", {"set_keys": bt.action(row, api_key="x")})
-            assert got.status_code == 400 and words in got.json["error"], f"the keys of {mode} money: {got.json}"
+    five = {name: "sys.manage_users" for name in (
+        "view_billing", "manage_billing", "record_payments", "refund_payments", "approve_money")}
+    more = ("groups", "manage_groups", "users", "manage_users")
+    for why, members, keys, told in (
+            ("the one for keys names only the five", five, five,
+             f"APIKEY_PERMS_PROTECTION must name {', '.join(more)}"),
+            ("neither names one", {}, {},
+             f"MEMBER_PERMS_PROTECTION must name {', '.join(five)}; "
+             f"APIKEY_PERMS_PROTECTION must name {', '.join((*five, *more))}")):
+        with th.server_settings(MEMBER_PERMS_PROTECTION=members, APIKEY_PERMS_PROTECTION=keys):
+            for who, one in (("a member", caller), ("a key", key)):
+                got = pay(one, live)
+                assert bt.answer(got) == (400, "not_supported"), f"{why}, {who}: {got.status_code} {got.json}"
+                assert pay(one, test).status_code == 200, f"{why}, {who} and test money: it moves nothing"
+            assert not Payment.objects.filter(account=live).exists(), f"{why}: nothing was recorded"
+            off = caller.post("my/autopay", {"account": live.uuid, "enabled": False, "idempotency_key": bt.new_key()})
+            assert off.status_code == 200, f"a customer can always say no to autopay: {off.status_code} {off.json}"
+            for mode, words in (("live", told), ("test", "api_key")):
+                BillingProvider.objects.filter(issuer=w.issuer, mode=mode).delete()
+                made = office.post("provider", {"issuer": w.issuer.slug, "kind": "fake", "mode": mode}).json["data"]
+                row = BillingProvider.objects.get(pk=made["id"])
+                got = office.post(f"provider/{row.pk}", {"set_keys": bt.action(row, api_key="x")})
+                assert got.status_code == 400 and words in got.json["error"], \
+                    f"{why}, the keys of {mode} money: {got.json}"
     for who, one in (("a member", caller), ("a key", key)):
         assert pay(one, live).status_code == 200, f"{who}, in a project that has both"
     row = GroupMember.objects.get(user=member, group=group)
     got = opts.client.post(f"/api/group/member/{row.pk}", {"permissions": {"refund_payments": True}},
                            headers=caller.headers)
     assert got.status_code == 403, f"the settings decide who gives them out: {got.status_code}"
+    for name in more:
+        got = opts.client.post("/api/group/apikey", {"group": group.pk, "name": "Made here", "permissions": {name: True}},
+                               headers=caller.headers)
+        assert got.status_code == 403, f"and who makes a key with {name}: {got.status_code}"
     bt.assert_books(live)
 
 
