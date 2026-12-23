@@ -112,9 +112,9 @@ def test_signup(opts):
 
 @th.django_unit_test("run: a sign-up stays while money came in or is on its way, or a person made its bill again")
 def test_signup_kept(opts):
-    from mojo.apps.billing.models import Invoice
+    from mojo.apps.billing.models import Invoice, PaymentAttempt
     from mojo.apps.billing.services import attempts, credits, invoices, payments, recurring
-    w = _world(opts, "run-kept")
+    w = _world(opts, "run-kept", bank_transfer_min_amount=0)
     sandbox, plan = w.provider(), w.plan()
 
     def on_its_way(account, bill):
@@ -126,6 +126,16 @@ def test_signup_kept(opts):
         w.pay(account, 100)
         payments.use_credit(bill)
 
+    def by_transfer(account, bill):
+        attempt = w.start(bill)
+        sandbox.complete(attempt.provider_ref, "transfer")
+        attempts.sync(attempt)
+        PaymentAttempt.objects.filter(invoice=bill).update(expires_at="2037-01-13T12:00Z")
+
+    def late_transfer(account, bill):
+        by_transfer(account, bill)
+        PaymentAttempt.objects.filter(invoice=bill).update(expires_at="2037-01-12T12:00Z")
+
     def in_time(account, bill):     # nobody told us yet, so the run finds out
         sandbox.complete(w.start(bill).provider_ref, "succeeded")
 
@@ -136,7 +146,9 @@ def test_signup_kept(opts):
             ("part paid with credit", part_credit, "pending"),
             ("part credited", lambda account, bill: credits.credit(
                 bill, "x", [{"line": bill.lines.get().pk, "amount": 5}]), "pending"),
-            ("on its way", on_its_way, "pending"), ("paid in time", in_time, "active"),
+            ("on its way", on_its_way, "pending"),
+            ("waits for a transfer", by_transfer, "pending"), ("its time is over", late_transfer, "ended"),
+            ("paid in time", in_time, "active"),
             ("a new bill", new_bill, "pending"),
             ("billed again", lambda account, bill: recurring.rebill(invoices.void(bill, "x")), "pending"),
             ("voided by staff", lambda account, bill: invoices.void(bill, "x"), "ended"),

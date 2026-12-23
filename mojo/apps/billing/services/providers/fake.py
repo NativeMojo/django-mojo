@@ -141,13 +141,14 @@ class Sandbox:
                 self._move("payment", row, row.amount, row.amount * 3 // 100, row.reference)
                 self._move("payment", row, -row.amount, 0, row.reference)
             elif outcome == "canceled":
-                self._add_funds(row.customer_ref, row.received_amount)
-                row.received_amount = 0
+                freed, row.received_amount = row.received_amount, 0
             elif outcome == "refunded":
                 self.add_refund(row, amount)
             elif outcome == "returned":
                 self._add_dispute(row, amount, kind="return", status="lost", closed_at=_now())
             self.put("payments", row.ref, row)
+            if outcome == "canceled" and freed:
+                self._spread(row.customer_ref, freed)
 
     # ---- refunds and disputes ----
 
@@ -235,15 +236,19 @@ class Sandbox:
             self._clear(row)
 
     def fund(self, customer_ref, amount):
-        """A bank transfer arrives. It goes to the payment that has waited longest, then
-        to the next one. The rest stays unused."""
+        """A bank transfer arrives."""
         with self.lock():
-            self._add_funds(customer_ref, amount)
-            for row in self.all("payments"):
-                if row.customer_ref == customer_ref and row.is_transfer \
-                        and row.status == "action_required":
-                    self.use_funds(row)
-                    self.put("payments", row.ref, row)
+            self._spread(customer_ref, amount)
+
+    def _spread(self, customer_ref, amount):
+        """New money goes to the payment that has waited longest, then to the next one. The
+        rest stays unused."""
+        self._add_funds(customer_ref, amount)
+        for row in self.all("payments"):
+            if row.customer_ref == customer_ref and row.is_transfer \
+                    and row.status == "action_required":
+                self.use_funds(row)
+                self.put("payments", row.ref, row)
 
     def _money(self, table, customer_ref, amount):
         ref = f"fcb_{secrets.token_hex(12)}"

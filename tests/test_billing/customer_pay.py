@@ -74,7 +74,7 @@ def test_whole_way(opts):
     def status():
         PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
         answer = caller.get(path)
-        assert set(answer.json["data"]) == {"uuid", "status", "amount", "currency"}, f"{answer.json}"
+        assert set(answer.json["data"]) == {"uuid", "status", "amount", "currency", "transfer"}, f"{answer.json}"
         return answer.json["data"]["status"]
     assert status() == "waiting", "coming back proves nothing"
     sandbox.complete(attempt.provider_ref, "submitted")

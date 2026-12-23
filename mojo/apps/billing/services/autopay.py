@@ -18,6 +18,7 @@ from mojo.apps.billing.models import (
     AutopayConsent, BillingEvent, Invoice, InvoiceLine, PaymentAllocation, PaymentAttempt)
 from mojo.apps.billing.models.payment_attempt import AUTOPAY, OPEN
 from mojo.apps.billing.services import attempts, inputs, ledger, payments, providers
+from mojo.apps.billing.services.attempts import OFFERS
 from mojo.apps.billing.services.providers.base import ProviderRefused
 
 TEXT = (
@@ -112,13 +113,13 @@ def turn_off(account, reason="", key=None, expected_revision=None, request=None)
 
 def _covered(*states):
     """Unpaid bills that a consent covers. The first bill of a sign-up is not one: the
-    customer pays it to start."""
+    customer pays it to start. One that is disputed at the bank waits for the result."""
     consent = AutopayConsent.objects.filter(
         account=OuterRef("account"), revoked_at=None, starts_on__lte=OuterRef("due_on"))
     signup = InvoiceLine.objects.filter(invoice=OuterRef("pk"), subscription__state="pending")
     return Invoice.objects.filter(
         Exists(consent), ~Exists(signup), state="issued", recurring_on__isnull=False,
-        balance_amount__gt=0, autopay_state__in=states)
+        balance_amount__gt=0, is_disputed=False, autopay_state__in=states)
 
 
 def review(account, invoice):
@@ -209,7 +210,7 @@ def _history(invoices):
                 code=attempt.failure_code, kind=attempt.payment_method.kind,
                 day=attempt.account.issuer.local_day(failed.get(attempt.uuid))))
     for pk in PaymentAllocation.objects.filter(
-            invoice__in=found, payment__state="returned").values_list("invoice", flat=True):
+            invoice__in=found, payment__returned_amount__gt=0).values_list("invoice", flat=True):
         found[pk].returned = True
     return found
 
@@ -234,15 +235,21 @@ def _is_closed(account):
 def charge_dates(invoices):
     """The day each invoice will be charged, by its id. None for one that will not be."""
     rows = list(_covered("", "approved").filter(pk__in=[row.pk for row in invoices]).select_related(
-        "account__user", "account__group", "account__default_payment_method"))
+        "issuer", "account__user", "account__group", "account__default_payment_method"))
     found, history, can = {row.pk: None for row in invoices}, _history(rows), {}
     for row in rows:
         if row.account_id not in can:
-            can[row.account_id] = find_method(row.account) and not _is_closed(row.account)
-        past = history[row.pk]
-        if can[row.account_id] and not past.is_open and not past.returned:
+            can[row.account_id] = None if _is_closed(row.account) else find_method(row.account)
+        past, method = history[row.pk], can[row.account_id]
+        if method and _may_pay(method, row) and not past.is_open and not past.returned:
             found[row.pk] = _next_day(row, past.tries)
     return found
+
+
+def _may_pay(method, invoice):
+    """Whether the business takes this much in this way."""
+    return OFFERS.get(method.kind) in attempts.allowed(
+        invoice, invoice.balance_amount, method.provider)
 
 
 def will_charge(invoice):
@@ -303,7 +310,7 @@ def _next_try(invoice, today):
         if not row.balance_amount:
             return None
     method = find_method(account)
-    if method is None:
+    if method is None or not _may_pay(method, row):
         return _give_up(account, row, "no_method", past)
     providers.connect(method.provider).check("charge_saved_method")
     return attempts.create(account, row, method.provider, row.balance_amount, method,

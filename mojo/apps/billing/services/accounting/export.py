@@ -2,7 +2,9 @@
 import csv
 import io
 
-from django.db.models import Count, Sum
+from django.db.models import BigIntegerField, Count, F, Sum
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast, Coalesce
 
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import CreditNote
@@ -94,7 +96,8 @@ def totals(issuer, mode, starts_on, ends_on):
             rows, currency, amount = CreditNote.objects.filter(pk__in=ids), "currency", "total_amount"
         else:
             currency = "account__currency"
-            amount = "invoice__total_amount" if name in ("invoice", "void") else "payment__amount"
+            amount = "invoice__total_amount" if name in ("invoice", "void") else Coalesce(
+                Cast(KT("data__amount"), BigIntegerField()), F("payment__amount"))
         for row in rows.values(currency).annotate(
                 count=Count("pk"), total=Sum(amount)).order_by(currency):
             found.append({"kind": name, "currency": row[currency], "count": row["count"],

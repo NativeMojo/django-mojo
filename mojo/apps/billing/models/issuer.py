@@ -1,3 +1,6 @@
+import datetime
+
+import pytz
 from django.core.validators import RegexValidator, URLValidator
 from django.db import models
 
@@ -74,6 +77,11 @@ class IssuerProfile(Revisioned, MojoModel):
     def local_day(self, now=None):
         """The day it is in the issuer's time zone."""
         return dates.get_local_time(self.timezone, now).date()
+
+    def end_of_day(self, day):
+        """The last moment of a day in the issuer's time zone."""
+        return pytz.timezone(self.timezone).localize(
+            datetime.datetime.combine(day, datetime.time.max))
 
     def lock_stored(self):
         return group_hierarchy.lock_rows(IssuerProfile.objects.filter(pk=self.pk)).get()

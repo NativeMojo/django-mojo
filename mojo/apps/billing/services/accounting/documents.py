@@ -18,9 +18,18 @@ KINDS = {
     "credit_note.issued": ("credit_note", -1),
     "payment.cleared": ("payment", -1),
     "payment.returned": ("payment_return", 1),
+    "payment.return_reversed": ("payment_return_reversed", -1),
+    "refund.started": ("refund", 1),
+    "refund.failed": ("refund_failed", -1),
     "credit.granted": ("goodwill", -1),
     "credit.taken_back": ("goodwill_return", 1),
 }
+# What the one line says of money that went back, or came again after that
+WENT_BACK = {"payment_return": ("returned", "Taken back"),
+             "goodwill_return": ("returned", "Taken back"),
+             "payment_return_reversed": ("returned", "No longer taken back"),
+             "refund": ("refunded", "Refunded"),
+             "refund_failed": ("refunded", "Refund that failed")}
 PAGE = 200
 
 
@@ -57,8 +66,9 @@ def build(page):
     """A list of events as documents, in the same order."""
     prefetch_related_objects(
         page, "issuer", "account", "invoice__lines", Prefetch(
+            # Without what a dispute that was won put back.
             "payment__allocations", to_attr="applied", queryset=PaymentAllocation.objects.filter(
-                kind="payment", amount__gt=0).select_related("invoice").order_by("pk")))
+                kind="payment", amount__gt=0, dispute=None).select_related("invoice").order_by("pk")))
     notes = CreditNote.objects.prefetch_related("lines__invoice_line").in_bulk(
         [event.data["credit_note"] for event in page if event.kind == "credit_note.issued"])
     made = _made(page)
@@ -85,7 +95,8 @@ def _document(event, made, notes):
         project_reference="", method_kind="", payment_reference="", provider_ref="",
         reason=event.reason, total_amount=0, lines=[])
     if event.payment:
-        _money(document, event.payment, sign, made)
+        # Until billing followed disputes, a payment was only returned whole.
+        _money(document, event.payment, sign * event.data.get("amount", event.payment.amount), made)
     else:
         _bill(document, event.invoice, sign, made, notes.get(event.data.get("credit_note")))
     return document
@@ -111,12 +122,12 @@ def _bill(document, invoice, sign, made, note):
             lines=[_line(row, sign * row.net_amount, sign) for row in invoice.lines.all()])
 
 
-def _money(document, payment, sign, made):
+def _money(document, payment, amount, made):
     document.update(method_kind=payment.method_kind, payment_reference=payment.reference,
-                    provider_ref=payment.provider_ref, total_amount=sign * payment.amount)
-    if sign > 0:
+                    provider_ref=payment.provider_ref, total_amount=amount)
+    if document.kind in WENT_BACK:
         document.update(corrects=made["payment", payment.pk],
-                        lines=[_part("returned", "Taken back", payment.amount)])
+                        lines=[_part(*WENT_BACK[document.kind], amount)])
         return
     left = payment.amount - sum(row.amount for row in payment.applied)
     document.update(date=payment.received_on.isoformat(), lines=[

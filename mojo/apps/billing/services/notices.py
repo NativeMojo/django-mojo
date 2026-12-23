@@ -14,8 +14,9 @@ from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates, logit
 from mojo.helpers.settings import settings
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import BillingEvent, Invoice, Notice
+from mojo.apps.billing.models import BillingEvent, Invoice, Notice, PaymentAttempt
 from mojo.apps.billing.models.notice import KINDS
+from mojo.apps.billing.models.payment_attempt import STAFF
 from mojo.apps.billing.services import accounts, autopay, documents, events, keys, ledger, links
 from mojo.apps.billing.services.providers.base import FAILURES
 
@@ -90,9 +91,13 @@ def _about(event):
     if event.kind == "payment.cleared":
         return _receipt(payment) if payment.state == "cleared" else None
     if event.kind == "payment.returned":
-        if "attempt" not in event.data:     # by staff, often to correct a mistake
+        # By staff it is often to correct a mistake. In a dispute the customer asked for it.
+        if "attempt" not in event.data or event.data.get("dispute_kind") == "dispute":
             return None
         invoice = payment.attempt.invoice
+    if event.kind == "payment.failed" and PaymentAttempt.objects.filter(
+            uuid=event.data["attempt"], source=STAFF).exists():
+        return None                         # staff tried it, not the customer
     if event.kind == "autopay.failed" and event.data["failure_code"] != "no_method":
         return None                         # the payment's own event said it
     if not invoice.balance_amount:

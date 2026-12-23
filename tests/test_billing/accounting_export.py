@@ -173,3 +173,28 @@ def test_yen_and_dinar(opts):
     rows = [(row["currency"], row["amount"]) for row in _file(w, day, day)]
     assert rows == [("JPY", "3500"), ("JPY", "-3500"), ("KWD", "1.234"), ("KWD", "-1.234"),
                     ("USD", "0.05"), ("USD", "-0.05")], f"{rows}"
+
+
+@th.django_unit_test("accounting export: a part that went back counts as that part")
+def test_parts_that_went_back(opts):
+    from mojo.apps.billing.services import attempts
+    from mojo.apps.billing.services.accounting import export
+    w = bt.World(opts, "exp-parts")
+    sandbox, account = w.provider(), w.account(mode="test")
+    attempt = w.start(w.issued(account, 10000))
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempts.sync(attempt)
+    ref = sandbox.dispute(attempt.provider_ref, 4000)
+    attempts.sync(attempt)
+    sandbox.settle_dispute(ref, "won")
+    sandbox.complete(attempt.provider_ref, "refunded", 1500)
+    attempts.sync(attempt)
+    day = w.issuer.local_day().isoformat()
+    found = collections.defaultdict(int)
+    for row in _file(w, day, day, "test"):
+        found[row["kind"]] += int(Decimal(row["amount"]) * 100)
+    assert found == {"invoice": 10000, "payment": -10000, "payment_return": 4000,
+                     "payment_return_reversed": -4000, "refund": 1500}, f"{dict(found)}"
+    data = export.totals(w.issuer, "test", day, day)
+    assert {row["kind"]: row["total_amount"] for row in data} == found, f"the summary says the same: {data}"
+    bt.assert_books(account)

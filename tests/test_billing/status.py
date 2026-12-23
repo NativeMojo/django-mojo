@@ -79,6 +79,82 @@ def test_hold(opts):
     assert w.pay(account, 5, hold_until=until).hold_until == until, "an aware datetime is accepted"
 
 
+@th.django_unit_test("status, case 13: goods wait while money that paid for them was sent back")
+def test_clear_to_ship(opts):
+    from mojo.apps.billing.models import Payment
+    from mojo.apps.billing.services import attempts, credits, invoices, payments
+    w = bt.World(opts, "status-ship")
+    sandbox = w.provider()
+
+    def paid(*amounts):
+        """One card payment that pays bills of these amounts."""
+        account = w.account(mode="test")
+        attempt = w.start(w.issued(account, sum(amounts)))
+        sandbox.complete(attempt.provider_ref, "succeeded")
+        payment = attempts.sync(attempt).payment
+        if len(amounts) == 1:
+            return attempt, payment.allocations.get().invoice
+        whole = payment.allocations.get().invoice
+        credits.credit(whole, "Billed apart", lines=[{"line": whole.lines.get().pk, "amount": sum(amounts)}])
+        bills = [w.issued(account, amount) for amount in amounts]
+        for bill in bills:
+            payments.use_credit(bill)
+        return attempt, *bills
+
+    def refund(attempt, amount):
+        sandbox.complete(attempt.provider_ref, "refunded", amount)
+        attempts.sync(attempt)
+        bt.assert_books(attempt.account)
+        return Payment.objects.get(attempt=attempt)
+
+    def credit(bill, amount):
+        credits.credit(bt.fresh(bill), "Sent back", lines=[{"line": bill.lines.get().pk, "amount": amount}])
+
+    def ship(bill):
+        row = invoices.status(bill)
+        assert not row.balance_amount, "the customer is never asked for it again"
+        return row.is_paid, row.has_shortfall, row.is_disputed, row.funds_cleared
+    clear, short, credited = (True, False, False, True), (True, True, False, False), (False, False, False, False)
+    attempt, bill = paid(5000)
+    assert ship(bill) == clear, f"paid by card: {ship(bill)}"
+    refund(attempt, 2000)
+    assert ship(bill) == short, f"a: a part was sent back at the provider: {ship(bill)}"
+    credit(bill, 2000)
+    assert ship(bill) == clear, f"a: the credit note says what for: {ship(bill)}"
+
+    attempt, bill = paid(5000)
+    back = refund(attempt, 5000).refunds.get()
+    credit(bill, 2000)
+    assert ship(bill) == short, f"b: all was sent back, and a part is no explanation: {ship(bill)}"
+    credit(bill, 3000)
+    assert ship(bill) == credited, f"b: nothing is sold any more: {ship(bill)}"
+    attempt, bill = paid(5000)
+    back = refund(attempt, 5000).refunds.get()
+    sandbox.settle_refund(back.provider_ref, "failed")
+    attempts.sync(attempt)
+    assert ship(bill) == clear, f"c: it failed, so the money is here: {ship(bill)}"
+
+    attempt, one, two = paid(5000, 5000)
+    refund(attempt, 5000)
+    assert (ship(one), ship(two)) == (short, short), "e: nobody knows for which goods"
+    credit(one, 5000)
+    assert (ship(one), ship(two)) == (credited, clear), "e: the credit note says it"
+
+    attempt, bill = paid(5000)
+    ref = sandbox.dispute(attempt.provider_ref, is_question=True)
+    attempts.sync(attempt)
+    assert ship(bill) == (True, False, True, False), f"f: the customer's bank asks: {ship(bill)}"
+    sandbox.settle_dispute(ref, "won")
+    attempts.sync(attempt)
+    assert ship(bill) == clear, f"f: closed in our favour: {ship(bill)}"
+
+    attempt, bill = paid(5000)
+    credit(bill, 2000)
+    assert ship(bill) == clear, "g: a credit note first"
+    refund(attempt, 2000)
+    assert ship(bill) == clear, f"g: then its money goes back: {ship(bill)}"
+
+
 @th.django_unit_test("status: one query, no commit, and sees the caller's own changes")
 def test_inside_a_transaction(opts):
     from django.db import connection, transaction

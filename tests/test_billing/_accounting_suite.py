@@ -219,6 +219,32 @@ def check_goodwill_taken_back(driver, w):
     _taken_back(driver, w, "goodwill", method_kind="goodwill", reason="Outage")
 
 
+def check_disputed_payment(driver, w):
+    """Case 7: what goes back and comes again has documents of its own."""
+    from mojo.apps.billing.services import attempts
+    sandbox, account = w.provider(), w.account(mode="test")
+    attempt = w.start(w.issued(account, 5000))
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempts.sync(attempt)
+    before = _sent(driver, account, "payment")
+
+    def sent(kind, line_kind, amount):
+        attempts.sync(attempt)
+        held = _sent(driver, account, kind)
+        assert _head(held, "corrects", "date", "total_amount") == {
+            "corrects": before.reference, "date": _day(w), "total_amount": amount}, f"{kind}: {held}"
+        assert [(line.kind, line.amount) for line in held.lines] == [(line_kind, amount)], f"{kind}: {held.lines}"
+        assert _built(account, "payment") == before, f"{kind}: the payment stays one of 50.00"
+    ref = sandbox.dispute(attempt.provider_ref, 3000)
+    sent("payment_return", "returned", 3000)
+    sandbox.settle_dispute(ref, "won")
+    sent("payment_return_reversed", "returned", -3000)
+    sandbox.complete(attempt.provider_ref, "refunded", 2000)
+    sent("refund", "refunded", 2000)
+    sandbox.settle_refund(attempts.sync(attempt).payment.refunds.get().provider_ref, "failed")
+    sent("refund_failed", "refunded", -2000)
+
+
 def check_once(driver, w):
     account = w.account(mode="test")
     w.issued(account)
@@ -262,7 +288,8 @@ def check_total(driver, w):
 
 
 CHECKS = [check_invoice, check_part_month, check_credit_note, check_void, check_payment, check_goodwill,
-          check_returned_payment, check_goodwill_taken_back, check_once, check_find, check_mode, check_total]
+          check_returned_payment, check_goodwill_taken_back, check_disputed_payment, check_once,
+          check_find, check_mode, check_total]
 
 
 def run(driver, opts, name):

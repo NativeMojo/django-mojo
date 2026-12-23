@@ -13,7 +13,8 @@ from django.db.models.functions import TruncDate
 from mojo.helpers import logit
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import (
-    BillingAccount, BillingEvent, Invoice, InvoiceLine, IssuerProfile, Subscription)
+    BillingAccount, BillingEvent, Invoice, InvoiceLine, IssuerProfile, PaymentAttempt, Subscription)
+from mojo.apps.billing.models.payment_attempt import OPEN
 from mojo.apps.billing.services import (
     attempts, autopay, drafts, invoices, ledger, subscriptions)
 
@@ -48,12 +49,16 @@ def _issuable(issuer, today):
         made_on__lte=today - datetime.timedelta(days=issuer.auto_issue_days))
 
 
-def _unpaid(today):
-    """Sign-ups to close: nothing came in for 3 days, or their invoice was voided."""
+def _unpaid(issuer, today):
+    """Sign-ups to close: nothing came in for 3 days, or their invoice was voided. One waits
+    while the customer still pays, and a bank transfer has weeks."""
     owed = F("invoice__balance_amount") + F("invoice__written_off_amount")
+    paying = PaymentAttempt.objects.filter(
+        invoice=OuterRef("invoice"), status__in=OPEN,
+        expires_at__gt=issuer.end_of_day(today - datetime.timedelta(days=1)))
     kept = InvoiceLine.objects.filter(
         Q(invoice__state="draft") | Q(invoice__issued_on__gt=today - SIGNUP_OPEN)
-        | Q(invoice__pending_amount__gt=0) | ~Q(invoice__total_amount=owed),
+        | Q(invoice__pending_amount__gt=0) | ~Q(invoice__total_amount=owed) | Exists(paying),
         subscription=OuterRef("pk"), is_void=False)
     return Subscription.objects.filter(
         ~Exists(kept), state="pending", period_start__lte=today - SIGNUP_OPEN)
@@ -65,7 +70,7 @@ def due_accounts(now=None):
     for issuer in IssuerProfile.objects.filter(is_active=True):
         today = issuer.local_day(now)
         for rows in (_starting(today), _ending(today), _billable(today), _issuable(issuer, today),
-                     autopay.due(today), _unpaid(today)):
+                     autopay.due(today), _unpaid(issuer, today)):
             found.update(rows.filter(account__issuer=issuer).values_list("account", flat=True))
     return sorted(found)
 
@@ -94,7 +99,7 @@ def run_account(account_id, today=None):
         step(_issue, issuer, invoice, today)
     for invoice in autopay.due(today).filter(account=account_id).order_by("due_on", "pk"):
         step(autopay.charge, invoice, today)
-    for row in _unpaid(today).filter(account=account_id):
+    for row in _unpaid(issuer, today).filter(account=account_id):
         step(_close, row, today)
     if failed:
         raise failed[0]

@@ -314,6 +314,7 @@ class Account:
         if instructions:
             self._cash(intent["customer"], "unapplied_from_payment",
                        intent["amount"] - instructions["amount_remaining"])
+            self._spread(intent["customer"])
 
     def _charge(self, intent, kind, status, **values):
         row = self._make(
@@ -457,6 +458,9 @@ class Account:
     def fund(self, customer, amount):
         """A bank transfer arrives. The one that has waited longest gets it first."""
         self._cash(customer, "funded", amount)
+        self._spread(customer)
+
+    def _spread(self, customer):
         for intent in self.rows("payment_intent", customer=customer, status="requires_action"):
             if "display_bank_transfer_instructions" in intent["next_action"]:
                 self._apply(intent)

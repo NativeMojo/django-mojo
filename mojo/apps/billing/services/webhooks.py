@@ -7,7 +7,7 @@ from mojo.apps.incident import report_event_suppressed
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import (
     BillingProvider, PaymentAttempt, ProviderCustomer, ProviderEvent)
-from mojo.apps.billing.services import attempts, methods, providers
+from mojo.apps.billing.services import attempts, funds, methods, providers
 from mojo.apps.billing.services.providers.base import WebhookRefused
 
 MAX_BYTES = 256 * 1024
@@ -51,7 +51,7 @@ def handle(event):
     stays `received` and is tried again."""
     if event.status in FINISHED:
         return
-    work = {"payment": _payment, "methods": _methods}.get(event.object_kind)
+    work = {"payment": _payment, "methods": _methods, "funds": _funds}.get(event.object_kind)
     event.status, event.error = work(event) if work else ("ignored", "")
     event.save()
 
@@ -81,10 +81,22 @@ def _payment(event):
     return "done", ""
 
 
+def _customer(event, **match):
+    return ProviderCustomer.objects.filter(
+        provider=event.provider, provider_ref=event.object_ref, **match).first()
+
+
 def _methods(event):
-    customer = ProviderCustomer.objects.filter(
-        provider=event.provider, provider_ref=event.object_ref).first()
+    customer = _customer(event, is_guest=False)     # what a guest used is never saved
     if customer is None:
         return "ignored", ""
     methods.sync(customer)
+    return "done", ""
+
+
+def _funds(event):
+    customer = _customer(event)
+    if customer is None:
+        return "ignored", ""
+    funds.sync(customer)
     return "done", ""

@@ -443,8 +443,8 @@ def test_credit_and_giving_up(opts):
     sandbox.complete(paid.provider_ref, "returned")
     attempts.sync(paid)
     assert (bt.fresh(bill).balance_amount, _waits_for(bill)) == (5900, None), "the money went back, and is not taken again"
-    assert _went(w, account, "2037-03-02", "2037-03-08") == ["autopay.failed"] and len(_tries(bill)) == 1, "it gives up"
-    assert _events(account, "autopay.failed")[0].data == {"failure_code": "returned", "amount": 5900, "tries": 1}, "why"
+    assert len(_events(account, "autopay.turned_off")) == 1, "a debit they took back at their bank ends it"
+    assert _went(w, account, "2037-03-02", "2037-03-08") == [] and len(_tries(bill)) == 1, "so nothing is charged"
     bt.assert_books(account)
 
     account, bill = _customer(w, sandbox)

@@ -120,9 +120,10 @@ def next_number(issuer, mode, kind):
     return f"{'TEST-' if mode == 'test' else ''}{prefix}{number:05d}"
 
 
-def move(payment, invoice, amount, kind):
+def move(payment, invoice, amount, kind, dispute=None):
     """The only place an allocation is written. A negative amount takes money back."""
-    PaymentAllocation.objects.create(payment=payment, invoice=invoice, amount=amount, kind=kind)
+    PaymentAllocation.objects.create(
+        payment=payment, invoice=invoice, amount=amount, kind=kind, dispute=dispute)
 
 
 def net(row):
@@ -136,22 +137,29 @@ def net_rows(row):
 
 
 def release(invoice, amount):
-    """Take money off an invoice, goodwill first, then the newest payment. It is
-    the account's credit again. Each row keeps its kind, or a payment that is
-    returned later would take back more than it put in."""
+    """Take money off an invoice. What a payment is short of goes first, because that money
+    was sent back already. Then goodwill, then the newest payment, and it is the account's
+    credit again. Each row keeps its kind, or a payment that is returned later would take
+    back more than it put in."""
     rows = net_rows(invoice)
     payments = {row.pk: row for row in Payment.objects.filter(pk__in=[r["payment"] for r in rows])}
 
     def newest(row):
         payment = payments[row["payment"]]
         return payment.method_kind == "goodwill", payment.received_on, payment.pk
+    rows.sort(key=newest, reverse=True)
     changed = {}
-    for row in sorted(rows, key=newest, reverse=True):
-        take = min(amount, row["net"])
-        if take:
-            payment = changed[row["payment"]] = payments[row["payment"]]
-            move(payment, invoice, -take, row["kind"])
-            amount -= take
+    for is_short in (True, False):
+        for row in rows:
+            payment = payments[row["payment"]]
+            take = min(amount, row["net"], payment.shortfall_amount if is_short else amount)
+            if take:
+                changed[payment.pk] = payment
+                move(payment, invoice, -take, row["kind"])
+                amount -= take
+                row["net"] -= take
+                if is_short:
+                    payment.shortfall_amount -= take
     for payment in changed.values():
         recount_payment(payment)
 
@@ -162,7 +170,17 @@ def save(row):
 
 
 def recount_payment(payment):
-    payment.unused_amount = payment.amount - net(payment) if payment.state == "cleared" else 0
+    """What was sent back and taken back comes from the rows. Only a payment that staff
+    recorded has none, so what payments.take_back set stays."""
+    if payment.attempt_id:
+        payment.refunded_amount = payment.refunds.exclude(status="failed").aggregate(
+            total=Sum("amount"))["total"] or 0
+        payment.returned_amount = payment.disputes.aggregate(
+            total=Sum("taken_amount"))["total"] or 0
+    gone = payment.refunded_amount + payment.returned_amount
+    payment.state = "returned" if payment.returned_amount and gone >= payment.amount else "cleared"
+    left = payment.amount - gone - net(payment)
+    payment.unused_amount, payment.shortfall_amount = max(left, 0), max(-left, 0)
     save(payment)
 
 

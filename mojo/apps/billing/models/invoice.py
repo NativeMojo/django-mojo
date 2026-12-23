@@ -94,7 +94,7 @@ class Invoice(Revisioned, MojoModel):
         POST_SAVE_ACTIONS = [
             "issue", "void", "use_credit", "write_off", "credit", "add_line", "remove_line",
             "add_discount", "remove_discount", "set_shipping", "rebill", "create_link",
-            "revoke_links", "send"]
+            "revoke_links", "send", "use_transfer"]
         SEARCH_FIELDS = ["number", "reference", "po_number", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "issuer", "mode", "currency", "state", "number",
@@ -204,10 +204,11 @@ class Invoice(Revisioned, MojoModel):
             or PaymentAttempt.objects.filter(invoice=self, status="held").exists()))
 
     def payable_online(self, own_page=False):
-        from mojo.apps.billing.services import providers
+        from mojo.apps.billing.services import attempts, providers
         return bool(self.state == "issued" and self.balance_amount
                     and not self.payment_on_its_way()
-                    and providers.can(self.account, "start_payment", own_page))
+                    and providers.can(self.account, "start_payment", own_page)
+                    and attempts.allowed(self, self.balance_amount))
 
     def shipping_label(self):
         return self.shipping.get("name", "")
@@ -317,6 +318,11 @@ class Invoice(Revisioned, MojoModel):
     def on_action_use_credit(self, value):
         from mojo.apps.billing.services import payments
         self._run(payments.use_credit, value, "amount")
+
+    def on_action_use_transfer(self, value):
+        """Pay it with a bank transfer that arrived and that no payment took."""
+        from mojo.apps.billing.services import funds
+        self._run(funds.use_transfer, value)
 
     def on_action_create_link(self, value):
         """The answer is the link's address. It cannot be shown again."""

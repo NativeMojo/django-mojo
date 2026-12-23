@@ -104,7 +104,7 @@ def take_back(account, payment):
     # Once each, when all of it is off, so `invoice.reopened` names what is owed.
     for invoice in invoices.values():
         ledger.recount_invoice(invoice)
-    payment.state = "returned"
+    payment.returned_amount = payment.amount
     ledger.recount_payment(payment)
     ledger.recount_account(account)
 

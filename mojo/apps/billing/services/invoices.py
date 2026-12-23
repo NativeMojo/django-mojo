@@ -1,7 +1,7 @@
 import datetime
 
 from django.db import transaction
-from django.db.models import OuterRef, Subquery, Sum
+from django.db.models import Exists, OuterRef, Subquery, Sum
 from objict import objict
 
 from mojo.db.pinning import use_primary
@@ -142,22 +142,31 @@ def write_off(invoice, reason=None, key=None, expected_revision=None, request=No
 
 @use_primary()
 def status(invoice):
-    """Whether an invoice is paid and its money has cleared.
+    """Whether an invoice is paid, and whether goods may leave: `funds_cleared`.
+
+    That is no while a payment on it is held, or is short of money that was sent back,
+    also when it pays other invoices too, and while a dispute is open. Money can go back
+    at any time, so ask again right before the goods leave.
 
     Safe inside a transaction: no lock, no write, no commit. It must stay one
     query. With two, a payment returned between them would be reported as cleared.
     """
-    held = (PaymentAllocation.objects
-            .filter(invoice=OuterRef("pk"), payment__hold_until__gt=dates.utcnow())
-            .values("payment", "payment__hold_until")
-            .annotate(net=Sum("amount")).filter(net__gt=0)
+    def paying(**match):
+        return (PaymentAllocation.objects.filter(invoice=OuterRef("pk"), **match)
+                .values("payment", "payment__hold_until")
+                .annotate(net=Sum("amount")).filter(net__gt=0))
+    held = (paying(payment__hold_until__gt=dates.utcnow())
             .order_by("-payment__hold_until").values("payment__hold_until")[:1])
-    row = Invoice.objects.annotate(held_until=Subquery(held)).get(pk=invoice.pk)
+    row = Invoice.objects.annotate(
+        held_until=Subquery(held),
+        has_shortfall=Exists(paying(payment__shortfall_amount__gt=0))).get(pk=invoice.pk)
     paid = row.shown_status() == "paid"
     return objict(state=row.state, status=row.shown_status(), mode=row.mode,
                   currency=row.currency, total_amount=row.total_amount,
                   balance_amount=row.balance_amount, credited_amount=row.credited_amount,
                   pending_amount=row.pending_amount,
                   is_paid=paid,
-                  funds_cleared=paid and not row.held_until,
-                  hold_until=row.held_until)
+                  funds_cleared=paid and not (
+                      row.held_until or row.has_shortfall or row.is_disputed),
+                  hold_until=row.held_until, has_shortfall=row.has_shortfall,
+                  is_disputed=row.is_disputed)
