@@ -291,6 +291,8 @@ changes the row's owning group (the direct `group` FK, or the local FK a
 framework re-runs the model's own `["SAVE_PERMS", "VIEW_PERMS"]` check with
 the row in its **destination** group, using the nearest-membership
 resolution above (#12924). A move to no group needs the platform-wide permission.
+An `ApiKey` also takes its permissions along, so the caller must be allowed to
+[assign each of them](../account/api_keys.md) in the new group.
 
 Without it the update is refused with **403**, nothing is saved, and a
 `group_move_denied` incident is filed (`model_name`, `model_id`,

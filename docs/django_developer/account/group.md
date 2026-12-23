@@ -545,7 +545,11 @@ Rules that follow from the design:
   `{"guest": "sys.manage_groups"}`. Note the gate's global short-circuit runs
   **before** the protection map is read: a user holding global `manage_groups`
   or `manage_users` can always set or clear the marker, regardless of any
-  `MEMBER_PERMS_PROTECTION` entry. The gate is also skipped for a **no-op** —
+  `MEMBER_PERMS_PROTECTION` entry. A group API key is not a global user: for a
+  permission the map names, the key must itself hold what the map asks, and it
+  never meets a `sys.` requirement. For any other permission its own
+  `manage_groups`/`manage_users` (or `groups`/`users`) is enough. A key that
+  acts as a person is judged by that person's membership in the group. The gate is also skipped for a **no-op** —
   submitting a key whose value matches the stored state changes nothing and so
   needs no authority. That matters because the admin UI submits every switch on
   every save; without it, populating `MEMBER_PERMS_PROTECTION` at all would

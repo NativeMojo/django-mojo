@@ -71,6 +71,12 @@ def _member_perms_protection():
         Setting.resolve("MEMBER_PERMS_PROTECTION"))
 
 
+def _log_malformed_member_protection():
+    logit.error(
+        "MEMBER_PERMS_PROTECTION is malformed; refusing member-level "
+        "permission changes until it is fixed")
+
+
 def _user_last_activity_freq():
     return settings.get("USER_LAST_ACTIVITY_FREQ", 300)
 
@@ -297,13 +303,21 @@ class GroupMember(models.Model, MojoModel):
         # a real User there and this reads their untenanted platform-wide dict,
         # which would let tenant-page JS driving a staff visitor's token assign
         # member permissions inside the gated group. Authority falls through to
-        # the requester's own member row. A reference-mode or unlinked ApiKey
-        # is unaffected — request.user IS the key, so this reads the key's own
-        # group-bounded dict.
-        from mojo.helpers.request import is_override_user_session
+        # the requester's own member row. For a reference-mode or unlinked
+        # ApiKey request.user IS the key, so this reads the key's own
+        # group-bounded dict: enough for an ordinary permission. For one that
+        # MEMBER_PERMS_PROTECTION names, the key must hold what the map asks,
+        # like a member. A key never meets a `sys.` requirement.
+        from mojo.helpers.request import is_key_backed_session, is_override_user_session
         if not is_override_user_session(request) and request.user.has_permission(
                 ["manage_groups", "manage_users"]):
-            return True
+            if not is_key_backed_session(request):
+                return True
+            protection = _member_perms_protection()
+            if protection is None:
+                _log_malformed_member_protection()
+                return False
+            return perm not in protection or request.user.has_permission(protection[perm])
         req_member = self.group.get_member_for_user(request.user, check_parents=True)
         if req_member is not None:
             member_perms_protection = _member_perms_protection()
@@ -311,9 +325,7 @@ class GroupMember(models.Model, MojoModel):
                 # Nobody knows which permissions were meant to be protected, so
                 # refuse every member-level change. Global managers returned
                 # above and can repair the setting.
-                logit.error(
-                    "MEMBER_PERMS_PROTECTION is malformed; refusing member-level "
-                    "permission changes until it is fixed")
+                _log_malformed_member_protection()
                 return False
             if perm in member_perms_protection:
                 return req_member.has_permission(member_perms_protection[perm])

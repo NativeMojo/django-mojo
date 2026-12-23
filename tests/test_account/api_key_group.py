@@ -1,0 +1,166 @@
+"""The group an API key ends up in decides who may put it there.
+
+Creating a key needs the right to manage keys in the key's own group, however
+the request names that group. Moving a key also needs the right to give, in the
+new group, every permission the key holds. Managers of a parent group, group
+keys and platform administrators keep their reach.
+
+All data is test-owned; nothing shared is patched.
+"""
+import uuid as _uuid
+from testit import helpers as th
+
+TESTIT_TIER = "framework"
+
+PWORD = "Akg##group99"
+MANAGE = {"manage_group": True}
+PATH = "/api/group/apikey"
+# In the framework's own protection floor, so no setting is needed.
+PROTECTED = "geoip_sync"
+
+
+class _World:
+    """Users and groups one test makes, removed by cleanup()."""
+
+    def __init__(self, opts):
+        self.client, self.tag, self.users, self.groups = opts.client, _uuid.uuid4().hex[:8], [], []
+
+    def user(self, *perms):
+        from mojo.apps.account.models import User
+        email = f"akg_{len(self.users)}_{self.tag}@key.test"
+        user = User.objects.create_user(username=email, email=email, password=PWORD)
+        user.is_active = user.is_email_verified = True
+        user.requires_mfa = False
+        user.permissions = {perm: True for perm in perms}
+        user.save()
+        self.users.append(user)
+        return user
+
+    def group(self, parent=None):
+        from mojo.apps.account.models import Group
+        group = Group.objects.create(
+            name=f"akg_{len(self.groups)}_{self.tag}", kind="organization", parent=parent)
+        self.groups.append(group)
+        return group
+
+    def member(self, user, group, permissions=None):
+        from mojo.apps.account.models import GroupMember
+        GroupMember.objects.create(user=user, group=group, permissions=dict(permissions or {}))
+
+    def sign_in(self, user):
+        from mojo.decorators.limits import clear_rate_limits
+        clear_rate_limits(ip="127.0.0.1", key="login")
+        self.client.logout()
+        assert self.client.login(user.email, PWORD), f"login failed: {self.client.last_response.body}"
+
+    def use_key(self, group, **permissions):
+        from mojo.apps.account.models import ApiKey
+        _key, token = ApiKey.create_for_group(group, "akg caller", permissions=permissions)
+        self.client.logout()
+        self.client.access_token, self.client.bearer = token, "apikey"
+        self.client.is_authenticated = True
+
+    def post(self, path, **body):
+        resp = self.client.post(path, body)
+        return resp.status_code, str(self.client.last_response.body)
+
+    def named(self, group, name):
+        from mojo.apps.account.models import ApiKey
+        return ApiKey.objects.filter(group=group, name=name).count()
+
+    def cleanup(self):
+        from mojo.apps.account.models import ApiKey, Group, GroupMember, User
+        from mojo.apps.incident.models.event import Event
+        self.client.logout()
+        ids = [g.pk for g in self.groups]
+        ApiKey.objects.filter(group_id__in=ids).delete()
+        GroupMember.objects.filter(group_id__in=ids).delete()
+        for group in reversed(self.groups):
+            Group.objects.filter(pk=group.pk).delete()
+        uids = [u.pk for u in self.users]
+        Event.objects.filter(uid__in=uids, category="group_move_denied").delete()
+        User.objects.filter(pk__in=uids).delete()
+
+
+def _group_of(key):
+    from mojo.apps.account.models import ApiKey
+    return ApiKey.objects.filter(pk=key.pk).values_list("group_id", flat=True).first()
+
+
+@th.django_unit_test("api key group: a key is created only where the caller manages keys")
+def test_create_needs_the_keys_own_group(opts):
+    w = _World(opts)
+    try:
+        manager, own, other = w.user(), w.group(), w.group()
+        w.member(manager, own, MANAGE)
+        w.member(manager, other)
+        w.sign_in(manager)
+        for how, path, body in (
+                ("group, then group_id", PATH, {"group": own.pk, "group_id": other.pk}),
+                ("group_id, then group", PATH, {"group_id": other.pk, "group": own.pk}),
+                ("group in the address", f"{PATH}?group={own.pk}", {"group_id": other.pk})):
+            status, answer = w.post(path, name=f"akg {how}", permissions={"view_things": True}, **body)
+            assert w.named(other, f"akg {how}") == 0, f"{how}: a key was made in a group they only belong to"
+            assert status == (200 if w.named(own, f"akg {how}") else 403), f"{how}: {status} {answer}"
+        status, answer = w.post(PATH, name="akg own", group=own.pk, permissions={"view_things": True})
+        assert status == 200 and w.named(own, "akg own") == 1, f"their own group still works: {status} {answer}"
+    finally:
+        w.cleanup()
+
+
+@th.django_unit_test("api key group: parent managers, their keys and administrators still reach child groups")
+def test_create_keeps_its_reach(opts):
+    w = _World(opts)
+    try:
+        parent = w.group()
+        child, stranger = w.group(parent), w.group()
+        manager, admin = w.user(), w.user("manage_groups")
+        w.member(manager, parent, MANAGE)
+        w.sign_in(manager)
+        for how, body in (("named", {"group": child.pk}),
+                          ("as group_id", {"group": parent.pk, "group_id": child.pk})):
+            status, answer = w.post(PATH, name=f"akg {how}", **body)
+            assert status == 200 and w.named(child, f"akg {how}") == 1, \
+                f"a parent's manager, child {how}: {status} {answer}"
+        w.sign_in(admin)
+        status, answer = w.post(PATH, name="akg admin", group=parent.pk, group_id=stranger.pk)
+        assert status == 200 and w.named(stranger, "akg admin") == 1, \
+            f"a platform administrator: {status} {answer}"
+        w.use_key(parent, groups=True)
+        status, answer = w.post(PATH, name="akg by key", group_id=child.pk)
+        assert status == 200 and w.named(child, "akg by key") == 1, f"a parent's key: {status} {answer}"
+        w.post(PATH, name="akg by key", group_id=stranger.pk)
+        assert w.named(stranger, "akg by key") == 0, "a key never reaches outside its own groups"
+    finally:
+        w.cleanup()
+
+
+@th.django_unit_test("api key group: a move needs the right to give what the key holds")
+def test_move_judges_what_the_key_holds(opts):
+    from mojo.apps.account.models import ApiKey
+    w = _World(opts)
+    try:
+        manager, admin = w.user(), w.user("manage_groups")
+        source, target = w.group(), w.group()
+        for group in (source, target):
+            w.member(manager, group, MANAGE)
+        plain, _ = ApiKey.create_for_group(source, "akg plain", permissions={"view_things": True})
+        special, _ = ApiKey.create_for_group(
+            source, "akg special", permissions={PROTECTED: True, "view_things": True})
+        w.sign_in(manager)
+        status, answer = w.post(f"{PATH}/{plain.pk}", group=target.pk)
+        assert status == 200 and _group_of(plain) == target.pk, \
+            f"a manager of both groups moves an ordinary key: {status} {answer}"
+        for body in ({"group": target.pk}, {"group_id": target.pk},
+                     {"permissions": {"view_things": False}, "group": target.pk}):
+            status, answer = w.post(f"{PATH}/{special.pk}", **body)
+            assert _group_of(special) == source.pk, f"{body}: a key with a protected permission moved"
+            assert status == 403, f"{body}: expected 403, got {status} {answer}"
+        status, answer = w.post(f"{PATH}/{special.pk}", name="akg renamed", group=source.pk)
+        assert status == 200, f"other edits of that key still work: {status} {answer}"
+        w.sign_in(admin)
+        status, answer = w.post(f"{PATH}/{special.pk}", group=target.pk)
+        assert status == 200 and _group_of(special) == target.pk, \
+            f"a platform administrator moves it: {status} {answer}"
+    finally:
+        w.cleanup()

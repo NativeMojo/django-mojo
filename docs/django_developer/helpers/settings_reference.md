@@ -193,7 +193,8 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
 
 - `APIKEY_PERMS_PROTECTION` — dict. Maps a permission key → the permission(s)
   the granter must hold to assign it to an `ApiKey`, gating
-  `ApiKey.set_permissions` on REST write. `sys.`-prefixed requirements escalate
+  `ApiKey.set_permissions` on REST write, and a move of the key to another
+  group. The granter is judged in the group the key ends up in. `sys.`-prefixed requirements escalate
   to a global grant. Stops a group admin from self-minting a key with
   permissions they aren't entitled to grant.
   **Three layers, merged.** The effective map is the platform-wide `Setting`
@@ -1075,7 +1076,10 @@ restart. See
   `manage_groups` may assign arbitrary member keys). Example — require a *global*
   `manage_jobs` to grant a member `manage_jobs`:
   `{"manage_jobs": "sys.manage_jobs"}` (the `sys.` prefix escalates the
-  requirement to the granter's global permission). Unlike
+  requirement to the granter's global permission). A group API key that manages
+  members answers to the map too: it must hold what the map asks, and it never
+  meets a `sys.` requirement. Holders of global `manage_groups`/`manage_users`
+  are not limited by the map. Unlike
   `APIKEY_PERMS_PROTECTION` this has **no framework floor** — it really is empty
   until you populate it. Populating it is safe: `set_permissions` skips any key
   whose value would not change the stored state, so a protected permission the
@@ -1096,8 +1100,8 @@ restart. See
   list (in the file also a tuple or set) of non-empty strings, keyed by a
   non-empty string; a list, tuple or set means "any of". If either source is anything else — a list, a number, a
   non-JSON string — every member-level permission change is refused (403) and
-  an error is logged, until a platform administrator fixes it; holders of
-  global `manage_groups`/`manage_users` are unaffected. `None`, `""` and `{}`
+  an error is logged, until a platform administrator fixes it, for group API
+  keys as well; holders of global `manage_groups`/`manage_users` are unaffected. `None`, `""` and `{}`
   read as empty. Saving a malformed row — including a JSON `null` — is refused
   with a 400 (`/api/settings`, `Setting.set`, any `save()`), and the key can
   be neither secret nor group-scoped.
