@@ -459,6 +459,13 @@ def check_payouts(driver):
         assert (payout.contents, payout.status) == (contents, status), f"{contents}: {payout}"
         if contents == "not_listed":
             assert _raises(ProviderUnavailable, provider.call, "get_payout_items", ref), "made by hand: no items"
+            _paid(driver)
+            following = driver.pay_out()
+            (after,) = [row for row in provider.call("list_payouts", since) if row.ref == following]
+            items = provider.call("get_payout_items", following)
+            assert sum(row.net for row in items) == after.amount, f"the next one adds up as well: {items}"
+            assert [row.gross for row in items if row.kind == "other"] == [-payout.amount], \
+                f"because what went out by hand is in it: {items}"
 
 
 def check_webhooks(driver):

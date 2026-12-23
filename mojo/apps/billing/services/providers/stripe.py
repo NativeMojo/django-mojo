@@ -375,12 +375,13 @@ class StripeProvider(BillingProviderBase):
         currency = currency.lower()
         try:
             cash = self.api.get(f"customers/{customer_ref}/cash_balance")
+            rows = list(self.api.pages(f"customers/{customer_ref}/cash_balance_transactions"))
         except StripeRefused as err:
             if err.code == "resource_missing":      # somebody deleted this customer at Stripe
                 return objict(unused_amount=0, reversals=[], kept=[])
             raise
         reversals, kept = [], []
-        for row in self.api.pages(f"customers/{customer_ref}/cash_balance_transactions"):
+        for row in rows:
             if row["currency"] != currency:
                 continue
             found = objict(ref=row["id"], amount=abs(row["net_amount"]), created=_time(row["created"]))
@@ -432,8 +433,9 @@ class StripeProvider(BillingProviderBase):
             for row in self.api.pages("payouts", created={"gte": int(since.timestamp())})]
 
     def get_payout_items(self, ref):
+        # Its own row is no part of it. An earlier payout made by hand is.
         return [self._transaction(row) for row in self._balance(payout=ref)
-                if row["type"] != "payout"]
+                if (row["source"] or {}).get("id") != ref]
 
     # ---- webhooks ----
 

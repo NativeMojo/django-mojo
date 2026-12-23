@@ -4,6 +4,7 @@ Nobody can press Pay here, so what a page leads to is started through the API, t
 page does it. Pressing Pay, and the form in Stripe's email about a refund, need a person.
 """
 import datetime
+import os
 import time
 import uuid
 
@@ -22,12 +23,18 @@ def _now():
 
 
 def _wait(read, is_done, what, seconds=90):
-    """Read until it is done. In a sandbox a debit takes seconds and not days."""
+    """Read until it is done. In a sandbox a debit takes seconds and not days. When Stripe is
+    busy it gives no answer, and the next read asks again, as billing does."""
+    from mojo.apps.billing.services.providers.base import ProviderUnavailable
     until = time.monotonic() + seconds
     while True:
-        found = read()
-        if is_done(found):
-            return found
+        try:
+            found = read()
+        except ProviderUnavailable as err:
+            found = err
+        else:
+            if is_done(found):
+                return found
         assert time.monotonic() < until, f"after {seconds} seconds: {what}: {found}"
         time.sleep(2)
 
@@ -95,6 +102,14 @@ class Shop:
     def fund(self, customer, amount, reference=None):
         self.api.post(f"test_helpers/customers/{customer}/fund_cash_balance", amount=amount, currency="usd",
                       reference=reference)
+
+    def refund(self, paid, amount, email="ap@example.com"):
+        values = dict(reference=uuid.uuid4().hex, payment_ref=paid.payment_ref, amount=amount, currency="USD", email=email)
+        for _ in range(2):          # a second time is the same refund
+            self.call("refund", **values)
+        state = self.call("get_payment", paid.ref)
+        assert [(row.reference, row.amount) for row in state.refunds] == [(values["reference"], amount)], f"{state}"
+        return state
 
     def read(self, ref, is_done, what, seconds=90):
         return _wait(lambda: self.call("get_payment", ref), is_done, what, seconds)
@@ -215,39 +230,21 @@ def test_transfer(opts):
 
 
 @th.requires_extra("stripe_sandbox")
-@th.django_unit_test("stripe sandbox: refunds that work, fail later or wait for a form, and a dispute that is won")
+@th.django_unit_test("stripe sandbox: refunds that work or fail later, and a dispute that is won")
 def test_refund_and_dispute(opts):
     shop = Shop()
     customer = shop.customer()
     shop.paid(customer, "pm_card_bypassPending", 1000000)       # a refund needs money that is available
 
-    def refund(paid, amount, email="ap@example.com"):
-        values = dict(reference=uuid.uuid4().hex, payment_ref=paid.payment_ref, amount=amount, currency="USD", email=email)
-        for _ in range(2):          # a second time is the same refund
-            shop.call("refund", **values)
-        state = shop.call("get_payment", paid.ref)
-        assert [(row.reference, row.amount) for row in state.refunds] == [(values["reference"], amount)], f"{state}"
-        return state
     paid = shop.paid(customer)
-    state = refund(paid, 2000)
+    state = shop.refund(paid, 2000)
     assert (state.status, state.refunds[0].status, state.refunded_amount) == ("succeeded", "succeeded", 2000), f"{state}"
     assert shop.refused("refund", reference=uuid.uuid4().hex, payment_ref=paid.payment_ref, amount=3001,
                         currency="USD", email=""), "more than is left"
     late = shop.paid(customer, "pm_card_refundFail")
-    refund(late, 5000)
+    shop.refund(late, 5000)
     state = shop.read(late.ref, lambda state: state.refunds[0].status == "failed", "a refund fails after it worked", 300)
     assert state.refunded_amount == 0, f"so the money is here again: {state}"
-
-    ref, _ = shop.transfer(customer, 5000)
-    shop.fund(customer, 5000)
-    moved = shop.read(ref, lambda state: state.status == "succeeded", "a transfer arrives")
-    # Until an account is activated, Stripe writes only to its owner, who has to confirm the address once.
-    state = refund(moved, 5000, shop.api.get("account")["email"])
-    assert (state.refunds[0].status, state.refunded_amount) == ("action_required", 5000), \
-        f"the customer has to say where to send it: {state}"
-    shop.api.post(f"test_helpers/refunds/{state.refunds[0].ref}/expire")
-    state = shop.read(ref, lambda state: state.refunds[0].status == "failed", "nobody filled in the form")
-    assert state.refunded_amount == 0, f"{state}"
 
     asked = shop.paid(customer, "pm_card_createDispute")
     state = shop.read(asked.ref, lambda state: state.returned_amount, "the bank takes a payment back")
@@ -256,6 +253,27 @@ def test_refund_and_dispute(opts):
     shop.api.post(f"disputes/{dispute.ref}", evidence={"uncategorized_text": "winning_evidence"}, submit=True)
     state = shop.read(asked.ref, lambda state: state.disputes[0].status == "won", "we win")
     shop.read(asked.ref, lambda state: not state.returned_amount, "and the money comes back")
+
+
+@th.requires_extra("stripe_sandbox")
+@th.django_unit_test("stripe sandbox: a refund of a bank transfer waits for the customer's form")
+def test_transfer_refund(opts):
+    """Stripe emails the form. A sandbox writes only to its owner, so say who may get that email."""
+    email = os.environ.get("TESTIT_STRIPE_REFUND_EMAIL")
+    if not email:
+        raise TestitSkip("set TESTIT_STRIPE_REFUND_EMAIL to the sandbox owner's address: Stripe sends an email to it")
+    shop = Shop()
+    customer = shop.customer()
+    shop.paid(customer, "pm_card_bypassPending", 1000000)
+    ref, _ = shop.transfer(customer, 5000)
+    shop.fund(customer, 5000)
+    moved = shop.read(ref, lambda state: state.status == "succeeded", "a transfer arrives")
+    state = shop.refund(moved, 5000, email)
+    assert (state.refunds[0].status, state.refunded_amount) == ("action_required", 5000), \
+        f"the customer has to say where to send it: {state}"
+    shop.api.post(f"test_helpers/refunds/{state.refunds[0].ref}/expire")
+    state = shop.read(ref, lambda state: state.refunds[0].status == "failed", "nobody filled in the form")
+    assert state.refunded_amount == 0, f"{state}"
 
 
 @th.requires_extra("stripe_sandbox")
