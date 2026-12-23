@@ -467,6 +467,25 @@ def test_credit_and_giving_up(opts):
     assert _went(w, account, "2037-03-09") == [] and _tries(bill) == [], "and does not start again"
 
 
+@th.django_unit_test("autopay: what is sent back is not charged again")
+def test_sent_back(opts):
+    from mojo.apps.billing.services import attempts, credits, refunds
+    w, sandbox = _world(opts, "auto-back")
+    account, bill = _customer(w, sandbox)
+    _went(w, account, "2037-03-01")
+    paid = _tries(bill)[0]
+    sandbox.complete(paid.provider_ref, "refunded", 5000)
+    payment = attempts.sync(paid).payment
+    assert (payment.shortfall_amount, _waits_for(bill)) == (5000, None), "50.00 was sent back at the provider"
+    assert _went(w, account, "2037-03-02", "2037-03-08") == [] and len(_tries(bill)) == 1, "the bill stays paid"
+    credits.credit(bill, "Late", lines=[{"line": bill.lines.get().pk, "amount": 7000}])
+    refunds.send(refunds.create(payment, "Late", bt.new_key()))
+    assert bt.fresh(payment).refunded_amount == 7000, "the other 20.00 were sent back from here"
+    assert _went(w, account, "2037-03-09") == [] and len(_tries(bill)) == 1, "nor is that"
+    assert len(_events(account, "autopay.turned_off", "autopay.failed")) == 0, "autopay goes on as before"
+    bt.assert_books(account)
+
+
 @th.django_unit_test("autopay: who and what is never charged")
 def test_never(opts):
     from mojo.apps.account.models import Group, User

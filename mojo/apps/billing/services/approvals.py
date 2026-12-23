@@ -12,7 +12,7 @@ from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import ApprovalNeeded, BillingError, PaymentInProgress
 from mojo.apps.billing.models import ApprovalRequest, BillingEvent
 from mojo.apps.billing.services import (
-    credits, discounts, drafts, inputs, invoices, ledger, payments, pending)
+    credits, discounts, drafts, inputs, invoices, ledger, payments, pending, refunds)
 
 EXPIRES_DAYS = 7
 WINDOW = datetime.timedelta(hours=24)
@@ -22,6 +22,7 @@ CALLS = {
     "manual_payment": (payments.record_payment, "account", lambda r: r.amount),
     "goodwill": (payments.record_payment, "account", lambda r: r.amount),
     "payment_return": (payments.return_payment, "payment", lambda r: r.amount),
+    "refund": (refunds.create, "payment", lambda r: r.amount),
     "credit_note": (credits.credit, "invoice", lambda r: r.total_amount),
     # A percent discount has no amount yet, so it always needs a second person.
     "discount": (discounts.add_discount, "account", lambda r: r.fixed_amount),

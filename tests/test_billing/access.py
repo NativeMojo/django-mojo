@@ -237,6 +237,7 @@ def test_each_permission(opts):
     money_in = {"record payment", "return_payment"}
     before = _stored(account)
     for perms, allowed in ((["view_billing"], office), (["record_payments"], reads | money_in),
+                           (["refund_payments"], {"read payment", "read approval"}),
                            ([DECIDE], {"read approval", "reject"}),
                            (["manage_billing"], None), (["billing"], set()),
                            (["view_account_billing"], set()), ([], set())):

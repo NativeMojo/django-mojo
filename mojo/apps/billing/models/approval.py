@@ -60,7 +60,8 @@ class ApprovalRequest(Revisioned, MojoModel):
 
     class RestMeta:
         GROUP_FIELD = "account__group"
-        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments", "approve_money"]
+        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments", "refund_payments",
+                      "approve_money"]
         CREATE_PERMS = ["approve_money"]
         SAVE_PERMS = ["approve_money"]
         CAN_CREATE = False

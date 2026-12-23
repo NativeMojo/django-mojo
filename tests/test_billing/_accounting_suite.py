@@ -221,9 +221,10 @@ def check_goodwill_taken_back(driver, w):
 
 def check_disputed_payment(driver, w):
     """Case 7: what goes back and comes again has documents of its own."""
-    from mojo.apps.billing.services import attempts
+    from mojo.apps.billing.services import attempts, credits, refunds
     sandbox, account = w.provider(), w.account(mode="test")
-    attempt = w.start(w.issued(account, 5000))
+    bill = w.issued(account, 5000)
+    attempt = w.start(bill)
     sandbox.complete(attempt.provider_ref, "succeeded")
     attempts.sync(attempt)
     before = _sent(driver, account, "payment")
@@ -243,6 +244,9 @@ def check_disputed_payment(driver, w):
     sent("refund", "refunded", 2000)
     sandbox.settle_refund(attempts.sync(attempt).payment.refunds.get().provider_ref, "failed")
     sent("refund_failed", "refunded", -2000)
+    credits.credit(bill, "Late", lines=[{"line": bill.lines.get().pk, "amount": 1500}])
+    refunds.send(refunds.create(attempt.payment, "Late", bt.new_key()))
+    sent("refund", "refunded", 1500)
 
 
 def check_once(driver, w):

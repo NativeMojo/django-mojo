@@ -30,6 +30,17 @@ def _pay(caller, account, amount, **values):
     return caller.post("payment", bt.payment_body(account, amount, **values))
 
 
+def _online(w, sandbox, account, amount):
+    """An online payment with this much left, because its invoice was credited."""
+    from mojo.apps.billing.services import attempts, credits
+    bill = w.issued(account, amount)
+    attempt = w.start(bill)
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempt = attempts.sync(attempt)
+    credits.credit(bill, "x")
+    return attempt.payment
+
+
 def _count(model, account):
     return model.objects.filter(account=account).count()
 
@@ -101,8 +112,10 @@ def test_zero(opts):
 @th.django_unit_test("approval: every kind of money call is covered")
 def test_every_kind(opts):
     from mojo.apps.billing.models import (
-        ApprovalRequest, CreditNote, Discount, Invoice, Payment, PendingItem)
-    w, account, asker, boss = _world(opts, "appr-kinds")
+        ApprovalRequest, CreditNote, Discount, Invoice, Payment, PendingItem, Refund)
+    w, _, _, boss = _world(opts, "appr-kinds")
+    asker, account = w.staff(*bt.STAFF, "refund_payments"), w.account(w.group(), mode="test")
+    online = _online(w, w.provider(), account, 1000)
     paid, bill, draft = w.pay(account, 1000), w.issued(account, 1000), w.draft(account, 5000)
     asker.post(f"invoice/{draft.pk}", {"add_discount": bt.action(
         draft, name="Big", fixed_amount=1000, reason="x")})
@@ -115,24 +128,26 @@ def test_every_kind(opts):
         "pending_item": ("pending_item", {**new, "idempotency_key": bt.new_key(), "description": "x",
                                           "unit_amount": 500, "quantity": 2}),
         "invoice_issue": (f"invoice/{draft.pk}", {"issue": bt.action(draft)}),
+        "refund": (f"payment/{online.pk}", {"refund": bt.action(online, reason="x")}),
     }
 
     def stored():
         return [list(model.objects.filter(account=account).order_by("pk").values())
-                for model in (Payment, Invoice, CreditNote, Discount, PendingItem)]
+                for model in (Payment, Invoice, CreditNote, Discount, PendingItem, Refund)]
     before, rows = stored(), {}
     for kind, (path, body) in calls.items():
         rows[kind] = _waiting(asker.post(path, body))
         assert rows[kind] and rows[kind].kind == kind, f"{kind} must wait"
         assert stored() == before, f"{kind} changed something while it waits"
     assert rows["discount"].amount is None, "a percent discount has no amount yet, so it always waits"
-    assert [rows[k].amount for k in rows if k != "discount"] == [1000] * 5, "each says what it moves"
+    assert [rows[k].amount for k in rows if k != "discount"] == [1000] * 6, "each says what it moves"
     for kind, row in rows.items():
         done = _decide(boss, row)
         assert done.json["data"]["status"] == "approved" and done.json["data"]["result_id"], f"{kind}: {done.json}"
-    assert [_count(model, account) for model in (CreditNote, Discount, PendingItem)] == [1, 1, 1], "all are done"
+    assert [_count(model, account) for model in (CreditNote, Discount, PendingItem, Refund)] == [2, 1, 1, 1], \
+        "all are done"
     assert (bt.fresh(draft).state, bt.fresh(paid).state) == ("issued", "returned"), "and the actions too"
-    assert ApprovalRequest.objects.filter(account=account, state="approved").count() == 6, "six requests"
+    assert ApprovalRequest.objects.filter(account=account, state="approved").count() == 7, "seven requests"
     bt.assert_books(account)
 
 
@@ -140,7 +155,8 @@ def test_every_kind(opts):
 def test_splitting(opts):
     from mojo.apps.billing.models import BillingEvent
     from mojo.helpers import dates
-    w, account, asker, boss = _world(opts, "appr-split")
+    w, account, _, boss = _world(opts, "appr-split")
+    asker, sandbox = w.staff(*bt.STAFF, "refund_payments"), w.provider()
     assert _waiting(_pay(asker, account, 600)) is None, "600 is fine"
     row = _waiting(_pay(asker, account, 400))
     assert row and row.amount == 400, "with 400 more it is 1000, so this one waits"
@@ -148,7 +164,7 @@ def test_splitting(opts):
     other = w.account(w.group())
     assert _waiting(_pay(asker, other, 600)) is None, "another account counts by itself"
     assert _waiting(_pay(asker, account, 999, method_kind="goodwill", reason="x")) is None, "and another kind"
-    third, new = w.account(w.group()), {"reason": "x", "idempotency_key": bt.new_key()}
+    third, new = w.account(w.group(), mode="test"), {"reason": "x", "idempotency_key": bt.new_key()}
     for kind, first, second in (
             ("discount", *(("discount", {**new, "account": third.pk, "name": "Off", "fixed_amount": amount,
                                          "idempotency_key": bt.new_key()}) for amount in (600, 400))),
@@ -158,7 +174,9 @@ def test_splitting(opts):
             ("credit_note", *((f"invoice/{bill.pk}", {"credit": bt.action(bill, reason="x")})
                               for bill in (w.issued(third, 600), w.issued(third, 400)))),
             ("payment_return", *((f"payment/{paid.pk}", {"return_payment": bt.action(paid, reason="x")})
-                                 for paid in (w.pay(third, 600), w.pay(third, 400))))):
+                                 for paid in (w.pay(third, 600), w.pay(third, 400)))),
+            ("refund", *((f"payment/{paid.pk}", {"refund": bt.action(paid, reason="x")})
+                         for paid in (_online(w, sandbox, third, 600), _online(w, sandbox, third, 400))))):
         assert _waiting(asker.post(*first)) is None, f"{kind}: 600 is fine"
         found = _waiting(asker.post(*second))
         assert found and found.kind == kind, f"{kind}: 400 more waits"

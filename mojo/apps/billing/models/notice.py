@@ -7,7 +7,7 @@ KINDS = {
     "invoice.issued": "invoice", "invoice.send_requested": "invoice",
     "payment.cleared": "receipt", "payment.failed": "payment_failed",
     "payment.action_required": "payment_failed", "payment.returned": "payment_failed",
-    "autopay.failed": "payment_failed"}
+    "autopay.failed": "payment_failed", "refund.succeeded": "refund"}
 
 
 class Notice(models.Model, MojoModel):
@@ -56,7 +56,7 @@ class Notice(models.Model, MojoModel):
         return super().on_rest_list(request, queryset.select_related("account", "invoice", "event"))
 
     def shown_kind(self):
-        """Sent as `kind`: `invoice`, `receipt` or `payment_failed`."""
+        """Sent as `kind`: `invoice`, `receipt`, `payment_failed` or `refund`."""
         return KINDS[self.event.kind]
 
     def shown_status(self):

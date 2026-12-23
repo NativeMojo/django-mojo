@@ -53,12 +53,14 @@ class Payment(Revisioned, MojoModel):
 
     class RestMeta:
         GROUP_FIELD = "account__group"
-        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments"]
+        VIEW_PERMS = ["view_billing", "manage_billing", "record_payments", "refund_payments"]
         CREATE_PERMS = ["record_payments"]
-        SAVE_PERMS = ["record_payments"]
+        SAVE_PERMS = ["record_payments", "refund_payments"]     # each action checks its own
+        RETURN_PERMS = ["record_payments"]
+        REFUND_PERMS = ["refund_payments"]
         CAN_DELETE = False
         DENY_AI = True
-        POST_SAVE_ACTIONS = ["return_payment"]
+        POST_SAVE_ACTIONS = ["return_payment", "refund"]
         SEARCH_FIELDS = ["reference", "provider_ref", "account__name"]
         FILTER_RELATED = ["account__mode"]      # to leave out test money
         NO_SAVE_FIELDS = [
@@ -112,9 +114,16 @@ class Payment(Revisioned, MojoModel):
             reference=data.get("reference", ""), hold_until=data.get("hold_until"),
             reason=data.get("reason", "")))
 
-    def on_action_return_payment(self, value):
+    def _run_action(self, perms, kind, value, *names):
         from mojo.apps.billing.services import approvals, inputs
+        self.rest_check_permission_or_raise(self.active_request, perms, self)
         fresh_auth.require_fresh(self.active_request, 900)
-        approvals.run_or_ask(self.active_request, "payment_return", self,
-                             **inputs.action(value, "reason"))
+        approvals.run_or_ask(self.active_request, kind, self, **inputs.action(value, *names))
         self.refresh_from_db()
+
+    def on_action_return_payment(self, value):
+        self._run_action("RETURN_PERMS", "payment_return", value, "reason")
+
+    def on_action_refund(self, value):
+        """Send back what an online payment has left, or `amount` of it."""
+        self._run_action("REFUND_PERMS", "refund", value, "amount", "reason")

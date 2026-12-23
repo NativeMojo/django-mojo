@@ -24,7 +24,7 @@ READ = {"view_billing", "manage_billing", "record_payments"}
 OFFICE = {"view_billing", "manage_billing"}
 MONEY = READ | {"refund_payments"}
 SETUP = OFFICE | {"configure_billing"}
-PERMS = {   # who may read, who may write
+PERMS = {   # who may read, who may write, and who may create when that differs
     "IssuerProfile": (SETUP, {"configure_billing"}),
     "BillingProvider": (SETUP, {"configure_billing"}),
     "ProviderEvent": (SETUP, {"configure_billing"}),
@@ -33,7 +33,7 @@ PERMS = {   # who may read, who may write
     "BillingAccount": (READ, {"manage_billing"}),
     "Invoice": (READ, {"manage_billing"}),
     "InvoiceLine": (READ, {"manage_billing"}),
-    "Payment": (READ, {"record_payments"}),
+    "Payment": (MONEY, {"record_payments", "refund_payments"}, {"record_payments"}),
     "PaymentAllocation": (READ, {"manage_billing"}),
     "Refund": (MONEY, {"refund_payments"}),
     "Dispute": (MONEY, {"record_payments"}),
@@ -47,7 +47,7 @@ PERMS = {   # who may read, who may write
     "Subscription": (OFFICE, {"manage_billing"}),
     "CreditNote": (OFFICE, {"manage_billing"}),
     "CreditNoteLine": (OFFICE, {"manage_billing"}),
-    "ApprovalRequest": (READ | {"approve_money"}, {"approve_money"}),
+    "ApprovalRequest": (MONEY | {"approve_money"}, {"approve_money"}),
     "BillingEvent": (OFFICE, {"manage_billing"}),
     "Notice": (OFFICE, {"manage_billing"}),
     "AccountingConnection": (SETUP, {"configure_billing"}),
@@ -66,9 +66,9 @@ def test_restmeta_is_closed(opts):
     assert found == set(PERMS), f"a billing model is missing from this test's lists: {found ^ set(PERMS)}"
     for model in _models():
         meta, name = model.RestMeta, model.__name__
-        view, save = PERMS[name]
+        view, save, create = (*PERMS[name], PERMS[name][1])[:3]
         assert set(meta.VIEW_PERMS) == view, f"{name} VIEW_PERMS changed: {meta.VIEW_PERMS}"
-        assert set(meta.SAVE_PERMS) == set(meta.CREATE_PERMS) == save, \
+        assert (set(meta.SAVE_PERMS), set(meta.CREATE_PERMS)) == (save, create), \
             f"{name} write permissions changed: {meta.SAVE_PERMS} {meta.CREATE_PERMS}"
         assert save <= view, f"{name}: people must read what they can write"
         assert meta.DENY_AI is True, f"{name} must stay out of the assistant"

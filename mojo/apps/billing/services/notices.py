@@ -14,7 +14,7 @@ from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates, logit
 from mojo.helpers.settings import settings
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import BillingEvent, Invoice, Notice, PaymentAttempt
+from mojo.apps.billing.models import BillingEvent, Invoice, Notice, PaymentAttempt, Refund
 from mojo.apps.billing.models.notice import KINDS
 from mojo.apps.billing.models.payment_attempt import STAFF
 from mojo.apps.billing.services import accounts, autopay, documents, events, keys, ledger, links
@@ -23,7 +23,8 @@ from mojo.apps.billing.services.providers.base import FAILURES
 ANSWERS = datetime.timedelta(minutes=10)    # after this, a send without an answer was lost
 SUBJECTS = {"invoice": "Invoice {number} from {business}",
             "receipt": "Receipt for invoice {number} from {business}",
-            "payment_failed": "Payment failed for invoice {number} from {business}"}
+            "payment_failed": "Payment failed for invoice {number} from {business}",
+            "refund": "Refund for invoice {number} from {business}"}
 REASONS = {"payment.action_required": "Your bank asks you to confirm this payment",
            "payment.returned": "Your bank took the payment back",
            "autopay.failed": "There was no card or bank account to charge"}
@@ -90,6 +91,8 @@ def _about(event):
         return _bill(invoice) if invoice.state == "issued" else None
     if event.kind == "payment.cleared":
         return _receipt(payment) if payment.state == "cleared" else None
+    if event.kind == "refund.succeeded":
+        return _sent_back(Refund.objects.get(uuid=event.data["refund"]), invoice)
     if event.kind == "payment.returned":
         # By staff it is often to correct a mistake. In a dispute the customer asked for it.
         if "attempt" not in event.data or event.data.get("dispute_kind") == "dispute":
@@ -135,6 +138,14 @@ def _receipt(payment):
         "credit_amount": payment.unused_amount}
 
 
+def _sent_back(refund, invoice):
+    if refund.status != "succeeded":
+        return None                         # it failed after all
+    # The money of an invoice that is void can go back too, but nobody can open that one.
+    return [(invoice, {})] if invoice.state == "issued" else [], {
+        "amount": refund.amount, "number": invoice.number}
+
+
 # ---- sending ----
 
 def _mailbox(issuer, page):
@@ -166,7 +177,8 @@ def _prepare(event, email, invoices, values, page):
         tokens.append(url.partition("#")[2])
         bills.append({"number": invoice.number, "url": url, **shown})
     name = notice.shown_kind()
-    subject = SUBJECTS[name] if len(bills) == 1 else "Receipt from {business}"
+    # Only a receipt and a refund can have none, and only a receipt several.
+    subject = SUBJECTS[name] if len(bills) == 1 else f"{name.capitalize()} from {{business}}"
     values = {
         "business": {"name": issuer.legal_name, "email": issuer.email, "logo_url": issuer.logo_url,
                      "brand_color": issuer.brand_color, "text_color": documents.text_on(issuer.brand_color)},

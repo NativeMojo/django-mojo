@@ -4,8 +4,8 @@ import datetime
 from mojo.apps import jobs
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates
-from mojo.apps.billing.models import AccountingConnection, BillingEvent, ProviderEvent
-from mojo.apps.billing.services import attempts, events, recurring, webhooks
+from mojo.apps.billing.models import AccountingConnection, BillingEvent, ProviderEvent, Refund
+from mojo.apps.billing.services import attempts, events, recurring, refunds, webhooks
 from mojo.apps.billing.services.accounting import queue
 
 WAIT = datetime.timedelta(minutes=5)
@@ -25,6 +25,10 @@ def send_event(job):
     if event is not None and events.has_handler(event.kind):
         events.send(event)
         BillingEvent.objects.filter(pk=event.pk).update(sent_at=dates.utcnow())
+
+
+def send_refund(job):
+    refunds.send(Refund.objects.get(pk=job.payload["refund"]))
 
 
 def run_due(job):
@@ -55,6 +59,7 @@ def sync_accounting(job):
 def sweep(job):
     """What a webhook, a job or a time limit missed."""
     attempts.sweep(attempts.due())
+    refunds.sweep(refunds.due())
     again(ProviderEvent.objects.filter(status="received"), "handle_event", "billing:webhook_stuck",
           "A payment webhook could not be handled for 3 days")
     again(BillingEvent.objects.filter(sent_at=None), "send_event", "billing:event_unsent",
