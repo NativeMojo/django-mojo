@@ -45,9 +45,11 @@ class SandboxDriver(stand_in.StripeDriver):
     def problems(self):
         """Only what was seen at Stripe. Its head office cannot be taken away for a test."""
         line = objict(ref=1, amount=100, category="txcd_12345678", is_shipping=False)
-        yield "address_unknown", {"address": {**self.taxed, "postal_code": "00000"}}
+        # Without a street. With one, Stripe finds the place by it and passes over the postal code.
+        place = {"country": "US", "region": "TX"}
+        yield "address_unknown", {"address": {**place, "postal_code": "00000"}}
         yield "address_unknown", {"address": {"country": "KP"}}
-        yield "place_mismatch", {"address": {**self.taxed, "postal_code": "90012"}}
+        yield "place_mismatch", {"address": {**place, "postal_code": "90012"}}
         yield "tax_number_invalid", {"tax_number": "GB12", "address": stand_in.StripeDriver.vat}
         yield "category_unknown", {"lines": [line]}
         yield "refused", {"lines": [objict(line, ref=ref, category=self.goods) for ref in range(101)]}
