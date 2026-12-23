@@ -114,6 +114,7 @@ def on_my_payment(request, uuid):
 @md.GET('my/transfer/<str:uuid>')
 @md.requires_auth()
 @billing_errors
+@use_primary()
 def on_my_transfer(request, uuid):
     """Where to send the bank transfer that an invoice waits for. Only for who may pay it."""
     invoice = find(invoices(request, PAY), uuid)

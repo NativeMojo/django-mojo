@@ -514,7 +514,7 @@ def test_details(opts):
     where = attempts.transfer_details(bill)
     assert where == {
         "bank_name": "Test Bank", "account_holder": "Test Business", "routing_number": "110000000",
-        "account_number": NUMBER, "reference": attempt.provider_ref[-12:].upper()}, f"all a bank asks for: {where}"
+        "account_number": NUMBER, "reference": f"REF{attempt.provider_ref[-9:].upper()}"}, f"all a bank asks for: {where}"
     sandbox.fund(attempt.customer.provider_ref, 2000)
     attempts.sync(attempt)
     assert attempts.transfer_details(bill) == where, "the rest goes to the same place"

@@ -422,7 +422,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | `save_method` | `remove_method(ref)` | Nothing. No error when it is already gone. |
 | `refund` | `refund(reference, payment_ref, amount, currency, email)` | Nothing. No error means accepted. `get_payment` says what became of it. |
 | `bank_transfer` | `start_transfer(reference, customer_ref, amount, currency, description, guest=False)` | A payment state. It waits with an `instructions_url`, or has `succeeded` when money that this customer sent earlier covers it. |
-| `bank_transfer` | `get_transfer_details(ref)` | Where to send a transfer that is waited for: `bank_name`, `account_holder`, `routing_number`, `account_number` and `reference`. Leave out what the provider does not say. `None` when it has only the page, or waits no more. |
+| `bank_transfer` | `get_transfer_details(ref)` | Where to send a transfer that is waited for: `bank_name`, `account_holder`, `routing_number`, `account_number` and `reference`. What the provider does not say is empty. `None` when it has only the page, or waits no more. |
 | `bank_transfer` | `get_funds(customer_ref, currency)` | Money sent by bank transfer: `unused_amount`, which no payment has taken; `reversals`, taken back by the bank after a payment had used it; `kept`, moved to the business unused |
 | `bank_transfer` | `charge_funds(reference, customer_ref, amount, currency, description)` | A payment state, paid from that unused money. With less than `amount` it takes nothing: `insufficient_funds`. |
 | `transactions` | `list_transactions(since, until)` | What moved the balance: rows with `kind`, `gross`, `fee` and `net` |

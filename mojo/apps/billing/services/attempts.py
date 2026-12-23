@@ -293,8 +293,8 @@ def refresh(attempt):
 def transfer_details(invoice):
     """The bank details for the transfer this invoice waits for: `bank_name`, `account_holder`,
     `routing_number`, `account_number` and `reference`. None when the provider only has the page
-    that `waiting_transfer()` names. They are read from the provider each time and never stored,
-    so keep them out of your own logs too."""
+    that `waiting_transfer()` names, or when the money arrived a moment ago. They are read from
+    the provider each time and never stored, so keep them out of your own logs too."""
     attempt = PaymentAttempt.objects.select_related("provider").filter(
         PaymentAttempt.WAITS_FOR_TRANSFER, invoice=invoice).first()
     if attempt is None:

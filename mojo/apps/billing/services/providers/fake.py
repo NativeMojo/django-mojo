@@ -428,7 +428,7 @@ class FakeProvider(BillingProviderBase):
         row = self.sandbox.payment(ref)
         if row.status != "action_required" or not row.is_transfer:
             return None
-        return objict(TRANSFER_TO, reference=row.ref[-12:].upper())
+        return objict(TRANSFER_TO, reference=f"REF{row.ref[-9:].upper()}")
 
     def charge_saved_method(self, reference, customer_ref, method_ref, amount, currency,
                             description, return_url):
