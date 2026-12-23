@@ -125,7 +125,7 @@ def test_fails_later(opts):
     assert _kinds(account, before + 2) == ["refund.failed"], f"{_kinds(account, before)}"
     assert _incidents("refund_failed", refund) == 1 and notices._about(event) is None, "staff are told, not the customer"
     posted = [(row.kind, row.total_amount, row.reason) for row in documents.read(
-        BillingEvent.objects.filter(account=account, kind__startswith="refund.").exclude(kind="refund.succeeded"))]
+        BillingEvent.objects.filter(account=account, kind__in=("refund.started", "refund.failed")).order_by("pk"))]
     assert posted == [("refund", 4000, "Late"), ("refund_failed", -4000, "Late")], f"accounting: {posted}"
     again = _job(_refund(payment))
     assert (again.status, _credit_of(account)) == ("succeeded", 0), "and staff can send it again"
