@@ -298,12 +298,13 @@ The page itself is `GET /api/billing/pay` and the same for everyone. It reads th
 
 | Endpoint | Body | Returns |
 |---|---|---|
-| `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `balance_text` (such as `USD 120.00`), and `html` with `invoice` and `receipt` |
+| `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `balance_text` (such as `USD 120.00`), `back`, and `html` with `invoice` and `receipt` |
 | `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision` | `redirect_url` and `payment` (`status`, `amount`, `currency`, `transfer`). Always the full balance. |
 | `POST /api/billing/guest/payment` | `token` | `status`, `amount`, `currency` and `transfer` of the last payment started from a link to this invoice |
 
 - `html` is ready to show and safe to put in a page. It brings its own styles. `receipt` is empty until money was paid. While a [bank transfer](#bank-transfers) is expected, `invoice` starts with a sentence that says so, whoever chose it. It is not printed. `guest/payment` has the details, only of one that was started from a link.
 - `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, an autopay charge without a result yet, and a payment that waits for a person.
+- `back` is a link to the project's own page, `{"url": "https://shop.example.com/#/orders/7", "label": "Back to your order"}`, or `null`. Only the project's server [can set it](../../django_developer/billing/calls.md#a-way-back-to-your-pages). Show it before and after paying, so that people can leave your page.
 - `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again and show it.
 - The rules for `idempotency_key`, `payment.status`, `payment_in_progress`, `payment_refused` and `provider_unavailable` are those of [`my/pay`](#pay-an-invoice-online).
 - A link that is unknown, expired or revoked, or whose invoice is void, always answers 404 `not_found`. So does one that was emailed to an address the account no longer has.

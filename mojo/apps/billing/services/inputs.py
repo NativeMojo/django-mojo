@@ -236,16 +236,16 @@ def _is_origin_list(value):
                 and matches_allowlist(entry, [entry], source="billing") for entry in value))
 
 
-def return_url(value, issuer):
-    """Where the provider sends the customer back to. Only the issuer's own pages,
-    and the page of our pay links."""
+def return_url(value, issuer, name="return_url"):
+    """An address a customer is sent back to. Only the issuer's own pages, and the
+    page of our pay links."""
     from mojo.apps.account.services.redirect_allowlist import matches_allowlist
     from mojo.apps.billing.services import links
     if value and value == links.own_page():
         return value
     if not isinstance(value, str) or len(value) > 2000 or not matches_allowlist(
             value, issuer.return_origins, source="billing"):
-        _bad("return_url is not one of the issuer's return_origins")
+        _bad(f"{name} is not one of the issuer's return_origins")
     return value
 
 

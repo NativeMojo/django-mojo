@@ -24,6 +24,7 @@ class Invoice(Revisioned, MojoModel):
     never depends on a record that changed since.
     `recurring_on` is the billing date of an invoice that subscriptions made.
     `template_version` is the page it was issued with, so it always prints the same.
+    `back_url` is where the Back link on its page leads, with `back_label` as its words.
     `is_disputed` while the customer's bank has an open dispute about a payment on it.
     services.taxes writes everything about tax. An empty `tax_status` means that the
     business adds none. `tax_problem` says why a draft waits or is held, and
@@ -62,6 +63,8 @@ class Invoice(Revisioned, MojoModel):
     customer_note = models.TextField(blank=True, default="")
     internal_notes = models.TextField(blank=True, default="")
     payment_instructions = models.TextField(blank=True, default="")
+    back_url = models.CharField(max_length=2000, blank=True, default="")
+    back_label = models.CharField(max_length=40, blank=True, default="")
     template_version = models.PositiveSmallIntegerField(default=1)
     is_disputed = models.BooleanField(default=False, db_index=True)
     supplied_on = models.DateField(null=True, blank=True)
@@ -122,8 +125,8 @@ class Invoice(Revisioned, MojoModel):
             "tax_fingerprint", "tax_tried_at", "tax_facts",
             "discounts", "shipping",
             "ship_to", "issued_on", "due_on", "recurring_on", "autopay_state", "bill_to",
-            "issued_by_profile", "template_version", "is_disputed", "lines", "allocations",
-            "credit_notes"]
+            "issued_by_profile", "back_url", "back_label", "template_version", "is_disputed",
+            "lines", "allocations", "credit_notes"]
         GRAPHS = {
             "basic": {
                 "fields": [

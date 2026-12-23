@@ -11,8 +11,9 @@ class BillingProvider(MojoSecrets, Revisioned, MojoModel):
     """An issuer's account at a payment provider, for live or for test money.
 
     `kind` names a module in services.providers. The keys are stored encrypted
-    and are only written by services.keys. `checked_through` is how far the daily
-    check has come.
+    and are only written by services.keys. So is `public_key`, which is no secret: a
+    page needs it to show the provider's payment form. `checked_through` is how far
+    the daily check has come.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -23,6 +24,7 @@ class BillingProvider(MojoSecrets, Revisioned, MojoModel):
     mode = models.CharField(max_length=8, choices=MODES)
     is_active = models.BooleanField(default=True)
     account_ref = models.CharField(max_length=255, blank=True, default="")
+    public_key = models.CharField(max_length=255, blank=True, default="")
     checked_through = models.DateTimeField(null=True, blank=True)
 
     class Meta:
@@ -40,16 +42,16 @@ class BillingProvider(MojoSecrets, Revisioned, MojoModel):
         # MojoSecrets has set_secret and set_secrets, which the framework would
         # call for a posted `secret` or `secrets`.
         NO_SAVE_FIELDS = ["modified", "revision", "issuer", "kind", "mode", "account_ref",
-                          "checked_through", "secret", "secrets", "mojo_secrets"]
+                          "public_key", "checked_through", "secret", "secrets", "mojo_secrets"]
         GRAPHS = {
             "basic": {"fields": ["id", "uuid", "revision", "issuer_id", "kind", "mode", "is_active"]},
             "list": {
                 "fields": ["id", "uuid", "revision", "created", "issuer_id", "kind", "mode",
-                           "is_active", "account_ref"],
+                           "is_active", "account_ref", "public_key"],
                 "extra": [("keys_are_set", "has_keys")]},
             "default": {
                 "fields": ["id", "uuid", "revision", "created", "modified", "kind", "mode",
-                           "is_active", "account_ref", "checked_through"],
+                           "is_active", "account_ref", "public_key", "checked_through"],
                 "extra": [("keys_are_set", "has_keys"), ("can_do", "capabilities"),
                           ("webhook_address", "webhook_path")],
                 "graphs": {"issuer": "basic"}},

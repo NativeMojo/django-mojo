@@ -7,6 +7,7 @@ from tests.test_billing import _helpers as bt
 
 LINK_PAGE = bt.PAGE       # stands in for our own page, whose address needs BASE_URL
 GONE = (404, "not_found")
+SHOWN = {"revision", "status", "can_pay", "balance_text", "back", "html"}
 
 
 def _link(invoice, **values):
@@ -46,7 +47,7 @@ def test_one_invoice(opts):
     assert stored["token_hash"] == hashlib.sha256(token.encode()).hexdigest(), "its hash is what finds it"
     got = _guest(opts, "invoice", token)
     data = got.json["data"]
-    assert set(data) == {"revision", "status", "can_pay", "balance_text", "html"}, f"five fields: {sorted(data)}"
+    assert set(data) == SHOWN and data["back"] is None, f"six fields, and no way back was set: {data}"
     assert (data["revision"], data["status"], data["can_pay"], data["balance_text"]) == (
         bt.fresh(bill).revision, "open", False, "USD 120.00"), f"this business has no provider: {data}"
     assert set(data["html"]) == {"invoice", "receipt"} and data["html"]["receipt"] == "", "no receipt before money"
@@ -54,6 +55,42 @@ def test_one_invoice(opts):
     assert bill.number in page and "ORDER-7" in page and "Customer &lt;b&gt;&amp; Co" in page, "it is the bill"
     for private in (other.number, bill.uuid, account.uuid, account.email, bill.issued_by_profile["timezone"]):
         assert private not in str(got.response), f"a guest is told {private}"
+
+
+@th.django_unit_test("pay link: the way back is the project's, on every link to the invoice")
+def test_back(opts):
+    from mojo.apps.billing.models import Invoice, IssuerProfile
+    from mojo.apps.billing.services import invoices
+    w = bt.World(opts, "link-back")
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(return_origins=["https://shop.example.com"])
+    w.issuer.refresh_from_db()
+    group = w.group()
+    account, back = w.account(group), "https://shop.example.com/?group=1&from=a%20b#/orders/27"
+    key = bt.new_key()
+    draft = w.draft(account, key=key, back_url=back, back_label="Back to <Shop>")
+    assert w.draft(account, key=key, back_url=back, back_label="Back to <Shop>").pk == draft.pk, "a repeat"
+    assert bt.refusal(w.draft, account, key=key, back_url=back) == "idempotency_conflict", "another label"
+    bill, plain = invoices.issue(draft), w.issued(account, back_url=back)
+    for name, values in (("for staff to pass on", {}), ("emailed", {"recipient": account.email}),
+                         ("for printing", {"can_pay": False, "minutes": 15})):
+        got = _guest(opts, "invoice", _link(bill, **values)[1]).json["data"]
+        assert got["back"] == {"url": back, "label": "Back to <Shop>"}, f"{name}: {got['back']}"
+        assert back not in got["html"]["invoice"], f"{name}: it is on the page, not on the bill"
+    got = _guest(opts, "invoice", _link(plain)[1]).json["data"]
+    assert got["back"] == {"url": back, "label": "Back"}, f"without a label: {got['back']}"
+
+    for wrong in ("https://other.example.com/", "https://shop.example.com.other.example/", "javascript:alert(1)",
+                  "//shop.example.com/", "/orders/27", f"{back}{'x' * 2000}"):
+        assert bt.refusal(w.draft, account, back_url=wrong) == "invalid_field", f"not the issuer's own: {wrong[:60]}"
+    assert bt.refusal(w.draft, account, back_url=back, back_label="x" * 41) == "invalid_field", "40 letters fit a button"
+    staff, body = w.key(group, "manage_billing"), {"account": account.pk, "lines": bt.lines(5)}
+    for name, value in (("back_url", back), ("back_label", "x")):
+        got = staff.post("invoice", {**body, "idempotency_key": bt.new_key(), name: value})
+        assert bt.answer(got) == (400, "invalid_field"), f"REST does not take {name}: {got.json}"
+        open_draft = w.draft(account)
+        staff.post(f"invoice/{open_draft.pk}", {name: value, "expected_revision": bt.fresh(open_draft).revision})
+        assert getattr(bt.fresh(open_draft), name) == "", f"nor in an edit: {name}"
+    assert Invoice.objects.filter(account=account).exclude(back_url="").count() == 2, "nothing else has one"
 
 
 @th.django_unit_test("pay link: it lasts 30 days from now, or from a later due date")
@@ -221,7 +258,7 @@ def test_transfer(opts):
     shown = _guest(opts, "invoice", token)
     data = shown.json["data"]
     assert data["html"]["invoice"].index(words) < data["html"]["invoice"].index("<article"), "before the bill"
-    assert set(data) == {"revision", "status", "can_pay", "balance_text", "html"}, f"the same five: {sorted(data)}"
+    assert set(data) == SHOWN, f"the same fields: {sorted(data)}"
     assert (data["status"], data["can_pay"]) == ("open", True), "they may still pay in another way"
     assert transfer["url"] not in str(shown.response), "the details are the signed-in customer's"
     assert bt.answer(_guest(opts, "payment", token)) == GONE, "and so is the payment"

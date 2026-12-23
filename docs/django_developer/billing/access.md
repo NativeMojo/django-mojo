@@ -242,6 +242,7 @@ Whoever holds the link can use it, without signing in. How to make one is in [ca
 - The token has 256 random bits. Only its hash is stored. It expires, can be revoked, and stops when the invoice is void. After payment it shows the receipt until it expires.
 - A link that was emailed also stops when its address is no longer one of the account's billing addresses. This is checked each time it is used.
 - The token travels in the URL fragment and is posted in the request body, so it stays out of server logs, referrers and analytics. The page takes it out of the address bar. No link is made while `MOJO_SENSITIVE_BODY_PATHS` does not cover the billing path.
+- The [way back](calls.md#a-way-back-to-your-pages) on the page leads only to the issuer's `return_origins`. Only the project's own server can set it.
 - The page sends `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and a policy that blocks framing and any script but its own.
 - Requests are limited to 120 a minute for one address, and starting a payment to 10 an hour for one link. Every bad, expired or revoked token gives the same answer.
 - A guest always pays the full balance. They cannot save a payment method or turn on autopay. The attempt has the `source` `guest`, and the provider's page shows none of the customer's saved methods and not their email.

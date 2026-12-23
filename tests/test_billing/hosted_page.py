@@ -44,14 +44,31 @@ def test_nothing_private(opts):
     assert '{"invoice": "/api/billing/guest/invoice"' in one, "it asks this server"
 
 
-@th.django_unit_test("pay page: an earlier payment without a result is explained when Pay is pressed")
-def test_in_progress(opts):
+def _press_pay(opts, status, code, **values):
+    """What the customer sees after Pay, when the server refuses with this."""
     node = shutil.which("node")
     assert node, "Node.js is required to run the page's script"
-    refused = [409, {"status": False, "error": "x", "error_code": "payment_in_progress"}]
-    got = subprocess.run([node, str(Path(__file__).with_suffix(".js")), json.dumps(refused)],
+    refused = [status, {"status": False, "error": "It says why", "error_code": code}]
+    got = subprocess.run([node, str(Path(__file__).with_suffix(".js")), json.dumps({"refused": refused, **values})],
                          input=_page(opts)[0], capture_output=True, text=True, timeout=20)
     assert got.returncode == 0, f"the page's script failed: {got.stderr}"
-    shown = json.loads(got.stdout)
+    return json.loads(got.stdout)
+
+
+@th.django_unit_test("pay page: an earlier payment without a result is explained when Pay is pressed")
+def test_in_progress(opts):
+    shown = _press_pay(opts, 409, "payment_in_progress")
     assert shown == {"says": "An earlier payment has no result yet. Wait a while before you try again.",
-                     "can_pay": True}, f"the button came back without a word: {shown}"
+                     "can_pay": True, "back": None}, f"the button came back without a word: {shown}"
+
+
+@th.django_unit_test("pay page: the way back stays, also when the link stops working")
+def test_back(opts):
+    back = {"url": "https://shop.example.com/?group=1#/orders/27", "label": "Back to <Shop>"}
+    for name, answer, gone, can_pay in (
+            ("another payment", (409, "payment_in_progress"), False, True),
+            ("no link any more", (404, "not_found"), True, False), ("no answer", (500, "x"), True, True)):
+        shown = _press_pay(opts, *answer, gone=gone, bill={"back": back})
+        assert (shown["back"], shown["can_pay"]) == ([back["url"], back["label"]], can_pay), f"{name}: {shown}"
+    shown = _press_pay(opts, 404, "not_found", gone=True)
+    assert (shown["back"], shown["says"]) == (None, "It says why"), f"nowhere to go was set: {shown}"

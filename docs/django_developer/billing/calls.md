@@ -13,7 +13,7 @@ Import the module you need from `mojo.apps.billing.services`.
 
 | `invoices` | What it does |
 |---|---|
-| `create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False, reference="", po_number=None, due_on=None, supplied_on=None, customer_note="", internal_notes="", payment_instructions="", key=None, request=None)` | A priced draft. See [What goes on a draft](#what-goes-on-a-draft). Without `po_number` it takes the account's. Its [tax](#tax) is added when it is issued, or before that by `taxes.prepare`. |
+| `create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False, reference="", po_number=None, due_on=None, supplied_on=None, customer_note="", internal_notes="", payment_instructions="", back_url="", back_label="", key=None, request=None)` | A priced draft. See [What goes on a draft](#what-goes-on-a-draft). Without `po_number` it takes the account's. Its [tax](#tax) is added when it is issued, or before that by `taxes.prepare`. |
 | `preview(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False)` | The price of that draft as a plain dict: `currency`, `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `taxes`, `tax_status`, `tax_problem`, `tax_warning`, `total_amount`, `discounts`, `shipping`, `ship_to` and `lines`. Takes no lock and saves nothing. Without an answer from the tax service, `tax_amount` is `None`, `tax_problem` says why, and the total is before tax. |
 | `issue(invoice, due_on=None, key=None, expected_revision=None, request=None)` | Freeze both parties, date it and number it. The amounts stay as they were on the draft, and its [tax](#issue-with-tax) is worked out first when that was not done for today. A draft without lines is refused. |
 | `void(invoice, reason, key=None, expected_revision=None, request=None)` | Cancel a draft or an issued invoice. Refused while payment money is on it, while an [online payment](#an-open-online-payment) is open, or when it has a credit note. Credit used on it goes back. Charges and discounts that were waiting for the next invoice wait again. |
@@ -166,6 +166,7 @@ Each one prices the draft again and returns it.
 - `ship_to`: an address. With `shipping` and no `ship_to`, the draft takes the account's `shipping_address`, or else its `billing_address`.
 - `include_pending`: also take every waiting charge, and the account's `next_invoice_only` discounts. `lines` may then be empty, as long as a charge is waiting.
 - `supplied_on`, for `create_invoice` only: the day the goods or services were supplied, when that is not the day of issue. It is the tax date that a VAT invoice shows. It does not change the rate.
+- `back_url` and `back_label`, for `create_invoice` only: the [way back](#a-way-back-to-your-pages) from the page of a pay link to your own.
 
 ### Examples
 
@@ -658,6 +659,23 @@ link, url = links.create(invoice, key=str(uuid.uuid4()))        # put `url` in y
 **Versions.** An invoice keeps the number of its template in `template_version`. A released template is never edited. `invoice_v1.html` stays for the invoices that were issued with it, from before there was tax. The next change is a new file, `invoice_v3.html`, and `documents.VERSION = 3`.
 
 **On test money** the page, the paper and the emails say TEST.
+
+### A way back to your pages
+
+Whoever opens a bill from your page, or from an email, is then on a page of billing. Give the invoice an address, and the page has a link to it, before and after paying:
+
+```python
+bill = invoices.create_invoice(
+    account, lines, reference="ORDER-7",
+    back_url="https://shop.example.com/?group=1#/orders/7", back_label="Back to your order")
+```
+
+- `back_url` must be on the issuer's `return_origins`, as a [`return_url`](providers.md#turn-it-on) must. It has up to 2,000 characters, and may have a query and a part after `#`. Anything else is refused with `invalid_field`.
+- `back_label` is the text of the link, up to 40 characters. Without it the link says "Back".
+- It is on the invoice, so every link to it has it: from `links.create`, in an email, and from `my/print`. It is not on the printed bill.
+- Only your server sets it, when it makes the draft. The REST API takes neither field, and the billing run and `rebill` make invoices without one.
+- The link stays while a payment is checked or is on its way. A link that no longer works shows no way back, because the page then knows no invoice.
+- It only opens your page. It says nothing about the payment, so [ask](#has-it-been-paid) before you act on it.
 
 ## Customer emails
 

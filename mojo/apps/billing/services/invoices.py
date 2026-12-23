@@ -14,9 +14,11 @@ from mojo.apps.billing.services.tax.base import TaxProblem, TaxUnavailable
 
 
 def _fields(account, reference="", po_number=None, due_on=None, supplied_on=None,
-            customer_note="", internal_notes="", payment_instructions=""):
+            customer_note="", internal_notes="", payment_instructions="", back_url="", back_label=""):
     return {"reference": reference, "customer_note": customer_note,
             "internal_notes": internal_notes, "payment_instructions": payment_instructions,
+            "back_url": back_url and inputs.return_url(back_url, account.issuer, "back_url"),
+            "back_label": back_label,
             "po_number": account.po_number if po_number is None else po_number,
             "due_on": None if due_on is None else inputs.day(due_on, "due_on"),
             "supplied_on": None if supplied_on is None else inputs.day(supplied_on, "supplied_on")}
@@ -51,7 +53,8 @@ def create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=N
     `issue`, or before that by `taxes.prepare`.
 
     `fields` are `reference`, `po_number`, `due_on`, `supplied_on`, `customer_note`,
-    `internal_notes` and `payment_instructions`."""
+    `internal_notes`, `payment_instructions`, and `back_url` with `back_label`: the way
+    back to the project from the page of a pay link."""
     account, event, fingerprint = ledger.begin(account.pk, "invoice.created", key, {
         "account": account.pk, "lines": lines, "discounts": discounts, "shipping": shipping,
         "ship_to": ship_to, "include_pending": include_pending, **fields})

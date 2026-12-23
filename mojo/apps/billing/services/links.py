@@ -73,6 +73,8 @@ def show(link):
     return {"revision": invoice.revision, "status": invoice.page_status(),
             "can_pay": link.can_pay and invoice.payable_online(own_page=True),
             "balance_text": money.text(invoice.balance_amount, invoice.currency),
+            "back": {"url": invoice.back_url, "label": invoice.back_label or "Back"}
+            if invoice.back_url else None,
             "html": html}
 
 
