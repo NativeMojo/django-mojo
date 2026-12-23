@@ -203,7 +203,7 @@ def test_left_over(opts):
 
 @th.django_unit_test("bank transfer, case 3: picks transfer, pays by card, and the transfer arrives")
 def test_paid_twice(opts):
-    from mojo.apps.billing.models import Payment
+    from mojo.apps.billing.models import Payment, ProviderCustomer
     from mojo.apps.billing.services import attempts
     w, sandbox, account = _world(opts, "trf-twice")
     bill = w.issued(account, 5000000)
@@ -223,6 +223,16 @@ def test_paid_twice(opts):
     assert Payment.objects.filter(account=account).count() == 1 and bt.fresh(account).credit_amount == 0, \
         "it is no payment and no credit, or it would count twice"
     assert _kinds(account, before) == [], f"{_kinds(account, before)}"
+    boss, quiet = w.staff(), w.account(w.group())
+    ProviderCustomer.objects.create(        # someone who paid by link left money too
+        account=account, provider=sandbox.row, is_guest=True, provider_ref="guest", unplaced_amount=5)
+
+    def listed(**asked):
+        got = boss.get("account", issuer=w.issuer.pk, **asked).json["data"]
+        return {row["id"]: row["unplaced_amount"] for row in got}
+    assert listed(unplaced=1) == {account.pk: 5000005}, "staff can list whose money waits"
+    assert listed() == {account.pk: 5000005, quiet.pk: 0}, "every row says how much"
+    ProviderCustomer.objects.filter(provider_ref="guest").delete()
     other = w.issued(account, 3000000)
     assert _use(other).payment.amount == 3000000 and _owes(other) == ("paid", 0), "staff use it for another bill"
     assert bt.fresh(customer).unplaced_amount == 2000000 and mine.count() == 1, "and less is no news"

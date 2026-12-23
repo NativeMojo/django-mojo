@@ -72,7 +72,8 @@ class BillingAccount(Revisioned, MojoModel):
                 "mode", "terms_days", "po_number", "credit_amount"]},
             "list": {"fields": [
                 "id", "uuid", "revision", "issuer_id", "group_id", "user_id", "name", "email", "currency",
-                "mode", "terms_days", "po_number", "credit_amount", "created"]},
+                "mode", "terms_days", "po_number", "credit_amount", "created"],
+                "extra": [("money_unplaced", "unplaced_amount")]},
             "default": {
                 "fields": [
                     "id", "uuid", "revision", "created", "modified", "group", "user", "name",
@@ -104,10 +105,25 @@ class BillingAccount(Revisioned, MojoModel):
         return consent and {
             "max_amount": consent.max_amount, "starts_on": consent.starts_on.isoformat()}
 
+    @classmethod
+    def on_rest_list_filter(cls, request, queryset):
+        """Every row has its `unplaced_amount`. `unplaced=1` keeps those that have some."""
+        from mojo.apps.billing.models import ProviderCustomer
+        waits = ProviderCustomer.objects.filter(
+            account=models.OuterRef("pk"), unplaced_amount__gt=0).values("account").annotate(
+            total=models.Sum("unplaced_amount")).values("total")
+        rows = super().on_rest_list_filter(request, queryset).annotate(
+            unplaced_total=models.Subquery(waits))
+        if request.DATA.get_typed("unplaced", False, bool):
+            rows = rows.filter(unplaced_total__gt=0)
+        return rows
+
     def money_unplaced(self):
         """Sent by bank transfer and still at the provider, where no payment took it. It is
-        not credit. Sent as `unplaced_amount`."""
+        not credit. Sent as `unplaced_amount`. A list has read it already."""
         from mojo.apps.billing.models import ProviderCustomer
+        if hasattr(self, "unplaced_total"):
+            return self.unplaced_total or 0
         return ProviderCustomer.objects.filter(account=self).aggregate(
             total=models.Sum("unplaced_amount"))["total"] or 0
 

@@ -83,6 +83,7 @@ def test_set_keys(opts):
         return caller.post(path, {"set_keys": bt.action(row, **values)})
     for why, values, expected in (
             ("nothing", {}, (400, "invalid_field")), ("a blank", {"api_key": " "}, (400, "invalid_field")),
+            ("an empty key", {"api_key": ""}, (400, "invalid_field")),
             ("a number", {"api_key": 5}, (400, "invalid_field")),
             ("only the webhook secret", {"webhook_secret": "x"}, (400, "invalid_field")),
             ("a key the provider does not know", {"api_key": "nonsense"}, (400, "invalid_field")),
@@ -113,6 +114,8 @@ def test_set_keys(opts):
     assert bt.fresh(row).public_key == mine.public_key, "and it is set in this one way"
     stored = bt.fresh(row)
     assert (stored.get_secret("api_key"), stored.get_secret("public_key")) == (newer.api_key, None), "the others stay"
+    assert send(public_key="").json["data"]["public_key"] == "", "empty takes the public one away"
+    assert bt.fresh(row).get_secret("api_key") == newer.api_key, "and nothing else"
     old = bt.action(row, api_key=mine.api_key)
     send(webhook_secret="next")
     assert bt.answer(boss.post(path, {"set_keys": old})) == (409, "record_changed"), "an old copy"

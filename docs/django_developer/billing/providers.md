@@ -44,7 +44,7 @@ The customer chooses a bank transfer on the provider's page, which then says whe
 - **Too little arrived.** It still waits, and `billing:transfer_short` tells staff once. The customer can send the rest. Or staff credit what is missing. Or they take what is there with `use_transfer`, and the rest stays owed.
 - **Too much arrived.** The payment is never more than its bill. The rest is unplaced.
 
-**Money no payment took.** A transfer that arrives late, twice, or for a bill that was paid in another way stays at the provider. Billing shows it as `unplaced_amount` on the account and files `billing:payment_unplaced`. It is not credit: the provider puts it on the next bank transfer this customer chooses, so it would count twice. Staff have two ways:
+**Money no payment took.** A transfer that arrives late, twice, or for a bill that was paid in another way stays at the provider. Billing shows it as `unplaced_amount` on the account and files `billing:payment_unplaced`. `GET account?unplaced=1` lists every account with such money. It is not credit: the provider puts it on the next bank transfer this customer chooses, so it would count twice. Staff have two ways:
 
 - `funds.use_transfer(invoice)`, or the invoice's action, pays any bill of the account with it, at most the balance. A transfer that waits for that bill is closed first. When no money has arrived the answer is `wrong_state`, and the transfer goes on waiting.
 - Send it back at the provider. Do one of the two within 75 days, because a provider can move money that nobody used to the business. Billing files `billing:payment_unplaced` for that too.
@@ -120,7 +120,7 @@ Both need `configure_billing`, held globally, and a login within 15 minutes. Fro
 - To move to another account at the provider, switch this row off and add a new one. `is_active` off only stops new payments. Open ones are still read through the old row.
 - Send the keys you want to change, but the `api_key` first. After a change of `webhook_secret`, a webhook signed with the old one is refused. Nothing is lost: the provider sends it again, and the sweep reads open attempts anyway.
 - `api_key` and `webhook_secret` are stored encrypted and never sent back. Replies show `has_keys`.
-- `public_key` is only for [a form in the project's page](#a-payment-form-in-the-projects-page). It is not a secret, and replies show it. It is refused when it is for the other `mode`. Billing cannot tell whose account it is for, so take it from the same place as the `api_key`.
+- `public_key` is only for [a form in the project's page](#a-payment-form-in-the-projects-page). It is not a secret, and replies show it. Set it to an empty text to stop offering the form. It is refused when it is for the other `mode`. Billing cannot tell whose account it is for, so take it from the same place as the `api_key`.
 - Give each issuer its own account at the provider. A payout holds all the money of the account it comes from, so an account that two issuers share would put the same payouts in the books of both.
 
 ### Set up Stripe

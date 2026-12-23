@@ -23,11 +23,14 @@ def require_private_bodies():
 def set_keys(provider, api_key=None, webhook_secret=None, public_key=None,
              expected_revision=None, request=None):
     """Save the keys that are sent. A key for other money, or an `api_key` for another
-    account at the provider, is refused."""
+    account at the provider, is refused. An empty `public_key` takes it away, and with
+    it the form in the project's page."""
     require_private_bodies()
     sent = {name: inputs.text(value, name).strip() for name, value in (
-        ("api_key", api_key), ("webhook_secret", webhook_secret), ("public_key", public_key))
+        ("api_key", api_key), ("webhook_secret", webhook_secret), ("public_key", public_key or None))
         if value is not None}
+    if public_key == "":
+        sent["public_key"] = ""
     if not sent:
         raise BillingError("invalid_field", "Send api_key, webhook_secret or public_key")
     row = BillingProvider.objects.get(pk=provider.pk)
@@ -44,7 +47,7 @@ def set_keys(provider, api_key=None, webhook_secret=None, public_key=None,
             raise BillingError("invalid_field", "This api_key is for another account")
     elif not row.keys_are_set():
         raise BillingError("invalid_field", "Send api_key first")
-    if "public_key" in sent:
+    if sent.get("public_key"):
         client = providers.connect(row, api_key=sent.get("api_key"))
         client.check("check_public_key")
         try:

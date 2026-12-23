@@ -539,7 +539,7 @@ Ending one gives no money back. Credit the days that were billed with a [credit 
 | `tax_number` | Optional | Yes | The customer's own, with its country letters first. Printed on every bill from then on. |
 | `tax_number_confirmed` | | | Read only. Only a confirmed number can change the [tax](#tax). Changing the number sets it to `false`. |
 | `credit_amount` | | | Read only. Money and goodwill not used yet. |
-| `unplaced_amount` | | | Read only, on one account. Money the customer sent by bank transfer that no payment took. It is at the provider, and not credit. Use it with the invoice's `use_transfer`, or send it back at the provider. |
+| `unplaced_amount` | | | Read only. Money the customer sent by bank transfer that no payment took. It is at the provider, and not credit. `GET account?unplaced=1` lists the accounts that have some. Use it with the invoice's `use_transfer`, or send it back at the provider. |
 | `default_payment_method` | | | Read only, on one account, or `null`: `id`, `uuid`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `status`. Staff cannot choose it. |
 | `autopay` | | | Read only, on one account: `max_amount` and `starts_on`, or `null` when the customer has it off |
 
@@ -930,7 +930,7 @@ A [daily check](../../django_developer/billing/providers.md#the-daily-check) fil
 | `checked_through` | No | How far the daily check has come. When it is more than two days ago, the provider gives no answer or refuses the key. On one provider, not in a list. |
 | `capabilities`, `webhook_path` | No | What it can do, and where it sends its webhooks. On one provider, not in a list. |
 
-`{"set_keys": {"idempotency_key": "...", "expected_revision": 1, "api_key": "...", "webhook_secret": "...", "public_key": "..."}}` tries the `api_key` at the provider and saves what you send. Send any of the three, the `api_key` first. A key that the provider does not accept, for the other `mode`, or for another account than before is `invalid_field`. Only the `public_key` is ever returned. A repeat answers `record_changed`. While the server's settings do not keep request bodies out of its logs, creating a provider and setting keys are refused with `not_supported`.
+`{"set_keys": {"idempotency_key": "...", "expected_revision": 1, "api_key": "...", "webhook_secret": "...", "public_key": "..."}}` tries the `api_key` at the provider and saves what you send. Send any of the three, the `api_key` first. An empty `public_key` takes it away, and with it the payment form. A key that the provider does not accept, for the other `mode`, or for another account than before is `invalid_field`. Only the `public_key` is ever returned. A repeat answers `record_changed`. While the server's settings do not keep request bodies out of its logs, creating a provider and setting keys are refused with `not_supported`.
 
 **`provider_event`** is a webhook the provider sent: `provider_id`, `event_ref`, `kind`, `object_kind`, `object_ref`, `status` (`received`, `done`, `ignored`, `held`) and `error`. List what needs a person with `status=held`.
 
