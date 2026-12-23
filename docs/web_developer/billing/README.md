@@ -59,7 +59,7 @@ Give the group's API key the billing permissions the integration needs, and call
 | Read accounts, subscriptions, invoices, payments, online payment attempts, discounts and credit notes | `view_billing` |
 | Create accounts, start and end subscriptions, price, create, issue and email invoices, give discounts, tax exemptions and credit notes | `manage_billing` |
 | Record payments, returns and goodwill | `record_payments` |
-| Ask for what [waits for a second person](#second-approval), from the business's approval limit up | The same, on a key that [acts as a person](../account/api_keys.md). Then that person's permissions in the group count, not the key's. Another key gets `person_needed`. |
+| Ask for what [waits for a second person](#second-approval), from the business's approval limit up | The same, on a key that [acts as a person](../account/api_keys.md#acting-as-a-member--user-and-override_user): `user` set and `override_user` on. Then that person's permissions in the group count, not the key's. Another key gets `person_needed`, also when only its `user` is set. |
 | Reject what waits for a second person. To approve, use a key that acts as another person than the one who asked. | `approve_money` |
 | Let customers pay online, use autopay and approve charges from its own pages, through the [`my/` endpoints](#customer-endpoints) | `view_account_billing` and `pay_account_billing` |
 | Let customers end a subscription there | `change_account_plan` |
@@ -83,7 +83,7 @@ POST /api/billing/payment
  "amount": 50000, "method_kind": "bank", "received_on": "2026-12-01", "invoices": [{"invoice": 56}]}
 ```
 
-If the business has set an approval limit, a payment from that amount up needs a key that acts as a person. It then answers with `data.approval`. Keep the request ID: sending the same call again later returns the payment once another person has approved it. Any other key gets 403 `person_needed`, and no request is saved.
+If the business has set an approval limit, a payment from that amount up needs a key that acts as a person. Payments recorded on the same account in the last 24 hours without a second person are added to it, so a smaller one can need it too. It then answers with `data.approval`. Keep the request ID: sending the same call again later returns the payment once another person has approved it. Any other key gets 403 `person_needed`, and no request is saved.
 
 Business-wide records, such as issuers, plans, shipping options and providers, need a global permission, so a group key cannot list them. It names them by their `slug`. The business gives it the issuer's, which is needed only when there is more than one active issuer. [`options`](#options) lists the plans and shipping options an account can use, with their prices.
 
