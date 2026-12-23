@@ -131,12 +131,14 @@ def _find_money(invoice):
     or else any other customer of the account with money that no payment took. None and 0
     when there is no money."""
     last = PaymentAttempt.objects.filter(invoice=invoice).exclude(instructions_url="").order_by("pk").last()
-    if last is not None and last.is_open():
-        last = attempts.sync(last)
     rows = [last.customer] if last is not None else []
     rows += ProviderCustomer.objects.filter(
         account=invoice.account_id, unplaced_amount__gt=0).exclude(
         pk__in=[row.pk for row in rows]).order_by("pk")
+    for row in rows:                # refused now, not after a transfer was closed for it
+        providers.connect(row.provider).check("charge_funds")
+    if last is not None and last.is_open():
+        last = attempts.sync(last)
     if last is not None and last.waits_for_transfer() and (
             last.received_amount or any(_read(row).unused_amount for row in rows)):
         last = attempts.close_open(last)

@@ -295,6 +295,20 @@ def test_use_transfer_twice_pays_once(opts):
     bt.assert_books(account)
 
 
+@th.django_unit_test("use a transfer: with live payments off it is refused before anything is closed")
+def test_use_transfer_switched_off(opts):
+    from mojo.apps.billing.models import BillingProvider, PaymentAttempt
+    w, sandbox, account = _world(opts, "trf-off")
+    bill = w.issued(account, 5000)
+    attempt = _choose(w, sandbox, bill)
+    sandbox.fund(attempt.customer.provider_ref, 3000)
+    # Live, with a key that the provider's module refuses, so nobody can be called.
+    BillingProvider.objects.filter(pk=sandbox.row.pk).update(kind="stripe", mode="live")
+    assert bt.refusal(_use, bill) == "not_supported", "it says so first"
+    assert bt.fresh(attempt).status == "action_required", "the customer's transfer still waits"
+    assert PaymentAttempt.objects.filter(invoice=bill).count() == 1, "and no new payment is in its way"
+
+
 @th.django_unit_test("bank transfer: the money pays the other open transfer that waited longer")
 def test_money_pays_the_other_open_transfer(opts):
     w, sandbox, account = _world(opts, "trf-other")
