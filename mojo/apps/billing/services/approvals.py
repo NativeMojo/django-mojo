@@ -13,8 +13,8 @@ from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import ApprovalNeeded, BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import ApprovalRequest, BillingEvent
 from mojo.apps.billing.services import (
-    credit_refunds, credits, discounts, drafts, inputs, invoices, ledger, payments, pending,
-    refunds)
+    credit_refunds, credits, discounts, inputs, invoices, ledger, payments, pending, refunds,
+    replacements)
 
 EXPIRES_DAYS = 7
 WINDOW = datetime.timedelta(hours=24)
@@ -30,7 +30,7 @@ CALLS = {
     # A percent discount has no amount yet, so it always needs a second person.
     "discount": (discounts.add_discount, "account", lambda r: r.fixed_amount),
     "pending_item": (pending.add_pending, "account", pending.amount),
-    "invoice_issue": (invoices.issue, "invoice", drafts.manual_amount),
+    "invoice_issue": (invoices.issue, "invoice", replacements.approval_amount),
 }
 
 

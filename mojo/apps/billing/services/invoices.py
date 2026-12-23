@@ -9,7 +9,7 @@ from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAllocation
 from mojo.apps.billing.services import (
-    attempts, autopay, documents, drafts, inputs, ledger, pricing, taxes)
+    attempts, autopay, documents, drafts, inputs, ledger, pricing, replacements, taxes)
 from mojo.apps.billing.services.tax.base import TaxProblem, TaxUnavailable
 
 
@@ -68,25 +68,33 @@ def create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=N
     return invoice
 
 
-def issue(invoice, due_on=None, key=None, expected_revision=None, request=None, tax=None):
+def issue(invoice, due_on=None, key=None, expected_revision=None, request=None, tax=None,
+          waive=False, reason=None):
     """Turn a draft into a bill: freeze both parties, date it and number it.
     Its amounts are the draft's. Nothing is priced again.
 
     Its tax is worked out first, when that was not done for today. If that changes the
     total and an `expected_revision` is given, the answer is `record_changed`. Inside a
     transaction it cannot ask, and raises `tax_needed`: call `taxes.prepare` before. For a
-    draft made in that same transaction, `tax` is a question with its answers."""
-    return attempts.run(lambda: _issue(invoice, due_on, key, expected_revision, request, tax))
+    draft made in that same transaction, `tax` is a question with its answers.
+
+    A draft from `replacements.start` takes the place of the invoice it replaces, and needs
+    a `reason`. With `waive` the customer does not pay what it costs more."""
+    return attempts.run(lambda: _issue(
+        invoice, due_on, key, expected_revision, request, tax, waive, reason))
 
 
 @transaction.atomic
-def _issue(invoice, due_on, key, expected_revision, request, tax):
-    account, event, fingerprint = ledger.begin(
-        invoice.account_id, "invoice.issued", key, {"invoice": invoice.pk, "due_on": due_on})
+def _issue(invoice, due_on, key, expected_revision, request, tax, waive, reason):
+    account, event, fingerprint = ledger.begin(invoice.account_id, "invoice.issued", key, {
+        "invoice": invoice.pk, "due_on": due_on,
+        **({"waive": waive, "reason": reason} if waive or reason else {})})
     if event:
         return event.invoice
     row = Invoice.objects.select_related("issuer").get(pk=invoice.pk)
     ledger.check(row, expected_revision, "draft")
+    if (inputs.flag(waive, "waive") or reason) and not row.replaces_id:
+        raise BillingError("invalid_field", "waive and reason are for one that replaces another")
     if not row.lines.exclude(kind=pricing.SHIPPING).exists():
         raise BillingError("wrong_state", "This invoice has no lines")
     issuer, row.account = row.issuer, account
@@ -113,6 +121,8 @@ def _issue(invoice, due_on, key, expected_revision, request, tax):
     ledger.recount_invoice(row)
     ledger.finish(account, "invoice.issued", fingerprint, key, request, invoice=row,
                   total_amount=row.total_amount)
+    if row.replaces_id:
+        row = replacements.settle(row, reason, waive, request)
     autopay.review(account, row)
     return row
 

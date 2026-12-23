@@ -109,7 +109,7 @@ This is the complete list. Anything else is staff only.
 - **Account**: `uuid`, `name`, `mode`, `currency`, `credit_amount`, `billing_address`, `shipping_address`, `tax_number`, `tax_number_confirmed` (whether the business has checked it), `tax_exemptions` (`region`, such as `XX-YY`, and `expires_on`, the last day or `null`, of those that count today), `group` (the id of the group that pays, or `null` for a person's own account), `can` (`pay` and `cancel`, whether this caller may). To change an address or a tax number they ask the business.
 - **Overview**: `currency`, `balance_amount` (all that is owed), `overdue_amount`, `credit_amount`, `next_invoice` (`date`, `estimated_amount` and `plus_tax`, or `null` when no subscription brings one). With `plus_tax` the estimate is before tax, so show "plus tax".
 - **Invoice in a list**: `uuid`, `number`, `status`, `mode`, `currency`, `tax_amount`, `total_amount`, `balance_amount`, `issued_on`, `due_on`, `revision`, `needs_approval` (an automatic charge waits for the customer), `charge_on` (the day autopay will charge it, or `null`)
-- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`, `tax_number`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`, and `tax_ids`, a list of `name` and `value`; an older invoice can lack the last four, and `bill_to` its `tax_number`), `taxes` (one row for each rate: `name`, `percent`, `taxable_amount`, `amount`), `tax_notes` (texts to print, such as that the customer accounts for the tax), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `can_pay_online`, `pay_with` (how the balance can be [paid online](#pay-an-invoice-online) now), `transfer` (the bank transfer it waits for, or `null`), `refunds`, `is_disputed` (the customer's bank has an open dispute about a payment on it)
+- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`, `tax_number`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`, and `tax_ids`, a list of `name` and `value`; an older invoice can lack the last four, and `bill_to` its `tax_number`), `taxes` (one row for each rate: `name`, `percent`, `taxable_amount`, `amount`), `tax_notes` (texts to print, such as that the customer accounts for the tax), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `replaces` and `replaced_by` (`uuid` and `number` of the invoice whose place this one took, or that took its place, or `null`), `can_pay_online`, `pay_with` (how the balance can be [paid online](#pay-an-invoice-online) now), `transfer` (the bank transfer it waits for, or `null`), `refunds`, `is_disputed` (the customer's bank has an open dispute about a payment on it)
 - **Transfer**: `url` (the provider's page with the bank details), `waits_until` (a date), `missing_amount` (all of it, or what a transfer that arrived was short of). See [Bank transfers](#bank-transfers).
 - **Refund**: `amount`, `currency`, `status`, `created`, of the online payments started for this invoice, or made together with a credit note of it. One that still waits for returned goods is not shown. On `action_required`, tell the customer to look for an email that asks for their bank details. `submitted` is on its way, `succeeded` sent, `failed` did not arrive.
 - **Line**: `kind`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `tax_amount`, `tax_name`, `tax_percent` (text such as `8.25`), [`zero_tax_reason`](#tax) (why it has no tax, or empty), `detail`, `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`)
@@ -464,7 +464,7 @@ A permission held globally covers every account. One held on a group, by a membe
 | `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | `stop_autopay`, `confirm_tax_number`: `manage_billing` |
 | `plan` | `view_billing`, `manage_billing`, global | `manage_billing`, global | `add_price`: `manage_billing`, global |
 | `subscription` | `view_billing`, `manage_billing` | `manage_billing` | `cancel`, `undo_cancel`: `manage_billing` |
-| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `create_link`, `revoke_links`, `send`, `use_transfer`, `calculate_tax`: `manage_billing`. `credit_refund`: `manage_billing` and `refund_payments`, both. |
+| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `replace`, `create_link`, `revoke_links`, `send`, `use_transfer`, `calculate_tax`: `manage_billing`. `credit_refund`: `manage_billing` and `refund_payments`, both. `issue` with `waive`: `manage_billing` and `record_payments`, both. |
 | `payment` | `view_billing`, `manage_billing`, `record_payments`, `refund_payments` | Create only, `record_payments` | `return_payment`: `record_payments`. `refund`: `refund_payments`. |
 | `refund` | `view_billing`, `manage_billing`, `record_payments`, `refund_payments` | None | None |
 | `credit_refund` | `view_billing`, `manage_billing`, `refund_payments` | None. The invoice's `credit_refund` makes one. | `go_ahead`: `manage_billing` and `refund_payments`, both. `retry`: `refund_payments`. `cancel`: `manage_billing`. |
@@ -667,6 +667,7 @@ Read only:
 | `shipping` | The option as it was when chosen: `option`, `name`, `rule`, prices and days. `{}` without shipping. |
 | `recurring_on` | The billing date, when subscriptions made the invoice. `null` on any other. |
 | `autopay_state` | Empty, `held` (waits for the customer's approval), `approved`, or `failed` (autopay gave up) |
+| `replaces`, `replaced_by`, `change` | For [an updated invoice](#an-updated-invoice). On one invoice. A list has `replaces_id`. |
 | `lines`, `allocations`, `credit_notes` | On one invoice, not in a list |
 
 `status` and `paid_amount` are worked out for each reply, so lists cannot filter on them. Use `state=issued&balance_amount__gt=0` for what is owed, and add `due_on__lt=<today>` for what is overdue.
@@ -698,13 +699,14 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `add_discount` | `name`, `percent_bps` or `fixed_amount`, `reason`, optional `covers` | A discount for this draft only |
 | `remove_discount` | `discount`, its `key` | Also takes off one that came from the account, on this draft only |
 | `set_shipping` | `option`, or `null` for no shipping. Optional `ship_to`, and `weight` or `amount` as above. | With an `option` and no `ship_to`, the draft keeps its address. Without an `option`, the address is cleared unless you send one. |
-| `issue` | Optional `due_on`, not before today in the issuer's time zone | Dated, numbered and final. The amounts stay as on the draft. When its [tax](#tax) was not worked out for today, that is done first. If it changes the total, the answer is `record_changed`: show the new total and ask again. Blank `payment_instructions` are filled from the issuer's. A draft without lines is refused. Can wait for approval. |
+| `issue` | Optional `due_on`, not before today in the issuer's time zone | Dated, numbered and final. The amounts stay as on the draft. When its [tax](#tax) was not worked out for today, that is done first. If it changes the total, the answer is `record_changed`: show the new total and ask again. Blank `payment_instructions` are filled from the issuer's. A draft without lines is refused. For [an updated invoice](#an-updated-invoice) also `reason`, and optional `waive`. Can wait for approval. |
 | `credit` | `reason`, optional `customer_note` and `lines` | A [credit note](#credit-notes). Can wait for approval. |
 | `credit_refund` | `reason`, optional `customer_note`, `lines` and `wait` | A credit note, and [the money sent back](#credit-and-refund-in-one-step). **The reply is the new `credit_refund`**, not this invoice. Can wait for approval. |
 | `void` | `reason` | Cancelled. Refused while a payment is on it, or when it has a credit note. Credit used on it goes back, and waiting charges and discounts wait again. |
 | `write_off` | `reason` | The rest of the balance is no longer expected |
 | `use_credit` | Optional `amount` | Paid from the account's credit, as much as possible without `amount` |
 | `rebill` | Nothing more | For a voided invoice with a `recurring_on`: a **new draft** for the same periods, at the prices that hold for them. **The reply is the new draft**, not this invoice. Staff issue it. Refused with `wrong_state` when a period was billed again already. |
+| `replace` | Optional `ship_to` and `shipping`, as above | A **new draft** that takes the place of this issued invoice when it is issued. **The reply is the new draft**, not this invoice. See [An updated invoice](#an-updated-invoice). |
 | `create_link` | Nothing more | A [pay link](#pay-by-link) to an issued invoice. **The reply is `url` and `expires_at`**, not the invoice. Show the `url` at once: it cannot be read again, and a repeat makes a new link. It lasts 30 days, from the due date when that is later than today. `not_supported` until the server has its `BASE_URL`. |
 | `revoke_links` | Nothing more | Stops every link to this invoice |
 | `send` | Nothing more | [Emails](#emails) an issued invoice again, to every address of the account. The invoice does not change. It goes out a moment later, as a new `notice`. `not_supported` while email is off, `invalid_field` when the account has no address. |
@@ -713,7 +715,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 
 The first five work on a draft only and price it again, with its tax.
 
-**An open online payment.** `credit`, `credit_refund` and its `go_ahead`, `void`, `use_credit`, recording a payment for the invoice, and approving one of these first close a payment page that is still open, and stop waiting for a bank transfer. The customer can no longer pay on it. If the money is already on its way, or nobody can tell yet, the answer is 409 `payment_in_progress` and nothing changes. If the customer paid in the meantime, that payment is recorded and the call is refused: reload the invoice. These calls can also answer 503 `provider_unavailable`.
+**An open online payment.** `credit`, `credit_refund` and its `go_ahead`, `void`, `use_credit`, issuing an [updated invoice](#an-updated-invoice), recording a payment for the invoice, and approving one of these first close a payment page that is still open, and stop waiting for a bank transfer. The customer can no longer pay on it. If the money is already on its way, or nobody can tell yet, the answer is 409 `payment_in_progress` and nothing changes. If the customer paid in the meantime, that payment is recorded and the call is refused: reload the invoice. These calls can also answer 503 `provider_unavailable`.
 
 ### Preview
 
@@ -894,9 +896,40 @@ POST /api/billing/invoice/56
 | `reason` | Staff only |
 | `lines`, `customer_note`, `refunds` | On one record, not in a list |
 
+### An updated invoice
+
+An issued invoice never changes. When something is different after all, such as the address or an item, also after it was paid, make an updated one. Only the difference is owed.
+
+```
+POST /api/billing/invoice/56
+{"replace": {"idempotency_key": "<uuid>", "expected_revision": 4, "ship_to": {"line1": "9 New Rd", "country": "US", "region": "WA"}}}
+
+POST /api/billing/invoice/81
+{"issue": {"idempotency_key": "<uuid>", "expected_revision": 1, "reason": "The customer moved", "waive": false}}
+```
+
+1. **`replace`** on the issued invoice answers with a new draft: the same lines, prices, discounts and shipping, with its tax worked out. Nothing has moved, and the first invoice still counts. Shipping keeps its price unless you send `shipping`.
+2. Change the draft with the [draft actions](#invoices) if more is different. `void` drops it.
+3. **Show `change` before you ask.** It is on the draft, and says what issuing it will do:
+
+| Field of `change` | Notes |
+|---|---|
+| `paid_amount` | What was paid on the first invoice and moves over |
+| `due_amount` | What the customer still has to pay |
+| `credit_amount` | What is left over, because the new total is lower. It becomes the account's credit. To send it back, use the payment's `refund`. |
+| `waive_amount` | What `waive` would take off `due_amount`: only what the new one costs more than the first |
+
+`change` is `null` while the tax is not known, so say that it cannot be shown yet. It is also `null` on an issued invoice.
+
+4. **`issue`** needs a `reason` here. In one step the new invoice gets its number, the first one is credited in full and shows `credited`, and the money moves over. If anything is refused, nothing has changed. With `"waive": true` the customer does not pay what it costs more. That is goodwill, so it also needs `record_payments` and a recent login.
+
+- `replaces` (`id`, `number`) is on the new one, and `replaced_by` on the first one once the new one is issued.
+- It can wait for [a second person](#second-approval) when the customer gets back, need not pay or gets off by hand at least the limit. A difference that the customer pays does not.
+- `not_supported` for a subscription's invoice. `wrong_state` when the invoice has a credit note, is of zero, or was replaced already. `dispute_open` when its money was sent back or is disputed. `payment_in_progress` while a bank payment for it is on its way.
+
 ### Second approval
 
-When the issuer has a `second_approval_amount`, these can wait for another person: recording, returning or refunding a payment, goodwill, `credit`, `credit_refund`, `issue`, creating a discount or a waiting charge, and raising the limit itself. For `issue`, all discounts and `charge` lines entered on that invoice count together, so splitting one does not avoid the limit. The [exact rules](../../django_developer/billing/access.md#second-approval) are in the developer pages. The reply is then:
+When the issuer has a `second_approval_amount`, these can wait for another person: recording, returning or refunding a payment, goodwill, `credit`, `credit_refund`, `issue`, creating a discount or a waiting charge, and raising the limit itself. For `issue`, all discounts and `charge` lines entered on that invoice count together, so splitting one does not avoid the limit. For [an updated invoice](#an-updated-invoice) it is what the customer gets back, need not pay or gets off since the first one. The [exact rules](../../django_developer/billing/access.md#second-approval) are in the developer pages. The reply is then:
 
 ```json
 {"status": true, "data": {"approval": {
@@ -1100,9 +1133,9 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 ### Edits and actions
 
 - An action is posted to the record as one key, as above. Send one action at a time and no other fields with it, except `group`. A reason is up to 500 characters. An unknown field inside the action is refused.
-- An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, `rebill`, which returns the new draft, `create_link`, which returns the link, and `credit_refund`, which returns the new record.
+- An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, `rebill` and `replace`, which return the new draft, `create_link`, which returns the link, and `credit_refund`, which returns the new record.
 - In a plain edit, a blocked or unknown field is ignored, as on every django-mojo endpoint.
-- Recording, returning or refunding a payment, a credit with its refund, saying which payment a returned bank transfer had paid, approving or rejecting, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
+- Recording, returning or refunding a payment, `issue` with `waive`, a credit with its refund, saying which payment a returned bank transfer had paid, approving or rejecting, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
 
 ### Events
 

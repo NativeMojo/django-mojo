@@ -144,7 +144,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 
 ## Invoices
 
-**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `supplied_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `back_url`, `back_label`, `recurring_on`, `autopay_state`, `is_disputed`, `template_version`, `tax_status`, `tax_problem`, `tax_warning`, `tax_provider`, `tax_fingerprint`, `tax_tried_at`, `tax_facts`, `revision`.
+**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `supplied_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `back_url`, `back_label`, `recurring_on`, `autopay_state`, `replaces`, `is_disputed`, `template_version`, `tax_status`, `tax_problem`, `tax_warning`, `tax_provider`, `tax_fingerprint`, `tax_tried_at`, `tax_facts`, `revision`.
 
 - `total_amount = subtotal_amount - discount_amount + shipping_amount + tax_amount`. `subtotal_amount` is the full price of every line but shipping, and `discount_amount` is what discounts take off those lines. `shipping_amount` is what shipping costs after its own discount.
 - `discounts` and `shipping` are the draft's own copies of each discount and of the shipping option. Each discount has a `key` (its number on this invoice), `discount` (the id of the account's discount, or empty when it was given to this invoice only), `name`, `percent_bps`, `fixed_amount`, `covers` and `reason`. Only staff see these two fields.
@@ -153,11 +153,12 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - `bill_to` and `issued_by_profile` are copies of the customer's and the issuer's details, their tax numbers included, frozen at issue.
 - `issued_on` is the date in the issuer's time zone. `due_on` is the date sent with the invoice or with `issue`, or else `issued_on` plus the payment terms.
 - Only `reference`, `po_number`, `customer_note`, `internal_notes` and `payment_instructions` are plain edits. Lines, discounts, shipping and `ship_to` change through [calls](calls.md#built). Both are possible on a draft only.
-- `back_url` and `back_label` are the [way back](calls.md#a-way-back-to-your-pages) from the page of a pay link. Only `create_invoice` sets them, and no graph has them.
+- `back_url` and `back_label` are the [way back](calls.md#a-way-back-to-your-pages) from the page of a pay link. Only `create_invoice` sets them, an updated bill keeps those of the first one, and no graph has them.
 - `balance_amount`, `written_off_amount`, `credited_amount` and `pending_amount` are stored, so lists can filter and sort on them.
 - `pending_amount` is money on its way through a provider. It lowers no balance until it arrives.
 - `recurring_on` is the billing date, on an invoice that subscriptions made. One invoice covers every subscription of the account due that day. It is empty on any other invoice.
 - `autopay_state` says how [autopay](calls.md#autopay) stands: empty (nothing in the way), `held` (waits for the customer's approval), `approved`, or `failed` (no more tries).
+- `replaces` is the issued invoice whose place this one takes, or has taken. See [An updated bill](calls.md#an-updated-bill).
 - `is_disputed` is set while the customer's bank has an open [dispute](providers.md#when-a-bank-takes-money-back) about a payment that is or was on it. It changes no status and no balance.
 - `template_version` is the [template](calls.md#pay-links-and-printed-bills) it was issued with, so it always prints the same.
 - `tax_status` and `tax_problem` say [how the tax of a draft stands](calls.md#when-there-is-no-answer). An issued invoice has `ready`, or nothing when no tax was added. The database refuses any other.
@@ -193,6 +194,7 @@ A credit note is the only way to reduce an issued invoice. It is never edited.
 - `number` comes from its own sequence, such as `CN-00001`. `issued_on` is the date in the issuer's time zone.
 - It first lowers what the invoice still owes, a written-off part included. If more than that was credited, the rest was already paid. That money comes off the invoice: first from a payment that is [short](#money-that-goes-back) of money, up to what it is short of. The rest becomes the account's credit, goodwill first, then the newest payment.
 - An invoice with a credit note cannot be voided. Credit the rest instead.
+- When [an updated bill](calls.md#an-updated-bill) takes its place, the invoice is credited in full and the money moves to the new one.
 - Customers see the number, date, amount and `customer_note`. `reason` is for staff.
 - Later: `period_start` and `period_end` on a line, the days a forced credit covers (#14835).
 

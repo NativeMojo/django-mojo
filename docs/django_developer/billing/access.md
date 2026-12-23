@@ -137,7 +137,7 @@ A key names a shipping option or a plan by its `slug`, because it cannot list th
 
 ### Actions and who may run them
 
-`SAVE_PERMS` opens the door to the record's actions. Most records need one permission for all of their actions, so nothing more is checked: `manage_billing` for an account, a plan, a subscription, a discount, a waiting charge, a tax record and an accounting link, `record_payments` for a dispute, `approve_money` for an approval request, and `configure_billing` for a provider. An invoice needs `manage_billing` too, and its action `credit_refund` also checks `REFUND_PERMS`, because it sends money.
+`SAVE_PERMS` opens the door to the record's actions. Most records need one permission for all of their actions, so nothing more is checked: `manage_billing` for an account, a plan, a subscription, a discount, a waiting charge, a tax record and an accounting link, `record_payments` for a dispute, `approve_money` for an approval request, and `configure_billing` for a provider. An invoice needs `manage_billing` too, and its action `credit_refund` also checks `REFUND_PERMS`, because it sends money. `issue` with `waive` also checks `GOODWILL_PERMS`, because it gives credit nobody paid for.
 
 When an action needs a different permission, `SAVE_PERMS` lists every permission any action needs, and each action then checks its own. A payment does:
 
@@ -161,13 +161,13 @@ class Payment(Revisioned, MojoModel):
 - Every field of `Payment` is in `NO_SAVE_FIELDS`. So someone with only `refund_payments` can refund, and can change nothing else.
 - A `CreditRefund` works the same way. Its `go_ahead` needs `manage_billing` and `refund_payments`. One list cannot say that, because any permission in a list is enough. So the action checks two lists, one after the other.
 - No record has this yet: where `SAVE_PERMS` is wider than the permission to edit a field, that edit also needs its own `EDIT_PERMS` check.
-- An action may return nothing when everyone who can run it can also read the record. The framework then sends the record, so the action calls `self.refresh_from_db()` first. Otherwise it returns the full reply itself, `{"status": True, "data": {...}}`, with a small result instead of the record. Today three do that: `rebill` returns the new draft, `create_link` the link, and `credit_refund` the new record.
+- An action may return nothing when everyone who can run it can also read the record. The framework then sends the record, so the action calls `self.refresh_from_db()` first. Otherwise it returns the full reply itself, `{"status": True, "data": {...}}`, with a small result instead of the record. Today four do that: `rebill` and `replace` return the new draft, `create_link` the link, and `credit_refund` the new record.
 - No action shares a name with an entry in `NO_SAVE_FIELDS`. The framework skips blocked names first, so the action would silently do nothing. A test checks this. For the same reason `Refund.payment` uses the related name `refunds`, which leaves `refund` free for the action.
 - `idempotency_key` and `expected_revision` go inside the action's value. `set_keys` takes them too, but a repeat is refused with `record_changed`, not answered from the first. `retry` on an accounting link or a tax record takes neither: a repeat finds it no longer `failed`. Nor does `calculate_tax`, which does nothing when the tax is ready.
 
 ### Recent login
 
-Recording, returning or refunding a payment, goodwill and a credit with its refund included, saying which payment a returned bank transfer had paid, approving or rejecting a request, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask for a login within the last 15 minutes. So do saving, choosing and removing a payment method on the customer pages, turning autopay on or changing its limit, and ending a subscription there. Paying an invoice, using credit, approving a charge and turning autopay off do not. Nothing may be in the way of a customer who wants autopay to stop. Later, so do the other `configure_billing` changes. This uses the framework's own step-up check, `fresh_auth.require_fresh(request, 900)`, after the permission check. API keys pass it, and a project can switch it off, both as the framework already works.
+Recording, returning or refunding a payment, goodwill, a difference that is waived and a credit with its refund included, saying which payment a returned bank transfer had paid, approving or rejecting a request, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask for a login within the last 15 minutes. So do saving, choosing and removing a payment method on the customer pages, turning autopay on or changing its limit, and ending a subscription there. Paying an invoice, using credit, approving a charge and turning autopay off do not. Nothing may be in the way of a customer who wants autopay to stop. Later, so do the other `configure_billing` changes. This uses the framework's own step-up check, `fresh_auth.require_fresh(request, 900)`, after the permission check. API keys pass it, and a project can switch it off, both as the framework already works.
 
 ### Second approval
 
@@ -183,7 +183,7 @@ This is a rule for the REST endpoints. A project's own Python calls, and its own
 | `credit_refund` | The credit note's total. The request also has `refund_amount`, what is sent back, which can be less. When either one has changed by the time it is approved, the request fails. |
 | `discount` | Its `fixed_amount`. A percent has no amount yet, so it always waits. |
 | `pending_item` | Quantity x unit amount |
-| `invoice_issue` | What was entered on that invoice, when it was created or later: everything its discounts take off, added together, plus the full price of its `charge` lines. Not the account's own discounts or waiting charges, which had their own check. `item` and `subscription` lines and a quoted shipping price do not count, at any amount. |
+| `invoice_issue` | What was entered on that invoice, when it was created or later: everything its discounts take off, added together, plus the full price of its `charge` lines. Not the account's own discounts or waiting charges, which had their own check. `item` and `subscription` lines and a quoted shipping price do not count, at any amount. For [an updated bill](calls.md#an-updated-bill) it is what was added since the first one, or how much lower its total is when that is more, plus what `waive` takes off. |
 | `limit_change` | Raising or removing the limit always waits. Setting the first one, or lowering it, does not. |
 
 - The limit is one plain number, compared in the smallest unit of each account's own currency. An amount of zero never waits.

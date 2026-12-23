@@ -25,6 +25,7 @@ class Invoice(Revisioned, MojoModel):
     never depends on a record that changed since.
     `recurring_on` is the billing date of an invoice that subscriptions made.
     `template_version` is the page it was issued with, so it always prints the same.
+    `replaces` is the issued invoice whose place a draft takes when it is issued.
     `back_url` is where the Back link on its page leads, with `back_label` as its words.
     `is_disputed` while the customer's bank has an open dispute about a payment on it.
     services.taxes writes everything about tax. An empty `tax_status` means that the
@@ -57,6 +58,8 @@ class Invoice(Revisioned, MojoModel):
     due_on = models.DateField(null=True, blank=True, db_index=True)
     recurring_on = models.DateField(null=True, blank=True, db_index=True)
     autopay_state = models.CharField(max_length=8, choices=AUTOPAY, blank=True, default="")
+    replaces = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT,
+                                 related_name="+")
     reference = models.CharField(max_length=128, blank=True, default="", db_index=True)
     po_number = models.CharField(max_length=64, blank=True, default="")
     bill_to = models.JSONField(blank=True, default=dict)
@@ -112,11 +115,13 @@ class Invoice(Revisioned, MojoModel):
         CREATE_PERMS = ["manage_billing"]
         SAVE_PERMS = ["manage_billing"]
         REFUND_PERMS = ["refund_payments"]      # `credit_refund` needs this one too
+        GOODWILL_PERMS = ["record_payments"]    # and `issue` with `waive` this one
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = [
             "issue", "void", "use_credit", "write_off", "credit", "credit_refund",
-            "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping", "rebill", "create_link",
+            "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping", "rebill",
+            "replace", "create_link",
             "revoke_links", "send", "use_transfer", "calculate_tax"]
         SEARCH_FIELDS = ["number", "reference", "po_number", "account__name"]
         NO_SAVE_FIELDS = [
@@ -126,7 +131,7 @@ class Invoice(Revisioned, MojoModel):
             "supplied_on", "tax_status", "tax_problem", "tax_warning", "tax_provider",
             "tax_fingerprint", "tax_tried_at", "tax_facts",
             "discounts", "shipping",
-            "ship_to", "issued_on", "due_on", "recurring_on", "autopay_state", "bill_to",
+            "ship_to", "issued_on", "due_on", "recurring_on", "autopay_state", "replaces", "bill_to",
             "issued_by_profile", "back_url", "back_label", "template_version", "is_disputed",
             "lines", "allocations", "credit_notes"]
         GRAPHS = {
@@ -146,8 +151,8 @@ class Invoice(Revisioned, MojoModel):
                     "tax_amount", "tax_status", "tax_warning",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
                     "pending_amount", "is_disputed",
-                    "issued_on", "due_on", "recurring_on", "autopay_state", "reference",
-                    "po_number"],
+                    "issued_on", "due_on", "recurring_on", "autopay_state", "replaces_id",
+                    "reference", "po_number"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount")],
                 "graphs": {"account": "basic"}},
             "default": {
@@ -163,7 +168,8 @@ class Invoice(Revisioned, MojoModel):
                     "bill_to", "ship_to", "discounts", "shipping", "issued_by_profile",
                     "customer_note", "internal_notes", "payment_instructions"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount"),
-                          ("tax_rows", "taxes")],
+                          ("tax_rows", "taxes"), ("first_bill", "replaces"),
+                          ("new_bill", "replaced_by"), ("what_changes", "change")],
                 "graphs": {"account": "basic", "issuer": "basic", "lines": "default",
                            "allocations": "default", "credit_notes": "basic"}},
             "customer": {
@@ -183,7 +189,8 @@ class Invoice(Revisioned, MojoModel):
                           ("shipping_label", "shipping_name"),
                           ("tax_rows", "taxes"), ("tax_words", "tax_notes"),
                           ("payable_online", "can_pay_online"), ("ways_to_pay", "pay_with"),
-                          ("account_uuid", "account"),
+                          ("account_uuid", "account"), ("first_page", "replaces"),
+                          ("new_page", "replaced_by"),
                           ("is_held", "needs_approval"), ("charge_day", "charge_on")],
                 "graphs": {"lines": "customer", "credit_notes": "customer"}},
         }
@@ -253,6 +260,29 @@ class Invoice(Revisioned, MojoModel):
 
     def payable_online(self, own_page=False):
         return bool(self.ways_to_pay(own_page))
+
+    def first_bill(self, ref="id"):
+        """The invoice this one replaces, or will when it is issued. Sent as `replaces`."""
+        return self.replaces and {ref: getattr(self.replaces, ref), "number": self.replaces.number}
+
+    def new_bill(self, ref="id"):
+        """The issued invoice that took this one's place. Sent as `replaced_by`."""
+        found = Invoice.objects.filter(
+            replaces=self, number__isnull=False).first() if self.credited_amount else None
+        return found and {ref: getattr(found, ref), "number": found.number}
+
+    def first_page(self):
+        return self.first_bill("uuid")
+
+    def new_page(self):
+        return self.new_bill("uuid")
+
+    def what_changes(self):
+        """What issuing a draft that replaces an invoice would do. Sent as `change`."""
+        from mojo.apps.billing.services import replacements
+        if not self.replaces_id or self.state != "draft":
+            return None
+        return replacements.outcome(self)
 
     def tax_rows(self):
         """The tax of each name and percent. Sent as `taxes`."""
@@ -330,7 +360,10 @@ class Invoice(Revisioned, MojoModel):
         self.refresh_from_db()
 
     def on_action_issue(self, value):
-        self._ask("invoice_issue", value, "due_on")
+        if isinstance(value, dict) and value.get("waive"):      # as for other goodwill
+            self.rest_check_permission_or_raise(self.active_request, "GOODWILL_PERMS", self)
+            fresh_auth.require_fresh(self.active_request, 900)
+        self._ask("invoice_issue", value, "due_on", "waive", "reason")
 
     def on_action_credit(self, value):
         self._ask("credit_note", value, "reason", "lines", "customer_note")
@@ -378,6 +411,13 @@ class Invoice(Revisioned, MojoModel):
         from mojo.apps.billing.services import inputs, recurring, taxes
         draft = taxes.prepare(
             recurring.rebill(self, request=self.active_request, **inputs.action(value)))
+        return {"status": True, "data": draft.to_dict("default")}
+
+    def on_action_replace(self, value):
+        """The answer is the draft of the updated invoice, not this one."""
+        from mojo.apps.billing.services import inputs, replacements, taxes
+        draft = taxes.prepare(replacements.start(
+            self, request=self.active_request, **inputs.action(value, "ship_to", "shipping")))
         return {"status": True, "data": draft.to_dict("default")}
 
     def on_action_write_off(self, value):

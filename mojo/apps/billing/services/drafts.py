@@ -103,7 +103,7 @@ def build(account, lines=None, discounts=None, shipping=None, ship_to=None, incl
         raise BillingError("invalid_field", "lines must be a list with at least one line")
     invoice.discounts = _discounts(account, discounts, include_pending, made, day)
     if shipping is not None:
-        _set_shipping(account, invoice, ship_to, **inputs.only(shipping, "option", "weight", "amount"))
+        choose_shipping(account, invoice, ship_to, **inputs.only(shipping, "option", "weight", "amount"))
     return invoice, price(invoice, rows)
 
 
@@ -117,14 +117,15 @@ def _discounts(account, posted, include_pending, made, day):
     return copies
 
 
-def _set_shipping(account, invoice, ship_to, **choice):
+def choose_shipping(account, invoice, ship_to, **choice):
     invoice.ship_to = ship_to or account.shipping_address or account.billing_address
     inputs.clean(invoice)
     invoice.shipping = shipping.choose(account, invoice.ship_to, **choice)
 
 
 def save_new(invoice, lines):
-    """Save a built draft, and mark what it used up."""
+    """Save a built draft, and mark what it used up. One that replaces an invoice uses up
+    nothing: what it has was used on that one."""
     invoice.save()
     for line in lines:
         line.invoice = invoice
@@ -133,6 +134,8 @@ def save_new(invoice, lines):
         if hasattr(line, "pending"):
             line.pending.line = line
             ledger.save(line.pending)
+    if invoice.replaces_id:
+        return
     for discount in Discount.objects.filter(
             pk__in=[row["discount"] for row in invoice.discounts], next_invoice_only=True):
         discount.used_on = invoice
@@ -159,15 +162,22 @@ def release(invoice):
         ledger.save(discount)
 
 
+def by_hand(invoice, billed=()):
+    """What the discounts added by hand to this invoice take off, and the full price of its
+    charges but for the `billed`."""
+    keys = {row["key"] for row in invoice.discounts if row["discount"] is None}
+    lines = list(invoice.lines.all())
+    return (sum(share["amount"] for line in lines for share in line.discounts
+                if share["key"] in keys),
+            sum(line.list_amount for line in lines
+                if line.kind == "charge" and line.pk not in billed))
+
+
 def manual_amount(invoice):
     """Discounts and charges added by hand to this invoice. Those copied from a
     standing discount or a waiting charge had their own check."""
-    by_hand = {row["key"] for row in invoice.discounts if row["discount"] is None}
-    lines = list(invoice.lines.all())
-    billed = set(PendingItem.objects.filter(line__in=lines).values_list("line", flat=True))
-    return sum(share["amount"] for line in lines for share in line.discounts
-               if share["key"] in by_hand) + sum(
-        line.list_amount for line in lines if line.kind == "charge" and line.pk not in billed)
+    return sum(by_hand(invoice, set(PendingItem.objects.filter(
+        line__invoice=invoice).values_list("line", flat=True))))
 
 
 @transaction.atomic
@@ -255,8 +265,8 @@ def set_shipping(invoice, option=None, weight=None, amount=None, ship_to=None, k
         if option is None:
             row.shipping, row.ship_to = {}, {} if ship_to is None else ship_to
         else:
-            _set_shipping(account, row, ship_to or row.ship_to, option=option, weight=weight,
-                          amount=amount)
+            choose_shipping(account, row, ship_to or row.ship_to, option=option, weight=weight,
+                            amount=amount)
     return _edit(invoice, "invoice.shipping_set", change,
                  {"option": option, "weight": weight, "amount": amount, "ship_to": ship_to},
                  key, expected_revision, request)
