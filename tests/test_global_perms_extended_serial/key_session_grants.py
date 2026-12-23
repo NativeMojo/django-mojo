@@ -11,8 +11,10 @@ import uuid as _uuid
 from testit import helpers as th
 
 FREE, HELD, GLOBAL = "itest_ksg_free", "itest_ksg_held", "itest_ksg_global"
-NEEDS = "itest_ksg_needs"
-MAP = {HELD: NEEDS, GLOBAL: "sys.manage_users"}
+STAFF, EITHER = "itest_ksg_staff", "itest_ksg_either"
+NEEDS, PLATFORM = "itest_ksg_needs", "itest_ksg_platform"
+MAP = {HELD: NEEDS, GLOBAL: "sys.manage_users", STAFF: f"sys.{PLATFORM}",
+       EITHER: [f"sys.{PLATFORM}", NEEDS]}
 PWORD = "Ksg##grant99"
 
 
@@ -40,6 +42,12 @@ def setup_key_session_grants(opts):
     GroupMember.objects.create(user=opts.manager, group=opts.group,
                                permissions={"manage_group": True, NEEDS: True})
     GroupMember.objects.create(user=opts.manager, group=opts.other, permissions={"manage_group": True})
+    # Platform-wide permissions, and in the group no more than any manager of it.
+    opts.staff = _user(tag, "staff", PLATFORM, "manage_users")
+    opts.clerk = _user(tag, "clerk", PLATFORM)
+    for user in (opts.staff, opts.clerk):
+        for group in (opts.group, opts.child):
+            GroupMember.objects.create(user=user, group=group, permissions={"manage_group": True})
     opts.target = GroupMember.objects.create(user=_user(tag, "target"), group=opts.group)
 
 
@@ -56,6 +64,13 @@ def _use_key(opts, *perms, **fields):
         opts.group, "ksg caller", permissions={perm: True for perm in perms}, **fields)
     opts.client.logout()
     opts.client.access_token, opts.client.bearer = token, "apikey"
+    opts.client.is_authenticated = True
+
+
+def _use_group_token(opts, user):
+    from mojo.apps.account.services import group_token
+    opts.client.logout()
+    opts.client.access_token, opts.client.bearer = group_token.mint(user, opts.group), "grouptoken"
     opts.client.is_authenticated = True
 
 
@@ -154,6 +169,51 @@ def test_key_acting_as_a_person(opts):
             status, stored = _edit(opts, GLOBAL)
             assert status == 403 and not stored, f"the person does not: {status} {stored}"
     finally:
+        opts.client.logout()
+
+
+@th.django_unit_test("key session grants: a person's platform permissions count only when they sign in themselves")
+def test_platform_permissions_stay_with_the_person(opts):
+    from mojo.apps.account.models import GroupMember
+    rows = GroupMember.objects.filter(pk=opts.target.pk)
+    ways = [("group token", lambda user: _use_group_token(opts, user)),
+            ("key that acts as them", lambda user: _use_key(opts, user=user, override_user=True))]
+    try:
+        with th.server_settings(MEMBER_PERMS_PROTECTION=MAP):
+            for person in (opts.staff, opts.clerk):
+                for way, use in ways:
+                    who = f"{way}, {person.username}"
+                    use(person)
+                    assert _edit(opts, FREE)[0] == 200, f"{who}: a manager's ordinary work goes on"
+                    assert _invite(opts, FREE)[0] == 200, f"{who}: and so does inviting"
+                    for perm in (GLOBAL, STAFF, EITHER, HELD):
+                        for how, call in (("edit", _edit), ("invite", _invite)):
+                            status, stored = call(opts, perm)
+                            assert status == 403 and not stored.get(perm), \
+                                f"{who}, {how} {perm}: {status}, stored {stored}"
+                    status, stored = _edit(opts, STAFF, False, {STAFF: True})
+                    assert status == 403 and stored == {STAFF: True}, f"{who}, taking it away: {status} {stored}"
+                _use_key(opts, "manage_group", user=person, override_user=True)
+                for held, status in (({FREE: True}, 200), ({STAFF: True}, 403), ({GLOBAL: True}, 403)):
+                    rows.update(permissions=held, group=opts.group)
+                    resp = opts.client.post(f"/api/group/member/{opts.target.pk}", {"group": opts.child.pk})
+                    assert resp.status_code == status, f"moving {held}: {resp.status_code}"
+                    assert (rows.get().group_id == opts.child.pk) == (status == 200), f"moving {held}: the group"
+                rows.update(permissions={}, group=opts.group)
+            for way, use in ways:
+                use(opts.manager)
+                for perm in (HELD, EITHER):
+                    assert _edit(opts, perm)[0] == 200, f"{way}: what they hold in the group still counts for {perm}"
+            _sign_in(opts, opts.clerk)
+            for perm in (STAFF, EITHER):
+                assert _edit(opts, perm)[0] == 200, f"signed in themselves they may give {perm}"
+                assert _invite(opts, perm)[0] == 200, f"and invite with {perm}"
+            assert _edit(opts, STAFF, False, {STAFF: True}) == (200, {}), "and take it away"
+            rows.update(permissions={STAFF: True})
+            resp = opts.client.post(f"/api/group/member/{opts.target.pk}", {"group": opts.child.pk})
+            assert resp.status_code == 200, f"and move who holds it: {resp.status_code}"
+    finally:
+        rows.update(permissions={}, group=opts.group)
         opts.client.logout()
 
 

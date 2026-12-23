@@ -343,6 +343,12 @@ def test_identity(opts):
         assert (got.status_code == 200) == allowed, f"{who}: {got.status_code} {got.json}"
         assert allowed or bt.answer(got) == (403, "own_request"), f"{who}: {got.json}"
         assert allowed or bt.fresh(row).state == "waiting", f"{who}: it still waits for someone else"
+    row = _waiting(signed_in.post("payment", {**bt.payment_body(account, 5000), "group": group.pk}))
+    body = {"approve": bt.action(row), "group": group.pk}
+    got = w.group_token(other, group).post(f"approval/{row.pk}", body)
+    assert bt.answer(got) == (403, "own_request"), f"a page of the group is not the colleague: {got.json}"
+    assert bt.fresh(row).state == "waiting", "it still waits"
+    assert colleague.post(f"approval/{row.pk}", body).status_code == 200, "the colleague signs in and approves it"
     root = w.user()
     User.objects.filter(pk=root.pk).update(is_superuser=True)
     boss = w.signed_in(bt.fresh(root))
@@ -358,13 +364,14 @@ def test_a_person_asks(opts):
     w.member(group, *bt.STAFF, DECIDE, user=person)
     draft = w.draft(account, 5000)
     nobody, linked = w.key(group, *bt.STAFF, DECIDE), w.key(group, *bt.STAFF, DECIDE, user=person)
-    acting = w.key(group, user=person, override_user=True)
+    acting, page = w.key(group, user=person, override_user=True), w.group_token(person, group)
     hand = nobody.post(f"invoice/{draft.pk}", {"add_line": bt.action(
         draft, description="Rush", quantity=1, unit_amount=1000, reason="x")})
     assert hand.status_code == 200, f"a draft is not money yet: {hand.json}"
     percent = {"account": account.pk, "idempotency_key": bt.new_key(), "name": "Any", "percent_bps": 1,
                "reason": "x"}
-    for who, key in (("a key of nobody", nobody), ("a key that only names a person", linked)):
+    for who, key in (("a key of nobody", nobody), ("a key that only names a person", linked),
+                     ("a group token", page)):
         assert _waiting(_pay(key, account, 100)) is None, f"{who}: small amounts go through"
         events = BillingEvent.objects.filter(account=account).count()
         for what, path, body in (

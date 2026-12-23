@@ -49,7 +49,7 @@ Permissions are stored as a plain JSON dict on the key:
 
 **The `sys.` prefix convention:**
 
-In `GroupMember.has_permission`, a permission like `sys.manage_users` strips the prefix and checks `user.has_permission("manage_users")` — escalating to the user's system-level permissions. This is how endpoints enforce "only a real system-level user can do this, even within a group context." API keys have no backing user, so `sys.*` is unconditionally denied.
+In `GroupMember.has_permission`, a permission like `sys.manage_users` strips the prefix and checks `user.has_permission("manage_users")` — escalating to the user's system-level permissions. This is how endpoints enforce "only a real system-level user can do this, even within a group context." It counts for a person who signed in, and for code outside a request. In a request made with an API key or a group token `sys.*` is always denied, also when it acts as a person who holds it.
 
 **Framework protection floor.** `APIKEY_PERMS_PROTECTION` is **not** empty by
 default. `ApiKey.APIKEY_PERMS_PROTECTION_DEFAULTS` currently protects

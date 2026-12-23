@@ -146,6 +146,11 @@ class World:
         _, token = ApiKey.create_for_group(group, self._next(), {p: True for p in perms}, **fields)
         return Caller(self.client, token, "apikey")
 
+    def group_token(self, user, group):
+        """The person as a page of that group has them."""
+        from mojo.apps.account.services import group_token
+        return Caller(self.client, group_token.mint(user, group), "grouptoken")
+
     def account(self, group=None, issuer=None, user=None, **fields):
         from mojo.apps.billing.services import accounts
         payer = {"user": user} if user else {"group": group or self.group()}

@@ -348,7 +348,8 @@ class GroupMember(models.Model, MojoModel):
         # ApiKey request.user IS the key, so this reads the key's own
         # group-bounded dict: enough for an ordinary permission. For one that
         # MEMBER_PERMS_PROTECTION names, the key must hold what the map asks,
-        # like a member. A key never meets a `sys.` requirement.
+        # like a member. No such session meets a `sys.` requirement: has_permission
+        # refuses it.
         from mojo.helpers.request import is_key_backed_session, is_override_user_session
         if not is_override_user_session(request) and request.user.has_permission(
                 ["manage_groups", "manage_users"]):
@@ -419,7 +420,9 @@ class GroupMember(models.Model, MojoModel):
     def has_permission(self, perm_key):
         """
         Check if user has a specific permission—supports system-level permissions via 'sys.' prefix.
-        If perm_key starts with 'sys.', only the user-level permission is checked.
+        If perm_key starts with 'sys.', only the user-level permission is checked,
+        and only for a person who signed in: never in a request made with a key or
+        group token, whoever it acts as.
         Otherwise, checks group-member-level permission as before.
 
         Membership tiers: "member" is satisfied by ANY member row (the view
@@ -442,6 +445,9 @@ class GroupMember(models.Model, MojoModel):
         # System-level: only check user permission
         SYS_PREFIX = "sys."
         if isinstance(perm_key, str) and perm_key.startswith(SYS_PREFIX):
+            from mojo.helpers.request import is_key_backed_session
+            if is_key_backed_session(self.active_request):
+                return False
             bare_perm = perm_key[len(SYS_PREFIX):]
             return self.user.has_permission(bare_perm)
 
