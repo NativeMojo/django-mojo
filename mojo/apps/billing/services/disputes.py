@@ -108,11 +108,12 @@ def flag(invoices):
 
 
 def left_of(payment):
-    return payment.amount - payment.refunded_amount - payment.returned_amount
+    """What a bank can still take back. That can be money which was refunded too."""
+    return payment.amount - payment.returned_amount
 
 
 def assign(account, row, payment, **call):
-    """A returned bank transfer had paid this payment. Take what the payment has left. It
+    """A returned bank transfer had paid this payment. Take up to all of the payment. It
     may have paid more than one: the rest becomes a row of its own, which is returned."""
     amount = min(row.amount, left_of(payment))
     rest, row.payment, row.amount = row.amount - amount, payment, amount
@@ -144,7 +145,7 @@ def set_payment(dispute, payment, key=None, expected_revision=None, request=None
     if paid is None:
         raise BillingError("not_found", "No bank payment of this account and provider")
     if left_of(paid) <= 0:
-        raise BillingError("wrong_state", "Nothing is left of this payment")
+        raise BillingError("wrong_state", "The bank has taken all of this payment back already")
     assign(account, row, paid, fingerprint=fingerprint, key=key, request=request)
 
 

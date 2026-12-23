@@ -247,6 +247,53 @@ def test_before_hold_and_during_dispute(opts):
     assert _job(_refund(payment)).amount == 2500, "when it is over, what is left can go back"
 
 
+def _taken_back(sandbox, payment, amount):
+    """The bank takes a transfer of this customer back, and nobody can tell which payment it was."""
+    from mojo.apps.billing.models import Dispute
+    from mojo.apps.billing.services import funds
+    customer = payment.attempt.customer
+    sandbox.take_back(customer.provider_ref, amount)
+    funds.sync(customer)
+    return Dispute.objects.get(account=payment.account_id, payment=None)
+
+
+@th.django_unit_test("refund: not while a returned bank transfer may have been this payment")
+def test_not_while_a_return_has_no_payment(opts):
+    from mojo.apps.billing.services import disputes
+    w, sandbox, account = _world(opts, "ref-which")
+    _, card = _left(w, sandbox, account, 500)
+    _, payment = _left(w, sandbox, account, 10000, "transfer")
+    other = _paid(w, sandbox, w.issued(account, 10000), "transfer")
+    row = _taken_back(sandbox, payment, 10000)
+    assert bt.refusal(_refund, payment) == "wrong_state", "its money may be gone, and would be lost twice"
+    assert bt.fresh(payment).refunded_amount == 0 and _sent(sandbox, payment) == [], "nothing is on its way"
+    assert _job(_refund(card)).status == "succeeded", "a card payment cannot be meant"
+    disputes.set_payment(row, other.pk)
+    refund = _job(_refund(payment))
+    assert (refund.amount, _sent(sandbox, payment)) == (10000, [(refund.uuid, 10000)]), "it was the other one"
+
+
+@th.django_unit_test("refund: the bank takes back a transfer that was refunded, and all of it counts")
+def test_refunded_and_taken_back(opts):
+    from mojo.apps.billing.models import BillingEvent, Dispute
+    from mojo.apps.billing.services import disputes
+    from mojo.apps.billing.services.accounting import documents
+    w, sandbox, _ = _world(opts, "ref-again")
+    for refunded in (10000, 4000):
+        account = w.account(mode="test")
+        bill, payment = _left(w, sandbox, account, refunded, "transfer")
+        _job(_refund(payment))
+        disputes.set_payment(_taken_back(sandbox, payment, 10000), payment.pk)
+        payment = bt.fresh(payment)
+        assert (payment.returned_amount, payment.refunded_amount, payment.shortfall_amount) == (10000, refunded, refunded), \
+            f"what went out twice is the loss: {payment.returned_amount} {payment.shortfall_amount}"
+        assert bt.fresh(bill).balance_amount == 10000 - refunded, "and what was not credited is owed again"
+        assert not Dispute.objects.filter(account=account, payment=None).exists(), "nothing is left to settle"
+        (document,) = documents.read(BillingEvent.objects.filter(account=account, kind="payment.returned"))
+        assert document.total_amount == 10000, f"accounting hears of all of it: {document}"
+        bt.assert_books(account)
+
+
 @th.django_unit_test("refund: two at once take the money once")
 def test_two_at_once(opts):
     from mojo.apps.billing.models import Refund

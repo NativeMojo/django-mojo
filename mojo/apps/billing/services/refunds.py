@@ -13,7 +13,7 @@ from mojo.apps import jobs
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates, logit
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import Payment, PaymentAttempt, Refund
+from mojo.apps.billing.models import Dispute, Payment, PaymentAttempt, Refund
 from mojo.apps.billing.services import inputs, ledger, providers
 from mojo.apps.billing.services.providers.base import ProviderRefused
 
@@ -45,6 +45,9 @@ def create(payment, reason=None, key=None, amount=None, expected_revision=None, 
         raise BillingError("wrong_state", f"This bank payment can still be taken back until {day}")
     if row.disputes.filter(status="open", taken_amount__gt=0).exists():
         raise BillingError("dispute_open", "The customer's bank has taken money of this payment back")
+    if row.method_kind == "bank" and Dispute.objects.filter(account=account, payment=None).exists():
+        # It may have been this one, and then its money is gone already.
+        raise BillingError("wrong_state", "A bank took a transfer back. Say first which payment it had paid")
     limit = min(row.unused_amount, account.credit_amount)
     amount = limit if amount is None else inputs.amount(amount)
     if not 0 < amount <= limit:
