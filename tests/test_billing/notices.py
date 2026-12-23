@@ -145,14 +145,15 @@ def test_invoice(opts):
 
 @th.django_unit_test("email: the invoice says what happens next, as it is when it is sent")
 def test_what_next(opts):
-    from mojo.apps.billing.services import attempts, autopay
+    from mojo.apps.billing.models import PaymentAttempt
+    from mojo.apps.billing.services import attempts, autopay, notices
     w = _world(opts, "mail-next", terms_days=5000, auto_issue_days=0, payment_instructions="Bank: A & B\nNo: 77")
     sandbox = w.provider()
     link, how = "See the invoice", ["Bank: A & B", "will be charged", "waits for your approval", "nothing to pay",
                                     "being processed"]
 
-    def check(bill, label, *words, silent=()):
-        mail, = _tell(_event(bill, "invoice.issued"))
+    def check(bill, label, *words, kind="invoice.issued"):
+        mail, = _tell(_event(bill, kind))
         text = mail.body_text
         assert [word for word in how if word in text] == list(words), f"it says only {words}: {text}"
         page = mail.body_html.replace("&amp;", "&").replace("<br>", "\n")
@@ -188,6 +189,12 @@ def test_what_next(opts):
             mail = check(bill, label, word)
             on = autopay.will_charge(bill)
             _says(mail, f"Your default payment method will be charged on {on.day} {on:%B %Y}.")
+            attempt = autopay._next_try(bill, on)       # the run charges it now, or got no answer
+            for status in ("created", "unknown"):
+                PaymentAttempt.objects.filter(pk=attempt.pk).update(status=status)
+                notices.send_invoice(bill, enabled=True)
+                check(bill, link, "being processed", kind="invoice.send_requested")
+                assert not bt.fresh(bill).payable_online(own_page=True), f"{status}: nor does its page ask for money"
         else:
             mail, = _tell(_event(bill, "invoice.issued"))
             _says(mail, "This charge waits for your approval. Sign in to approve it, or pay it here")
@@ -199,7 +206,7 @@ def test_too_late(opts):
     from mojo.apps.billing.services import attempts, invoices, payments
     w = _world(opts, "mail-late")
     sandbox, account = w.provider(), w.account(mode="test")
-    void, bill, refused = (w.issued(account) for _ in range(3))
+    void, bill, refused, again = (w.issued(account) for _ in range(4))
     invoices.void(void, "x")
     assert _tell(_event(void, "invoice.issued")) == [], "the invoice is void"
     paid = w.pay(account, 100, bill)
@@ -210,6 +217,11 @@ def test_too_late(opts):
     attempts.sync(attempt)
     w.pay(account, 100, refused)
     assert _tell(_event(refused, "payment.failed")) == [], "it is paid by now"
+    for outcome in ("failed", "submitted"):
+        attempt = w.start(again)
+        sandbox.complete(attempt.provider_ref, outcome)
+        attempts.sync(attempt)
+    assert _tell(_event(again, "payment.failed")) == [], "a newer payment is at the bank"
     assert _notices(account) == [], "and nothing is noted"
 
 
@@ -223,7 +235,8 @@ def test_receipt(opts):
     w.pay(account, 40, bill)
     mail, = _tell(_event(account, "payment.cleared"))
     assert mail.subject == f"Receipt for invoice {bill.number} from Acme Ltd", f"{mail.subject}"
-    _says(mail, "payment of USD 0.40 on 1 December 2026", f"Invoice {bill.number}: USD 0.40", "See the receipt")
+    _says(mail, "payment of USD 0.40 on 1 December 2026", f"Invoice {bill.number}: USD 0.40",
+          "See the invoice and receipt")
     assert links.find(*_tokens(mail)).invoice_id == bill.pk, "the link opens it"
 
     three = [w.issued(account) for _ in range(3)]
@@ -254,7 +267,7 @@ def test_receipt(opts):
 @th.django_unit_test("email: a failed payment says why, and only once for one failure")
 def test_failed(opts):
     from mojo.apps.billing.models import BillingEvent
-    from mojo.apps.billing.services import attempts, links, methods, payments
+    from mojo.apps.billing.services import attempts, credits, links, methods, payments
     w = _world(opts, "mail-fail", auto_issue_days=0, terms_days=5000)
     sandbox, account = w.provider(), w.account(mode="test")
 
@@ -276,6 +289,15 @@ def test_failed(opts):
     sandbox.complete(attempt.provider_ref, "returned")
     attempts.sync(attempt)
     check(_event(account, "payment.returned"), bill, "Your bank took the payment back")
+    first, later = w.issued(account), w.issued(account)
+    attempt = w.start(first)
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempts.sync(attempt)
+    credits.credit(first, "x")
+    payments.use_credit(later)
+    sandbox.complete(attempt.provider_ref, "returned")
+    attempts.sync(attempt)
+    check(_event(account, "payment.returned"), later, "Your bank took the payment back")
     account = w.account()
     bounced = w.pay(account, 100, w.issued(account))
     payments.return_payment(bounced, "Typed twice")

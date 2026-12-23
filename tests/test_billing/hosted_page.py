@@ -1,5 +1,9 @@
 """The page behind every link: the same for everyone, and it loads nothing from elsewhere."""
+import json
 import re
+import shutil
+import subprocess
+from pathlib import Path
 
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
@@ -38,3 +42,16 @@ def test_nothing_private(opts):
     assert one == two, "it differs between a guest and a signed-in customer"
     assert not re.findall(r"\b(?:src|href|action)\s*=|https?:|url\(|@import", one), "it loads something from elsewhere"
     assert '{"invoice": "/api/billing/guest/invoice"' in one, "it asks this server"
+
+
+@th.django_unit_test("pay page: an earlier payment without a result is explained when Pay is pressed")
+def test_in_progress(opts):
+    node = shutil.which("node")
+    assert node, "Node.js is required to run the page's script"
+    refused = [409, {"status": False, "error": "x", "error_code": "payment_in_progress"}]
+    got = subprocess.run([node, str(Path(__file__).with_suffix(".js")), json.dumps(refused)],
+                         input=_page(opts)[0], capture_output=True, text=True, timeout=20)
+    assert got.returncode == 0, f"the page's script failed: {got.stderr}"
+    shown = json.loads(got.stdout)
+    assert shown == {"says": "An earlier payment has no result yet. Wait a while before you try again.",
+                     "can_pay": True}, f"the button came back without a word: {shown}"

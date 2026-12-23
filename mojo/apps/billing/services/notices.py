@@ -92,10 +92,14 @@ def _about(event):
     if event.kind == "payment.returned":
         if "attempt" not in event.data:     # by staff, often to correct a mistake
             return None
-        invoice = payment.attempt.invoice
+        # The bill it was for, or one that its money paid later, as credit.
+        covered = payment.allocations.filter(invoice__balance_amount__gt=0).order_by("pk").first()
+        if covered is None:
+            return None
+        invoice = covered.invoice
     if event.kind == "autopay.failed" and event.data["failure_code"] != "no_method":
         return None                         # the payment's own event said it
-    if not invoice.balance_amount:
+    if not invoice.balance_amount or invoice.payment_on_its_way():
         return None
     reason = REASONS.get(event.kind) or FAILURES[event.data["failure_code"]]
     return [(invoice, {})], {"reason": reason, "amount": event.data["amount"],
