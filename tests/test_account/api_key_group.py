@@ -173,22 +173,34 @@ def test_move_judges_what_the_key_holds(opts):
         w.cleanup()
 
 
-@th.django_unit_test("api key group: the stored token changes only through generate_token")
-def test_token_is_not_a_posted_field(opts):
+@th.django_unit_test("api key group: a key's token and the person it acts as are not plain posted fields")
+def test_token_and_person_are_not_posted_fields(opts):
     import hashlib
     from mojo.apps.account.models import ApiKey
     w = _World(opts)
     try:
-        manager, group = w.user(), w.group()
+        manager, person, other, group = w.user(), w.user(), w.user(), w.group()
         w.member(manager, group, MANAGE)
+        for user in (person, other):
+            w.member(user, group)
         w.sign_in(manager)
-        key, token = ApiKey.create_for_group(group, "akg token")
+        key, token = ApiKey.create_for_group(
+            group, "akg token", user=person, override_user=True, issued_by=person)
+        rows = ApiKey.objects.filter(pk=key.pk)
+        kept = ("token_hash", "mojo_secrets", "user_id", "override_user", "user_linked_by_id",
+                "user_linked_at", "override_enabled_by_id", "override_enabled_at")
+        before = rows.values(*kept).get()
         posted = hashlib.sha256(b"akg posted").hexdigest()
-        status, answer = w.post(f"{PATH}/{key.pk}", name="akg renamed", token_hash=posted)
-        stored = ApiKey.objects.get(pk=key.pk)
-        assert (status, stored.name) == (200, "akg renamed"), f"the other fields still save: {status} {answer}"
-        assert stored.token_hash == hashlib.sha256(token.encode()).hexdigest(), \
-            "the posted value must not replace the stored one"
+        for name, value, expected in (
+                ("token_hash", posted, 200), ("token", "akg posted", 200), ("mojo_secrets", "akg posted", 200),
+                ("secrets", {"token": "akg posted"}, 200), ("secret", "akg posted", 200),
+                ("user_linked_by_id", other.pk, 200), ("override_enabled_by_id", other.pk, 200),
+                ("user", other.pk, 403), ("user_id", other.pk, 403)):
+            status, answer = w.post(f"{PATH}/{key.pk}", name=f"akg {name}", **{name: value})
+            assert rows.values(*kept).get() == before, f"{name}: the posted value replaced a stored one"
+            assert status == expected, f"{name}: {status} {answer}"
+            assert expected != 200 or rows.get().name == f"akg {name}", f"{name}: the other field still saves"
+        assert rows.get().get_token() == token, "the key's own token is still the stored one"
         status, answer = w.post(PATH, name="akg made", group=group.pk, token_hash=posted)
         assert status == 200 and not ApiKey.objects.filter(token_hash=posted).exists(), \
             f"nor is it taken for a new key: {status} {answer}"
