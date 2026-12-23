@@ -1,10 +1,12 @@
 """
-AWS cost endpoint
+AWS cost endpoints
 
-    GET /aws/costs  - last month, this month so far and the month-end projection
+    GET /aws/costs                     - last month, this month so far, the
+                                         month-end projection and every statement
+    GET /aws/costs/statements/<month>  - one finished month, such as 2026-11
 
-Serves saved numbers only. AWS charges for each cost request, so reading or
-refreshing this endpoint never makes one; the daily job does.
+They serve saved numbers only. AWS charges for each cost request, so reading or
+refreshing them never makes one; the daily job does.
 """
 
 from mojo import decorators as md
@@ -22,3 +24,14 @@ def on_aws_costs(request):
     a reason beside it, never zero.
     """
     return {"status": True, "data": cost_service.summary()}
+
+
+@md.GET("costs/statements/<str:month>")
+@md.requires_global_perms("manage_aws")
+def on_aws_cost_statement(request, month):
+    """
+    Return one finished month's statement. Global `manage_aws` only.
+
+    `statement` is null for a month that isn't saved, or isn't a month.
+    """
+    return {"status": True, "data": cost_service.statement(month)}

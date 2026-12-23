@@ -1,18 +1,22 @@
 # AWS costs API
 
 What the installation's AWS account cost last month, what it has cost this
-month so far, and what the month is expected to come to.
+month so far, what the month is expected to come to, and a statement for every
+finished month.
 
 | Method | URL | Permission |
 |---|---|---|
 | GET | `/api/aws/costs` | `manage_aws`, as a **global** user permission. A group's own `manage_aws` grant and API keys are refused with 403. |
+| GET | `/api/aws/costs/statements/<month>` | The same. `<month>` is `YYYY-MM`. |
 
-The endpoint takes no parameters. It serves numbers saved by a daily job, so
-calling it never makes a (paid) AWS request, and polling it gains nothing: the
-answer changes at most once a day. Daily reading is off until the installation
+Neither takes other parameters. They serve numbers saved by a daily job, so
+calling them never makes a (paid) AWS request, and polling them gains nothing:
+the answers change at most once a day. Daily reading is off until the installation
 turns it on; see the [backend guide](../../django_developer/aws/costs.md).
 
-## Response
+## The costs
+
+`GET /api/aws/costs`
 
 ```json
 {
@@ -40,12 +44,19 @@ turns it on; see the [backend guide](../../django_developer/aws/costs.md).
     "previous": {
       "month": "2026-11",
       "cost": "1104.020000",
-      "credits": "0.000000",
+      "credits": "-50.000000",
       "through": "2026-11-30",
       "estimated": false,
-      "services": [{"service": "Amazon Relational Database Service", "cost": "1104.020000"}]
+      "services": [
+        {"service": "Amazon Relational Database Service", "cost": "1012.020000"},
+        {"service": "Tax", "cost": "92.000000"}
+      ]
     },
-    "projection": {"cost": "1150.900000", "reason": null}
+    "projection": {"cost": "1150.900000", "reason": null},
+    "statements": [
+      {"month": "2026-11", "cost": "1104.020000", "estimated": false},
+      {"month": "2026-10", "cost": "1098.310000", "estimated": false}
+    ]
   }
 }
 ```
@@ -60,6 +71,46 @@ turns it on; see the [backend guide](../../django_developer/aws/costs.md).
 | `requests_this_month` | Paid AWS requests this installation made this UTC month, at $0.01 each. |
 | `current`, `previous` | This UTC month and the one before, or `null`. |
 | `projection` | The expected month-end cost. `cost` is `null` exactly when `reason` is set. |
+| `statements` | Every saved month of `account_id`, newest first, about 12 rows a year. `[]` when nothing is saved yet. |
+
+## A statement
+
+`GET /api/aws/costs/statements/2026-11`
+
+```json
+{
+  "status": true,
+  "data": {
+    "account_id": "123456789012",
+    "statement": {
+      "month": "2026-11",
+      "currency": "USD",
+      "cost": "1104.020000",
+      "credits": "-50.000000",
+      "through": "2026-11-30",
+      "estimated": false,
+      "services": [
+        {"service": "Amazon Relational Database Service", "cost": "1012.020000"},
+        {"service": "Tax", "cost": "92.000000"}
+      ]
+    }
+  }
+}
+```
+
+- `statement` is `null`, with status 200, for a month that isn't saved or isn't a
+  month. A month in the `statements` list always has one.
+- Its fields mean the same as in `current` and `previous`, and `cost` equals the
+  same month's figure there. `services` adds up to `cost`. Tax is one of the
+  services, named `Tax`.
+- **`estimated: true` means not final.** Say so on the page and on anything
+  printed. A final statement rarely changes, but it can: while it is last month, if
+  AWS corrects it, and in the first week or so after reading is turned on.
+- Saved months are kept for good, so the list outgrows what AWS itself offers. It
+  starts about a year before reading was turned on.
+- A missing month isn't a month without costs. It may not have been saved.
+- It is made from AWS's cost data. AWS's own invoice stays the bill and can
+  differ slightly.
 
 ## Reading it correctly
 
