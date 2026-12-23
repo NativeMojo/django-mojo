@@ -30,9 +30,7 @@ def _global_perm(request, permission):
 # guest marker — member.py), so a consumer typo in METRICS_GROUP_*_ROLES would
 # open a brand's counters to every member of the group. Refused, not honored.
 # A "sys."-prefixed key is refused too: the member path strips the prefix and
-# reads the USER's global dict (member.py), which would both re-admit "sys.all"
-# and let an override ApiKey / GroupScopedToken borrow its user's untenanted
-# grants — exactly what _global_perm's is_override_user_session guard blocks.
+# reads a signed-in USER's global dict (member.py), which would re-admit "sys.all".
 # User-level reach is already the _global_perm path; "sys." adds nothing legit.
 _ALWAYS_TRUE_PERMS = frozenset({"all", "authenticated", "member", "full_member"})
 _SYS_PREFIX = "sys."

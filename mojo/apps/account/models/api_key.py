@@ -300,8 +300,7 @@ class ApiKey(MojoSecrets, MojoModel):
         route to platform-level authority. This method evaluates the KEY's own
         permissions dict; an override_user key does not reach it at all,
         because request.user is the member and the normal GroupMember path
-        runs instead — where sys.* is likewise gated on the member's own
-        system permissions, not on the key.
+        runs instead — where sys.* is refused in a key's request too.
 
         - sys.* always returns False (no system-level escalation)
         - "all" returns True
