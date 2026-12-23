@@ -173,6 +173,11 @@ def test_form(opts):
     sandbox.complete(attempt.provider_ref, "succeeded")
     PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
     assert caller.get(f"my/payment/{attempt.uuid}").json["data"]["status"] == "cleared", "only this says it is paid"
+    path, body = f"my/pay/{w.issued(account).uuid}", _body(embedded=True, pay_with="bank_debit")
+    got = caller.post(path, body).json["data"]
+    held = sandbox.payment(PaymentAttempt.objects.get(uuid=got["payment"]["uuid"]).provider_ref)
+    assert got["form"] and held.methods == ["bank_debit"], f"a form for a bank debit only: {held.methods}"
+    assert bt.answer(caller.post(path, {**body, "pay_with": "cash"})) == (400, "invalid_field"), "one billing knows"
     BillingProvider.objects.filter(pk=sandbox.row.pk).update(public_key="")
     path, body = f"my/pay/{w.issued(account).uuid}", _body(embedded=True)
     assert bt.answer(caller.post(path, body)) == (400, "not_supported"), "no form here"

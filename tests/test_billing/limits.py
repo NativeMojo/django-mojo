@@ -57,6 +57,37 @@ def test_each_limit(opts):
     assert attempts.allowed(euro, 10000) == ["card"], "only what the provider can take in this currency"
 
 
+@th.django_unit_test("limits: a payment held to a card only, or to a bank debit only")
+def test_one_way(opts):
+    from mojo.apps.billing.models import PaymentAttempt
+    w, sandbox, account = _world(opts, "lim-one")
+    bill, key = w.issued(account, 10000), bt.new_key()
+
+    def offered(attempt):
+        return sandbox.payment(attempt.provider_ref).methods
+    for way in ALL[:2]:
+        for fields in ({}, {"embedded": True}, {"amount": 50}):
+            assert offered(w.start(bill, pay_with=way, **fields)) == [way], f"only {way}, with {fields}"
+    assert offered(w.start(bill)) == ALL[:2], "without the choice it is both, as before"
+    sandbox.fail_next("start_payment", "timeout_before")
+    assert bt.refusal(w.start, bill, key=key, pay_with="card") == "provider_unavailable", "no answer"
+    again = w.start(bill, key=key, pay_with="card")
+    assert offered(again) == ["card"], "asked for again, it is still only a card"
+    for other in (None, "bank_debit"):
+        assert bt.refusal(w.start, bill, key=key, pay_with=other) == "idempotency_conflict", f"{other} is another request"
+    assert bt.fresh(again).status == "action_required", "and closes nothing"
+    _set(w, card_max_amount=9999)
+    tries = PaymentAttempt.objects.filter(account=account).count()
+    assert bt.refusal(w.start, bill, pay_with="card") == "over_limit", "more than a card may take, though a debit can"
+    assert offered(w.start(bill, pay_with="bank_debit")) == ["bank_debit"], "which it does"
+    assert offered(w.start(bill, pay_with="card", amount=9999)) == ["card"], "a part is within the limit"
+    card = w.save_method(sandbox, account)
+    for wrong in ({"pay_with": "bank_transfer"}, {"pay_with": "cash"}, {"pay_with": ""}, {"pay_with": ["card"]},
+                  {"pay_with": "card", "transfer": True}, {"pay_with": "card", "method": card.uuid}):
+        assert bt.refusal(w.start, bill, **wrong) == "invalid_field", f"{wrong} means nothing"
+    assert PaymentAttempt.objects.filter(account=account).count() == tries + 2, "a refused one leaves nothing"
+
+
 @th.django_unit_test("limits: they count for the total with its tax")
 def test_tax_counts(opts):
     w, _, _ = _world(opts, "lim-tax", tax="fixed", card_max_amount=10824, bank_debit_max_amount=0)

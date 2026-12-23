@@ -35,6 +35,7 @@ Each business decides on its [issuer](records.md#who-is-billing-and-who-pays) wh
 
 - They count when a payment starts or arrives, also for bills that are out already. What the provider cannot take is left out too. `attempts.allowed(invoice, amount)` lists what is left: `card`, `bank_debit`, `bank_transfer`.
 - `invoice.ways_to_pay()` lists what can pay its balance now. Customers get it as `pay_with`, so that their page shows the right buttons: one for a card or a bank debit, and one for a bank transfer. While a bank transfer is waited for, they show its details instead of that second button.
+- A page or form offers both a card and a bank debit when both are left. `start_payment(..., pay_with="card")`, or `"bank_debit"`, limits it to one, for a project that lets the customer choose first. It is refused with `over_limit` when that one is not left. It is part of the request, so the same `key` with another choice is an `idempotency_conflict`.
 - When nothing is left, `can_pay_online` is false and `start_payment` is refused with `over_limit`. So is a saved method over its limit, and a page or a form when only a bank transfer is left. For autopay it counts as having no method.
 
 ### Bank transfers
@@ -182,7 +183,7 @@ The form is Stripe's own, so card and bank details still never reach the project
 5. **Not in a frame.** A page that is itself inside an iframe cannot show the form.
 6. **Apple Pay** needs the page's domain registered in the Stripe account, among its payment method domains, once for test and once for live. Without it the form works, but does not offer Apple Pay.
 
-- The form takes the same ways to pay, limits and 30 minutes as the page. It shows no saved methods. A saved `method` needs no form: `embedded` changes nothing there, and when its bank wants the customer, `_redirect_url` is set as always.
+- The form takes the same ways to pay, limits, `pay_with` and 30 minutes as the page. It shows no saved methods. A saved `method` needs no form: `embedded` changes nothing there, and when its bank wants the customer, `_redirect_url` is set as always.
 - **The same request gives the same form** while it is open, so a customer can close it and open it again. With another key the form is closed at the provider before the new one opens. The same key with and without `embedded` is refused with `idempotency_conflict`.
 - **A bank debit** opens Stripe's own window to connect the bank, on the project's page.
 - **A bank transfer** is not in the form. Offer it with a second button, which [starts it](#bank-transfers) without a form.

@@ -64,7 +64,8 @@ def allowed(invoice, amount, provider=None):
 
 
 def start_payment(invoice, return_url=None, method=None, amount=None, key=None,
-                  expected_revision=None, request=None, source="", embedded=False, transfer=False):
+                  expected_revision=None, request=None, source="", embedded=False, transfer=False,
+                  pay_with=None):
     """Start paying an invoice. Without `amount` it pays the balance. `method` is
     the uuid of a saved method. The attempt's `_redirect_url` is where to send the
     customer, or None when nothing is left for them to do. `source` is `guest`
@@ -72,16 +73,17 @@ def start_payment(invoice, return_url=None, method=None, amount=None, key=None,
     project's page: `_form` is what that needs to show the provider's form, and
     `_redirect_url` is None. A saved method needs no form. With `transfer` the customer pays
     by bank transfer: they are sent nowhere, so it needs no `return_url`, and the attempt's
-    `waiting_transfer()` says where the bank details are.
+    `waiting_transfer()` says where the bank details are. With `pay_with`, `card` or
+    `bank_debit`, the page or form offers only that.
 
     The same `key` returns the same attempt, and never charges twice."""
     attempt, is_new = run(lambda: _open(
         invoice, return_url, method, amount, key, expected_revision, request, source, embedded,
-        transfer))
-    return go_on(attempt, is_new, return_url, embedded, transfer)
+        transfer, pay_with))
+    return go_on(attempt, is_new, return_url, embedded, transfer, pay_with)
 
 
-def go_on(attempt, is_new, return_url=None, embedded=False, transfer=False):
+def go_on(attempt, is_new, return_url=None, embedded=False, transfer=False, pay_with=None):
     """Call the provider for an attempt that `create` saved, or for a repeat of its request."""
     if not is_new:
         # A closed or expired one is never started again.
@@ -90,17 +92,20 @@ def go_on(attempt, is_new, return_url=None, embedded=False, transfer=False):
         attempt = sync(attempt)
         if attempt.status not in ("created", "unknown"):
             return attempt          # the provider has it, or a person must look first
-    return start(attempt, return_url, embedded, transfer)
+    return start(attempt, return_url, embedded, transfer, pay_with)
 
 
 @transaction.atomic
 def _open(invoice, return_url, method, amount, key, expected_revision, request, source="",
-          embedded=False, transfer=False):
+          embedded=False, transfer=False, pay_with=None):
     """Save the attempt before anyone is called. Returns it, and whether it is new."""
+    if pay_with is not None and (pay_with not in METHODS or method is not None or transfer):
+        raise BillingError(
+            "invalid_field", "pay_with is card or bank_debit, without a saved method or transfer")
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "payment.started", key,
         {"invoice": invoice.pk, "method": method, "amount": amount, "source": source,
-         "embedded": embedded, "transfer": transfer})
+         "embedded": embedded, "transfer": transfer, "pay_with": pay_with})
     if event:
         if not transfer:
             inputs.return_url(return_url, account.issuer)       # a repeat may use it too
@@ -123,7 +128,8 @@ def _open(invoice, return_url, method, amount, key, expected_revision, request, 
     if not transfer:
         inputs.return_url(return_url, row.issuer)
     saved = None if method is None else _own_method(account, provider, method)
-    wanted = {"bank_transfer"} if transfer else {OFFERS.get(saved.kind)} if saved else set(METHODS)
+    wanted = {"bank_transfer"} if transfer else {OFFERS.get(saved.kind)} if saved else \
+        {pay_with} if pay_with else set(METHODS)
     if not wanted & set(allowed(row, amount, provider)):
         raise BillingError("over_limit", "This amount cannot be paid online in this way")
     return create(account, row, provider, amount, saved, source=source, fingerprint=fingerprint,
@@ -154,7 +160,7 @@ def _own_method(account, provider, uuid):
     return found
 
 
-def start(attempt, return_url=None, embedded=False, transfer=False):
+def start(attempt, return_url=None, embedded=False, transfer=False, pay_with=None):
     """Ask the provider to take the money. Without a `return_url` the customer is not there."""
     provider = providers.connect(attempt.provider)
     values = dict(reference=attempt.uuid, amount=attempt.amount, currency=attempt.currency,
@@ -175,7 +181,7 @@ def start(attempt, return_url=None, embedded=False, transfer=False):
             ways = allowed(attempt.invoice, attempt.amount, attempt.provider)
             state = provider.call(
                 "start_payment", expires_at=attempt.expires_at, return_url=return_url,
-                methods=[name for name in ways if name in METHODS],
+                methods=[name for name in ways if name in METHODS and pay_with in (None, name)],
                 guest=attempt.source == GUEST, embedded=embedded, **values)
     except (ProviderRefused, ProviderUnavailable) as err:
         if _no_answer(attempt, getattr(err, "failure_code", None)):

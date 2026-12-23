@@ -142,7 +142,7 @@ An invoice with `mode` `test` is not a real bill. Mark it clearly.
 | `POST /api/billing/my/pay/<invoice uuid>` | `pay_account_billing` | Start a payment |
 | `GET /api/billing/my/payment/<payment uuid>` | `view_account_billing` | How it is doing |
 
-The full invoice has `pay_with`, the ways to pay its balance now: some of `card`, `bank_debit` and `bank_transfer`. Show a pay button for a card or a bank debit, and a second one for a [bank transfer](#bank-transfers), which needs no page. The list is empty, and `can_pay_online` is `false`, while money is on its way, while autopay is charging it, while a payment needs a person, or when the business takes no online payment of this amount. The list says how the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
+The full invoice has `pay_with`, the ways to pay its balance now: some of `card`, `bank_debit` and `bank_transfer`. Show a pay button for a card or a bank debit, and a second one for a [bank transfer](#bank-transfers), which needs no page. To give the card and the bank debit a button each, send the `pay_with` of the one they pressed. The list is empty, and `can_pay_online` is `false`, while money is on its way, while autopay is charging it, while a payment needs a person, or when the business takes no online payment of this amount. The list says how the invoice can be paid, not that this caller may: without `pay_account_billing`, `my/pay` answers 404.
 
 ```
 POST /api/billing/my/pay/<invoice uuid>
@@ -161,6 +161,7 @@ POST /api/billing/my/pay/<invoice uuid>
 | `idempotency_key` | Required | New for each try. A double click with the same one gets the same page. |
 | `return_url` | Required, but not with `transfer` | Where the provider sends the customer back to. It must be on the issuer's `return_origins`. |
 | `method` | Optional | The `uuid` of a saved method, to charge it at once. Without it the customer gets a page. |
+| `pay_with` | Optional | `card` or `bank_debit`: the page or form offers only that. It must be in the invoice's `pay_with`, or the answer is 422 `over_limit`. Not together with `method` or `transfer`. |
 | `amount` | Optional | To pay a part. The balance without it, and never more. |
 | `embedded` | Optional, `false` | `true` for [a form in your own page](#a-payment-form-in-your-own-page) instead of the provider's. `form` is then set, and `redirect_url` is `null`. |
 | `transfer` | Optional, `false` | `true` to pay by [bank transfer](#bank-transfers). `redirect_url` and `form` are `null`, and `payment.transfer` says where to send the money. |
@@ -184,7 +185,7 @@ An unknown field is refused.
 | `canceled` | Closed without taking money, for example because the page was open too long | The same |
 | `returned` | It was paid, and the bank took it back. The invoice is owed again. | The same |
 
-- The page can be used for 30 minutes. It offers what the business takes at this amount: card, bank debit or both. When it takes only a bank transfer, a payment without `transfer` is refused with 422 `over_limit`.
+- The page can be used for 30 minutes. It offers what the business takes at this amount: card, bank debit or both, and with `pay_with` only that one. When it takes only a bank transfer, a payment without `transfer` is refused with 422 `over_limit`.
 - Starting another payment with a new `idempotency_key` closes the first page. When the first payment is already on its way, the answer is 409 `payment_in_progress`.
 - A repeat with the `idempotency_key` of a closed payment, or of one whose 30 minutes are over, returns that payment, with `redirect_url` and `form` `null`. It never starts a new one. Just after the 30 minutes its `status` can still be `waiting`. Do not wait for that to change: a new `idempotency_key` closes it and starts again.
 - After 503 `provider_unavailable`, send the same request again. The same `idempotency_key` never charges twice.

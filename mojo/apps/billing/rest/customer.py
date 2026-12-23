@@ -88,9 +88,10 @@ def on_my_invoice(request, uuid):
 def on_my_pay(request, uuid):
     """Start a payment. `redirect_url` is where to send the customer, if anywhere. With
     `embedded`, `form` is what the page needs to show the provider's form instead. With
-    `transfer` they pay by bank transfer, and the payment says where to."""
+    `transfer` they pay by bank transfer, and the payment says where to. With `pay_with`
+    only a card, or only a bank debit, is offered."""
     invoice = find(invoices(request, PAY), uuid)
-    values = _values(request, "return_url", "method", "amount", "embedded", "transfer")
+    values = _values(request, "return_url", "method", "amount", "embedded", "transfer", "pay_with")
     for name in ("embedded", "transfer"):
         values[name] = inputs.flag(values.get(name, False), name)
     attempt = attempts.start_payment(invoice, request=request, **values)
