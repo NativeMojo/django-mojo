@@ -230,8 +230,8 @@ def test_unknown_is_not_zero(opts):
         _period("2026-11", [_group("Amazon EC2", "100")]), _period("2026-12", estimated=True)))
     result = costs.fetch_costs(clients=clients, today=TODAY)
     current = result["months"]["2026-12"]
-    assert (current["cost"], current["credits"], current["through"]) == (None, None, None), \
-        f"a month with no rows has no known cost, got {current}"
+    assert (current["cost"], current["credits"], current["through"]) == (None, None, "2026-12-22"), \
+        f"AWS was asked about 22 days and had no number, which is not the same as the 1st; got {current}"
     assert (result["projected"], result["projection_reason"]) == (None, "data_not_ready"), \
         f"a forecast of the days left would be far too low by itself, got {result}"
     assert clients["ce"].get_cost_forecast.call_count == 0 and result["requests"] == 1, \

@@ -74,8 +74,10 @@ turns it on; see the [backend guide](../../django_developer/aws/costs.md).
   `previous` still hold the last good read, dated by `read_at`. Show both.
 - **A finished month may not be final.** If `through` is before the month's last
   day, or `estimated` is true, say so.
-- On the 1st, `current.cost` is `null` and the projection is AWS's forecast for
-  the whole month.
+- On the 1st, `current.cost` and `current.through` are `null`, because no day is
+  complete yet, and the projection is AWS's forecast for the whole month.
+- If `current.cost` is `null` but `current.through` is a date, AWS had no number
+  for those days yet.
 - Before a new month's first good read, `current` is `null` and
   `projection.reason` is `not_read_yet`.
 - If the account pays for other accounts, every figure includes them.

@@ -158,12 +158,13 @@ def _fetch_months(ce, result, today):
     yesterday = today - datetime.timedelta(days=1)
     for start in (previous_start, month_start):
         entry = months[_key(start)]
+        last_day = start.replace(day=calendar.monthrange(start.year, start.month)[1])
+        # Only on the 1st has this month no complete day to ask about.
+        entry["through"] = min(yesterday, last_day).isoformat() if start <= yesterday else None
         if entry["services"]:
             entry["cost"] = sum(entry["services"].values(), Decimal(0))
-            last_day = start.replace(day=calendar.monthrange(start.year, start.month)[1])
-            entry["through"] = min(yesterday, last_day).isoformat()
         else:
-            entry.update(cost=None, credits=None, through=None)
+            entry.update(cost=None, credits=None)
         # A month with days still to come is never final, whatever AWS says.
         entry["estimated"] = entry["estimated"] or start == month_start
     return months
