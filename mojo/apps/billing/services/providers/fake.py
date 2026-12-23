@@ -297,14 +297,16 @@ class Sandbox:
 
     def pay_out(self, contents="ready", status=None):
         """Pay out everything that waits. `contents` as in `list_payouts`. One that is
-        `waiting` is on its way, unless you say otherwise."""
+        `waiting` is on its way, unless you say otherwise. One that is `not_listed` was
+        made by hand: all of it, and the payout itself, is in the next one too."""
         status = status or ("pending" if contents == "waiting" else "paid")
         ref = f"fpo_{secrets.token_hex(12)}"
         rows = [row for row in self.all("transactions") if row.payout_ref is None]
+        by_hand = contents == "not_listed"
         for row in rows:
-            self.put("transactions", row.ref, dict(row, payout_ref=ref))
+            self.put("transactions", row.ref, dict(row, payout_ref=None if by_hand else ref))
         amount, currency = sum(row.net for row in rows), rows[0].currency
-        self._move("payout", {"currency": currency}, -amount, payout_ref=ref)
+        self._move("payout", {"currency": currency}, -amount, payout_ref=None if by_hand else "")
         self.put("payouts", ref, dict(
             ref=ref, amount=amount, currency=currency, status=status, contents=contents,
             created=_now(), arrives_on=dates.utcnow().date().isoformat()))
@@ -476,15 +478,15 @@ class FakeProvider(BillingProviderBase):
             return self._state(row)
 
     def _transactions(self, **match):
-        return self._rows("transactions", (
+        rows = self._rows("transactions", (
             "ref", "kind", "payment_ref", "reference", "customer_ref", "gross", "fee", "net",
             "currency"), **match)
-
-    def list_transactions(self, since, until):
-        rows = [row for row in self._transactions() if since <= row.created <= until]
         for row in rows:
             row.kind = "other" if row.kind == "payout" else row.kind
         return rows
+
+    def list_transactions(self, since, until):
+        return [row for row in self._transactions() if since <= row.created <= until]
 
     def list_payouts(self, since):
         rows = self._rows("payouts", ("ref", "amount", "currency", "status", "contents", "arrives_on"))
@@ -495,7 +497,7 @@ class FakeProvider(BillingProviderBase):
     def get_payout_items(self, ref):
         if self.sandbox.find("payouts", ref=ref).contents != "ready":
             raise ProviderRefused()
-        return [row for row in self._transactions(payout_ref=ref) if row.kind != "payout"]
+        return self._transactions(payout_ref=ref)
 
     def verify_webhook(self, body, headers):
         try:

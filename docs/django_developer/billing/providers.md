@@ -216,7 +216,7 @@ Once a day a job for each provider compares its records with ours, and reads wha
 - Payments that billing did not start are left alone. They still count in a payout, because their money is in it.
 - `reconcile.run(provider)` checks one provider now. It is safe to repeat.
 
-**A payout** has `contents`: `complete` when everything in it is here and adds up to its amount. Once it is also `paid`, billing sends the event `payout.paid`, and accounting gets [one document](accounting.md#the-documents). `mismatch` does not add up. `not_listed` can never be read, because somebody made it by hand at the provider. Both file `billing:payout_incomplete`, and no document goes, so book these by hand.
+**A payout** has `contents`: `complete` when everything in it is here and adds up to its amount. Once it is also `paid`, billing sends the event `payout.paid`, and accounting gets [one document](accounting.md#the-documents). `mismatch` does not add up. `not_listed` can never be read, because somebody made it by hand at the provider. Both file `billing:payout_incomplete`, and no document goes, so book these by hand. The next automatic payout then holds everything since the one before, and has the payout made by hand as an item of kind `other`, below zero. Book both on the same clearing account.
 
 ### When a person is needed
 

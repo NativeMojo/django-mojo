@@ -441,8 +441,9 @@ class Account:
         return rows[-1]["ending_balance"] if rows else 0
 
     def _cash_balance(self, params, customer):
-        self._find("customer", customer)
-        cash = self.cash(customer)
+        cash = self.cash(customer)          # Stripe answers for a deleted customer too, with nothing
+        if customer not in self.objects:
+            cash = 0
         return {"object": "cash_balance", "customer": customer, "livemode": self.livemode,
                 "available": {"usd": cash} if cash else None}
 
@@ -496,14 +497,16 @@ class Account:
         return self._show(one_page(rows, params), params)
 
     def pay_out(self, status="paid", reconciliation="completed"):
-        """Pay out what is waiting. One made by hand is `not_applicable`."""
+        """Pay out what is waiting. One made by hand is `not_applicable`: Stripe never says
+        what is in it, and lists all of it, and the payout itself, in the next automatic one."""
         rows = [row for row in self.rows("balance_transaction") if row["id"] not in self.paid_out]
         payout = self._make(
             "po", "payout", amount=sum(row["net"] for row in rows), currency="usd", status=status, metadata={},
             automatic=reconciliation != "not_applicable", arrival_date=_now() // 86400 * 86400,
             reconciliation_status=reconciliation)
         own = self._move("payout", "payout", -payout["amount"], 0, payout)
-        self.paid_out.update({row["id"]: payout["id"] for row in (*rows, own)})
+        if payout["automatic"]:
+            self.paid_out.update({row["id"]: payout["id"] for row in (*rows, own)})
         return payout
 
     # ---- webhooks ----
