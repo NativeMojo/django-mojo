@@ -81,8 +81,9 @@ main{max-width:none;padding:0}
     token = keep.get(LINK);
   }
 
-  function say(text, alone) {
+  function say(text, alone, link) {
     at("say").textContent = text || "";
+    if (link) at("say").append(" ", link);
     at("say").className = alone ? "alone" : "";
   }
 
@@ -145,6 +146,22 @@ main{max-width:none;padding:0}
     return true;
   }
 
+  // The bank details are on a page of the payment provider.
+  async function waitForTransfer(payment) {
+    if (!await load()) return;
+    const digits = new Intl.NumberFormat("en", {style: "currency", currency: payment.currency})
+      .resolvedOptions().maximumFractionDigits;
+    const missing = (payment.transfer.missing_amount / 10 ** digits).toLocaleString(
+      "en", {minimumFractionDigits: digits, maximumFractionDigits: digits});
+    const link = document.createElement("a");
+    link.setAttribute("href", payment.transfer.url);
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "See the bank details";
+    say("Waiting for your bank transfer. Still missing: " + payment.currency + " " + missing + ".",
+      false, link);
+  }
+
   // Ask how the payment went. Nothing in this page decides that.
   async function follow() {
     const until = Date.now() + PATIENCE;
@@ -153,7 +170,10 @@ main{max-width:none;padding:0}
     for (;;) {
       let status = "waiting";
       try {
-        status = (await post(paths.payment)).status;
+        const payment = await post(paths.payment);
+        status = payment.status;
+        // It takes days. The tab remembers it, so a reload shows this again.
+        if (status === "awaiting_transfer") return waitForTransfer(payment);
       } catch (problem) {
         if (problem.code === "not_found") status = "canceled";
       }

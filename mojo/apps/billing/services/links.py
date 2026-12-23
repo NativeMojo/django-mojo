@@ -18,6 +18,11 @@ from mojo.apps.billing.models.payment_attempt import GUEST
 from mojo.apps.billing.services import accounts, attempts, documents, inputs, keys, ledger, money
 
 LASTS = datetime.timedelta(days=30)
+# For anybody with a link, so it says neither who sends it nor how much.
+EXPECTED = """<style>@media print{.expected{display:none}}</style>
+<p class="expected" style="margin:0 0 12px;padding:12px 16px;background:#fff">A bank transfer is \
+expected for this invoice. If you have sent it, do not pay again.</p>
+"""
 
 
 def own_page():
@@ -63,10 +68,13 @@ def show(link):
     """Everything the page needs, and nothing that names a record."""
     invoice = link.invoice
     status = "processing" if invoice.payment_on_its_way() else invoice.customer_status()
+    html = documents.render(invoice)
+    if PaymentAttempt.objects.filter(PaymentAttempt.WAITS_FOR_TRANSFER, invoice=invoice).exists():
+        html["invoice"] = EXPECTED + html["invoice"]
     return {"revision": invoice.revision, "status": status,
             "can_pay": link.can_pay and invoice.payable_online(own_page=True),
             "balance_text": money.text(invoice.balance_amount, invoice.currency),
-            "html": documents.render(invoice)}
+            "html": html}
 
 
 def pay(link, key, expected_revision, request=None, page=None):
