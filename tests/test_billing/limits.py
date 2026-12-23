@@ -3,6 +3,7 @@ import datetime
 
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
+from tests.test_billing.tax import NORTH
 
 ALL = ["card", "bank_debit", "bank_transfer"]
 
@@ -46,6 +47,16 @@ def test_each_limit(opts):
     _set(w, bank_transfer_min_amount=0)
     euro = w.issued(w.account(mode="test", currency="EUR"), 10000)
     assert attempts.allowed(euro, 10000) == ["card"], "only what the provider can take in this currency"
+
+
+@th.django_unit_test("limits: they count for the total with its tax")
+def test_tax_counts(opts):
+    w, _, _ = _world(opts, "lim-tax", tax="fixed", card_max_amount=10824, bank_debit_max_amount=0)
+    bill = w.issued(w.account(mode="test", billing_address=NORTH), 10000)
+    assert bill.total_amount == 10825 and bt.refusal(w.start, bill) == "over_limit", "a cent more than a card may take"
+    assert bt.fresh(bill).payable_online() is False, "and there is no button"
+    _set(w, card_max_amount=10825)
+    assert w.start(bill).amount == 10825, "now it can be paid, all of it"
 
 
 @th.django_unit_test("limits: a saved card or bank account over its limit is not charged")

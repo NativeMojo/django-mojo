@@ -3,6 +3,7 @@ import datetime
 
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
+from tests.test_billing.tax import NORTH
 
 SEND = bt.JOBS + "send_refund"
 MAY = "refund_payments"
@@ -30,7 +31,7 @@ def _paid(w, sandbox, bill, how="card", **fields):
 
 def _credit(bill, amount):
     from mojo.apps.billing.services import credits
-    credits.credit(bt.fresh(bill), "Sent back", lines=[{"line": bill.lines.get().pk, "amount": amount}])
+    return credits.credit(bt.fresh(bill), "Sent back", lines=[{"line": bill.lines.get().pk, "amount": amount}])
 
 
 def _left(w, sandbox, account, amount, how="card", total=10000):
@@ -128,6 +129,56 @@ def test_fails_later(opts):
     assert posted == [("refund", 4000, "Late"), ("refund_failed", -4000, "Late")], f"accounting: {posted}"
     again = _job(_refund(payment))
     assert (again.status, _credit_of(account)) == ("succeeded", 0), "and staff can send it again"
+
+
+def _taxed(opts, name):
+    """A bill of 100.00 and 8.25% tax, paid online by card."""
+    w, sandbox, _ = _world(opts, name, tax="fixed")
+    account = w.account(mode="test", billing_address=NORTH)
+    bill = w.issued(account, 10000)
+    assert (bill.tax_amount, bill.total_amount) == (825, 10825), f"{bill.tax_amount} of {bill.total_amount}"
+    payment = _paid(w, sandbox, bill)
+    assert sandbox.payment(payment.provider_ref).amount == 10825, "the customer pays the total, with the tax"
+    return sandbox, account, bill, payment
+
+
+@th.django_unit_test("refund, with tax: a part is credited with its tax, and goes back to the card")
+def test_with_tax(opts):
+    from mojo.apps.billing.services import invoices
+    from mojo.apps.billing.services.accounting import documents
+    sandbox, account, bill, payment = _taxed(opts, "ref-tax")
+    note = _credit(bill, 4000)
+    assert (note.tax_amount, note.total_amount) == (330, 4330), f"its tax on top: {note.tax_amount}, {note.total_amount}"
+    refund = _job(_refund(payment))
+    assert (refund.status, _sent(sandbox, payment)) == ("succeeded", [(refund.uuid, 4330)]), "all of it is sent back"
+    assert _look(refund) == "succeeded" and _credit_of(account) == 0, "and none of it is left as credit"
+    bill, payment = bt.fresh(bill), bt.fresh(payment)
+    assert (bill.shown_status(), bill.tax_amount, bill.credited_amount, bill.balance_amount) == (
+        "paid", 825, 4330, 0), f"the bill stays as it was issued: {bill.shown_status()} {bill.balance_amount}"
+    assert (payment.refunded_amount, payment.shortfall_amount) == (4330, 0), "the note says what it was for"
+    assert invoices.status(bill).funds_cleared is True, "what is left of the bill is paid for"
+    posted = [(row.kind, row.total_amount, [(line.kind, line.amount) for line in row.lines])
+              for row in documents.read(documents.events(account.issuer, account.mode).filter(account=account))]
+    assert posted == [
+        ("invoice", 10825, [("item", 10000), ("tax", 825)]), ("payment", -10825, [("applied", -10825)]),
+        ("credit_note", -4330, [("item", -4000), ("tax", -330)]), ("refund", 4330, [("refunded", 4330)])], \
+        f"only the bill and the note have tax in accounting: {posted}"
+
+
+@th.django_unit_test("refund, with tax: one made at the provider is settled by a credit note before tax")
+def test_at_the_provider_with_tax(opts):
+    from mojo.apps.billing.services import attempts, invoices
+    sandbox, account, bill, payment = _taxed(opts, "ref-taxout")
+    sandbox.complete(payment.provider_ref, "refunded", amount=4009)
+    attempts.sync(payment.attempt)
+    assert (bt.fresh(payment).shortfall_amount, invoices.status(bill).funds_cleared) == (4009, False), \
+        "goods wait until somebody says what it was for"
+    bt.assert_books(account)
+    assert _credit(bill, 3703).total_amount == 4008 and invoices.status(bill).funds_cleared is False, "a cent too little"
+    assert _credit(bill, 1).total_amount == 2, "no amount gives 40.09, so one more cent is credited"
+    assert (bt.fresh(payment).shortfall_amount, _credit_of(account)) == (0, 1), "the rest is credit"
+    assert invoices.status(bill).funds_cleared is True, "and the goods may leave"
+    bt.assert_books(account)
 
 
 @th.django_unit_test("refund, case 8: after a lost answer it looks before it sends again")

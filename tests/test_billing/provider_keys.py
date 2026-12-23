@@ -50,6 +50,25 @@ def test_create(opts):
     assert bt.answer(back) == (409, "already_exists"), "but not both"
 
 
+@th.django_unit_test("provider over REST: one that is used for tax only is switched off for payments")
+def test_create_for_tax(opts):
+    from mojo.apps.billing.services import tax
+    w = bt.World(opts, "key-tax")
+    boss = w.staff("configure_billing")
+    assert boss.post("provider", _new(w)).status_code == 200, "another one takes the payments"
+    made = boss.post("provider", _new(w, kind="stripe", is_active=False))
+    assert made.status_code == 200, f"beside it: {made.status_code} {made.json}"
+    made = made.json["data"]
+    assert (made["kind"], made["is_active"]) == ("stripe", False), f"{made}"
+    assert "bank_transfer" in made["capabilities"], f"it could take payments too: {made}"
+    got = boss.post(f"issuer/{w.issuer.pk}", {"tax_provider": "stripe", "expected_revision": bt.fresh(w.issuer).revision})
+    assert got.status_code == 200 and got.json["data"]["tax_provider"] == "stripe", f"{got.status_code} {got.json}"
+    row = tax.BillingProvider.objects.get(pk=made["id"])
+    row.set_secret("api_key", "made up")
+    row.save()
+    assert tax.connect(bt.fresh(w.issuer), "test").row == row, "and once it has a key, the tax is asked there"
+
+
 @th.django_unit_test("provider keys: tried first, and only for the same money and account")
 def test_set_keys(opts):
     from mojo.apps.billing.models import BillingProvider
