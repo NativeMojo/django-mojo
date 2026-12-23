@@ -8,8 +8,8 @@ from django.db.models import Model, QuerySet
 from mojo.helpers import logit
 
 logger = logit.get_logger("csv_formatter", "csv_formatter.log")
-# A phone number or a formatted amount, such as +1 (555) 123-4567 or -$5.00.
-SIGNED_NUMBER = re.compile(r"[+-][\d .,()/%$€£¥-]*")
+# Phone numbers, amounts and lists of them, such as +1 (555) 123-4567 or -$5.00.
+SIGNED_NUMBER = re.compile(r"[+-][\d .,;()/%$€£¥-]*")
 
 
 def _active_request():

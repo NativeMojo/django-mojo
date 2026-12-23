@@ -15,6 +15,7 @@ def test_text_cells(opts):
                   "=HYPERLINK(\"https://example.com\")"):
         assert cell(value) == f"'{value}", f"{value!r} must be text in a spreadsheet, got {cell(value)!r}"
     assert cell(["=1+1", "b"]) == "'=1+1; b", f"a list is one text: {cell(['=1+1', 'b'])!r}"
+    assert cell([-122.4, 37.8]) == "-122.4; 37.8", f"a list of numbers has no formula: {cell([-122.4, 37.8])!r}"
     for value in ("", "Acme Ltd", "a=b", "a-b", "'quoted", "+15551234567", "+1 (555) 123-4567", "+49 30 123456",
                   "-5", "-5.00", "-1,234.50", "-$5.00", "-12.5%", "-"):
         assert cell(value) == value, f"{value!r} must stay as it is, got {cell(value)!r}"
