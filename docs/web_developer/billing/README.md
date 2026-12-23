@@ -181,7 +181,7 @@ An unknown field is refused.
 
 - The page can be used for 30 minutes. It offers what the business takes at this amount: card, bank debit or bank transfer.
 - Starting another payment with a new `idempotency_key` closes the first page. When the first payment is already on its way, the answer is 409 `payment_in_progress`.
-- A repeat with the `idempotency_key` of a closed payment returns that payment, with `redirect_url` and `form` `null`. It never starts a new one.
+- A repeat with the `idempotency_key` of a closed payment, or of one whose 30 minutes are over, returns that payment, with `redirect_url` and `form` `null`. It never starts a new one. Just after the 30 minutes its `status` can still be `waiting`. Do not wait for that to change: a new `idempotency_key` closes it and starts again.
 - After 503 `provider_unavailable`, send the same request again. The same `idempotency_key` never charges twice.
 - After 422 `payment_refused`, show `error` and use a new `idempotency_key`.
 
@@ -208,17 +208,27 @@ The business sets this up first: [its public key, https, the page's content poli
 ```javascript
 const at = id => document.getElementById(id);
 const keys = {};                                    // one request ID for each invoice
+const onPage = {};                                  // invoices that use the provider's page
 let form = null;
 
-async function pay(invoice, embedded = Boolean(window.Stripe)) {
+async function pay(invoice) {
   closeForm();
+  if (!window.Stripe) onPage[invoice] = true;
+  const embedded = !onPage[invoice], repeat = Boolean(keys[invoice]);
   keys[invoice] = keys[invoice] || crypto.randomUUID();
   const got = await call("POST", `/api/billing/my/pay/${invoice}`, {
     idempotency_key: keys[invoice], embedded, return_url: "https://app.example.com/billing"});
-  if (got.error_code === "not_supported" && embedded) return pay(invoice, false);
+  if (got.error_code === "not_supported" && embedded) {
+    onPage[invoice] = true;
+    return pay(invoice);
+  }
   if (got.error_code === "payment_refused") delete keys[invoice];
   if (!got.status) { at("pay-note").textContent = got.error; return; }
   const {payment, redirect_url, form: values} = got.data;
+  if (repeat && !values && !redirect_url && ["waiting", "canceled"].includes(payment.status)) {
+    delete keys[invoice];                           // its 30 minutes are over: start again
+    return pay(invoice);
+  }
   sessionStorage.setItem("payment", payment.uuid);  // for when they come back to return_url
   if (values) return showForm(invoice, payment.uuid, values);
   if (redirect_url) { location.assign(redirect_url); return; }
@@ -235,7 +245,8 @@ async function showForm(invoice, payment, values) {
     at("pay-close").hidden = false;
   } catch (err) {                                   // it cannot be shown here
     delete keys[invoice];
-    return pay(invoice, false);
+    onPage[invoice] = true;
+    return pay(invoice);
   }
 }
 
@@ -265,10 +276,10 @@ at("pay-close").addEventListener("click", closeForm);
 
 - **`onComplete` does not mean paid.** It only means that the customer is finished with the form, so ask `my/payment` now. Its `status` is the result: `pending` for a bank debit, `awaiting_transfer` for a bank transfer, `cleared` when it is paid.
 - **While you ask,** say "Checking your payment" and show no pay button. After two minutes say that it is still being checked, and that they can leave. The invoice shows the result later.
-- **Closing the form** takes no money and cancels nothing. Show the pay button again. Opening it sends the same `idempotency_key`, which gives the same form for as long as it is open, 30 minutes from the start. If the payment went through while they closed it, or the time is over, `form` is `null` and `follow` shows what happened.
+- **Closing the form** takes no money and cancels nothing. Show the pay button again. Opening it sends the same `idempotency_key`, which gives the same form for as long as it is open, 30 minutes from the start. If the payment went through while they closed it, `form` is `null` and `follow` shows what happened. When the time is over, `form` is `null` too, and the code above starts again with a new key.
 - **A way to pay can leave your page** when it needs the bank's own site. The customer then comes back to `return_url`. There, ask `my/payment` for the stored `uuid`, as after the provider's page.
-- **Use the provider's page instead** when the answer is `not_supported`, when the script did not load, or when the form cannot be shown. The code above does. After `not_supported` the same `idempotency_key` can be used. Once a form was given, use a new one: with the old one the answer is `idempotency_conflict`. The new one closes the form first, so nobody can pay twice.
-- Show one form at a time: the script refuses a second one. Disable your pay button from the click until the form is closed. On a phone, give the form the full width.
+- **Use the provider's page instead** when the answer is `not_supported`, when the script did not load, or when the form cannot be shown. The code above does. After `not_supported` the same `idempotency_key` can be used. Once a form was given, use a new one: with the old one the answer is `idempotency_conflict`. The new one closes the form first, so nobody can pay twice. From then on that invoice stays with the provider's page, also when the customer comes Back and pays again.
+- Show one form at a time: the script refuses a second one. Disable your pay button from the click until the form is closed or an error shows. Enable it again on `pageshow`, for a customer who comes Back from the provider's page. On a phone, give the form the full width.
 - A saved `method` is charged without a form. When its bank wants the customer, `redirect_url` is set, also with `embedded`.
 - `client_secret` opens this one payment. Do not put it in an address, a log or storage.
 - The `fake` provider for tests gives a `form` too, but has no script to show it.
@@ -1012,7 +1023,7 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 - An action is posted to the record as one key, as above. Send one action at a time and no other fields with it, except `group`. A reason is up to 500 characters. An unknown field inside the action is refused.
 - An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, `rebill`, which returns the new draft, and `create_link`, which returns the link.
 - In a plain edit, a blocked or unknown field is ignored, as on every django-mojo endpoint.
-- Recording or returning a payment, saying which payment a returned bank transfer had paid, approving or rejecting, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
+- Recording, returning or refunding a payment, saying which payment a returned bank transfer had paid, approving or rejecting, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
 
 ### Events
 
@@ -1033,7 +1044,7 @@ When the server has email on, billing sends the customer each invoice, a receipt
 | `status` | `sent`: the mail service took it. `unknown`: it may not have arrived, and it is not sent again by itself. Not a filter. |
 | `sent_at` | `null` while `status` is `unknown` |
 | `account_id`, `invoice_id`, `invoice_number` | The invoice is `null` on a receipt for several invoices, or for none, and on a refund when the invoice is void |
-| `account` | Its `id`, `uuid` and `name` |
+| `account` | Its `id`, `uuid`, `name` and `mode` |
 
 List what a person should look at with `sent_at__isnull=true`. An email that is being sent right now is in it too, for a moment. Ask the customer, or use the invoice's `send`.
 
