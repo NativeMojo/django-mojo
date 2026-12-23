@@ -218,8 +218,8 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
   a non-JSON string, an object with one bad entry — nobody below a global
   `manage_groups`/`manage_users` holder can change any API-key permission, a
   key-backed session can grant none, and an error is logged on each refusal. A
-  save that changes no permission still works. `None`, `""` and `{}` read as
-  empty. A malformed row is repaired through the settings API by a
+  save that changes no permission still works, except moving a key that holds
+  any. `None`, `""` and `{}` read as empty. A malformed row is repaired through the settings API by a
   `manage_settings` holder; a malformed settings-file value needs a file edit
   and a restart. Saving a malformed row — including a JSON `null` — is refused
   with a 400 (`/api/settings`, `Setting.set`, any `save()`), and the key can

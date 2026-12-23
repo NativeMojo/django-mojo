@@ -322,8 +322,7 @@ POST /api/group/apikey/7
 ```
 
 The key keeps its permissions, and anyone who manages keys in the group can
-switch it on again. To end its access for good, delete it or remove its
-permissions.
+switch it on again. To end its access for good, delete it.
 
 ---
 

@@ -243,7 +243,7 @@ as a person is judged by that person's membership in the group.
 
 Switching a member off (`"is_active": false`) keeps their permissions, and
 switching them on again brings those back. To end someone's access for good,
-remove their permissions too, or delete the membership.
+remove their permissions too.
 
 A request's permission changes are saved together, in one save: if any one of
 them is refused (`403`) or an application's required member-save cleanup

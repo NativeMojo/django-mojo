@@ -193,10 +193,15 @@ def test_key_map_uses_the_final_group(opts):
                 key.refresh_from_db()
                 assert key.permissions == {}, f"{list(body)}: judged in a group the key is not in"
             key = ApiKey.objects.get(group=here, name="ksg here")
+            for group in (opts.child, here):
+                resp = opts.client.post(f"/api/group/apikey/{key.pk}", {"group": group.pk})
+                key.refresh_from_db()
+                assert (resp.status_code, key.group_id) == (200, group.pk), \
+                    f"it moves where they may give it: {resp.status_code}, group {key.group_id}"
             resp = opts.client.post(f"/api/group/apikey/{key.pk}", {"group": there.pk})
             key.refresh_from_db()
             assert (resp.status_code, key.group_id) == (403, here.pk), \
                 f"and it stays there: {resp.status_code}, group {key.group_id}"
     finally:
         opts.client.logout()
-        ApiKey.objects.filter(group__in=[here, there]).delete()
+        ApiKey.objects.filter(group__in=[here, there, opts.child]).delete()

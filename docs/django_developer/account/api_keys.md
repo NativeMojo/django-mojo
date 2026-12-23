@@ -291,7 +291,7 @@ a valid state.
 
 A key that is switched off keeps its permissions, protected ones included, and
 anyone who manages keys in the group can switch it on again. To end its access
-for good, remove its permissions or delete it.
+for good, delete it.
 
 ## Creating Keys
 

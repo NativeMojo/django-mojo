@@ -505,8 +505,8 @@ as before.
 **Switching a member off keeps their permissions.** Setting `is_active` back
 to true brings them back, protected ones included, and anyone who manages
 members can do that. To end what a person may do for good, remove the
-permissions too, or delete the membership. The same goes for an
-[API key](api_keys.md#deactivation).
+permissions too. REST does not delete memberships; server code can. An
+[API key](api_keys.md#deactivation) keeps its permissions in the same way.
 
 A refused request writes nothing. During a REST save `set_permissions` leaves
 its write to the framework's single save, which runs only after the move,
