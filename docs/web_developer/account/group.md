@@ -238,7 +238,8 @@ get `403`. Platform administrators are not limited by it. It also applies to a
 group API key that manages members: here, on the invite endpoint, and when it
 moves a member who holds such a permission to another group. A key that uses
 its own permissions never meets a rule that asks for a platform-wide
-permission. A key that acts as a person is judged as that person is.
+permission. A key that acts as a person is judged by that person's membership
+in the group, and moves members like that person.
 
 A request's permission changes are saved together, in one save: if any one of
 them is refused (`403`) or an application's required member-save cleanup

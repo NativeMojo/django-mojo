@@ -77,6 +77,18 @@ def _log_malformed_member_protection():
         "permission changes until it is fixed")
 
 
+def _key_meets_map(request, perm):
+    """May this group key give `perm`, as far as MEMBER_PERMS_PROTECTION goes?
+
+    It must itself hold what the map asks. A key never meets a `sys.` one.
+    """
+    protection = _member_perms_protection()
+    if protection is None:
+        _log_malformed_member_protection()
+        return False
+    return perm not in protection or request.user.has_permission(protection[perm])
+
+
 def _user_last_activity_freq():
     return settings.get("USER_LAST_ACTIVITY_FREQ", 300)
 
@@ -275,19 +287,16 @@ class GroupMember(models.Model, MojoModel):
             )
 
     def _check_key_move(self):
-        """A group key that moves a member gives, in the new group, the
-        protected permissions the member holds, so it must meet the map there.
+        """A group key that moves a member gives, in the new group, what the
+        member holds, so it must meet the map. A key that acts as a person
+        moves members like that person.
         """
-        from mojo.helpers.request import is_key_backed_session
+        from mojo.helpers.request import is_key_backed_session, is_override_user_session
         request = self.active_request
-        if not is_key_backed_session(request):
+        if not is_key_backed_session(request) or is_override_user_session(request):
             return
-        stored = self.permissions if isinstance(self.permissions, dict) else {}
-        held = [perm for perm, value in stored.items() if value]
-        protection = _member_perms_protection()
-        if protection is not None:
-            held = [perm for perm in held if perm in protection]
-        if not all(self.can_change_permission(perm, True, request) for perm in held):
+        held = self.permissions if isinstance(self.permissions, dict) else {}
+        if not all(_key_meets_map(request, perm) for perm, value in held.items() if value):
             raise merrors.PermissionDeniedException(
                 reason="moving this member needs the right to give their protected "
                        "permissions in the new group",
@@ -334,13 +343,7 @@ class GroupMember(models.Model, MojoModel):
         from mojo.helpers.request import is_key_backed_session, is_override_user_session
         if not is_override_user_session(request) and request.user.has_permission(
                 ["manage_groups", "manage_users"]):
-            if not is_key_backed_session(request):
-                return True
-            protection = _member_perms_protection()
-            if protection is None:
-                _log_malformed_member_protection()
-                return False
-            return perm not in protection or request.user.has_permission(protection[perm])
+            return not is_key_backed_session(request) or _key_meets_map(request, perm)
         req_member = self.group.get_member_for_user(request.user, check_parents=True)
         if req_member is not None:
             member_perms_protection = _member_perms_protection()

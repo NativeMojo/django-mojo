@@ -116,9 +116,14 @@ def test_key_moves_a_member(opts):
                     ("a key that manages members", ("groups",), {FREE: True, HELD: False}, True),
                     ("a key that manages members", ("groups",), {FREE: True, HELD: True}, False),
                     ("a key that manages the group", ("manage_group",), {FREE: True}, True),
-                    ("a key that also holds what the map asks", ("groups", NEEDS), {HELD: True}, True)):
+                    ("a key that also holds what the map asks", ("groups", NEEDS), {HELD: True}, True),
+                    ("the same with manage_group", ("manage_group", NEEDS), {HELD: True}, True),
+                    ("a key that acts as a manager", None, {GLOBAL: True}, True)):
                 rows.update(permissions=held, group=opts.group)
-                _use_key(opts, *perms)
+                if perms is None:
+                    _use_key(opts, "manage_group", user=opts.manager, override_user=True)
+                else:
+                    _use_key(opts, *perms)
                 resp = opts.client.post(f"/api/group/member/{opts.target.pk}", {"group": opts.child.pk})
                 row = rows.get()
                 assert (resp.status_code, row.group_id) == (
