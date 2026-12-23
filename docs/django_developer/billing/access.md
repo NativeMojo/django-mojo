@@ -39,13 +39,20 @@ MEMBER_PERMS_PROTECTION = {
     "refund_payments": "sys.manage_users",
     "approve_money": "sys.manage_users",
 }
-APIKEY_PERMS_PROTECTION = dict(MEMBER_PERMS_PROTECTION)
+APIKEY_PERMS_PROTECTION = {
+    **MEMBER_PERMS_PROTECTION,
+    "groups": "sys.manage_users",
+    "manage_groups": "sys.manage_users",
+    "users": "sys.manage_users",
+    "manage_users": "sys.manage_users",
+}
 ```
 
 - Put them in the settings file, beside what the project already protects there. A database setting can add a name, but anyone who may edit settings can take it out again.
 - `sys.` asks for a global permission of whoever gives it. Billing only looks whether each name is there. What it asks for is the project's choice. The one above leaves it to the people who manage all users or all groups, who can always give these. With `sys.manage_billing`, whoever sends the invoices could also give out `record_payments` in a group they belong to.
 - To give a member, or a customer's or partner's key, a protected permission, staff need global `manage_users` or `manage_groups`, or must be a member of that group (or one above it) and also meet the requirement.
-- **The settings take nothing away.** They count from the next change on. So look once which members and keys hold one of the five already, and remove what they should not have.
+- The key setting also names the four permissions that let a key manage members and other keys, so staff give those out too. `set_keys` does not ask for these four: add them yourself.
+- **The settings take nothing away.** They count from the next change on. So look once which members and keys hold one of the names already, and remove what they should not have.
 - Whoever manages a group can read its keys. So a key with staff permissions belongs to a partner's group or your own, above the customers' groups.
 - Leave the five out of `USER_PERMS_PROTECTION`. Without an entry, a global permission can only be given by someone with `users` or `manage_users`. An entry replaces that rule.
 - Customers need only `view_account_billing`, and `pay_account_billing` for whoever pays. `view_billing` shows internal notes and events.
