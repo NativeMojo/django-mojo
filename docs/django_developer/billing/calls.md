@@ -136,7 +136,7 @@ Each one prices the draft again and returns it.
 
 | `accounting.export` | What it does |
 |---|---|
-| `export(issuer, mode, starts_on, ends_on)` | Every bill, credit and payment of those days as a [spreadsheet for accounting](accounting.md#the-spreadsheet), as text. Both days are included, at most 366. |
+| `export(issuer, mode, starts_on, ends_on)` | Every bill, credit, payment and payout of those days as a [spreadsheet for accounting](accounting.md#the-spreadsheet), as text. Both days are included, at most 366. |
 | `totals(issuer, mode, starts_on, ends_on)` | What that file adds up to: `kind`, `currency`, `count` and `total_amount` for each |
 
 `methods` has the calls for [saved methods](providers.md#saved-methods), and `keys` has [`set_keys`](providers.md#add-the-row-and-its-keys).

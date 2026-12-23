@@ -97,14 +97,14 @@ There is no endpoint for totals. The standard lists add up: `GET /api/billing/in
 - An invoice can be edited only while it is a draft. Once issued, no field can change.
 - On a provider only `is_active` can be edited, and on an accounting connection also `starts_on`. Attempts, saved methods, refunds, disputes, payouts and provider events cannot be edited at all.
 
-**A create** of an account, subscription, invoice, payment, discount, waiting charge or tax exemption goes through the billing calls, not a plain save, so the model overrides `create_from_request`. The framework's first check only knows the group in the request. `inputs.account(request, cls)` finds the account and checks the real one with an unsaved row:
+**A create** of an account, subscription, invoice, payment, discount or waiting charge goes through the billing calls, not a plain save, so the model overrides `create_from_request`. The framework's first check only knows the group in the request. `inputs.account(request, cls)` finds the account and checks the real one with an unsaved row:
 
 ```python
 row = BillingAccount.get_instance_or_404(pk(request.DATA.get("account"), "account"))
 model.rest_check_permission_or_raise(request, "CREATE_PERMS", model(account=row))
 ```
 
-Any later record that names an account must do the same. These creates refuse unknown fields, so a misspelled `hold_until` cannot release goods early.
+A tax exemption has no call. It is saved as a plain record, after the same check of its account. Any later record that names an account must do the same. These creates refuse unknown fields, so a misspelled `hold_until` cannot release goods early.
 
 A key names a shipping option or a plan by its `slug`, because it cannot list them. `GET options` gives it the slugs.
 

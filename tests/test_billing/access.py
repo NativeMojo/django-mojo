@@ -335,3 +335,27 @@ def test_no_delete(opts):
         got = boss.post(path, {"account": account.pk, "recipient": "x@example.com", "sent_at": "2026-12-01T00:00Z"})
         assert got.status_code in (403, 404, 405), f"only billing writes a {path}: {got.status_code}"
     assert _stored(account) == before, "a refused request changed something"
+
+
+@th.django_unit_test("access: the framework's permission page lists every billing record and permission")
+def test_permission_page(opts):
+    from pathlib import Path
+    from django.apps import apps
+    page = Path(__file__).resolve().parents[2] / "docs/django_developer/core/permissions.md"
+    listed = {}
+    for line in page.read_text().splitlines():
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        for name in cells[0].split(", ") if cells else ():
+            listed[name] = cells
+    inside_another = {"PaymentAllocation", "InvoiceLine", "CreditNoteLine", "PlanPrice"}
+    used = set()
+    for model in apps.get_app_config("billing").get_models():
+        meta, name = getattr(model, "RestMeta", None), model.__name__
+        if meta is None or name in inside_another:
+            continue
+        changes = any(getattr(meta, can, True) for can in ("CAN_CREATE", "CAN_UPDATE")) or meta.POST_SAVE_ACTIONS
+        used.update(meta.VIEW_PERMS, meta.SAVE_PERMS)
+        assert listed.get(name, [])[1:3] == [
+            ", ".join(meta.VIEW_PERMS), ", ".join(meta.SAVE_PERMS) if changes else "(read-only)"], \
+            f"{name} is not as the page says: {listed.get(name)}"
+    assert {f"`{perm}`" for perm in used} <= set(listed), f"a permission without a row: {used}"
