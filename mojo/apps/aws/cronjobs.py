@@ -8,11 +8,14 @@ module-level work to imports.
 
 from mojo.decorators.cron import schedule
 from mojo.apps import jobs
+from mojo.apps.aws.services import costs
+from mojo.helpers import dates
 from mojo.helpers.settings import settings
 
 
 VERSION_DRIFT_JOB = "mojo.apps.aws.asyncjobs.check_version_drift"
 INFRA_DRIFT_JOB = "mojo.apps.aws.asyncjobs.check_infra_drift"
+COSTS_JOB = "mojo.apps.aws.asyncjobs.read_costs"
 
 
 def _setting(name, default=None):
@@ -55,3 +58,18 @@ def check_infra_drift(force=False, verbose=False, now=None):
     if not _setting("AWS_INFRA_DRIFT_ENABLED", False):
         return
     jobs.publish(func=INFRA_DRIFT_JOB, channel="cleanup", payload={})
+
+
+# Daily at 14:40 server time — late in the UTC day whether the server runs on
+# UTC or US time, so AWS has had longer to finish yesterday's costs.
+#
+# The one job here that costs money: AWS charges for each request. The day's
+# key means a second tick can't pay twice, and max_retries=0 overrides an
+# install-wide retry default.
+@schedule(minutes="40", hours="14")
+def check_costs(force=False, verbose=False, now=None, *, settings_get=None):
+    if not costs.enabled(settings_get):
+        return
+    jobs.publish(
+        func=COSTS_JOB, channel="cleanup", payload={}, max_retries=0,
+        idempotency_key=f"aws-costs:{dates.utcnow().date().isoformat()}")

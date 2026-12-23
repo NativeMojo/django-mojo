@@ -390,6 +390,11 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
   instances actually serving traffic against the nodes recorded in
   `EDGE_EXPECTED_TOPOLOGY`. Read inside the cron function, so it is not frozen
   at import. See [../aws/infra_drift.md](../aws/infra_drift.md).
+- `AWS_COSTS_ENABLED` — **file-only** (`settings.get_static`), bool, default
+  `False`. Arms the daily AWS cost read (`mojo.apps.aws.cronjobs.check_costs`,
+  14:40), which makes two paid Cost Explorer requests a day, about 60¢ a month.
+  Turn it on in one installation per AWS account. See
+  [../aws/costs.md](../aws/costs.md).
 - `AWS_VERSION_DRIFT_DEADLINE_DAYS` — **file-only**, int, default `180`. A
   published standard-support end date this close (or closer) raises the drift
   event to level 8; an already-past date is level 10. See

@@ -37,6 +37,7 @@ GLOBAL_ENDPOINTS = [
     # but share the identical file-wide guard)
     ("GET", "/api/aws/cloudwatch/resources"),
     ("GET", "/api/aws/s3/bucket"),
+    ("GET", "/api/aws/costs"),
     # maintenance: reads plus the apply. The apply is destructive only AFTER
     # the decorator, which denies first, so sweeping it costs nothing.
     ("GET", "/api/aws/maintenance/versions"),
