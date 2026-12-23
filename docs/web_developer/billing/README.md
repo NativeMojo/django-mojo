@@ -172,7 +172,7 @@ An unknown field is refused.
 
 | `status` | Meaning | What to do |
 |---|---|---|
-| `waiting` | Not finished, or not known yet | Ask again every few seconds. After a minute or two, say that it is being checked. |
+| `waiting` | Not finished, or not known yet | Ask again every few seconds. After 30 seconds, say that there is no result yet and let them pay. |
 | `pending` | The money is on its way. A bank debit can take days. | Stop asking. The invoice shows `processing` when it covers the whole balance. |
 | `awaiting_transfer` | The customer chose a [bank transfer](#bank-transfers), and it has not arrived, or not in full | Stop asking. Show `transfer`. |
 | `cleared` | Paid | |
@@ -260,7 +260,7 @@ function closeForm() {
 
 async function follow(invoice, payment) {
   at("pay-note").textContent = "Checking your payment...";
-  for (let turn = 0; turn < 40; turn++) {
+  for (let turn = 0; turn < 10; turn++) {
     const got = await call("GET", `/api/billing/my/payment/${payment}`);
     if (got.status && got.data.status !== "waiting") {
       delete keys[invoice];                         // the next payment is a new one
@@ -269,14 +269,14 @@ async function follow(invoice, payment) {
     }
     await new Promise(next => setTimeout(next, 3000));
   }
-  at("pay-note").textContent = "We are still checking your payment. You can leave this page.";
+  at("pay-note").textContent = "There is no result yet. If you have paid, look again in a few minutes. If not, you can pay now.";
 }
 
 at("pay-close").addEventListener("click", closeForm);
 ```
 
 - **`onComplete` does not mean paid.** It only means that the customer is finished with the form, so ask `my/payment` now. Its `status` is the result: `pending` for a bank debit, `cleared` when it is paid.
-- **While you ask,** say "Checking your payment" and show no pay button. After two minutes say that it is still being checked, and that they can leave. The invoice shows the result later.
+- **While you ask,** say "Checking your payment" and show no pay button. After 30 seconds say that there is no result yet, and show it again: a customer who left the provider's page without paying waits for nothing. Paying again is safe. It closes the first payment, or is refused when the money is on its way.
 - **Closing the form** takes no money and cancels nothing. Show the pay button again. Opening it sends the same `idempotency_key`, which gives the same form for as long as it is open, 30 minutes from the start. If the payment went through while they closed it, `form` is `null` and `follow` shows what happened. When the time is over, `form` is `null` too, and the code above starts again with a new key.
 - **A bank transfer is not in the form.** Give it a button of its own when `pay_with` has `bank_transfer`. That one calls `closeForm`, sends `transfer` as [below](#bank-transfers) with a new `idempotency_key`, and gives `payment.uuid` to `follow`. While the invoice has a `transfer`, show that instead of this button. Show the button for the form only when `pay_with` has `card` or `bank_debit`.
 - **The customer stays on your page.** For a bank debit Stripe opens its own window there, to connect the bank. Only a bank that needs its own site takes them away, and then they come back to `return_url`. There, ask `my/payment` for the stored `uuid`, as after the provider's page.
