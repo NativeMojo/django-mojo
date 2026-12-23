@@ -137,7 +137,8 @@ def test_refund_fails(opts):
         f"it is credited, and the money is the account's credit: {row.shown_status()} {_credit_of(account)}"
     row = credit_refunds.retry(row, row.revision)
     assert row.shown_status() == "refunding" and _credit_of(account) == 0, "the money is off again"
-    assert credit_refunds.retry(row).pk == row.pk and len(_refunds(row)) == 2, "pressed twice it is one refund"
+    assert credit_refunds.retry(row, row.revision - 1).pk == row.pk and len(_refunds(row)) == 2, \
+        "pressed twice it is one refund"
     again = _refunds(row)[1]
     sandbox.fail_next("refund", "timeout_after")
     assert _job(again).status == "created", "nobody knows whether it was sent"

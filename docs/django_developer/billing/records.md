@@ -6,7 +6,7 @@
 
 - Every record except `NumberSequence` has `id`, `created` and `modified`. Accounts, subscriptions, invoices, credit notes, payments, refunds, disputes, payouts, events, providers, attempts and saved methods also have a random `uuid`. Staff endpoints use `id`. Customers, guests and providers only ever see the `uuid`.
 - `mode` is `test` or `live`. Test and live rows never mix in one account, invoice, payment or number sequence.
-- Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, tax exemptions, approval requests, refunds, disputes, providers, attempts and accounting connections have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
+- Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, tax exemptions, approval requests, refunds, credits with a refund, disputes, providers, attempts and accounting connections have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
 - Foreign keys use `PROTECT`, and nothing is ever deleted except a line taken off a draft. Only links to the person who acted do not protect: `BillingEvent.user`, `AutopayConsent.user`, and `requested_by` and `decided_by` on an approval request. Deleting that person empties them. The stored `actor` still holds the id, for a consent the one on its event. A group or user that has a billing account cannot be deleted either.
 - Provider keys use `MojoSecrets`, and no card or bank number is ever stored.
 - A unique rule over a field that can be empty uses a partial constraint or `nulls_distinct=False`, because PostgreSQL otherwise allows duplicates.
@@ -274,7 +274,7 @@ Credit is the money left on an account's payments after their invoices are paid.
 
 Taking money back uses what the payment has left, then its allocations, newest first. What is missing after that is the shortfall. When a dispute is won, each invoice gets back what that dispute took from it, as far as it still owes that or it was written off. The rest comes off the shortfall, and then it is credit.
 
-**Refund**, money sent back from an online payment: `uuid`, `account`, `payment`, `amount`, `currency`, `reason`, `source` (`staff`, `provider`), `status`, `provider_ref`, `failure_code`, `revision`. `source` says whether it was [sent from billing](providers.md#refunds) or [made at the provider](providers.md#money-sent-back-at-the-provider). Our `uuid` goes to the provider with it, so a refund is known again even when our own call got no answer. One without it was made there.
+**Refund**, money sent back from an online payment: `uuid`, `account`, `payment`, `amount`, `currency`, `reason`, `source` (`staff`, `provider`), `status`, `provider_ref`, `failure_code`, `credit_refund`, `revision`. `source` says whether it was [sent from billing](providers.md#refunds) or [made at the provider](providers.md#money-sent-back-at-the-provider). Our `uuid` goes to the provider with it, so a refund is known again even when our own call got no answer. One without it was made there.
 
 | `status` | Meaning |
 |---|---|
@@ -285,6 +285,20 @@ Taking money back uses what the payment has left, then its allocations, newest f
 | `failed` | It did not arrive, and the money is back on the payment |
 
 The money is off the payment in every status but `failed`.
+
+**CreditRefund**, a credit note and the refund of its money [in one step](calls.md#credit-and-refund-in-one-step): `account`, `invoice`, `currency`, `lines`, `credit_amount`, `refund_amount`, `reason`, `customer_note`, `state`, `credit_note`, `revision`. Its refunds point to it with `credit_refund`.
+
+- `lines` and the two amounts are what was asked for and approved. They never change.
+- `state` is `waiting`, `credited`, `canceled` or `closed`. Staff see `status`, which also says how the refund is doing:
+
+| `status` | Meaning |
+|---|---|
+| `waiting` | For the goods. Nothing has moved. |
+| `refunding` | Credited, and the refund is on its way |
+| `refunded` | Done |
+| `refund_failed` | Credited, but the money of at least one payment did not go. It can be tried again. |
+| `canceled` | Dropped while it waited |
+| `closed` | Its refund failed and nobody tries again. What was not sent stayed credit, or was paid back in another way. |
 
 **Dispute**, money that a customer's bank took back or may take back: `uuid`, `provider`, `account`, `payment`, `provider_ref`, `kind` (`dispute`, `return`), `amount`, `taken_amount`, `currency`, `reason`, `status` (`open`, `won`, `lost`), `due_at`, `opened_at`, `closed_at`, `revision`.
 
@@ -302,12 +316,12 @@ The money is off the payment in every status but `failed`.
 
 ## Second approval
 
-**ApprovalRequest**, a call that waits for a second person: `issuer`, `account` (empty for a limit change), `invoice` or `payment` when the call is about one, `kind`, `values`, `amount`, `currency`, `reason`, `state`, `expires_at`, `requested_by`, `requested_actor`, `decided_by`, `decided_actor`, `decided_at`, `decision_reason`, `error`, `result_id`, `request_key`, `fingerprint`, `revision`.
+**ApprovalRequest**, a call that waits for a second person: `issuer`, `account` (empty for a limit change), `invoice` or `payment` when the call is about one, `kind`, `values`, `amount`, `refund_amount`, `currency`, `reason`, `state`, `expires_at`, `requested_by`, `requested_actor`, `decided_by`, `decided_actor`, `decided_at`, `decision_reason`, `error`, `result_id`, `request_key`, `fingerprint`, `revision`.
 
-- `kind` is `manual_payment`, `goodwill`, `payment_return`, `refund`, `credit_note`, `discount`, `pending_item`, `invoice_issue` or `limit_change`. [Second approval](access.md#second-approval) says when each one waits.
+- `kind` is `manual_payment`, `goodwill`, `payment_return`, `refund`, `credit_note`, `credit_refund`, `discount`, `pending_item`, `invoice_issue` or `limit_change`. [Second approval](access.md#second-approval) says when each one waits.
 - `values` is the input of the call. Nothing has moved and no money record exists yet. Approving runs the call again with this input, and checks everything again.
-- `amount` is empty for a percent discount and a limit change.
-- `result_id` is the id of what the call made or changed: a payment, refund, credit note, discount, waiting charge, invoice or issuer.
+- `amount` is empty for a percent discount and a limit change. `refund_amount` is only set for a `credit_refund`: `amount` is what is credited then, and `refund_amount` what is sent back.
+- `result_id` is the id of what the call made or changed: a payment, refund, credit note, credit with a refund, discount, waiting charge, invoice or issuer.
 - `request_key` and `fingerprint` make a retry find the same request. Neither is ever returned or searchable.
 - Later: the kind `forced_change` (#14835). A forced change and its credit happen together, priced on the approval day. If that price is higher than the amount approved, a new request is needed.
 

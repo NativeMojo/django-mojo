@@ -19,11 +19,11 @@ The billing app protects its own records. The framework knows nothing about bill
 | `record_payments` | Record a payment received outside a provider or goodwill credit, and return one. Say which payment a [returned bank transfer](providers.md#when-a-bank-takes-money-back) had paid. |
 | `configure_billing` | Create and edit issuers, with all their [tax](#tax) settings, payment providers and accounting connections, and set provider keys. |
 | `approve_money` | Approve or reject what [waits for a second person](#second-approval) |
-| `refund_payments` | [Send money](providers.md#refunds) of an online payment back to the customer. Read payments, refunds, disputes and approval requests. |
+| `refund_payments` | [Send money](providers.md#refunds) of an online payment back to the customer. Read payments, refunds, disputes and approval requests. With `manage_billing` too, [credit and refund](calls.md#credit-and-refund-in-one-step) in one step. |
 
 - `billing` alone opens nothing here. Some projects already give it to group members for their own pages, so it must not open staff records when billing is switched on. This is a deliberate exception to the usual rule that a model accepts its category permission.
 - Today, whoever can write can read what they write. So `manage_billing` reads everything `view_billing` does, `record_payments` reads accounts, invoices, payments, refunds, disputes, online payment attempts and approval requests, `refund_payments` reads payments, refunds, disputes and approval requests, `configure_billing` reads issuers, providers, provider events and accounting connections, and `approve_money` reads approval requests, with the name of the account. Someone who approves should also get `view_billing`, to see the invoice behind the request.
-- `manage_billing` cannot record, return or refund a payment, and `record_payments` cannot refund one or change an invoice. `refund_payments` can only refund. A refund mostly needs a credit note first, and that is `manage_billing`.
+- `manage_billing` cannot record, return or refund a payment, and `record_payments` cannot refund one or change an invoice. `refund_payments` can only refund. A refund mostly needs a credit note first, and that is `manage_billing`. So doing both in one step takes both permissions.
 
 ### Who can grant them
 
@@ -116,7 +116,7 @@ There is no endpoint for totals. The standard lists add up: `GET /api/billing/in
 
 ### Changes
 
-`Revisioned`, a small base class in the billing app, is behind every record that has a `revision`: `IssuerProfile`, `BillingAccount`, `Plan`, `Subscription`, `Invoice`, `Payment`, `Discount`, `PendingItem`, `ShippingOption`, `TaxExemption`, `ApprovalRequest`, `BillingProvider`, `PaymentAttempt`, `ProviderCustomer`, `Refund`, `Dispute` and `AccountingConnection`.
+`Revisioned`, a small base class in the billing app, is behind every record that has a `revision`: `IssuerProfile`, `BillingAccount`, `Plan`, `Subscription`, `Invoice`, `Payment`, `Discount`, `PendingItem`, `ShippingOption`, `TaxExemption`, `ApprovalRequest`, `BillingProvider`, `PaymentAttempt`, `ProviderCustomer`, `Refund`, `CreditRefund`, `Dispute` and `AccountingConnection`.
 
 - **An edit** sends the fields and `expected_revision`. Billing locks the account (or the row itself, for an issuer, a plan, a shipping option, a provider or an accounting connection), reads the row again, compares the revision, and saves only the columns that changed. A row that moved on gives 409 `record_changed`. The normal framework save writes every column of the loaded row, which could undo a payment made a moment earlier.
 - **An action** goes alone. Fields beside it, or a second action, are refused, because the framework saves fields before it runs the action.
@@ -137,7 +137,7 @@ A key names a shipping option or a plan by its `slug`, because it cannot list th
 
 ### Actions and who may run them
 
-`SAVE_PERMS` opens the door to the record's actions. Every record but the payment needs one permission for all of its actions, so nothing more is checked: `manage_billing` for an account, a plan, a subscription, an invoice, a discount, a waiting charge, a tax record and an accounting link, `record_payments` for a dispute, `approve_money` for an approval request, and `configure_billing` for a provider.
+`SAVE_PERMS` opens the door to the record's actions. Most records need one permission for all of their actions, so nothing more is checked: `manage_billing` for an account, a plan, a subscription, a discount, a waiting charge, a tax record and an accounting link, `record_payments` for a dispute, `approve_money` for an approval request, and `configure_billing` for a provider. An invoice needs `manage_billing` too, and its action `credit_refund` also checks `REFUND_PERMS`, because it sends money.
 
 When an action needs a different permission, `SAVE_PERMS` lists every permission any action needs, and each action then checks its own. A payment does:
 
@@ -159,14 +159,15 @@ class Payment(Revisioned, MojoModel):
 
 - `rest_check_permission_or_raise` applies the normal rules for global permissions, members and group keys. The named list must exist and must not be empty, because a missing list counts as open. A test must check every action.
 - Every field of `Payment` is in `NO_SAVE_FIELDS`. So someone with only `refund_payments` can refund, and can change nothing else.
+- A `CreditRefund` works the same way. Its `go_ahead` needs `manage_billing` and `refund_payments`. One list cannot say that, because any permission in a list is enough. So the action checks two lists, one after the other.
 - No record has this yet: where `SAVE_PERMS` is wider than the permission to edit a field, that edit also needs its own `EDIT_PERMS` check.
-- An action may return nothing when everyone who can run it can also read the record. The framework then sends the record, so the action calls `self.refresh_from_db()` first. Otherwise it returns the full reply itself, `{"status": True, "data": {...}}`, with a small result instead of the record. Today only two do that: `rebill` returns the new draft, and `create_link` the link.
+- An action may return nothing when everyone who can run it can also read the record. The framework then sends the record, so the action calls `self.refresh_from_db()` first. Otherwise it returns the full reply itself, `{"status": True, "data": {...}}`, with a small result instead of the record. Today three do that: `rebill` returns the new draft, `create_link` the link, and `credit_refund` the new record.
 - No action shares a name with an entry in `NO_SAVE_FIELDS`. The framework skips blocked names first, so the action would silently do nothing. A test checks this. For the same reason `Refund.payment` uses the related name `refunds`, which leaves `refund` free for the action.
 - `idempotency_key` and `expected_revision` go inside the action's value. `set_keys` takes them too, but a repeat is refused with `record_changed`, not answered from the first. `retry` on an accounting link or a tax record takes neither: a repeat finds it no longer `failed`. Nor does `calculate_tax`, which does nothing when the tax is ready.
 
 ### Recent login
 
-Recording, returning or refunding a payment, goodwill included, saying which payment a returned bank transfer had paid, approving or rejecting a request, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask for a login within the last 15 minutes. So do saving, choosing and removing a payment method on the customer pages, turning autopay on or changing its limit, and ending a subscription there. Paying an invoice, using credit, approving a charge and turning autopay off do not. Nothing may be in the way of a customer who wants autopay to stop. Later, so do the other `configure_billing` changes. This uses the framework's own step-up check, `fresh_auth.require_fresh(request, 900)`, after the permission check. API keys pass it, and a project can switch it off, both as the framework already works.
+Recording, returning or refunding a payment, goodwill and a credit with its refund included, saying which payment a returned bank transfer had paid, approving or rejecting a request, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask for a login within the last 15 minutes. So do saving, choosing and removing a payment method on the customer pages, turning autopay on or changing its limit, and ending a subscription there. Paying an invoice, using credit, approving a charge and turning autopay off do not. Nothing may be in the way of a customer who wants autopay to stop. Later, so do the other `configure_billing` changes. This uses the framework's own step-up check, `fresh_auth.require_fresh(request, 900)`, after the permission check. API keys pass it, and a project can switch it off, both as the framework already works.
 
 ### Second approval
 
@@ -179,13 +180,14 @@ This is a rule for the REST endpoints. A project's own Python calls, and its own
 | `manual_payment`, `goodwill`, `payment_return` | The payment's |
 | `refund` | The refund's. Without an `amount`, what is left of the payment when it was asked for. When that has changed by the time it is approved, the request fails. |
 | `credit_note` | Its total, with the tax it gives back |
+| `credit_refund` | The credit note's total. The request also has `refund_amount`, what is sent back, which can be less. When either one has changed by the time it is approved, the request fails. |
 | `discount` | Its `fixed_amount`. A percent has no amount yet, so it always waits. |
 | `pending_item` | Quantity x unit amount |
 | `invoice_issue` | What was entered on that invoice, when it was created or later: everything its discounts take off, added together, plus the full price of its `charge` lines. Not the account's own discounts or waiting charges, which had their own check. `item` and `subscription` lines and a quoted shipping price do not count, at any amount. |
 | `limit_change` | Raising or removing the limit always waits. Setting the first one, or lowering it, does not. |
 
 - The limit is one plain number, compared in the smallest unit of each account's own currency. An amount of zero never waits.
-- The amount is added to what already went through on that account in the last 24 hours without a second person, for the same kind only. So splitting does not avoid the limit. Waiting requests, what a second person approved, and a project's own Python calls do not count.
+- The amount is added to what already went through on that account in the last 24 hours without a second person, for the same kind only. A `credit_refund` counts as a credit and as a refund. So splitting does not avoid the limit. Waiting requests, what a second person approved, and a project's own Python calls do not count.
 - The call is tried first and undone. So something that cannot work is refused at once, and nobody is asked to approve it.
 - Whoever asked can never approve, even a superuser. For an issue, neither can anyone who created or changed that draft. They get `own_request`. Someone who only decided an earlier request for it can approve.
 - **Only a person asks, and only a person approves:** signed in, with their personal API key, or with a group API key that [acts as them](../account/api_keys.md#acting-as-a-member-user--override_user) (`override_user`).

@@ -44,6 +44,14 @@ Each one prices the draft again and returns it.
 |---|---|
 | `credit(invoice, reason, lines=None, customer_note="", key=None, expected_revision=None, request=None)` | Credit an issued invoice and return the `CreditNote`. `lines` is a list of `{"line": id, "amount": n}`, each line once. Without `amount`, or without `lines`, it takes all that is left. An `amount` is before tax, and the tax of it is given back on top. See [Credit notes](records.md#credit-notes). |
 
+| `credit_refunds` | What it does. See [Credit and refund in one step](#credit-and-refund-in-one-step). |
+|---|---|
+| `preview(invoice, lines=None)` | What `start` would do now, without doing it: `lines` with their amounts, `tax_amount`, `credit_amount`, `refund_amount`, `kept_amount` (what stays credit) and `refunds`, one for each payment that gets money back |
+| `start(invoice, reason, lines=None, customer_note="", wait=False, key=None, expected_revision=None, request=None)` | Credit as `credit` does, send the money of it back, and return the `CreditRefund`. With `wait` nothing moves yet. |
+| `go_ahead(credit_refund, expected_revision=None, request=None)` | Do one that waits. A repeat does nothing. |
+| `retry(credit_refund, expected_revision=None, request=None)` | Send again what failed. It credits nothing. |
+| `cancel(credit_refund, reason, expected_revision=None, request=None)` | Drop one that waits, or close one whose refund failed. It moves no money. |
+
 | `taxes` | What it does. See [Tax](#tax). |
 |---|---|
 | `prepare(invoice, must=False)` | Work out the tax of a draft, unless that was done for today and for all that is on it now. Returns the draft as it is stored then. Without an answer it is saved as `waiting` or `held`. With `must` it also asks for a `held` one, and raises `tax_unavailable` or `tax_problem`. Any other invoice is left alone. |
@@ -389,6 +397,36 @@ def last_usage(event):                          # billing.on("subscription.ended
 ```
 
 It also takes the charges that still wait. Autopay does not charge it, because only invoices of the billing run are charged. The customer gets it as an ordinary bill.
+
+### Credit and refund in one step
+
+A credit note makes money the account's credit, and a refund sends credit back. `credit_refunds.start` does both, so staff ask once and a second person approves once:
+
+```python
+from mojo.apps.billing.services import credit_refunds
+
+seen = credit_refunds.preview(invoice, [{"line": line.pk}])          # show it first
+both = credit_refunds.start(invoice, "Arrived damaged", [{"line": line.pk}], key=key)
+both.credit_amount, both.refund_amount, both.shown_status()          # 4330, 4330, "refunding"
+```
+
+- **The refund can be less than the credit.** Only money that came in online and that this credit frees is sent back, each part to the payment it came from. A part that the invoice still owed is only taken off. A part paid by check or as goodwill stays the account's credit: `kept_amount` in the preview. When nothing can be sent back it is refused with `over_limit`, and nothing is credited.
+- It is refused whenever [a refund](providers.md#refunds) is, for example before `hold_until` or during a dispute. Then nothing is credited either.
+- **The refund can fail** after the credit note is made. The status is then `refund_failed`, and the money is the account's credit. `retry` sends the same amount to the same payment again, and never credits twice. It needs no new approval, because nothing about it changed. It is refused with `over_limit` when the credit was used meanwhile, and with `wrong_state` when somebody has refunded that payment in another way. `cancel` then closes the record.
+
+**A return** waits until the goods are back:
+
+```python
+both = credit_refunds.start(invoice, "Returned", [{"line": line.pk}], wait=True, key=key)
+...
+credit_refunds.go_ahead(both)       # when the goods are checked in
+```
+
+- With `wait` it is tried and undone, so what cannot work is refused at once. The record keeps the exact amounts. A second person approves those at the start, not again at the end.
+- `go_ahead` moves exactly those amounts. When either one would be different now, for example because a part was credited meanwhile, it is refused with `record_changed` and nothing moves. Cancel it and ask again.
+- It waits until `go_ahead` or `cancel`. It never ends by itself.
+- Several can wait for one invoice. They reserve nothing.
+- **Goods can come back before the second person has approved.** There is no record then. So your project keeps its own mark that they are back, and calls `go_ahead` at the check-in, on the event `credit_refund.asked`, and once an hour for what still waits. Catch `BillingError` at the check-in, so that a refund that cannot go yet does not stop it.
 
 ### An open online payment
 
@@ -787,6 +825,9 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 | `invoice.reopened` | It owed nothing and owes again, for example after a returned payment |
 | `invoice.written_off`, `invoice.voided` | |
 | `credit_note.issued` | `data.credit_note` is its id |
+| `credit_refund.asked` | A [credit with its refund](#credit-and-refund-in-one-step) was made, and approved if it had to be. `data.credit_refund` is its id. Also `data.credit_amount`, `data.refund_amount` and `data.wait`. |
+| `credit_refund.credited` | Its credit note is made and its refunds are on their way |
+| `credit_refund.canceled`, `credit_refund.closed` | It was dropped while it waited, or nobody tries its failed refund again |
 | `link.created`, `link.revoked` | Staff made a pay link, `data.link` is its id, or stopped every link to the invoice |
 | `payment.started` | An online payment was started. No money yet. |
 | `payment.pending` | Its money is on its way |
@@ -795,7 +836,7 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 | `payment.returned` | A payment, or a part of one, was taken back, by staff or by the bank. From a bank `data.amount` is how much, `data.dispute` the `uuid` of the [dispute](records.md#money-that-goes-back), and `data.dispute_kind` `dispute` or `return`. |
 | `payment.return_reversed` | The bank gave some of that back. The same `data`. |
 | `dispute.opened`, `dispute.closed` | The customer's bank opened a dispute about a card payment, or it is over. `data.status` is `open`, `won` or `lost`, and `data.due_at` the last moment to answer. |
-| `refund.started` | Money is being sent back, and is off the payment. `data.source` is `provider` when it was made there. Also `data.refund`, its `uuid`, and `data.amount`. |
+| `refund.started` | Money is being sent back, and is off the payment. `data.source` is `provider` when it was made there. Also `data.refund`, its `uuid`, and `data.amount`, and `data.credit_refund` when it was made in one step with a credit note. |
 | `refund.succeeded`, `refund.failed` | It was sent, or it failed and the money is back on the payment. A failure can come days after a success. |
 | `credit.granted`, `credit.taken_back` | Goodwill was given, or taken back |
 | `method.saved`, `method.removed` | A saved method. `data.is_default` or `data.was_default` says whether it is or was the default. |
@@ -825,7 +866,7 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 - `invoice.created` has `data.recurring_on`, the billing date, when subscriptions made the invoice, and `data.rebill_of` when it bills a voided one again.
 - Every `subscription.` event but the first two has `data.ends_on`, or `null` there.
 - `payment.started`, `payment.pending`, `payment.failed`, and `payment.cleared` and `payment.returned` from a provider, carry `data.attempt`, the attempt's `uuid`. A payment page that is closed without money sends nothing.
-- A `payment.cleared` that staff or an integration recorded, and a `payment.returned` by staff, name no `invoice`. The other events about an online payment, its refunds and its disputes name the invoice it was started for. A payment can pay others too, from what is left of it, so read `event.payment.allocations`.
+- A `payment.cleared` that staff or an integration recorded, and a `payment.returned` by staff, name no `invoice`. The other events about an online payment, its refunds and its disputes name the invoice it was started for. A refund made in one step with a credit note names the invoice that was credited. A payment can pay others too, from what is left of it, so read `event.payment.allocations`.
 
 Later: `subscription.changed` and `subscription.change_scheduled` (#14835), and `invoice.overdue`, `invoice.final_notice`, `subscription.past_due` and `subscription.renewal_notice` (#14837).
 

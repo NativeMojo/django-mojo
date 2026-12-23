@@ -85,11 +85,11 @@ Each case is a [`Dispute`](records.md#money-that-goes-back): kind `dispute` for 
 
 `refunds.create(payment, reason, key)`, or the payment's action `refund`, sends money of an online payment back to the card or bank account it came from.
 
-- **How much:** what is left of the payment, and never more than the account's credit. A paid invoice leaves nothing, so [credit](calls.md#built) what the refund is for first. The credit note gives its tax back and makes the money credit, and the refund sends it. Without `amount` all of it goes.
+- **How much:** what is left of the payment, and never more than the account's credit. A paid invoice leaves nothing, so [credit](calls.md#built) what the refund is for first. The credit note gives its tax back and makes the money credit, and the refund sends it. Without `amount` all of it goes. [Both in one step](calls.md#credit-and-refund-in-one-step) is `credit_refunds.start`.
 - **It is refused** with `wrong_state` for a payment that did not come through a provider, before `hold_until`, when the bank can still take the money back, and for a bank payment while the account has a [returned transfer](#when-a-bank-takes-money-back) without a payment, because that may be this one. While a dispute has taken money of this payment, it is refused with `dispute_open`.
 - The money is off the payment and off the credit at once, so nobody can use it or send it a second time. The provider is asked by a job after the commit.
 - **Without an answer** the refund stays `created`. The [sweep](#the-sweep) reads the payment, and only asks again when the provider does not have our refund. After a day it files `billing:refund_stuck`, and goes on trying.
-- When the provider refuses, the refund is `failed` and the money is credit again, with `billing:refund_failed`. The same when it fails later, which can be days after it `succeeded`. Make a new one.
+- When the provider refuses, the refund is `failed` and the money is credit again, with `billing:refund_failed`. The same when it fails later, which can be days after it `succeeded`. Make a new one, or `retry` the credit and refund it belongs to.
 - **A bank transfer** has no account to go back to. The provider emails the account's `email` and asks where to send it, so the account needs one. Until the customer answers, the refund is `action_required`. When they never do, it fails.
 - At the issuer's limit a refund over REST waits for a [second person](access.md#second-approval).
 - The customer gets an [email](calls.md#customer-emails) when it was sent.

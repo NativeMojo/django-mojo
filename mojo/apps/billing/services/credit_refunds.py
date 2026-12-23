@@ -134,8 +134,10 @@ def go_ahead(credit_refund, expected_revision=None, request=None):
 def retry(credit_refund, expected_revision=None, request=None):
     """Send again what failed, the same amount to the same payment. It credits nothing."""
     row = credit_refund.lock_stored()
-    ledger.check(row, expected_revision, "credited")
     failed = row.failed_refunds()
+    if row.state == "credited" and not failed:
+        return row
+    ledger.check(row, expected_revision, "credited")
     for last in failed:
         if last.payment.refunds.filter(pk__gt=last.pk, credit_refund=None).exclude(
                 status="failed").exists():
@@ -143,8 +145,7 @@ def retry(credit_refund, expected_revision=None, request=None):
                                "If that was for this, cancel it. Or refund the payment itself")
         refunds.create(last.payment, row.reason, amount=last.amount, request=request,
                        credit_refund=row)
-    if failed:
-        ledger.save(row)
+    ledger.save(row)
     return row
 
 
