@@ -50,9 +50,9 @@ APIKEY_PERMS_PROTECTION = {
 
 - Put them in the settings file, beside what the project already protects there. A database setting can add a name, but anyone who may edit settings can take it out again.
 - `sys.` asks for a global permission of whoever gives it. Billing only looks whether each name is there. What it asks for is the project's choice. The one above leaves it to the people who manage all users or all groups, who can always give these. With `sys.manage_billing`, whoever sends the invoices could also give out `record_payments` in a group they belong to.
-- To give a member, or a customer's or partner's key, a protected permission, staff need global `manage_users` or `manage_groups`, or must be a member of that group (or one above it) and also meet the requirement.
-- The four extra names let a key manage members and other keys, so staff give those out too. A group that made such keys itself now asks staff for a new one.
-- **The settings take nothing away.** They count from the next change on. So look once which members and keys hold one of the names already, the ones that are switched off included, and remove what they should not have.
+- To give a member, or a customer's or partner's key, a protected permission, staff need global `manage_users` or `manage_groups`, or must be a member of that group (or one above it) and also meet the requirement. For a key they must also be allowed to edit that group's keys: with `manage_groups`, or with `manage_group` in the group.
+- The four extra names let a key manage members and other keys, so staff give those out too. From then on, a group cannot make such a key itself. It asks staff.
+- **The settings take nothing away.** They count from the next change on. So look once which members and keys hold one of the five already, and which keys hold one of the other four. Include the ones that are switched off, and remove what they should not have.
 - When someone no longer needs a staff permission, take it away. Do not only switch off the member or the key.
 - Whoever manages a group can read its keys. So a key with staff permissions belongs to a partner's group or your own, above the customers' groups.
 - Leave the five out of `USER_PERMS_PROTECTION`. Without an entry, a global permission can only be given by someone with `users` or `manage_users`. An entry replaces that rule.

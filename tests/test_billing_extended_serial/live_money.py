@@ -6,7 +6,7 @@ from testit import helpers as th
 from tests.test_billing import _helpers as bt
 
 
-@th.django_unit_test("live money: a payment is recorded once both settings name the staff permissions")
+@th.django_unit_test("live money: a payment is recorded only when each of the two settings names what it should")
 def test_needs_both_settings(opts):
     from mojo.apps.account.models import GroupMember
     from mojo.apps.billing.models import BillingProvider, Payment
