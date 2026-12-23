@@ -439,7 +439,7 @@ def test_second_approval(opts):
     group = w.group()
     account = w.account(group, mode="test")
     _, payment = _left(w, sandbox, account, 6000)
-    asker, boss = w.signed_in(w.member(group, MAY, "approve_money")), w.key(group, "approve_money")
+    asker, boss = (w.signed_in(w.member(group, *perms)) for perms in ((MAY, "approve_money"), ("approve_money",)))
     path = f"payment/{payment.pk}"
 
     def ask(**fields):

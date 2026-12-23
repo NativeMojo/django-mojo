@@ -318,26 +318,32 @@ def test_decide(opts):
     assert "request_key" not in str(boss.get(f"approval/{row.pk}").json), "the retry receipt stays private"
 
 
-@th.django_unit_test("approval: a key is its person, and a superuser is no exception")
+@th.django_unit_test("approval: a person approves, themselves or with their own key, and never what they asked for")
 def test_identity(opts):
     from mojo.apps.account.models import User
     w, account, _, _ = _world(opts, "appr-id")
-    group, person = account.group, w.user()
-    w.member(group, *bt.STAFF, DECIDE, user=person)
-    signed_in = w.signed_in(person)
-    linked = w.key(group, *bt.STAFF, DECIDE, user=person)
-    acting = w.key(group, user=person, override_user=True)
+    group, person, other = account.group, w.user(), w.user()
+    for user in (person, other):
+        w.member(group, *bt.STAFF, DECIDE, user=user)
+    signed_in, colleague = w.signed_in(person), w.signed_in(other)
+    linked, theirs = (w.key(group, *bt.STAFF, DECIDE, user=user) for user in (person, other))
+    acting, colleague_key = (w.key(group, user=user, override_user=True) for user in (person, other))
     first, second = (w.key(group, *bt.STAFF, DECIDE) for _ in range(2))
     for who, asks, decides, allowed in (
+            ("two people", signed_in, colleague, True),
+            ("a person and a key of nobody", signed_in, first, False),
+            ("a person and a key that acts as a colleague", signed_in, colleague_key, True),
             ("a person's session and their linked key", signed_in, linked, False),
             ("a linked key and its person", linked, signed_in, False),
             ("a key acting as a person and that person", acting, signed_in, False),
-            ("one key", first, first, False), ("two keys", first, second, True),
-            ("a key and a person", first, signed_in, True)):
+            ("a person and a key that only names a colleague", signed_in, theirs, False),
+            ("one key", first, first, False), ("two keys", first, second, False),
+            ("a key of nobody and a person", first, signed_in, True)):
         row = _waiting(asks.post("payment", {**bt.payment_body(account, 5000), "group": group.pk}))
         got = decides.post(f"approval/{row.pk}", {"approve": bt.action(row), "group": group.pk})
         assert (got.status_code == 200) == allowed, f"{who}: {got.status_code} {got.json}"
         assert allowed or bt.answer(got) == (403, "own_request"), f"{who}: {got.json}"
+        assert allowed or bt.fresh(row).state == "waiting", f"{who}: it still waits for someone else"
     root = w.user()
     User.objects.filter(pk=root.pk).update(is_superuser=True)
     boss = w.signed_in(bt.fresh(root))
