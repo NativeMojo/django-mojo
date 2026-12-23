@@ -46,6 +46,17 @@ def _exemptions(account, day):
     return {row.region: row.pk for row in rows.order_by("-pk")}
 
 
+def shown_exemptions(accounts):
+    """{account id: the exemptions that count today}, as customers read them."""
+    days = {account.pk: account.issuer.local_day() for account in accounts}
+    found = {pk: [] for pk in days}
+    for row in TaxExemption.objects.filter(account__in=days, is_active=True).order_by("pk"):
+        if row.starts_on <= days[row.account_id] <= (row.expires_on or datetime.date.max):
+            found[row.account_id].append({
+                "region": row.region, "expires_on": row.expires_on and row.expires_on.isoformat()})
+    return found
+
+
 def _same(one, other):
     return {key: value for key, value in one.items() if value} == {
         key: value for key, value in other.items() if value}
@@ -288,13 +299,25 @@ def retry(issuer):
     return stopped
 
 
+def unfinished():
+    """The ids of the businesses with a draft or a record that waits, or needs a person."""
+    drafts = Invoice.objects.filter(state="draft", tax_status__in=("waiting", "held"))
+    records = TaxRecord.objects.filter(status__in=("waiting", "failed"))
+    return sorted({*drafts.values_list("issuer", flat=True).distinct(),
+                   *records.values_list("invoice__issuer", flat=True).distinct()})
+
+
 # ---- issue, credit and void. The caller has the lock ----
 
-def check(invoice, day):
-    """Refuse to issue a draft whose tax is not the tax of this day."""
-    lines = invoice.lines.select_related("subscription__plan")
+def check(invoice, day, answered=None):
+    """Refuse to issue a draft whose tax is not the tax of this day. `answered` is a
+    question with its answers, from before this draft was saved."""
+    lines = list(invoice.lines.select_related("subscription__plan"))
     asked = question(invoice, lines, day)
-    if not _is_ready(invoice, asked):
+    if answered and _fingerprint(asked) == answered[0].fingerprint:
+        apply(invoice, lines, asked, answered[1])
+        InvoiceLine.objects.bulk_update(lines, LINE_FIELDS)
+    elif not _is_ready(invoice, asked):
         raise TaxNeeded(invoice, asked)
 
 

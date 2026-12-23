@@ -3,11 +3,11 @@
 Every call runs under the account lock, see ledger.py. Which day the next period is
 billed is worked out by `ledger.recount_subscription`.
 """
-from django.db import transaction
+from django.db import connection, transaction
 
-from mojo.apps.billing.errors import BillingError
+from mojo.apps.billing.errors import BillingError, TaxNeeded
 from mojo.apps.billing.models import Invoice, InvoiceLine, Plan, Subscription
-from mojo.apps.billing.services import drafts, inputs, invoices, ledger, pricing
+from mojo.apps.billing.services import drafts, inputs, invoices, ledger, pricing, tax, taxes
 
 MONTHS = {"month": 1, "year": 12}
 
@@ -70,13 +70,32 @@ def _plan(account, plan):
     return plan
 
 
-@transaction.atomic
 def subscribe(account, plan, quantity=1, starts_on=None, custom_unit_amount=None, pay_first=False,
               reference="", detail=None, key=None, request=None, today=None):
     """Start a plan for an account. `plan` is a `Plan`, or its slug at the account's issuer.
 
     It starts today unless `starts_on` says otherwise. With `pay_first` the first
-    period is billed now, due today, and it starts when that invoice is paid."""
+    period is billed now, due today, and it starts when that invoice is paid.
+
+    The tax of that invoice is asked for while nothing is saved. Without an answer nothing
+    is, and the same `key` can be sent again. Inside a transaction that only works for a
+    business with tax rates of its own."""
+    def call(answered=None):
+        return _subscribe(account, plan, quantity, starts_on, custom_unit_amount, pay_first,
+                          reference, detail, key, request, today, answered)
+    try:
+        return call()
+    except TaxNeeded as need:
+        asked = need.question
+        if connection.in_atomic_block and tax.find_class(asked.issuer.tax_provider).is_remote:
+            raise
+        # The invoice it names is rolled back. The next one asks the same question.
+        return call((asked, taxes.ask(asked)))
+
+
+@transaction.atomic
+def _subscribe(account, plan, quantity, starts_on, custom_unit_amount, pay_first, reference, detail,
+               key, request, today, answered):
     account, event, fingerprint = ledger.begin(account.pk, "subscription.created", key, {
         "account": account.pk, "plan": getattr(plan, "slug", plan), "quantity": quantity,
         "starts_on": starts_on, "custom_unit_amount": custom_unit_amount, "pay_first": pay_first,
@@ -98,7 +117,8 @@ def subscribe(account, plan, quantity=1, starts_on=None, custom_unit_amount=None
     ledger.recount_subscription(row, today)
     ledger.finish(account, "subscription.created", fingerprint, key, request, subscription=row.pk)
     if pay_first:
-        invoices.issue(bill(account, [row], today, request=request), due_on=today, request=request)
+        invoices.issue(bill(account, [row], today, request=request), due_on=today,
+                       request=request, tax=answered)
         row.refresh_from_db()           # when nothing is owed it has started
     elif row.starts_on <= today:
         ledger.start_subscription(row, request)

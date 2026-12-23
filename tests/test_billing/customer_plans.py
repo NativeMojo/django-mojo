@@ -313,7 +313,7 @@ def test_overview(opts):
     pending.add_pending(account, "Repair", 200, reason="x")
     assert read() == {
         "currency": "USD", "balance_amount": 250, "overdue_amount": 200, "credit_amount": 25,
-        "next_invoice": {"date": row.bills_on.isoformat(), "estimated_amount": 20000}}, f"{read()}"
+        "next_invoice": {"date": row.bills_on.isoformat(), "estimated_amount": 20000, "plus_tax": False}}, f"{read()}"
     debit = w.start(late)
     sandbox.complete(debit.provider_ref, "submitted")
     attempts.sync(debit)

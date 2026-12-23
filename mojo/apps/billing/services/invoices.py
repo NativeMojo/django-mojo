@@ -65,18 +65,19 @@ def create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=N
     return invoice
 
 
-def issue(invoice, due_on=None, key=None, expected_revision=None, request=None):
+def issue(invoice, due_on=None, key=None, expected_revision=None, request=None, tax=None):
     """Turn a draft into a bill: freeze both parties, date it and number it.
     Its amounts are the draft's. Nothing is priced again.
 
     Its tax is worked out first, when that was not done for today. If that changes the
     total and an `expected_revision` is given, the answer is `record_changed`. Inside a
-    transaction it cannot ask, and raises `tax_needed`: call `taxes.prepare` before."""
-    return attempts.run(lambda: _issue(invoice, due_on, key, expected_revision, request))
+    transaction it cannot ask, and raises `tax_needed`: call `taxes.prepare` before. For a
+    draft made in that same transaction, `tax` is a question with its answers."""
+    return attempts.run(lambda: _issue(invoice, due_on, key, expected_revision, request, tax))
 
 
 @transaction.atomic
-def _issue(invoice, due_on, key, expected_revision, request):
+def _issue(invoice, due_on, key, expected_revision, request, tax):
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "invoice.issued", key, {"invoice": invoice.pk, "due_on": due_on})
     if event:
@@ -87,7 +88,7 @@ def _issue(invoice, due_on, key, expected_revision, request):
         raise BillingError("wrong_state", "This invoice has no lines")
     issuer, row.account = row.issuer, account
     row.issued_on = issuer.local_day()
-    taxes.check(row, row.issued_on)
+    taxes.check(row, row.issued_on, tax)
     drafts.keep_unused(row)
     row.bill_to = {"name": account.name, "address": account.billing_address, "email": account.email}
     row.issued_by_profile = {"name": issuer.legal_name, "address": issuer.address,

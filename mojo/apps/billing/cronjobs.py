@@ -1,6 +1,7 @@
 from mojo.apps import jobs
 from mojo.decorators.cron import schedule
 from mojo.apps.billing.models import AccountingConnection
+from mojo.apps.billing.services import taxes
 from mojo.apps.billing.services.accounting import queue
 
 
@@ -18,3 +19,9 @@ def run_billing():
 def sync_accounting():
     for pk in AccountingConnection.objects.filter(is_active=True).values_list("pk", flat=True):
         queue.publish(pk)
+
+
+@schedule(minutes="*/5")
+def sweep_tax():
+    for pk in taxes.unfinished():
+        jobs.publish("mojo.apps.billing.asyncjobs.tax_sweep", {"issuer": pk}, max_retries=0)

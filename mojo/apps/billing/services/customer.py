@@ -58,7 +58,8 @@ def invoices(request, perm, account=None):
 
 
 def overview(account):
-    """What an account owes, and what comes next."""
+    """What an account owes, and what comes next. With `plus_tax` that is before tax,
+    because no tax service is asked about an estimate."""
     owed = Invoice.objects.filter(account=account, state="issued", balance_amount__gt=0)
     # Late as in Invoice.shown_status: not when all of it is on its way.
     late = owed.filter(due_on__lt=account.issuer.local_day(), balance_amount__gt=F("pending_amount"))
@@ -68,4 +69,5 @@ def overview(account):
     day, amount = recurring.upcoming(account) or (None, None)
     return {"currency": account.currency, "balance_amount": total(owed), "overdue_amount": total(late),
             "credit_amount": account.credit_amount,
-            "next_invoice": day and {"date": day.isoformat(), "estimated_amount": amount}}
+            "next_invoice": day and {"date": day.isoformat(), "estimated_amount": amount,
+                                     "plus_tax": bool(account.issuer.tax_provider)}}

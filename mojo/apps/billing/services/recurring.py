@@ -11,11 +11,11 @@ from django.db.models import Exists, F, Min, OuterRef, Q
 from django.db.models.functions import TruncDate
 
 from mojo.helpers import logit
-from mojo.apps.billing.errors import BillingError
+from mojo.apps.billing.errors import BillingError, TaxNeeded
 from mojo.apps.billing.models import (
     BillingAccount, BillingEvent, Invoice, InvoiceLine, IssuerProfile, Subscription)
 from mojo.apps.billing.services import (
-    attempts, autopay, drafts, invoices, ledger, subscriptions)
+    attempts, autopay, drafts, invoices, ledger, subscriptions, taxes)
 
 SIGNUP_OPEN = datetime.timedelta(days=3)
 
@@ -76,20 +76,22 @@ def run_account(account_id, today=None):
     """Start and end subscriptions, bill, issue, charge, and close unpaid sign-ups.
 
     Each invoice has its own transaction. One that fails stops no other, and the
-    first failure is raised at the end."""
+    first failure is raised at the end. Between billing and issuing, outside any
+    transaction, the tax of each draft is worked out."""
     issuer = BillingAccount.objects.select_related("issuer").get(pk=account_id).issuer
     today, failed = today or issuer.local_day(), []
 
-    def step(call, *args):
+    def step(call, *args, **values):
         try:
-            call(*args)
+            return call(*args, **values)
         except Exception as err:
             logit.exception(f"billing: the run of account {account_id} failed")
             failed.append(err)
     _start_and_end(account_id, today)
-    for day in _dates(account_id, today):
-        step(_bill, account_id, day)
-    drafted = _issuable(issuer, today).filter(account=account_id).order_by("recurring_on", "pk")
+    made = [step(_bill, account_id, day) for day in _dates(account_id, today)]
+    drafted = list(_issuable(issuer, today).filter(account=account_id).order_by("recurring_on", "pk"))
+    for invoice in {row.pk: row for row in [*made, *drafted] if row}.values():
+        step(taxes.prepare, invoice, quick=True)
     for invoice in drafted:
         step(_issue, issuer, invoice, today)
     for invoice in autopay.due(today).filter(account=account_id).order_by("due_on", "pk"):
@@ -131,14 +133,18 @@ def _bill(account_id, day):
     account = ledger.lock_account(account_id)
     rows = list(_billed_on(account, day))
     if rows:
-        subscriptions.bill(account, rows, day, include_pending=True)
+        return subscriptions.bill(account, rows, day, include_pending=True)
 
 
-@transaction.atomic
 def _issue(issuer, invoice, today):
-    ledger.lock_account(invoice.account_id)
-    if _issuable(issuer, today).filter(pk=invoice.pk).exists():
-        invoices.issue(invoice)
+    """One whose tax nobody knows yet stays a draft for a later run. That is no failure."""
+    try:
+        with transaction.atomic():
+            ledger.lock_account(invoice.account_id)
+            if _issuable(issuer, today).filter(pk=invoice.pk).exists():
+                invoices.issue(invoice)
+    except TaxNeeded:
+        pass
 
 
 def _close(row, today):

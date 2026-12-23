@@ -142,9 +142,9 @@ def _is_unusual(account, invoice):
     """Whether it is over twice the largest of the bills before it: the last one of each
     subscription on it, or of each other one of the account when all of these are new.
 
-    Those count at full price, without part periods and discounts. A new subscription is
-    left out when it costs no more than the largest one the account already pays for.
-    A bill that still waits for approval says nothing about what is usual."""
+    All of it is before tax. Those count at full price, without part periods and discounts.
+    A new subscription is left out when it costs no more than the largest one the account
+    already pays for. A bill that still waits for approval says nothing about what is usual."""
     billed = InvoiceLine.objects.filter(
         invoice__account=account, invoice__state="issued", subscription__isnull=False
     ).exclude(invoice=invoice).exclude(invoice__autopay_state="held", invoice__balance_amount__gt=0)
@@ -162,9 +162,10 @@ def _is_unusual(account, invoice):
     usual, largest = 0, 0
     for row in Invoice.objects.filter(pk__in=earlier).prefetch_related("lines"):
         full = [_full_price(line) for line in row.lines.all() if line.subscription_id]
-        usual, largest = max(usual, row.total_amount, sum(full)), max(largest, *full)
+        usual = max(usual, row.total_amount - row.tax_amount, sum(full))
+        largest = max(largest, *full)
     largest = max([largest] + [_full_price(line) for line in lines if line.before])
-    total = invoice.total_amount - sum(
+    total = invoice.total_amount - invoice.tax_amount - sum(
         line.net_amount for line in lines if not line.before and _full_price(line) <= largest)
     return total > 2 * usual
 

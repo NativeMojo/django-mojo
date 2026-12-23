@@ -4,13 +4,15 @@ import datetime
 from mojo.apps import jobs
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates
-from mojo.apps.billing.models import AccountingConnection, BillingEvent, ProviderEvent
-from mojo.apps.billing.services import attempts, events, recurring, webhooks
+from mojo.apps.billing.models import (
+    AccountingConnection, BillingEvent, Invoice, IssuerProfile, ProviderEvent, TaxRecord)
+from mojo.apps.billing.services import attempts, events, recurring, tax_records, taxes, webhooks
 from mojo.apps.billing.services.accounting import queue
 
 WAIT = datetime.timedelta(minutes=5)
 GIVE_UP = datetime.timedelta(days=3)
 MAX_ROWS = 200
+TAX_WAIT = datetime.timedelta(minutes=15)       # a short outage is no news
 
 
 def handle_event(job):
@@ -50,6 +52,34 @@ def sync_accounting(job):
     row = AccountingConnection.objects.filter(pk=job.payload["connection"], is_active=True).first()
     if row is not None:
         queue.run(row)
+
+
+def tax_sweep(job):
+    """Go on with one business's drafts and records that wait for its tax service. Staff
+    hear once a day of those that do not go on by themselves."""
+    issuer, now = IssuerProfile.objects.get(pk=job.payload["issuer"]), dates.utcnow()
+    unanswered = taxes.retry(issuer)
+    tax_records.send(issuer)
+    drafts = Invoice.objects.filter(issuer=issuer, state="draft")
+    records = TaxRecord.objects.filter(invoice__issuer=issuer)
+    if unanswered:
+        _tell_staff(issuer, "billing:tax_waiting", "Invoices wait, because the tax service gives no answer",
+                    drafts.filter(tax_status="waiting", created__lte=now - TAX_WAIT))
+    _tell_staff(issuer, "billing:tax_held", "Invoices wait until someone corrects what their tax needs",
+                drafts.filter(tax_status="held", recurring_on__isnull=False))
+    _tell_staff(issuer, "billing:tax_record_failed", "The tax service refused a sale or a reversal",
+                records.filter(status="failed"))
+    _tell_staff(issuer, "billing:tax_record_stuck",
+                "The tax service could not be told of a sale or a reversal for 3 days",
+                records.filter(status="waiting", created__lte=now - GIVE_UP))
+
+
+def _tell_staff(issuer, category, details, rows):
+    """One incident a day for each business, however many rows it is about."""
+    found = list(rows.order_by("pk").values_list("pk", flat=True))
+    if found:
+        report_event_suppressed(details, key=issuer.pk, category=category, level=6, group=None,
+                                window=86400, issuer=issuer.pk, count=len(found), ids=found[:MAX_ROWS])
 
 
 def sweep(job):
