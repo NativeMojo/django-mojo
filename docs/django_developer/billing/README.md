@@ -15,7 +15,7 @@ Online payment and Stripe Tax have been tried in test mode only. Do not use them
 3. Name the five staff permissions in `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`, and `groups`, `manage_groups`, `users` and `manage_users` in the second one too. Billing takes no live money before that, also after an update of a project that has live accounts. An account is live unless you make it with `mode="test"`. See [Who can grant them](access.md#who-can-grant-them).
 4. Check which people and keys already hold one of the five, and which keys hold one of the other four. The settings take nothing away. `view_billing` opens the staff records, including internal notes. Give customers `view_account_billing` instead.
 5. Create an issuer, the company that sends the invoices, with `POST /api/billing/issuer`.
-6. If large amounts need a second person, set the issuer's `second_approval_amount` and give `approve_money` to whoever may approve. See [Second approval](access.md#second-approval).
+6. If large amounts need a second person, set the issuer's `second_approval_amount` and give `approve_money` to whoever may approve. An integration that asks for such amounts needs an API key that acts as a person. See [Second approval](access.md#second-approval).
 7. If customers pay online, add a [provider](providers.md#turn-it-on).
 8. For [pay links](calls.md#pay-links-and-printed-bills) and printing, set `BASE_URL` to the public address of this server, and the issuer's `logo_url`, `brand_color` and `footer` as you like.
 9. To email customers their bills, also set up a mailbox that can send and `BILLING_EMAIL_ENABLED = True`. See [Turn on email](#turn-on-email).
