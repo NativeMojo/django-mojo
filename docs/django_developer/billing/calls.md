@@ -639,6 +639,7 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 | `autopay.held`, `autopay.approved` | An invoice waits for the customer's approval, or has it. `data.amount`, and `data.why`: `limit` or `unusual`. |
 | `autopay.failed` | No more tries for this invoice. `data.failure_code` is the last one, or `returned` or `no_method`. Also `data.amount` and `data.tries`. |
 | `payment.action_required` | The bank wants the customer to confirm an autopay charge, and nothing was taken. Ask them to pay the invoice. `data.attempt` and `data.amount`. |
+| `payout.paid` | No account. The provider sent money to the business's bank, and the [daily check](providers.md#the-daily-check) knows what is in it. `data.payout` is its id. Also `data.amount`, below zero when it took money, `data.currency` and `data.mode`. |
 
 - `invoice.paid` does not say that the money is safe. Before shipping, ask `invoices.status()`, as above.
 - `invoice.paid` and `invoice.reopened` come beside the event of the call that caused them, and name no person.
@@ -647,7 +648,7 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 - `payment.started`, `payment.pending`, `payment.failed`, and `payment.cleared` and `payment.returned` from a provider, carry `data.attempt`, the attempt's `uuid`. A payment page that is closed without money sends nothing.
 - A `payment.cleared` that staff or an integration recorded, and a `payment.returned` by staff, name no `invoice`. The other events about an online payment, its refunds and its disputes name the invoice it was started for. A payment can pay others too, from what is left of it, so read `event.payment.allocations`.
 
-Later: `payout.paid` (#14833), `subscription.changed` and `subscription.change_scheduled` (#14835), and `invoice.overdue`, `invoice.final_notice`, `subscription.past_due` and `subscription.renewal_notice` (#14837).
+Later: `subscription.changed` and `subscription.change_scheduled` (#14835), and `invoice.overdue`, `invoice.final_notice`, `subscription.past_due` and `subscription.renewal_notice` (#14837).
 
 ## Settings
 
@@ -688,4 +689,3 @@ Tax is a separate interface from the [payment provider](providers.md), so a paym
 
 - Reminders before and after the due date, with `invoice.overdue` and `invoice.final_notice`, and a notice before a yearly renewal (#14837). An account on hold is not charged.
 - Changes of plan that wait for the next period (#14835).
-- Checks of provider records, payout totals and the money rules (#14833).

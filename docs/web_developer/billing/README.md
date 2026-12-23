@@ -717,7 +717,11 @@ A `held` attempt needs a person: the provider's record does not match. It blocks
 
 **`refund`** is money sent back from an online payment: `account_id`, `payment_id`, `amount`, `currency`, `reason`, `source` (`staff`, or `provider` when it was made on the provider's own site), `status`, `provider_ref` and `failure_code`. `status` is `created` (not confirmed yet), `submitted` (on its way), `action_required` (the customer has to fill in the provider's form), `succeeded` or `failed`. A `succeeded` one can still fail later. The money is off the payment in every status but `failed`. The payment's action `refund` makes one.
 
-**`payout`** is money the provider sends to the business: `provider_id`, `provider_ref`, `amount`, `currency`, `status` (`pending`, `paid`, `failed`), `arrives_on` and `contents` (`waiting`, `complete`, `mismatch`, or `not_listed` when it was made by hand and cannot be read). **`payout_item`** is one payment, refund, return or fee in it: `payout_id`, `kind`, `payment_id`, `gross_amount`, `fee_amount`, `net_amount`. Nothing fills them yet (#14833).
+**`payout`** is money the provider sends to the business: `provider_id`, `provider_ref`, `amount`, `currency`, `status` (`pending`, `paid`, `failed`), `arrives_on` and `contents`: `waiting` (not known yet), `complete`, `mismatch` (it does not add up) or `not_listed` (made by hand at the provider, so nobody can read it). `amount` is below zero when it took money from the business. One payout, not a list, has its `items`.
+
+**`payout_item`** is one thing in it: `payout_id`, `provider_ref`, `kind` (`payment`, `refund`, `return`, `fee`, `other`), `payment_id`, `gross_amount`, `fee_amount` and `net_amount`. Gross less fee is net, and the nets add up to the payout. Below zero it left the business. `payment_id` is `null` when it is about no payment in billing. Filter with `payout` or `payment`.
+
+A [daily check](../../django_developer/billing/providers.md#the-daily-check) fills both, so a payout shows up the day after the provider made it.
 
 **`provider`** is an issuer's account at a payment provider. A create refuses an unknown field. [Setting one up](../../django_developer/billing/providers.md#turn-it-on) is in the developer pages.
 
@@ -728,6 +732,7 @@ A `held` attempt needs a person: the provider's record does not match. It blocks
 | `mode` | Required | `live` or `test` |
 | `is_active` | Optional, `true` | The only field that can be edited. Off stops new payments. An issuer has at most one active provider for each `mode`. |
 | `has_keys`, `account_ref` | No | Whether keys are set, and whose account they are for |
+| `checked_through` | No | How far the daily check has come. When it is more than two days ago, the provider gives no answer or refuses the key. On one provider, not in a list. |
 | `capabilities`, `webhook_path` | No | What it can do, and where it sends its webhooks. On one provider, not in a list. |
 
 `{"set_keys": {"idempotency_key": "...", "expected_revision": 1, "api_key": "...", "webhook_secret": "..."}}` tries the key at the provider and saves it. Send one or both, the `api_key` first. A key that the provider does not accept, for the other `mode`, or for another account than before is `invalid_field`. Keys are never returned. A repeat answers `record_changed`. While the server's settings do not keep request bodies out of its logs, creating a provider and setting keys are refused with `not_supported`.
@@ -736,7 +741,7 @@ A `held` attempt needs a person: the provider's record does not match. It blocks
 
 ### Accounting
 
-What a customer owes changes with every bill, credit and payment. Each such change is one document for the business's accounting. The [developer page](../../django_developer/billing/accounting.md) says exactly what each holds.
+What a customer owes changes with every bill, credit and payment. Each such change is one document for the business's accounting. So is each payout of the provider. The [developer page](../../django_developer/billing/accounting.md) says exactly what each holds.
 
 **The spreadsheet.** These three cover the whole business. They need `view_billing` or `manage_billing`, global: a group's staff or key gets 403.
 
@@ -761,6 +766,9 @@ What a customer owes changes with every bill, credit and payment. Each such chan
 | `payment_return_reversed` | The bank gave it back, because a dispute was won | Below zero |
 | `refund`, `refund_failed` | Money sent back to the customer, and a refund that failed | Above zero, below zero |
 | `goodwill`, `goodwill_return` | Credit the business gave, or took back. Never money. | Below zero, above zero |
+| `payout` | Money the provider sent to the business's bank | Above zero. Below zero when it took money. |
+
+A `payout` changes nothing that a customer owes, so leave it out when you add up what customers owe.
 
 The file has one row for each line of a document. What belongs to the document is on every row, except `document_total`, which is on its first row only. The columns, in this order. New ones will come at the end:
 
@@ -772,15 +780,15 @@ The file has one row for each line of a document. What belongs to the document i
 | `number` | Of the invoice or credit note |
 | `invoice_number` | The invoice that a void or credit note is about, or that this part of a payment went to |
 | `corrects` | The `reference` of the document that this one undoes or reduces |
-| `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money |
+| `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money. Empty for a payout. |
 | `currency`, `document_total` | |
-| `line_kind` | A line's `kind`, or `applied` (paid an invoice), `credit` (kept as credit), `returned`, `refunded` |
+| `line_kind` | A line's `kind`, or `applied` (paid an invoice), `credit` (kept as credit), `returned`, `refunded`. Of a payout: `payment`, `refund`, `return`, `other`, and `fee` for all its fees. |
 | `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` | As on the [invoice line](#invoices). Only `description` is also on other kinds. On a void all but `unit_amount` are below zero. |
-| `amount` | What this row adds to what the customer owes |
+| `amount` | What this row adds to what the customer owes. Of a payout, what it adds to the bank. |
 | `discounts` | Their names, with `; ` between them |
 | `accounting_code` | |
 | `period_start`, `period_end` | The first day a line covers, and the first day after it |
-| `method_kind`, `payment_reference`, `provider_ref` | Of a payment |
+| `method_kind`, `payment_reference`, `provider_ref` | Of a payment. A payout has its own `provider_ref`. |
 | `po_number`, `project_reference` | The invoice's `po_number` and `reference` |
 | `reason` | |
 
@@ -801,13 +809,13 @@ Text that starts with `=`, `+`, `-`, `@`, a tab or a new line has an apostrophe 
 
 An issuer has one connection for each `kind` and `mode`, also while it is off.
 
-**`accounting_link`** is one document that was sent, or tried: `connection_id`, `status`, `remote_ref`, `error`, `tried_at` and `event`, which holds `uuid`, `kind`, `reason`, and the `account`, `invoice` and `payment` it is about. Filter it with `connection` and `status`.
+**`accounting_link`** is one document that was sent, or tried: `connection_id`, `status`, `remote_ref`, `error`, `tried_at` and `event`, which holds `uuid`, `kind`, `reason`, and the `account`, `invoice` and `payment` it is about. All three are `null` for a payout. Filter it with `connection` and `status`.
 
 | `status` | Meaning |
 |---|---|
 | `sent` | It is there, as `remote_ref`, since `tried_at` |
 | `unknown` | It is being sent, or there was no answer. Billing looks it up and tries again by itself. |
-| `failed` | It was refused. `error` says why. The customer's later documents wait behind it. |
+| `failed` | It was refused. `error` says why. The customer's later documents wait behind it, or the later payouts. |
 
 `{"retry": true}` on a `failed` one lets it go again. It takes no request ID. A repeat gets 409 `wrong_state`.
 
@@ -820,7 +828,7 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 
 ### Events
 
-`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A refund and a dispute are named by their `uuid` in `data`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval, provider, accounting connection or pay link is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
+`event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A refund and a dispute are named by their `uuid` in `data`. A plan, subscription, discount, waiting charge, shipping option, credit note, approval, provider, payout, accounting connection or pay link is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
 
 These replies hold internal notes and staff names, so never show them to customers.
 

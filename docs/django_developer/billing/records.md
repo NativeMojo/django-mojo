@@ -263,7 +263,12 @@ The money is off the payment in every status but `failed`.
 - `due_at` is the last moment to answer, at the provider.
 - `payment` is empty when nobody knows yet [which payment](providers.md#when-a-bank-takes-money-back) a returned bank transfer had paid. One transfer that had paid several has a row for each, with the same `provider_ref`.
 
-**Payout**, money the provider sends to the business: `uuid`, `provider`, `provider_ref`, `amount` (below zero when it takes money), `currency`, `status` (`pending`, `paid`, `failed`), `arrives_on`, `contents` (`waiting`, `complete`, `mismatch`, `not_listed`). **PayoutItem**: `payout`, `provider_ref`, `kind` (`payment`, `refund`, `return`, `fee`, `other`), `payment`, `gross_amount`, `fee_amount`, `net_amount`. The daily check that fills them comes with #14833. Until then both are empty.
+**Payout**, money the provider sends to the business: `uuid`, `provider`, `provider_ref`, `amount` (below zero when it takes money), `currency`, `status` (`pending`, `paid`, `failed`), `arrives_on`, `contents` (`waiting`, `complete`, `mismatch`, `not_listed`). **PayoutItem**: `payout`, `provider_ref`, `kind` (`payment`, `refund`, `return`, `fee`, `other`), `payment`, `gross_amount`, `fee_amount`, `net_amount`. Only the [daily check](providers.md#the-daily-check) writes them.
+
+- `contents` says whether the items are here: `waiting` not yet, `complete` all of them, and they add up, `mismatch` they do not, `not_listed` never, because somebody made the payout by hand at the provider.
+- An item's `gross_amount` less its `fee_amount` is its `net_amount`, and those add up to the payout. Below zero the money left the business.
+- `kind` is `payment` also for the money that leaves again when a bank debit fails. `return` is a dispute, or one that was won. `fee` is a fee of its own, not for one payment. `other` is anything else.
+- `payment` is ours, and empty for a sale that billing did not make.
 
 ## Second approval
 
@@ -295,7 +300,7 @@ The money is off the payment in every status but `failed`.
 - At most one active row per issuer and `mode`. A row has no group.
 - `kind` names a [provider](providers.md) billing knows: `fake` or `stripe`.
 - `account_ref` is the account the keys belong to at the provider. It is filled in when they are saved.
-- `checked_through` is for the daily check (#14833), and empty until then.
+- `checked_through` is how far the [daily check](providers.md#the-daily-check) has come, and empty before the first one.
 
 **ProviderCustomer**, what a provider calls one of our accounts: `account`, `provider`, `is_guest`, `provider_ref`, `unplaced_amount`, `checked_at`, `revision`. An account has one of its own at a provider, and one for guests, who pay from a [pay link](calls.md#pay-links-and-printed-bills). So a guest never sees anything of the account. `unplaced_amount` is money sent by bank transfer that [no payment took](providers.md#bank-transfers). This row, and never client input, ties a provider's customer to ours. It has no endpoint.
 

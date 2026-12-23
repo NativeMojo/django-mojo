@@ -245,7 +245,8 @@ How it works is in [providers.md](providers.md).
 - The provider's mode and account are checked when keys are saved. Test keys are refused in `live` rows, and live keys in `test` rows.
 - Keys can be replaced but never read back. Error text shown to users is billing's own and never includes a provider's.
 - A webhook has no signed-in caller, so only a valid signature counts. It only says which record to read.
-- Autopay always charges the full balance, after the account's credit. So does a guest. Later, a daily check confirms the provider's account (#14833).
+- Autopay always charges the full balance, after the account's credit. So does a guest.
+- A [daily check](providers.md#the-daily-check) confirms that the key still belongs to the stored account, and that each payment is there with its amount.
 
 ## Output and stored data
 
@@ -363,7 +364,7 @@ The review above covers the earlier version of those parts.
 | A second idempotency key on the attempt | Its `uuid` |
 | A provider lists what changed since a time | Billing reads its own open attempts again |
 | A handler gets a small list of fields | It gets the `BillingEvent` |
-| Autopay, disputes and payouts in the same part | Autopay came with subscriptions, disputes and payouts with real money (#14833). |
+| Autopay, disputes and payouts in the same part | Autopay came with subscriptions, disputes and payouts with the `stripe` provider. |
 
 ### Changed when subscriptions were built
 

@@ -1,11 +1,11 @@
 # Billing providers and online payment
 
-> Everything here is built, except the last section, [Later](#later). See [README.md](README.md).
+> Everything here is built. It has been tried in test mode only, never with live money. See [README.md](README.md).
 
 A provider is the company that takes a card or bank payment. Billing talks to it through one interface, so nothing else in the app knows which one it is. There are two:
 
 - `fake` moves no money. It is for tests and for trying things out.
-- `stripe` is Stripe, with each business's own account. Its provider module passes the [shared checks](#run-the-shared-checks) against a stand-in for Stripe. The daily check of its records is not here yet, so do not turn it on before it is. See [Later](#later).
+- `stripe` is Stripe, with each business's own account. See [Set up Stripe](#set-up-stripe). Its module passes the [shared checks](#run-the-shared-checks) against a stand-in for Stripe. Before you rely on it, run the checks for a real sandbox too, described there.
 
 ## How a payment works
 
@@ -75,7 +75,7 @@ Each case is a [`Dispute`](records.md#money-that-goes-back): kind `dispute` for 
 
 ### Money sent back at the provider
 
-Make refunds in billing, not on the provider's site. One that was made there is saved as a [`Refund`](records.md#money-that-goes-back) with `source` `provider`, and `billing:refund_outside` tells staff.
+Make refunds in billing, not on the provider's site, except for [money no payment took](#bank-transfers). One that was made there is saved as a [`Refund`](records.md#money-that-goes-back) with `source` `provider`, and `billing:refund_outside` tells staff.
 
 - It takes what the payment had left. No bill opens again, or autopay could charge for the same twice. What is missing is the payment's `shortfall_amount`, and [goods wait](calls.md#has-it-been-paid) on every bill it pays.
 - A credit note for what was sent back sets the shortfall to 0. It gives no credit then, because the money went out already.
@@ -89,7 +89,7 @@ Make refunds in billing, not on the provider's site. One that was made there is 
 4. [Send its webhooks to billing](#webhooks).
 5. For live money, set `BILLING_LIVE_ENABLED`.
 6. Give the customers `view_account_billing` and `pay_account_billing`. A group API key can hold them too.
-7. Make sure jobs and scheduled tasks run. Webhooks, events and the sweep need them.
+7. Make sure jobs and scheduled tasks run. Webhooks, events, the sweep and the [daily check](#the-daily-check) need them.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -119,6 +119,22 @@ Both need `configure_billing`, held globally, and a login within 15 minutes. Fro
 - To move to another account at the provider, switch this row off and add a new one. `is_active` off only stops new payments. Open ones are still read through the old row.
 - Send one key or both, but the `api_key` first. After a change of `webhook_secret`, a webhook signed with the old one is refused. Nothing is lost: the provider sends it again, and the sweep reads open attempts anyway.
 - Keys are stored encrypted and never sent back. Replies show `has_keys`.
+- Give each issuer its own account at the provider. A payout holds all the money of the account it comes from, so an account that two issuers share would put the same payouts in the books of both.
+
+### Set up Stripe
+
+Do this in the business's own Stripe account, once for test and once for live:
+
+1. **Payment methods.** Switch on cards, ACH Direct Debit and Bank transfers. Leave the reconciliation of bank transfers automatic. A method that is off is missing on the page, whatever the issuer's limits say.
+2. **A key.** A secret key (`sk_test_`, `sk_live_`) works. A restricted key (`rk_`) needs the rights below, and nobody has tried one yet.
+   - Write: customers, Checkout Sessions, PaymentIntents, payment methods, refunds
+   - Read: the account, the balance and its transactions, charges, disputes, payouts, SetupIntents, mandates, and the cash balance of customers
+3. **A webhook** to the address in [Webhooks](#webhooks), for `checkout.session.*`, `payment_intent.*`, `setup_intent.*`, `payment_method.*`, `charge.*`, `refund.*`, `cash_balance.funds_available` and `customer_cash_balance_transaction.created`. Its signing secret is the `webhook_secret`. Any other event is stored as `ignored`.
+4. **Payouts** on an automatic schedule. Stripe does not say what is in a payout that somebody makes by hand, so billing cannot send it to accounting.
+5. **Customer emails.** Switch off Stripe's own receipts when billing [emails the customers](calls.md#customer-emails), or they get two.
+6. **Limits.** Stripe has a weekly limit for bank debits. Ask its support to raise it when bills are large.
+
+Billing takes bills through Stripe in US, Canadian and Australian dollars, pounds, euros and yen. Bank debits and transfers are for US dollars only. One debit can be up to 999,999.99, and one card payment up to 9,999,999.99.
 
 ### Webhooks
 
@@ -185,6 +201,23 @@ It skips the rest of a provider's attempts after the first one that gets no answ
 
 After that come [refunds](#refunds), at most 200: those still `created` after 5 minutes are sent, unless the provider has them already, and those on their way are read every 6 hours.
 
+### The daily check
+
+Once a day a job for each provider compares its records with ours, and reads what it [paid out](records.md#money-that-goes-back). It finds what no webhook told us. Money still moves only by reading the payment again, as everywhere.
+
+1. **The key.** When the provider refuses it, or it is for another account or mode, the check stops there with `billing:key_refused`.
+2. **What moved.** It lists what moved the provider's balance since the last check, and three days before that. Billing reads again each payment it does not have yet, each one with a refund or a return, and each one with an open dispute.
+3. **Our payments.** Each online payment that billing recorded in that time must be at the provider with the same amount. One that is not files `billing:check_mismatch`, and nothing is changed. A payment that is less than an hour old is compared the next day, because its row at the provider can come later.
+4. **Bank transfers.** For customers who chose one in the last 90 days, and for those with unplaced money, it reads what arrived, what nobody used and what a bank took back.
+5. **Payouts** of the last 30 days, with what is in them. One that is on its way, or cannot be read yet, is read again the next day.
+
+- The provider's `checked_through` is how far the check has come. Without an answer it stays, and the next check starts from the same day. So nothing is left out, however long the provider was away.
+- A provider that is switched off is checked too, until 90 days after its last payment. Without its key it is not.
+- Payments that billing did not start are left alone. They still count in a payout, because their money is in it.
+- `reconcile.run(provider)` checks one provider now. It is safe to repeat.
+
+**A payout** has `contents`: `complete` when everything in it is here and adds up to its amount. Once it is also `paid`, billing sends the event `payout.paid`, and accounting gets [one document](accounting.md#the-documents). `mismatch` does not add up. `not_listed` can never be read, because somebody made it by hand at the provider. Both file `billing:payout_incomplete`, and no document goes, so book these by hand.
+
 ### When a person is needed
 
 There is no button for this in billing. Settle it at the provider, usually with a refund there.
@@ -218,6 +251,9 @@ Each of these also files an incident. Incidents hold record ids only, and belong
 | `billing:webhook_refused` | A webhook had a bad signature |
 | `billing:webhook_stuck` | A webhook could not be handled for 3 days. One for each webhook. |
 | `billing:event_unsent` | For 3 days a handler of a billing event failed, the project's own or the [email](calls.md#customer-emails), or the job process did not know it. One for each event. |
+| `billing:key_refused` | The provider does not accept the key any more, or it is for another account. Nothing can be paid or read until there is a [new one](#add-the-row-and-its-keys). At most every 12 hours. |
+| `billing:check_mismatch` | The [daily check](#the-daily-check) found a payment that is not at the provider, or not with this amount. Or a payout failed after it was paid, and then accounting must be corrected by hand. |
+| `billing:payout_incomplete` | What is in a payout is not known, or does not add up to it |
 | `billing:run_failed` | The [billing run](calls.md#the-billing-run) failed for an account, for example when a line source raised. At most once a day for each account. It is tried again every hour. |
 | `billing:email_not_ready` | A [customer email](calls.md#customer-emails) waits, because there is no mailbox that can send, no `BASE_URL`, or request bodies are not kept private. At most once a day for each issuer. |
 | `billing:email_unknown` | Nobody knows whether a customer email went out. It is not sent again. One for each `Notice`. |
@@ -286,7 +322,7 @@ The page it gives is not a real address. `Sandbox` does what the customer or the
 - `bank.add_method(methods.customer(account, row).provider_ref, "bank")` saves a method. A card is charged at once. A bank account is `submitted`. With `confirm=True` its bank wants the customer to confirm every charge.
 - `bank.dispute(ref)` takes a card payment back, and `is_question=True` only asks about it. `bank.settle_dispute(dispute_ref, "won")` ends it. `bank.settle_refund(refund_ref, "failed")` brings a refund back.
 - `bank.fund(customer_ref, 5000)` is a bank transfer that arrives, `bank.take_back(customer_ref, 5000)` one that the bank takes back, and `bank.keep(customer_ref)` moves unused money to the business.
-- `bank.pay_out()` pays out what is waiting, and `bank.take_fee(500)` is a fee of its own.
+- `bank.pay_out()` pays out what is waiting, and `bank.take_fee(500)` is a fee of its own. `bank.pay_out("waiting")` is a payout on its way, `"not_listed"` one made by hand, and `bank.change_payout(ref, status="paid", contents="ready")` changes one. Then `reconcile.run(row)` is the [daily check](#the-daily-check).
 - `bank.fail_next("start_payment", "timeout_after")` makes the next such call time out after it took effect. `timeout_before` is before, and a failure code such as `"declined"` is a refusal.
 - `bank.webhook(made.webhook_secret, "payment", attempt.provider_ref)` gives a signed body and its headers, to post to `webhook_path` as JSON.
 - Its state is in Redis for one day, so web, job and test processes see the same payments. After that its payments are gone.
@@ -322,7 +358,7 @@ Keep the provider's own names, words and error text inside its module. A test ch
 | `transactions` | `list_transactions(since, until)` | What moved the balance: rows with `kind`, `gross`, `fee` and `net` |
 | `payouts` | `list_payouts(since)`, `get_payout_items(ref)` | Payouts, and the transactions in one. `contents` is `ready`, `waiting`, or `not_listed` when they can never be read. |
 
-- A method outside `capabilities` is refused with `not_supported` before it is called. Billing does not use `transactions` and `payouts` yet. See [Later](#later).
+- A method outside `capabilities` is refused with `not_supported` before it is called. The [daily check](#the-daily-check) needs `transactions` and `payouts`.
 - The same `reference` never makes a second customer, payment, charge or refund. It returns the first one. A provider may forget a refund's after a day, so look for it in `get_payment(...).refunds` before sending one again.
 - `guest=True` means that whoever pays came by a [pay link](access.md#pay-by-link) and is not signed in. The page must not show, use or save a payment method of this customer, and must not show an email. `customer_ref` must then be a customer made only for guests, without a name, an email or a saved method, because a provider can write what a guest types onto it.
 - `charge_saved_method` without a `return_url` means the customer is not there. When the bank wants them, return the state `action_required`, not a refusal.
@@ -379,6 +415,4 @@ def test_suite(opts):
 
 `outcome` is one from the [table above](#try-it-with-the-fake-provider). A check is skipped when the provider does not have the capability. The top of `_provider_suite.py` lists every method of a driver. `tests/test_billing/fake_provider.py` is the example to copy, and `stripe_adapter.py` the one for a provider with an API of its own. Run one file with `bin/run_tests --agent -t test_billing.fake_provider`.
 
-## Later
-
-- **#14833**: payouts with their fees and contents, and a daily check of recent payments, refunds, disputes and payouts against ours. The interface, both providers and the shared checks already cover all of it.
+`tests/test_billing_stripe_sandbox/` holds the checks that only a real Stripe sandbox can answer. They are left out of every normal run, and need the key of a sandbox. The top of the package says how to run them.
