@@ -8,6 +8,7 @@ module-level work to imports.
 
 from mojo.decorators.cron import schedule
 from mojo.apps import jobs
+from mojo.apps.aws.services import costs
 from mojo.helpers import dates
 from mojo.helpers.settings import settings
 
@@ -67,9 +68,7 @@ def check_infra_drift(force=False, verbose=False, now=None):
 # install-wide retry default.
 @schedule(minutes="40", hours="14")
 def check_costs(force=False, verbose=False, now=None, *, settings_get=None):
-    # Read inside the function, never at import: a module-level read is frozen
-    # at process start and cannot be exercised by a test.
-    if not (settings_get or _setting)("AWS_COSTS_ENABLED", False):
+    if not costs.enabled(settings_get):
         return
     jobs.publish(
         func=COSTS_JOB, channel="cleanup", payload={}, max_retries=0,

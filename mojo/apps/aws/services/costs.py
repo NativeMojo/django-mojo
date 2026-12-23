@@ -42,11 +42,20 @@ PLACES = Decimal("0.000001")
 NOT_ENABLED = "not enabled for cost explorer"
 
 
-def _setting(name, default=None):
+def _setting(name, default=None, kind=None):
     try:
-        return settings.get_static(name, default)
+        return settings.get_static(name, default, kind=kind)
     except Exception:
         return default
+
+
+def enabled(settings_get=None):
+    """Whether this installation agreed to pay for daily reads.
+
+    Read as a real boolean: text such as "off" or "False  # note" would
+    otherwise count as yes, and AWS would charge for it.
+    """
+    return bool((settings_get or _setting)("AWS_COSTS_ENABLED", False, kind="bool"))
 
 
 # ── asking AWS ──────────────────────────────────────────────────────────────
@@ -213,7 +222,7 @@ def summary(*, today=None, settings_get=None):
 
     today = today or dates.utcnow().date()
     month_start = today.replace(day=1)
-    enabled = bool((settings_get or _setting)("AWS_COSTS_ENABLED", False))
+    reading = enabled(settings_get)
     rows = AWSCostRead.objects.order_by("-created", "-id")
     latest = rows.first()
     good = latest if latest is None or latest.ok else rows.filter(ok=True).first()
@@ -222,7 +231,7 @@ def summary(*, today=None, settings_get=None):
     requests = AWSCostRead.objects.filter(created__gte=midnight).aggregate(
         total=Sum("requests"))["total"]
 
-    if not enabled:
+    if not reading:
         reason = "disabled"
     elif latest is None:
         reason = "not_read_yet"
@@ -234,7 +243,7 @@ def summary(*, today=None, settings_get=None):
     if current is not None:
         projection = {"cost": _text(good.projected), "reason": good.projection_reason or None}
     return {
-        "enabled": enabled,
+        "enabled": reading,
         "available": good is not None,
         "reason": reason,
         "account_id": good.account_id if good else None,

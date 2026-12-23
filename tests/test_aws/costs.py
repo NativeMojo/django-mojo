@@ -23,11 +23,11 @@ ACCOUNT = "123456789012"
 TODAY = datetime.date(2026, 12, 23)
 
 
-def _on(name, default=None):
+def _on(name, default=None, kind=None):
     return {"AWS_COSTS_ENABLED": True}.get(name, default)
 
 
-def _off(name, default=None):
+def _off(name, default=None, kind=None):
     return default
 
 
@@ -418,6 +418,40 @@ def test_daily_job(opts):
         f"the day's key and no retries are what stop a second charge, got {calls[0]}"
 
 
+@th.django_unit_test("costs: only a real yes in the config starts paid reads")
+def test_enabled_is_a_real_boolean(opts):
+    from mojo.apps.aws.services import costs
+    from mojo.helpers.settings.helper import SettingsHelper
+
+    # A private helper with its own values, so the shared settings stay untouched.
+    for value, expected in ((True, True), ("true", True), (False, False), ("False", False),
+                            ("off", False), ("False  # 60c a month", False)):
+        local = SettingsHelper({"AWS_COSTS_ENABLED": value})
+        assert costs.enabled(local.get_static) is expected, \
+            f"{value!r} should read as {expected}, because yes means AWS charges"
+
+
+@th.django_unit_test("costs: the job reads and logs once when on, and pays nothing when off")
+def test_job(opts):
+    from mojo.apps.aws import asyncjobs
+    from mojo.apps.aws.models import AWSCostRead
+
+    _reset()
+    job, clients = mock.Mock(), _clients()
+    assert asyncjobs.read_costs(job, settings_get=_off, clients=clients) == "disabled", \
+        "a job started some other way must respect the setting too"
+    assert clients["ce"].get_cost_and_usage.call_count == 0 and not AWSCostRead.objects.exists(), \
+        "nothing may be paid for or saved while reading is off"
+
+    failing = _clients(cost=_error("AccessDeniedException", f"arn:aws:iam::{ACCOUNT}:user/x may not"))
+    assert asyncjobs.read_costs(job, settings_get=_on, clients=failing) == "failed (denied)", \
+        "a failed read ends the job with its reason instead of raising, so it is never retried"
+    logged = " ".join(str(call.args[0]) for call in job.add_log.call_args_list)
+    assert "1 paid request" in logged and ACCOUNT not in logged, \
+        f"the job log says what was spent and nothing AWS said, got {logged}"
+    assert AWSCostRead.objects.get().reason == "denied", "the failed attempt is saved"
+
+
 @th.django_unit_test("costs: only the global AWS permission opens the endpoint, and it reads nothing from AWS")
 def test_endpoint_access(opts):
     from mojo.apps.aws.models import AWSCostRead
@@ -461,7 +495,7 @@ def test_summary_needs_no_keys(opts):
 
     asked = []
 
-    def record(name, default=None):
+    def record(name, default=None, kind=None):
         asked.append(name)
         return default
 

@@ -223,13 +223,17 @@ def capacity_batch(job):
     return result
 
 
-def read_costs(job):
+def read_costs(job, *, settings_get=None, clients=None):
     """Read the AWS bill once and save it.
 
     Published max_retries=0, because every request costs money. A failed read
     is saved with its reason and the page says so; tomorrow's run tries again.
     """
-    row = costs.read_costs()
+    # Checked again here because a job can be started without the cron.
+    if not costs.enabled(settings_get):
+        job.add_log("AWS costs not read: AWS_COSTS_ENABLED is off")
+        return "disabled"
+    row = costs.read_costs(clients=clients)
     outcome = "saved" if row.ok else f"failed ({row.reason})"
     message = f"AWS costs read {outcome} with {row.requests} paid request(s)"
     if row.projection_reason:

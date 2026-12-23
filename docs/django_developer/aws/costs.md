@@ -29,7 +29,8 @@ month.
    A member account of an organization also needs its management account to
    [allow member access to Cost Explorer](https://docs.aws.amazon.com/cost-management/latest/userguide/ce-access.html).
 3. Set `AWS_COSTS_ENABLED = True` (file-only). The first read happens at the
-   next 14:40 server time.
+   next 14:40 server time. Put any note on its own line: text after the value
+   makes it unreadable, and an unreadable value counts as off.
 
 Turn it on in **one** installation per AWS account. Each installation that reads
 an account pays for its own requests.
