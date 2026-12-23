@@ -58,14 +58,14 @@ Each case is a [`Dispute`](records.md#money-that-goes-back): kind `dispute` for 
 - A lost dispute and a returned bank debit turn autopay off. A returned bank transfer does not.
 - Staff cannot return a payment that came through a provider by hand.
 
-**A returned bank transfer** does not always say which payment it had paid. When only one fits, billing uses it. Otherwise no bill changes, and `billing:return_unmatched` asks a person to say it, with the dispute's action `set_payment`. It takes what that payment has left. When the transfer had paid several, the rest becomes a second row, to settle the same way. Until then goods wait on every bill of this account that an online bank payment pays, `use_transfer` is refused, and nobody should send its money back at the provider, because the money may be gone. When it was meant for a bill that still waits for its transfer, settle it once that is paid.
+**A returned bank transfer** does not always say which payment it had paid. When only one fits, billing uses it. Otherwise no bill changes, and `billing:return_unmatched` asks a person to say it, with the dispute's action `set_payment`. It takes up to the whole payment. Money of it that was refunded before has then left twice, and is the payment's `shortfall_amount`. When the transfer had paid several, the rest becomes a second row, to settle the same way. Until then goods wait on every bill of this account that an online bank payment pays, `use_transfer` and a refund of an online bank payment are refused, and nobody should send its money back at the provider, because the money may be gone. When it was meant for a bill that still waits for its transfer, settle it once that is paid.
 
 ### Refunds
 
 `refunds.create(payment, reason, key)`, or the payment's action `refund`, sends money of an online payment back to the card or bank account it came from.
 
 - **How much:** what is left of the payment, and never more than the account's credit. A paid invoice leaves nothing, so [credit](calls.md#built) what the refund is for first. The credit note makes the money credit, and the refund sends it. Without `amount` all of it goes.
-- **It is refused** for a payment that did not come through a provider. Also before `hold_until`, when the bank can still take the money back, with `wrong_state`. And while a dispute has taken money of this payment, with `dispute_open`.
+- **It is refused** with `wrong_state` for a payment that did not come through a provider, before `hold_until`, when the bank can still take the money back, and for a bank payment while the account has a [returned transfer](#when-a-bank-takes-money-back) without a payment, because that may be this one. While a dispute has taken money of this payment, it is refused with `dispute_open`.
 - The money is off the payment and off the credit at once, so nobody can use it or send it a second time. The provider is asked by a job after the commit.
 - **Without an answer** the refund stays `created`. The [sweep](#the-sweep) reads the payment, and only asks again when the provider does not have our refund. After a day it files `billing:refund_stuck`, and goes on trying.
 - When the provider refuses, the refund is `failed` and the money is credit again, with `billing:refund_failed`. The same when it fails later, which can be days after it `succeeded`. Make a new one.
@@ -325,7 +325,7 @@ The page it gives is not a real address. `Sandbox` does what the customer or the
 - `bank.pay_out()` pays out what is waiting, and `bank.take_fee(500)` is a fee of its own. `bank.pay_out("waiting")` is a payout on its way, `"not_listed"` one made by hand, and `bank.change_payout(ref, status="paid", contents="ready")` changes one. Then `reconcile.run(row)` is the [daily check](#the-daily-check).
 - `bank.fail_next("start_payment", "timeout_after")` makes the next such call time out after it took effect. `timeout_before` is before, and a failure code such as `"declined"` is a refusal.
 - `bank.webhook(made.webhook_secret, "payment", attempt.provider_ref)` gives a signed body and its headers, to post to `webhook_path` as JSON.
-- Its state is in Redis for one day, so web, job and test processes see the same payments. After that its payments are gone.
+- Its state is in Redis for a week, so web, job and test processes see the same payments. After that its payments are gone.
 - There is no endpoint for any of this. It is Python only.
 
 ## Add a provider

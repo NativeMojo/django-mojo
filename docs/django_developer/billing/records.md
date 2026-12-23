@@ -240,7 +240,7 @@ Credit is the money left on an account's payments after their invoices are paid.
 
 - `refunded_amount` is what the business sent back: its refunds, without the failed ones.
 - `returned_amount` is what a bank took back: the `taken_amount` of its disputes. After staff return a payment it is the whole amount.
-- `shortfall_amount` is what the payment lacks of what its invoices got. That happens when more was sent back than it had left. A credit note takes from such a payment first.
+- `shortfall_amount` is what the payment lacks of what its invoices got. That happens when more was sent back than it had left, also when a bank takes back what was refunded before. A credit note takes from such a payment first.
 
 Taking money back uses what the payment has left, then its allocations, newest first. What is missing after that is the shortfall. When a dispute is won, each invoice gets back what that dispute took from it, as far as it still owes that or it was written off. The rest comes off the shortfall, and then it is credit.
 
