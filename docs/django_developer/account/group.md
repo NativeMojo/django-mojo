@@ -559,7 +559,8 @@ Rules that follow from the design:
   permission the map names, the key must itself hold what the map asks, and it
   never meets a `sys.` requirement. For any other permission its own
   `manage_groups`/`manage_users` (or `groups`/`users`) is enough. A key that
-  acts as a person is judged by that person's membership in the group. The gate is also skipped for a **no-op** —
+  acts as a person, or a group token, is judged by that person's membership in
+  the group alone, and never meets a `sys.` requirement either. The gate is also skipped for a **no-op** —
   submitting a key whose value matches the stored state changes nothing and so
   needs no authority. That matters because the admin UI submits every switch on
   every save; without it, populating `MEMBER_PERMS_PROTECTION` at all would

@@ -1089,9 +1089,11 @@ restart. See
   what the map asks, and it never meets a `sys.` requirement. So
   where the map asks for a permission without `sys.`, name that permission in
   `APIKEY_PERMS_PROTECTION` as well, to decide who may put it on a key. A key
-  that acts as a person is judged by that person's membership in the group, also
-  when they are a platform administrator. Holders of global `manage_groups`/`manage_users`
-  are not limited by the map. Unlike
+  that acts as a person, or a [group token](../account/auth.md), is judged by
+  that person's membership in the group alone. It never meets a `sys.`
+  requirement either, also when that person is a platform administrator. Holders of
+  global `manage_groups`/`manage_users` who sign in themselves are not limited
+  by the map. Unlike
   `APIKEY_PERMS_PROTECTION` this has **no framework floor** — it really is empty
   until you populate it. Populating it is safe: `set_permissions` skips any key
   whose value would not change the stored state, so a protected permission the

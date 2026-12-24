@@ -237,9 +237,9 @@ only a caller who holds what that rule asks may give or take them, and others
 get `403`. Platform administrators are not limited by it. The rule applies
 here, on the invite endpoint, and when a member who holds such a permission is
 [moved to another group](#moving-a-member-to-another-group). It also applies
-to a group API key that manages members. A key that uses its own permissions
-never meets a rule that asks for a platform-wide permission. A key that acts
-as a person is judged by that person's membership in the group.
+to a group API key that manages members. A key never meets a rule that asks for a
+platform-wide permission. A key that acts as a person, or a group token, is
+judged by that person's membership in the group.
 
 Switching a member off (`"is_active": false`) keeps their permissions, and
 switching them on again brings those back. To end someone's access for good,

@@ -8,6 +8,7 @@ import datetime
 from django.db import transaction
 
 from mojo.helpers import dates
+from mojo.helpers.request import is_key_backed_session
 from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import ApprovalNeeded, BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import ApprovalRequest, BillingEvent
@@ -51,9 +52,11 @@ def _recent(event):
 
 def _person(request):
     """The person behind a request: signed in, or whom a key acts as. A group key that
-    only names a person, or nobody, has none."""
+    only names a person, or nobody, has none, and neither has a group token."""
     key = getattr(request, "api_key", None)
-    return None if key is not None and not key.override_user else _resolve_stamp_actor(request)
+    if is_key_backed_session(request) and not (key is not None and key.override_user):
+        return None
+    return _resolve_stamp_actor(request)
 
 
 def _save_request(request, issuer, kind, values, reason="", **fields):
