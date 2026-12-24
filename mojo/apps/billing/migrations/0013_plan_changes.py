@@ -16,6 +16,11 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.AddField(
+            model_name='discount',
+            name='end_set_at',
+            field=models.DateTimeField(blank=True, editable=False, null=True),
+        ),
+        migrations.AddField(
             model_name='invoice',
             name='pay_by',
             field=models.DateTimeField(blank=True, db_index=True, null=True),

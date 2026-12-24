@@ -98,9 +98,10 @@ def test_ended_discount(opts):
     old = {"percent_bps": 2000, "starts_on": "2020-01-01", "reason": "x"}
     discounts.add_discount(account, name="Welcome", ends_on="2037-03-31", **old)
     discounts.add_discount(account, name="Dated", ends_on="2037-12-31", **old)
+    discounts.add_discount(account, name="Fixed", fixed_amount=1000, reason="x")
     move = {"subscription": row.pk, "plan": small.slug}
     shown = _preview(account, "2037-04-11", move)["ended_discounts"]
-    assert [each["name"] for each in shown] == ["Dated"], f"one that was over is not lost by moving: {shown}"
+    assert [each["name"] for each in shown] == ["Dated", "Fixed"], f"one that was over is not lost by moving: {shown}"
     _change(account, "2037-04-11", move)
     w.run(account, "2037-05-01")
     up = _change(account, "2037-08-01", {"subscription": row.pk, "plan": large.slug})
@@ -108,7 +109,26 @@ def test_ended_discount(opts):
     w.run(account, "2037-08-01")
     down = _change(account, "2037-08-01", {"subscription": row.pk, "plan": small.slug}, when="now", reason="x")
     assert abs(down.credit_amount - 37397) <= 1, f"and the same goes back: {down.credit_amount}"
+    back = _preview(account, "2037-08-01", {"subscription": row.pk, "plan": monthly.slug})["ended_discounts"]
+    assert back == [], f"the first move ended it already: {back}"
     bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: a lasting discount that gets its end after a move to monthly runs until then")
+def test_end_set_later(opts):
+    from mojo.apps.billing.services import discounts
+    w = _world(opts, "px-end-later")
+    yearly, monthly = w.plan(99000, name="Yearly", interval="year"), _calendar(w, 10000, name="Monthly")
+    account = w.account()
+    row = w.subscribe(account, yearly, "2036-05-01")
+    w.run(account, "2036-05-01")
+    lasting = discounts.add_discount(account, name="Partner", percent_bps=2000, reason="x")
+    _change(account, "2037-04-11", {"subscription": row.pk, "plan": monthly.slug})
+    w.run(account, "2037-05-01")
+    discounts.end_discount(lasting, reason="x", ends_on="2037-06-30")
+    w.run(account, "2037-06-01", "2037-07-01")
+    totals = [bill.total_amount for bill in _bills(account)][-3:]
+    assert totals == [8000, 8000, 10000], f"20% off through June: {totals}"
 
 
 @th.django_unit_test("offer: while it is open, or credited, staff can lower the plan, and it gives nothing back")
@@ -190,6 +210,16 @@ def test_planned_since(opts):
     assert old == "record_changed", f"the preview did not say that an end goes away: {old}"
     got = boss.post(f"approval/{waiting.pk}", {"approve": bt.action(waiting)}).json["data"]["status"]
     assert (got, bt.fresh(row).ends_on) == ("failed", ends), "what the customer ended since stays ended"
+
+    account, row = po._started(w, pro, w.account(w.group(), mode="test"))
+    offer = po._ask(account, {"subscription": row.uuid, "plan": po._plan(w, "Top", 19900).slug})
+    asker.post("subscription_change", {
+        "account": account.pk, "changes": [{"subscription": row.pk, "plan": basic.slug}], "when": "now",
+        "reason": "x", "idempotency_key": bt.new_key()})
+    waiting = ApprovalRequest.objects.get(account=account)
+    plan_changes.undo(offer, key=bt.new_key())
+    got = boss.post(f"approval/{waiting.pk}", {"approve": bt.action(waiting)}).json["data"]
+    assert (got["status"], po._plan_of(row)[0]) == ("approved", "Basic"), f"an offer that is gone is in nobody's way: {got}"
 
 
 @th.django_unit_test("many subscriptions: a discount of each, one change read back, and many lowered early")

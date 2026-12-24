@@ -103,7 +103,7 @@ How to make one is in [calls.md](calls.md#change-a-plan).
 - **A monthly difference goes on the next bill, a yearly one on a bill of its own the same day.** The amount is worked out once, on the day of the change, and kept. A discount or a price that comes later does not touch it.
 - Days that are not billed yet need no difference. A plan with `calendar_month` that began in the middle of a month is billed for each part at its own price. After an [offer](#upgrades-that-wait-for-payment) was paid for those days, a dearer plan has a difference as usual, and a lower one waits for the next period.
 - A percent discount in force on that day also covers the difference, one of that subscription included. A fixed discount does not.
-- After a move between monthly and yearly, a fixed or time-limited discount made before it no longer covers that subscription. It goes on for the others of the account. A percentage without an end stays.
+- After a move between monthly and yearly, a fixed or time-limited discount made before it no longer covers that subscription. It goes on for the others of the account. A percentage without an end stays. When it gets an end after the move, it runs until that day.
 - After such a move, periods count from the day it started. So they do when a plan leaves the 1st of the month for days of its own.
 - A subscription has at most one change that waits. A new one takes its place.
 - An issuer with `change_timing` as `next_period` lets every change wait for the next period, unless staff send `when="now"`.

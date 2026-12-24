@@ -1,6 +1,7 @@
 """Discounts an account keeps. Drafts take a copy, see drafts.py."""
 from django.db import transaction
 
+from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Discount, Subscription
 from mojo.apps.billing.models.invoice_line import LINE_KINDS
@@ -49,11 +50,13 @@ def in_force(account, day, next_invoice=False, lines=()):
 
 def stops_on(discount, row):
     """The first day it covers this subscription no more, because that moved between monthly
-    and yearly since. None when it goes on. Only a percentage without an end always does."""
+    and yearly since. None when it goes on. Only a percentage without an end always does, and
+    one that got its end after the move does until then."""
     if discount.pk is None or discount.is_standing():
         return None
+    since = discount.end_set_at or discount.created
     return min((item.bills_from for item in row.kept_changes()
-                if item.is_switch() and item.created > discount.created), default=None)
+                if item.is_switch() and item.created > since), default=None)
 
 
 def percentages(account, day):
@@ -114,6 +117,8 @@ def end_discount(discount, reason=None, ends_on=None, key=None, expected_revisio
         day = inputs.day(ends_on, "ends_on")
         if row.ends_on and day > row.ends_on:
             raise BillingError("invalid_field", "ends_on can only come sooner")
+        if row.is_standing():
+            row.end_set_at = dates.utcnow()
         row.ends_on = day
         if row.starts_on and row.ends_on < row.starts_on:
             raise BillingError("invalid_field", "ends_on is before starts_on")

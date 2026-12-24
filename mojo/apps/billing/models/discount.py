@@ -13,6 +13,7 @@ class Discount(Revisioned, MojoModel):
     `ends_on` is the last day it applies. A `next_invoice_only` discount goes on
     one invoice, which `used_on` names. One for a `subscription` covers only its
     lines, and counts for each period whose first day is inside its dates.
+    `end_set_at` is when a percentage that had no end got its `ends_on`.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -28,6 +29,7 @@ class Discount(Revisioned, MojoModel):
     covers = models.JSONField(blank=True, default=list)
     starts_on = models.DateField(null=True, blank=True)
     ends_on = models.DateField(null=True, blank=True)
+    end_set_at = models.DateTimeField(null=True, blank=True, editable=False)
     next_invoice_only = models.BooleanField(default=False)
     used_on = models.ForeignKey("billing.Invoice", null=True, blank=True,
                                 on_delete=models.PROTECT, related_name="+")
@@ -51,8 +53,8 @@ class Discount(Revisioned, MojoModel):
         SEARCH_FIELDS = ["name", "account__name"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "subscription", "name", "percent_bps",
-            "fixed_amount", "covers", "starts_on", "ends_on", "next_invoice_only", "used_on",
-            "reason", "is_active"]
+            "fixed_amount", "covers", "starts_on", "ends_on", "end_set_at", "next_invoice_only",
+            "used_on", "reason", "is_active"]
         GRAPHS = {
             "basic": {"fields": [
                 "id", "revision", "account_id", "subscription_id", "name", "percent_bps",

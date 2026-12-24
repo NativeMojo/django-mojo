@@ -51,7 +51,7 @@ def start(account, changes=None, when=None, reason="", version=None, by_customer
     `next_period` all of it waits, and as `now` a lower plan starts now too: a credit note
     gives back what is left of the dearer one, which needs a `reason`. `version` is from
     `preview`: when the days or amounts are not the same any more, nothing happens. So it is
-    with `replaces`, the ids of the waiting rows that it may take the place of.
+    when it would take the place of a waiting row whose id is not in `replaces`.
 
     With `by_customer` the subscriptions are named by uuid, and it follows what the business
     lets customers do. Unless its `upgrade_when` is `now`, a dearer plan is an offer then: all
@@ -83,7 +83,7 @@ def _start(account, asked, when, reason, version, by_customer, key, expected_rev
                              answered, request)
     if version is not None and version != now:
         raise BillingError("record_changed", "The days or amounts changed. Look at them again")
-    if replaces is not None and replaces != change.replaces:
+    if replaces is not None and not set(change.replaces) <= set(replaces):
         raise BillingError("record_changed", "Something else was planned for them since")
     ledger.finish(account, "subscription.change_scheduled", fingerprint, key, request, reason=reason,
                   invoice=change.invoice, change=change.pk, counts=change.counts())
@@ -630,13 +630,15 @@ def _totals(account, items):
 def _ended_discounts(account, items, rules):
     """The discounts that stop for subscriptions that move between monthly and yearly. Their
     names are for staff."""
-    moved = {item.subscription_id: item.bills_from for item in items if item.is_switch()}
+    moved = {item.subscription_id: item for item in items if item.is_switch()}
     if not moved:
         return []
-    first = min(moved.values())
+
+    def covers(row, item):              # not one that is over, or that an earlier move stopped
+        return ((row.ends_on is None or row.ends_on >= item.bills_from)
+                and discounts.stops_on(row, item.subscription) is None)
     return [{**({} if rules.by_customer else {"name": row.name}), "percent_bps": row.percent_bps,
              "fixed_amount": row.fixed_amount, "ends_on": row.ends_on and row.ends_on.isoformat()}
             for row in Discount.objects.filter(account=account, is_active=True, used_on=None).order_by("pk")
             if not row.is_standing() and (not row.covers or "subscription" in row.covers)
-            and row.subscription_id in (None, *moved)
-            and (row.ends_on is None or row.ends_on >= moved.get(row.subscription_id, first))]
+            and any(covers(row, item) for pk, item in moved.items() if row.subscription_id in (None, pk))]

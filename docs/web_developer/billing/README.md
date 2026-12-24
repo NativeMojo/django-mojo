@@ -619,7 +619,7 @@ POST /api/billing/subscription_change
 |---|---|---|
 | `account`, `changes`, `idempotency_key` | Required | A row of `changes` has the `subscription` (its id), and what will be different: `plan` (a slug), `quantity`, `custom_unit_amount` (`null` is the plan's own price), or only `ends` |
 | `when` | Optional | Without it, a dearer plan starts now and the rest with the next period. `next_period` lets all of it wait. `now` also lowers a plan now, and gives back what is left with a credit note. It ends a subscription today, without giving anything back. A lower plan now needs a `reason`, and can wait for a [second approval](#second-approval). |
-| `version` | Optional | From the preview. When something is different by now, it answers 409 `record_changed`. A request that waits for approval fails when something else was planned for its subscriptions since. |
+| `version` | Optional | From the preview. When something is different by now, it answers 409 `record_changed`. A request that waits for approval fails when something new was planned for its subscriptions since. A change or an offer that is gone by then is in nobody's way. |
 | `state` | | `unpaid`, `waiting`, `done`, `canceled` |
 | `counts`, `groups` | | How many are in each state, and the same change of many as one row |
 | `credit_amount`, `invoice_id`, `by_customer`, `expires_at` | | What was given back, the bill of an offer to a customer, and until when that can be paid |
