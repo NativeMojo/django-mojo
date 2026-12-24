@@ -20,7 +20,7 @@ Online payment and Stripe Tax work with live money, but have been tried in test 
 8. For [pay links](calls.md#pay-links-and-printed-bills) and printing, set `BASE_URL` to the public address of this server, and the issuer's `logo_url`, `brand_color` and `footer` as you like.
 9. To email customers their bills, also set up a mailbox that can send and `BILLING_EMAIL_ENABLED = True`. See [Turn on email](#turn-on-email).
 10. If the business must collect tax, [turn on tax](#turn-on-tax) before the first invoice. Until then no tax is added to any bill.
-11. For subscriptions, make sure jobs and scheduled tasks run. Set the issuer's `auto_issue_days`, or staff must issue every invoice. To let customers end a plan themselves, set `customer_can_cancel` and give them `change_account_plan`.
+11. For subscriptions, make sure jobs and scheduled tasks run. Set the issuer's `auto_issue_days`, or staff must issue every invoice. To let customers end a plan themselves, set `customer_can_cancel` and give them `change_account_plan`. To let them change it, set `customer_can_change`, and `customer_can_choose` on the plans they may move to.
 
 ### Turn on email
 

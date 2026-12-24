@@ -276,7 +276,8 @@ def _charge(item, period, rules, more):
     item.discounts = [{"key": None, "name": row.name, "amount": share}
                       for row, share in zip(rules.percentages, found["shares"]) if share]
     if not rules.is_offer:
-        item.bills_on = period.end if item.plan.interval == "month" else today
+        following = item.subscription.bills_on or period.end
+        item.bills_on = following if item.plan.interval == "month" else today
 
 
 def _percentage(row):

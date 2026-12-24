@@ -250,7 +250,8 @@ def test_preview(opts):
         not refused["bills"], f"{refused}"
     private = w.plan(29900, slug=f"{w.name}private")
     assert _preview(account, {"subscription": row.uuid, "plan": private.slug})["refused"], "only plans for customers"
-    assert bt.refusal(_ask, account, {"subscription": row.uuid, "custom_unit_amount": 1}) == "invalid_field", "no price of their own"
+    own = {"subscription": row.uuid, "custom_unit_amount": 1}
+    assert bt.refusal(_ask, account, own) == "invalid_field", "no price of their own"
 
 
 @th.django_unit_test("offer: its tax is worked out before anybody agrees, and in an outage nothing is saved")
@@ -309,4 +310,24 @@ def test_race(opts):
         lambda: plan_changes.undo(change, key=bt.new_key())).state)
     assert (bt.fresh(change).state, _plan_of(row)[0]) == ("done", "Pro"), \
         f"what was paid for starts: {bt.fresh(change).state} {_plan_of(row)}"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("offer: days that are not billed yet stay on the old plan, and the difference is paid now")
+def test_not_billed(opts):
+    w, sandbox = _world(opts, "po-unbilled")
+    basic, pro = (_plan(w, name, price, calendar_month=True) for name, price in (("Basic", 9900), ("Pro", 14900)))
+    account = w.account(mode="test")
+    today = account.issuer.local_day()
+    row = w.subscribe(account, basic, (today - datetime.timedelta(days=10)).isoformat())
+    offer = _ask(account, {"subscription": row.uuid, "plan": pro.slug})
+    assert offer.state == "unpaid" and offer.invoice.total_amount > 0, "it is an offer like any other"
+    _pay(w, sandbox, offer.invoice)
+    assert _plan_of(row)[0] == "Pro", "and starts when it is paid"
+    following = offer.items.get().charge_end
+    w.run(account, following.isoformat())
+    lines = [line for bill in _bills(account) if bill.pk != offer.invoice_id for line in bill.lines.all()]
+    found = sorted((line.period_start, line.title) for line in lines)
+    assert {title for start, title in found if start < following} == {"Basic"} and found[-1] == (following, "Pro"), \
+        f"the difference is not billed a second time: {found}"
     bt.assert_books(account)

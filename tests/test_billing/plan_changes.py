@@ -425,3 +425,82 @@ def test_once(opts):
     assert all(isinstance(result, int) for result in results), f"both go through, one after the other: {results}"
     w.run(account, "2037-06-01")
     bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: a part that was billed, and a discount of one subscription, count in its difference")
+def test_parts(opts):
+    from mojo.apps.billing.services import discounts, subscriptions
+    w = _world(opts, "pc-part")
+    basic, pro = _calendar(w, name="Basic"), _calendar(w, 14900, name="Pro")
+    account = w.account()
+    row = w.subscribe(account, basic, "2037-04-01")
+    subscriptions.cancel(row, ends_on="2037-04-21")
+    w.run(account, "2037-04-01")
+    subscriptions.undo_cancel(bt.fresh(row))
+    _change(account, "2037-04-11", {"subscription": row.pk, "plan": pro.slug})
+    w.run(account, "2037-05-01")
+    assert _lines(_bills(account)[0]) == [("Basic (20 of 30 days)", 6600, 0, 6600)], f"{_lines(_bills(account)[0])}"
+    assert _lines(_bills(account)[1]) == [
+        ("Pro (10 of 30 days)", 4967, 0, 4967), ("Pro", 14900, 0, 14900),
+        ("Change from Basic to Pro (10 of 30 days)", 1667, 0, 1667)], \
+        f"the difference is for the billed days, as a part of the whole month: {_lines(_bills(account)[1])}"
+    other, own = w.subscribe(account, basic, "2037-05-01"), w.subscribe(account, basic, "2037-05-01")
+    discounts.add_discount(account, subscription=own.pk, name="Half", percent_bps=5000, starts_on="2037-05-01",
+                           ends_on="2037-05-31", reason="x")
+    w.run(account, "2037-05-01")
+    change = _change(account, "2037-05-01", {"subscription": other.pk, "plan": pro.slug},
+                     {"subscription": own.pk, "plan": pro.slug})
+    assert [(item.net_amount, item.discount_amount) for item in change.items.all()] == [(5000, 0), (2500, 2500)], \
+        "a discount of one subscription covers its own difference, and no other"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: from a calendar month to one of its own, every day is billed once")
+def test_leaves_the_first(opts):
+    w = _world(opts, "pc-leave")
+    basic, own = _calendar(w, name="Basic"), w.plan(14900, name="Own")
+    account, row = _april(w, basic)
+    _change(account, "2037-04-11", {"subscription": row.pk, "plan": own.slug}, when="next_period")
+    late = w.subscribe(account, basic, "2037-04-10", today=day("2037-04-10"))
+    _change(account, "2037-04-20", {"subscription": late.pk, "plan": own.slug})
+    before = len(_bills(account))
+    w.run(account, *[f"2037-04-{number}" for number in (20, 21, 30)])
+    assert len(_bills(account)) == before, "nothing is billed before its day"
+    w.run(account, "2037-05-01", "2037-05-20", "2037-06-01", "2037-06-20")
+    assert len(_bills(account)) - before <= 5, f"no pile of bills: {[_lines(bill) for bill in _bills(account)]}"
+    for each in (row, late):
+        found = sorted((line.period_start, line.period_end) for bill in _bills(account)
+                       for line in bill.lines.all() if line.subscription_id == each.pk)
+        assert all(one[1] == two[0] for one, two in zip(found, found[1:])) and found[-1][1] > day("2037-06-20"), \
+            f"no day twice and none left out: {found}"
+    bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: undo takes back the rest, a cancel taken back ends a change, and its bill is not replaced")
+def test_rest(opts):
+    from mojo.apps.billing.services import plan_changes, replacements, subscriptions
+    w = _world(opts, "pc-rest")
+    basic, pro = _calendar(w, name="Basic"), _calendar(w, 14900, name="Pro")
+    account, up = _april(w, basic)
+    down = w.subscribe(account, pro, "2037-04-01")
+    w.run(account, "2037-04-01")
+    change = _change(account, "2037-04-11", {"subscription": up.pk, "plan": pro.slug},
+                     {"subscription": down.pk, "plan": basic.slug})
+    plan_changes.undo(change, key=bt.new_key())
+    assert (bt.fresh(change).state, bt.fresh(change).counts()) == ("done", {"canceled": 1, "started": 1}), f"what started stays: {_states(change)}"
+    assert (_terms(up)[0], _terms(down)[0]) == ("Pro", "Pro"), "and the other goes on as it was"
+    ends = _change(account, "2037-04-12", {"subscription": down.pk, "ends": True}, {"subscription": up.pk, "ends": True})
+    subscriptions.undo_cancel(bt.fresh(down))
+    assert (bt.fresh(down).ends_on, _states(ends)) == (None, ("waiting", ["waiting", "canceled"])), \
+        f"one can be taken out: {_states(ends)}"
+    subscriptions.undo_cancel(bt.fresh(up))
+    assert _states(ends)[0] == "canceled", "and then nothing is left of it"
+    small, large = w.plan(99000, interval="year", name="Small year"), w.plan(149000, interval="year", name="Large year")
+    account = w.account()
+    row = w.subscribe(account, small, "2037-01-15")
+    w.run(account, "2037-01-15")
+    _change(account, "2037-07-01", {"subscription": row.pk, "plan": large.slug})
+    w.run(account, "2037-07-01")
+    assert bt.refusal(replacements.start, _bills(account)[1], None, None, bt.new_key(), None, None) == "not_supported", \
+        "a bill with only a difference on it"
+    bt.assert_books(account)

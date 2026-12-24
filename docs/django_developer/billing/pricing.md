@@ -1,6 +1,6 @@
 # Billing pricing rules
 
-> Parts marked **Later** are a design contract. The number is the maestro task that adds them. Everything else is built. `services/pricing.py` can already work out plan changes, credits for an early downgrade and monthly income, but nothing uses it for them yet. See [README.md](README.md).
+> Parts marked **Later** are a design contract. The number is the maestro task that adds them. Everything else is built. `services/pricing.py` can already work out monthly income, but nothing uses it for that yet. See [README.md](README.md).
 
 Every amount is a whole number of the currency's smallest unit (cents for USD). No floats anywhere. One invoice has one currency.
 
@@ -83,45 +83,53 @@ Plans are billed ahead, a whole month or year at a time. A period is shorter whe
 
 ## Plan changes
 
-Later, #14835.
+How to make one is in [calls.md](calls.md#change-a-plan).
 
-| Change | When it applies | What is charged |
+| Change | When it starts | What is charged |
 |---|---|---|
-| Upgrade, or more seats | Now | One positive line for the price difference over the days left |
-| Downgrade, or fewer seats | End of the period | Nothing now |
-| Monthly to annual | End of the paid month | Full annual price then |
-| Annual to monthly | End of the paid year | Monthly price then |
-| Staff force an early downgrade | Now | A credit note, never a negative line |
+| A dearer plan, more seats or a higher price | Now | One line for the price difference over the days left |
+| A cheaper plan, fewer seats, or the same price | With the next period | Nothing now |
+| Monthly to yearly | When the paid month ends | The full yearly price then |
+| Yearly to monthly | When the paid year ends | The monthly price then |
+| Ending | When the paid period ends | Nothing |
+| Staff lower a plan early (`when="now"`) | Now | A credit note, never a negative line |
 
-- Whether a change is an upgrade is decided by price per day before discounts, including seats. Equal price applies at the end of the period.
-- The old price is the one in force, including a custom price. A seat change keeps a custom price. A plan change drops it unless staff set a new one.
-- The change day belongs to the new plan.
-- With `upgrade_when = "paid"` (the default for a customer's own upgrade), the difference is invoiced at once for any plan length. The upgrade starts when that invoice is paid.
-- With `upgrade_when = "now"` (always used for staff changes), the upgrade starts at once. A monthly difference goes on the next invoice. An annual difference is invoiced at once.
-- `change_timing = "next_period"` makes every change wait for the next period.
-- Percent discounts carry to the difference line, which starts from prices before discounts so the discount is applied once. Fixed discounts do not touch difference lines.
-- Fixed and time-limited discounts end on a switch between monthly and annual. Unlimited percent discounts stay.
-- A subscription has at most one waiting change. A new one replaces it.
+- What counts is the price per period before discounts, seats included.
+- The old price is what the period costs now: the price on its first day, or that of the last change in it. An agreed price counts too. More seats alone cost what the others do in this period, also when the plan's price rose since.
+- A change of seats keeps an agreed price. A change of plan drops it, unless staff send a new one.
+- The day of the change belongs to the new plan.
+- The difference is a share of the whole month or year: `difference * days left / days in the month or year`. When only a part of the month was billed, the days left are those of that part.
+- **A monthly difference goes on the next bill, a yearly one on a bill of its own the same day.** The amount is worked out once, on the day of the change, and kept. A discount or a price that comes later does not touch it.
+- Days that are not billed yet need no difference. A plan with `calendar_month` that began in the middle of a month is billed for each part at its own price.
+- A percent discount in force on that day also covers the difference, one of that subscription included. A fixed discount does not.
+- After a move between monthly and yearly, a fixed or time-limited discount made before it no longer covers that subscription. It goes on for the others of the account. A percentage without an end stays.
+- After such a move, periods count from the day it started. So they do when a plan leaves the 1st of the month for days of its own.
+- A subscription has at most one change that waits. A new one takes its place.
+- An issuer with `change_timing` as `next_period` lets every change wait for the next period, unless staff send `when="now"`.
 
-### Upgrades waiting for payment
+### Upgrades that wait for payment
 
-- Only methods that clear right away can pay an upgrade invoice, so nobody pays for days spent waiting. Someone paying by bank debit asks staff, who use `now`.
-- The offer ends after 24 hours or at the period end, whichever is first. Ending or replacing it voids its invoice. If a payment is in progress, it must finish or be cancelled first.
-- The invoice must be paid in full by one payment. Part payment is refused, and so is starting a payment after the offer ends.
-- These invoices never send reminders or make a subscription past due.
-- Money that still arrives after the offer ends becomes account credit.
+When a customer chooses a dearer plan and the issuer's `upgrade_when` is `paid`, which is the default, the request is an **offer**. The difference is billed at once, and everything in the request starts when that bill is paid. With `now` it starts at once, as for staff.
+
+- Only a card can pay it, in one payment for the full amount, so that nobody pays for days spent waiting. Someone who pays by bank asks staff.
+- It ends after 24 hours, or when the first of its subscriptions reaches the end of its period. Then its bill is voided. So it is when the offer is undone, or another change takes its place. The bill is due on the day the offer ends, so it is never overdue.
+- When no card can pay it, because the amount is above the issuer's `card_max_amount` or below what the provider takes, it starts with the next period and there is no bill.
+- What waited before, such as an end or a cheaper plan, stays until the offer is paid.
+- When staff void or credit the bill, the offer is over.
+- Money that arrives after the end does not start it. The bill is credited in full, and the money is the account's credit.
+- [Autopay](calls.md#autopay) never charges it. The bills after it are not held as unusual, because the customer agreed to that price. Their own limit still counts.
 
 ## Credits
 
-Later, #14835. These rules are for a downgrade that staff force early. Any other credit note is described in [records.md](records.md#credit-notes).
+These rules are for staff who lower a plan before its period ends. Any other credit note is described in [records.md](records.md#credit-notes).
 
-- A forced change looks at **every** line that covers the days left: the period's own line, any difference lines, and charges still waiting for the next invoice. Earlier forced credits for the same days count against them.
+- **Every** line that covers the days left counts: the period's own line, the differences that were billed, and those that wait for the next bill. What was given back before for the same days counts against them.
 - `credit = unused net on those lines - earlier credits for those days - new net for those days`, never below zero. All figures are after percent discounts.
-- A waiting charge keeps its original amount. Each reduction is stored on it with its net amount and dates, counts as an earlier credit, and is subtracted after discounts when the charge is billed.
-- A switch between monthly and annual cannot be forced. It waits for the period end.
-- The credit is taken from waiting charges first, by reducing them, then from the newest difference line, then from the period's own line.
-- A credit is capped at the line's net less earlier credits. A line with nothing left is skipped.
+- A difference that waits is reduced first. It keeps its amount, and the change that reduced it keeps by how much. Then come the billed differences, the newest first, and then the period's own line.
+- A line gives back no more than is left of it.
 - The tax that goes with it is given back as for every [credit](#tax).
+- The period must be on an issued bill. While that is a draft, or after it was voided, the change is refused and names the bill. It can still wait for the next period.
+- A move between monthly and yearly cannot be made early.
 
 ## Worked examples
 

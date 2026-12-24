@@ -104,6 +104,12 @@ Each one prices the draft again and returns it.
 | `cancel(subscription, reason="", ends_on=None, today=None, key=None, expected_revision=None, request=None)` | End it on `ends_on`, the first day without service. Without one it ends when the paid period does, or now when that is over or nothing was billed. An earlier end that is already set stays. A day that has come ends it at once. The day can be moved until then. An unpaid sign-up ends at once, and its invoice is voided. When a part of that invoice was paid or credited, [credit](records.md#credit-notes) the rest first. Call it through [`attempts.run`](#an-open-online-payment). |
 | `undo_cancel(subscription, reason="", key=None, expected_revision=None, request=None)` | Let it go on without an end. Only until it has ended. |
 
+| `plan_changes` | What it does |
+|---|---|
+| `start(account, changes, when=None, reason="", version=None, by_customer=False, key=None, expected_revision=None, request=None, today=None)` | Change or end subscriptions of the account. See [Change a plan](#change-a-plan). Call it through `attempts.run`. `when="now"` for a lower plan needs a `reason`. Returns a [`SubscriptionChange`](records.md#what-is-sold). |
+| `preview(account, changes, when=None, by_customer=False, today=None)` | What `start` would do and cost, as a plain dict. The [REST page](../../web_developer/billing/README.md#change-a-plan) lists what is in it. Saves nothing. |
+| `undo(change, reason="", key=None, expected_revision=None, request=None)` | Take back what has not started. What has started stays. Call it through `attempts.run`. |
+
 | `recurring` | What it does |
 |---|---|
 | `rebill(invoice, key=None, expected_revision=None, request=None)` | Bill the periods of a voided subscription invoice again, on a new draft that staff issue. See [Billing a period again](#billing-a-period-again). |
@@ -353,6 +359,31 @@ def on_sign_up(request):
 - A sign-up that is not paid within 3 days is closed: its invoice is voided and it ends, with `subscription.ended`. It stays open while a payment page is open, a [bank transfer](providers.md#bank-transfers) is expected or money is on its way, or when a part was paid or credited. Then a person decides: take the rest of the money, or credit the invoice in full and `cancel` the sign-up.
 - A sign-up's invoice takes the account's discounts, but no waiting charges and no lines of your own.
 - With [tax](#tax), `subscribe` asks the tax service while nothing is saved. When there is no answer it raises `tax_unavailable` and nothing exists. Send the same `key` again later. Do not call it inside a transaction of your own: there it can only work with rates the business typed in, and otherwise raises `tax_needed`.
+
+### Change a plan
+
+`plan_changes` changes the plan, the seats or the price of an account's subscriptions, or ends them. One request takes up to 1,000 of them. All of it happens, or nothing.
+
+```python
+from mojo.apps.billing.services import attempts, plan_changes
+
+rows = [{"subscription": 41, "plan": "pro"}, {"subscription": 42, "ends": True}]
+shown = plan_changes.preview(account, rows)
+if not shown["refused"]:
+    change = attempts.run(lambda: plan_changes.start(
+        account, rows, reason="Asked by phone", version=shown["version"], key=key, request=request))
+```
+
+- **When each one starts and what it costs** is in [pricing.md](pricing.md#plan-changes). `when="next_period"` lets all of it wait. `when="now"` also lowers a plan now, and gives back what is left with a credit note.
+- Each row has a `subscription` and what will be different: `plan` (a slug), `quantity`, `custom_unit_amount` (`None` is the plan's own price), or only `"ends": True`. Whatever you leave out stays.
+- **To end one package and start another on the 1st, at an agreed price,** change the plan: `{"subscription": 41, "plan": "new", "custom_unit_amount": 2500}` with `when="next_period"`. It stays one subscription, so no day is billed twice.
+- A row with today's terms takes a subscription out of what waits.
+- `preview` saves nothing and leaves an open payment alone. It says what is paid today and on the next bills, what starts when, and in `refused` every subscription that cannot change, with the reason.
+- **`version` is what somebody agreed to.** Give it to `start`. When a day or an amount is not the same any more, `start` raises `record_changed` and nothing happens.
+- A request for many subscriptions makes no bill for each of them. Their differences are lines on the account's next bill, or for an offer and for yearly plans on one bill the same day.
+- Turn features on and off when `subscription.changed` arrives, one for each subscription. The answer of `start` can be an [offer](pricing.md#upgrades-that-wait-for-payment) that nobody pays.
+- With `by_customer=True` the rows name subscriptions by `uuid`, and it follows what the issuer lets customers do. The customer endpoints do that.
+- With [tax](#tax), the tax of an offer is worked out before it is saved, as for a sign-up.
 
 ### Your own lines
 
@@ -660,8 +691,8 @@ Once an hour, at minute 5, every account with something to do gets a job of its 
 
 A day is a day in the issuer's time zone. An account's run does this, in order:
 
-1. **Start and end.** A subscription whose first day has come becomes `active`. One whose `ends_on` has come becomes `ended`.
-2. **Bill.** Each billing date that has come gets one draft, oldest first, with a line for every period not billed yet. The draft also takes the waiting charges, the discounts in force on the billing date, and the project's [own lines](#your-own-lines). After an outage each missed date gets its own invoice.
+1. **Start and end.** A subscription whose first day has come becomes `active`. One whose `ends_on` has come becomes `ended`. A [change of plan](#change-a-plan) whose day has come starts, and an offer that was not paid in time ends.
+2. **Bill.** Each billing date that has come gets one draft, oldest first, with a line for every period not billed yet, on the plan and price of its first day. The draft also takes the differences of plan changes, the waiting charges, the discounts in force on the billing date, and the project's [own lines](#your-own-lines). After an outage each missed date gets its own invoice.
 3. **Tax.** Outside any transaction, the [tax](#tax) of the new drafts and of those about to be issued is worked out.
 4. **Issue** the drafts that are `auto_issue_days` old. The days count from when the draft was made. When the field is empty, staff issue them.
 5. **Charge** what is due, where the customer agreed to [autopay](#autopay).
@@ -696,7 +727,7 @@ It charges only what the customer agreed to:
 
 **A charge that is too large waits.** The invoice becomes `held`, with the event `autopay.held`, until the customer approves it. The reason is `limit` when what it owes is over `max_amount`, and `unusual` when it is more than twice what is usual:
 
-- What is usual is the largest full price among the last invoice of each subscription on this one. When all of them are new, it is the last invoice of each other subscription of the account. Without any, only the limit counts. An invoice that still waits for approval does not count, so the same mistake waits again the next time.
+- What is usual is the largest full price among the last invoice of each subscription on this one. What a dearer plan costs more does not count when the customer chose it. When all of them are new, it is the last invoice of each other subscription of the account. Without any, only the limit counts. An invoice that still waits for approval does not count, so the same mistake waits again the next time.
 - Full price means without part months and discounts. So the first full month after a short or a free one is not unusual. Both sides are before tax. The customer's own `max_amount` is compared with what is owed, tax included.
 - The first bill of an added subscription does not count, as long as it costs no more than the largest one the account already pays for. So a second kiosk is not unusual. A plan ten times as expensive is.
 
@@ -898,6 +929,9 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 | `subscription.started` | **Service may start.** Its first day has come, or its first invoice is paid. |
 | `subscription.end_set`, `subscription.end_cleared` | An end was set or moved, or taken back. `data.ends_on` is the first day without service. |
 | `subscription.ended` | **Service ends.** The day has come. Also sent for a sign-up that was never paid. |
+| `subscription.changed` | **Its new plan or number of seats counts now.** One for each subscription. `data.from` and `data.to` have `plan` (a slug) and `quantity`. Also `data.starts_on`, and `data.change`, the id of the request. A change that only ends one sends `subscription.end_set` instead. |
+| `subscription.change_scheduled` | A change was asked for: one for each request. `data.change` is its id, and `data.counts` how many are `started`, `waiting` or `unpaid`. |
+| `subscription.change_ended` | A change is over, and what had not started does not start: it was undone, not paid in time, or another one took its place |
 | `autopay.turned_on`, `autopay.turned_off` | `data.consent` is the id of the consent, and `data.max_amount` its limit |
 | `autopay.held`, `autopay.approved` | An invoice waits for the customer's approval, or has it. `data.amount`, and `data.why`: `limit` or `unusual`. |
 | `autopay.failed` | No more tries for this invoice. `data.failure_code` is the last one, or `returned` or `no_method`. Also `data.amount` and `data.tries`. |
@@ -908,11 +942,11 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 - Working out the tax of a draft, and reporting it, send no event.
 - `invoice.paid` and `invoice.reopened` come beside the event of the call that caused them, and name no person.
 - `invoice.created` has `data.recurring_on`, the billing date, when subscriptions made the invoice, `data.rebill_of` when it bills a voided one again, and `data.replaces` when it is to take the place of another one.
-- Every `subscription.` event but the first two has `data.ends_on`, or `null` there.
+- `subscription.started`, `subscription.ended`, `subscription.end_set` and `subscription.end_cleared` have `data.ends_on`, or `null` there.
 - `payment.started`, `payment.pending`, `payment.failed`, and `payment.cleared` and `payment.returned` from a provider, carry `data.attempt`, the attempt's `uuid`. A payment page that is closed without money sends nothing.
 - A `payment.cleared` that staff or an integration recorded, and a `payment.returned` by staff, name no `invoice`. The other events about an online payment, its refunds and its disputes name the invoice it was started for. A refund made in one step with a credit note names the invoice that was credited. A payment can pay others too, from what is left of it, so read `event.payment.allocations`.
 
-Later: `subscription.changed` and `subscription.change_scheduled` (#14835), and `invoice.overdue`, `invoice.final_notice`, `subscription.past_due` and `subscription.renewal_notice` (#14837).
+Later: `account.reminder_due`, `invoice.final_notice` and `subscription.renewal_notice` (#14837).
 
 ## Settings
 
@@ -928,15 +962,11 @@ The `BILLING_` settings are read from the settings file only, not from database 
 
 | Plans and accounts | What it does |
 |---|---|
-| `change(subscription, plan=None, quantity=None, custom_unit_amount=None, force=False, preview=False, expected_revision=None, key=None)` | Change a plan. `preview=True` returns the cost and date and saves nothing. (#14835) |
-| `cancel_change(subscription, expected_revision)` | Drop a waiting change (#14835) |
 | `hold(account, reason)`, `release_hold(account)` | Put an account on hold (#14837) |
 
 - Later calls follow the built ones: `key`, `expected_revision` and `request` mean the same, and each locks the account first.
 - Plain records, such as accounting connections and tax exemptions, are saved with ordinary REST edits and have no call. Secrets can be set, never read.
-- Forced plan changes will use `run_or_ask` too. See [access.md](access.md#second-approval).
 
 ### Later in the billing run
 
 - Reminders before and after the due date, with `invoice.overdue` and `invoice.final_notice`, and a notice before a yearly renewal (#14837). An account on hold is not charged.
-- Changes of plan that wait for the next period (#14835).

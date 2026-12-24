@@ -184,6 +184,7 @@ This is a rule for the REST endpoints. A project's own Python calls, and its own
 | `discount` | Its `fixed_amount`. A percent has no amount yet, so it always waits. |
 | `pending_item` | Quantity x unit amount |
 | `invoice_issue` | What was entered on that invoice, when it was created or later: everything its discounts take off, added together, plus the full price of its `charge` lines. Not the account's own discounts or waiting charges, which had their own check. `item` and `subscription` lines and a quoted shipping price do not count, at any amount. For [an updated bill](calls.md#an-updated-bill) it is what was added since the first one, or how much lower its total is when that is more, plus what `waive` takes off. |
+| `subscription_change` | What it gives back, with the tax, when staff lower a plan before its period ends. Any other change of plan never waits. By the time it is approved there can be less to give back, and that goes through. When it is more, the request fails. |
 | `limit_change` | Raising or removing the limit always waits. Setting the first one, or lowering it, does not. |
 
 - The limit is one plain number, compared in the smallest unit of each account's own currency. An amount of zero never waits.
@@ -217,17 +218,17 @@ Standard refusals from the framework are unchanged: `error` and `code`, where `c
 | Printing from the customer pages | The answer is a link, not a record |
 | `preview`, `options` and the three `accounting/` reads | They save nothing and have no record |
 | The bank details for a transfer | They are read from the provider and never stored, so that no graph, list or export can show them |
-| Autopay, approving a charge and ending a plan on the customer pages | They are the customer's own decisions. Staff can only stop autopay. |
+| Autopay, approving a charge, and changing or ending a plan on the customer pages | They are the customer's own decisions. Staff can only stop autopay, and have records of their own for the rest. |
 
 ## Customer pages
 
-These are for a customer looking at their own account. They use thin handlers of their own, in `rest/customer.py`. They read accounts, invoices, subscriptions, online payments, saved methods and autopay. They start a payment, change a saved method, turn autopay on or off, approve a charge, use credit and end a subscription.
+These are for a customer looking at their own account. They use thin handlers of their own, in `rest/customer.py`. They read accounts, invoices, subscriptions, online payments, saved methods and autopay. They start a payment, change a saved method, turn autopay on or off, approve a charge, use credit, and change or end a subscription.
 
 | Permission on the group | Allows |
 |---|---|
 | `view_account_billing` | See accounts, issued and void invoices with their payments and credit notes, how an online payment is doing, masked saved methods, subscriptions, the next invoice and autopay. Print an invoice or receipt. |
 | `pay_account_billing` | Pay an invoice online or with the account's credit. See the bank details for a transfer. Save, choose and remove payment methods. Turn autopay on and off, and approve a charge that waits. It does not open the pages that only read, so give `view_account_billing` with it. |
-| `change_account_plan` | End a subscription, when the issuer's `customer_can_cancel` is on. Later, #14835: change the plan or the quantity. |
+| `change_account_plan` | End a subscription, when the issuer's `customer_can_cancel` is on. Change the plan or the number of seats, when `customer_can_change` is, to a plan with `customer_can_choose`. Take back what a customer asked for. |
 
 - The server finds the accounts from the caller: the active groups a person is a direct member of, or the group an API key belongs to. It never takes an account from a `group` parameter. Someone in several groups picks from the accounts already found for them.
 - A group API key with one of these permissions can use these endpoints too, for its own group's accounts only. This is how a third party's own page lets customers pay.
@@ -426,7 +427,7 @@ The review above covers the earlier version of those parts.
 | `GET /api/billing/summary` | The standard lists add up |
 | `billing_key` and `rebill_allowed` on an invoice | One line per subscription and period, enforced by the database, and `rebill` |
 | `autopay_reason` and who decided | The `autopay.held` and `autopay.approved` events |
-| Staff rights to change or cancel, on each account | `customer_can_cancel` on the issuer |
+| Staff rights to change or cancel, on each account | `customer_can_cancel` and `customer_can_change` on the issuer |
 | A setting that turns the daily run on | An hourly run, which has nothing to do without subscriptions |
 
 ### Changed when accounting was built
