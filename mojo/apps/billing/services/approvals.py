@@ -136,6 +136,8 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
             if kind == "invoice_issue":     # what is approved is this draft, as it is now
                 values = {**values, **revision}
             values.pop("version", None)     # it says what was right today
+            if kind == "subscription_change":       # what is planned after this stays
+                values["replaces"] = result.replaces
             waiting = _save_request(
                 request, account.issuer, kind, values, values.get("reason") or "", account=account,
                 amount=amount, currency=account.currency, request_key=key, fingerprint=fingerprint,

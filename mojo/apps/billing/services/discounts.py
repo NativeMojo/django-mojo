@@ -47,6 +47,15 @@ def in_force(account, day, next_invoice=False, lines=()):
             if any(_is_on(row, start) for start in starts.get(row.subscription_id, ()))]
 
 
+def stops_on(discount, row):
+    """The first day it covers this subscription no more, because that moved between monthly
+    and yearly since. None when it goes on. Only a percentage without an end always does."""
+    if discount.pk is None or discount.is_standing():
+        return None
+    return min((item.bills_from for item in row.kept_changes()
+                if item.is_switch() and item.created > discount.created), default=None)
+
+
 def percentages(account, day):
     """The percentages in force on `day` that take something off a dearer plan's charge."""
     return [row for row in Discount.objects.filter(

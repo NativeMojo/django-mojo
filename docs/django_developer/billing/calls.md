@@ -374,15 +374,15 @@ if not shown["refused"]:
         account, rows, reason="Asked by phone", version=shown["version"], key=key, request=request))
 ```
 
-- **When each one starts and what it costs** is in [pricing.md](pricing.md#plan-changes). `when="next_period"` lets all of it wait. `when="now"` also lowers a plan now, and gives back what is left with a credit note.
+- **When each one starts and what it costs** is in [pricing.md](pricing.md#plan-changes). `when="next_period"` lets all of it wait. `when="now"` also lowers a plan now, and gives back what is left with a credit note. It ends a subscription today, without giving anything back.
 - Each row has a `subscription` and what will be different: `plan` (a slug), `quantity`, `custom_unit_amount` (`None` is the plan's own price), or only `"ends": True`. Whatever you leave out stays.
 - **To end one package and start another on the 1st, at an agreed price,** change the plan: `{"subscription": 41, "plan": "new", "custom_unit_amount": 2500}` with `when="next_period"`. It stays one subscription, so no day is billed twice.
 - A row with today's terms takes a subscription out of what waits.
 - `preview` saves nothing and leaves an open payment alone. It says what is paid today and on the next bills, what starts when, and in `refused` every subscription that cannot change, with the reason.
 - **`version` is what somebody agreed to.** Give it to `start`. When a day or an amount is not the same any more, `start` raises `record_changed` and nothing happens.
-- A request for many subscriptions makes no bill for each of them. Their differences are lines on the account's next bill, or for an offer and for yearly plans on one bill the same day.
+- A request for many subscriptions makes no bill for each of them. The difference of each is a line on the next bill of that subscription, together with all that are billed that day. For an offer and for yearly plans they are on one bill the same day.
 - Turn features on and off when `subscription.changed` arrives, one for each subscription. The answer of `start` can be an [offer](pricing.md#upgrades-that-wait-for-payment) that nobody pays.
-- With `by_customer=True` the rows name subscriptions by `uuid`, and it follows what the issuer lets customers do. The customer endpoints do that.
+- With `by_customer=True` the rows name subscriptions by `uuid`, and it follows what the issuer lets customers do: `customer_can_change`, `customer_can_cancel` for a row that only ends, `upgrade_when` and `change_timing`, and of the plans only those with `customer_can_choose`. The customer endpoints do that.
 - With [tax](#tax), the tax of an offer is worked out before it is saved, as for a sign-up.
 
 ### Your own lines

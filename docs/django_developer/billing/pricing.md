@@ -23,7 +23,7 @@ Listed prices do not include tax. Tax-inclusive prices are out of scope for the 
 - A discount covers items and subscriptions by default. Manual charges are covered only when chosen.
 - A shipping discount covers shipping and nothing else. Mixing shipping with other kinds in one discount is refused, so no part of a discount is lost on shipping that turns out to be free.
 - A discount for one subscription covers every line of it whose period **starts** inside the discount's dates. So half off until January 31 halves a part of January, and not the February that is billed beside it. It is always a percentage, and works together with the other percent discounts.
-- A discount is not an agreed price. For a customer who pays 89.00 in place of 99.00, set the subscription's `custom_unit_amount`.
+- A discount is not an agreed price. For a customer who pays 89.00 in place of 99.00, agree on a `custom_unit_amount` when the subscription starts, or later with a [plan change](#plan-changes).
 - A share is `amount * line / total of covered lines`. Odd cents go to the largest remainder, then to the earliest line.
 - A line never goes below zero. Any unused part of a fixed discount lapses.
 - A staff member who takes something off a draft by hand adds a one-invoice discount, a percent or a fixed amount. It is never stored as a negative line, because a negative line has no correct tax.
@@ -92,6 +92,7 @@ How to make one is in [calls.md](calls.md#change-a-plan).
 | Monthly to yearly | When the paid month ends | The full yearly price then |
 | Yearly to monthly | When the paid year ends | The monthly price then |
 | Ending | When the paid period ends | Nothing |
+| Staff end one with `when="now"` | Today | Nothing, and nothing is given back. [Credit](records.md#credit-notes) the days left if that was agreed. |
 | Staff lower a plan early (`when="now"`) | Now | A credit note, never a negative line |
 
 - What counts is the price per period before discounts, seats included.
@@ -100,7 +101,7 @@ How to make one is in [calls.md](calls.md#change-a-plan).
 - The day of the change belongs to the new plan.
 - The difference is a share of the whole month or year: `difference * days left / days in the month or year`. When only a part of the month was billed, the days left are those of that part.
 - **A monthly difference goes on the next bill, a yearly one on a bill of its own the same day.** The amount is worked out once, on the day of the change, and kept. A discount or a price that comes later does not touch it.
-- Days that are not billed yet need no difference. A plan with `calendar_month` that began in the middle of a month is billed for each part at its own price.
+- Days that are not billed yet need no difference. A plan with `calendar_month` that began in the middle of a month is billed for each part at its own price. After an [offer](#upgrades-that-wait-for-payment) was paid for those days, a dearer plan has a difference as usual, and a lower one waits for the next period.
 - A percent discount in force on that day also covers the difference, one of that subscription included. A fixed discount does not.
 - After a move between monthly and yearly, a fixed or time-limited discount made before it no longer covers that subscription. It goes on for the others of the account. A percentage without an end stays.
 - After such a move, periods count from the day it started. So they do when a plan leaves the 1st of the month for days of its own.
@@ -112,7 +113,7 @@ How to make one is in [calls.md](calls.md#change-a-plan).
 When a customer chooses a dearer plan and the issuer's `upgrade_when` is `paid`, which is the default, the request is an **offer**. The difference is billed at once, and everything in the request starts when that bill is paid. With `now` it starts at once, as for staff.
 
 - Only a card can pay it, in one payment for the full amount, so that nobody pays for days spent waiting. Someone who pays by bank asks staff.
-- It ends after 24 hours, or when the first of its subscriptions reaches the end of its period. Then its bill is voided. So it is when the offer is undone, or another change takes its place. The bill is due on the day the offer ends, so it is never overdue.
+- It ends after 24 hours, or before the first of its subscriptions gets another period, starts or ends. Its payment must be started at least 30 minutes before that. Then its bill is voided. So it is when the offer is undone, or another change takes its place. The bill is due on the day the offer ends, so it is never overdue.
 - When no card can pay it, because the amount is above the issuer's `card_max_amount` or below what the provider takes, it starts with the next period and there is no bill.
 - What waited before, such as an end or a cheaper plan, stays until the offer is paid.
 - When staff void or credit the bill, the offer is over.
@@ -123,7 +124,7 @@ When a customer chooses a dearer plan and the issuer's `upgrade_when` is `paid`,
 
 These rules are for staff who lower a plan before its period ends. Any other credit note is described in [records.md](records.md#credit-notes).
 
-- **Every** line that covers the days left counts: the period's own line, the differences that were billed, and those that wait for the next bill. What was given back before for the same days counts against them.
+- **Every** line that covers the days left counts: the period's own line, the differences that were billed, and those that wait for the next bill. What was given back before for the same days counts against them. A credit that staff gave on such a line for another reason lowers what was paid for all its days. An offer that was not paid counts for nothing.
 - `credit = unused net on those lines - earlier credits for those days - new net for those days`, never below zero. All figures are after percent discounts.
 - A difference that waits is reduced first. It keeps its amount, and the change that reduced it keeps by how much. Then come the billed differences, the newest first, and then the period's own line.
 - A line gives back no more than is left of it.

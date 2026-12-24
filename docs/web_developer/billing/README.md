@@ -109,7 +109,7 @@ This is the complete list. Anything else is staff only.
 - **Account**: `uuid`, `name`, `mode`, `currency`, `credit_amount`, `billing_address`, `shipping_address`, `tax_number`, `tax_number_confirmed` (whether the business has checked it), `tax_exemptions` (`region`, such as `XX-YY`, and `expires_on`, the last day or `null`, of those that count today), `group` (the id of the group that pays, or `null` for a person's own account), `can` (`pay`, `cancel` and `change`, whether this caller may). To change an address or a tax number they ask the business.
 - **Overview**: `currency`, `balance_amount` (all that is owed), `overdue_amount`, `credit_amount`, `next_invoice` (`date`, `estimated_amount` and `plus_tax`, or `null` when no subscription brings one). With `plus_tax` the estimate is before tax, so show "plus tax".
 - **Invoice in a list**: `uuid`, `number`, `status`, `mode`, `currency`, `tax_amount`, `total_amount`, `balance_amount`, `issued_on`, `due_on`, `revision`, `needs_approval` (an automatic charge waits for the customer), `charge_on` (the day autopay will charge it, or `null`)
-- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`, `tax_number`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`, and `tax_ids`, a list of `name` and `value`; an older invoice can lack the last four, and `bill_to` its `tax_number`), `taxes` (one row for each rate: `name`, `percent`, `taxable_amount`, `amount`), `tax_notes` (texts to print, such as that the customer accounts for the tax), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `replaces` and `replaced_by` (`uuid` and `number` of the invoice whose place this one took, or that took its place, or `null`), `can_pay_online`, `pay_with` (how the balance can be [paid online](#pay-an-invoice-online) now), `transfer` (the bank transfer it waits for, or `null`), `refunds`, `is_disputed` (the customer's bank has an open dispute about a payment on it)
+- **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`, `tax_number`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`, and `tax_ids`, a list of `name` and `value`; an older invoice can lack the last four, and `bill_to` its `tax_number`), `pay_by` (the bill of an [offer](#change-a-plan): when it is over, or `null`), `taxes` (one row for each rate: `name`, `percent`, `taxable_amount`, `amount`), `tax_notes` (texts to print, such as that the customer accounts for the tax), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `replaces` and `replaced_by` (`uuid` and `number` of the invoice whose place this one took, or that took its place, or `null`), `can_pay_online`, `pay_with` (how the balance can be [paid online](#pay-an-invoice-online) now), `transfer` (the bank transfer it waits for, or `null`), `refunds`, `is_disputed` (the customer's bank has an open dispute about a payment on it)
 - **Transfer**: `url` (the provider's page with the bank details), `waits_until` (a date), `missing_amount` (all of it, or what a transfer that arrived was short of). See [Bank transfers](#bank-transfers).
 - **Refund**: `amount`, `currency`, `status`, `created`, of the online payments started for this invoice, or made together with a credit note of it. One that still waits for returned goods is not shown. On `action_required`, tell the customer to look for an email that asks for their bank details. `submitted` is on its way, `succeeded` sent, `failed` did not arrive.
 - **Line**: `kind`, `title`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `tax_amount`, `tax_name`, `tax_percent` (text such as `8.25`), [`zero_tax_reason`](#tax) (why it has no tax, or empty), `detail`, `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`)
@@ -361,7 +361,7 @@ GET /api/billing/my/transfer/<invoice uuid>
 | `pay_invoice` | The `uuid` of the invoice that starts it, while that is not paid. Send the customer to [`my/pay`](#pay-an-invoice-online) with it. |
 
 - There is no sign-up endpoint here. The project has its own, and [starts the plan](../../django_developer/billing/calls.md#a-sign-up) on its server.
-- `my/cancel` needs `idempotency_key`, and takes `expected_revision` and a `reason`. It asks a signed-in person for a login within the last 15 minutes (440). It returns the subscription. Service goes on until the paid period ends, so show `ends_on`. An earlier end that staff set stays. When nothing has been billed yet it ends at once, and the days it ran are still billed. A sign-up that is not paid ends at once.
+- `my/cancel` needs `idempotency_key`, and takes `expected_revision` and a `reason`. It asks a signed-in person for a login within the last 15 minutes (440). It returns the subscription. Service goes on until the paid period ends, so show `ends_on`. An earlier end that staff set stays, and calling it again changes nothing. When staff planned a change for the next period, such as a new price, the end takes its place, and then only staff can take the end back. When nothing has been billed yet it ends at once, and the days it ran are still billed. A sign-up that is not paid ends at once.
 - Show a cancel button only when the account's `can.cancel` is `true`. Many businesses keep it off.
 - `changes` lists what will still change: `change` (the uuid to undo it with), `by_customer`, `state`, `ends`, `starts_on`, `from` and `to` (`plan`, `name`, `interval`, `quantity`, `unit_amount`; `to` is `null` when it ends), and for an offer `expires_at` and `pay_invoice`.
 
@@ -393,17 +393,19 @@ Show these only when the account's `can.change` is `true`. A business turns it o
 | `bills` | The bills that come: `date`, `due_on`, `total_amount`, `tax_amount`, and `plus_tax` when the tax is not known yet. **When `card_only` is `true`, the first one is paid today.** The later ones are estimates. |
 | `groups` | The same change of many subscriptions as one row: `count`, `from`, `to`, `ends`, `starts_on`, `state` |
 | `before`, `after` | What the whole account pays, as `month` and `year`, before discounts and tax |
-| `ended_discounts` | Discounts that stop for subscriptions that move between monthly and yearly |
+| `ended_discounts` | Discounts that stop for subscriptions that move between monthly and yearly: `percent_bps` or `fixed_amount`, and `ends_on`. Staff also get the `name`. |
 | `replaces` | What waits now and goes away |
 | `refused` | Subscriptions that cannot change: `subscription` (its uuid), `reference` and `reason`. When it is not empty, `version` is `null` and nothing can be agreed to. |
 | `credit_amount` | What staff give back. `0` for customers. |
-| `expires_at` | Until when it can be paid, when `card_only` |
+| `expires_at` | When the offer is over, when `card_only`. A payment must be started at least 30 minutes before. |
 | `over_limit` | A later bill is above the limit of their [autopay](#autopay), so it will wait for their OK |
 | `version` | Send it with `my/change` |
 
 **2. Change.** Send the same `changes` and the `version`. When a day or an amount is not the same any more, it answers 409 `record_changed` and nothing happens: preview again. It asks a signed-in person for a login within the last 15 minutes (440).
 
-**3. Pay, when there is a `pay_invoice` in the answer.** Its `state` is then `unpaid`, and nothing has changed yet. Send the customer to [`my/pay`](#pay-an-invoice-online) with it. Everything starts when that is paid, by card and in full, before `expires_at`. After that it is over and costs nothing.
+**3. Pay, when there is a `pay_invoice` in the answer.** Its `state` is then `unpaid`, and nothing has changed yet. Send the customer to [`my/pay`](#pay-an-invoice-online) with it. Everything starts when that is paid, by card and in full, before `expires_at`. In the last 30 minutes its `pay_with` is empty: say that it is too late. After that it is over and costs nothing.
+
+A change has a `uuid`, `revision`, `created`, `by_customer`, `state`, `counts` (how many subscriptions are in each state), `groups` as in the preview, `expires_at` and `pay_invoice`.
 
 | `state` | Show it as |
 |---|---|
@@ -413,7 +415,7 @@ Show these only when the account's `can.change` is `true`. A business turns it o
 | `canceled` | Cancelled |
 
 - An end with `my/cancel` is a change too, so it can be undone in the same way until its day.
-- A customer cannot replace or undo what the business arranged. The preview says so in `refused`, and `my/change_undo` answers 400 `not_supported`.
+- A customer cannot replace or undo what the business arranged. The preview says so in `refused`, and `my/change_undo` answers 400 `not_supported`. They can still end such a subscription with `my/cancel`.
 
 ### Autopay
 
@@ -586,7 +588,7 @@ It counts for every period that starts on that day or later. Prices are never ed
 | `plan` | Required | No | Its `slug`. In a reply it is the plan: `id`, `slug`, `name`, `interval`, `calendar_month` and more. |
 | `quantity` | Optional, 1 | No | |
 | `starts_on` | Optional, today | No | It can be in the past or the future |
-| `custom_unit_amount` | Optional | Yes | An agreed price for one, in place of the plan's |
+| `custom_unit_amount` | Optional | No | An agreed price for one, in place of the plan's. To change it later, use `subscription_change`. An edit that sends another value answers 400. |
 | `pay_first` | Optional, `false` | No | It starts when its first invoice is paid. That invoice is issued at once and due today, and closed when it is not paid within 3 days. |
 | `reference`, `detail` | Optional | Yes | Shown on the invoice line. `detail` is an object of at most 4 KB. Customers see both. |
 | `state`, `status` | | | `pending`, `active`, `ended`. `status` can also be `past_due`: an invoice of it is overdue. Filter on `state`. |
@@ -616,8 +618,8 @@ POST /api/billing/subscription_change
 | Field | Create | Notes |
 |---|---|---|
 | `account`, `changes`, `idempotency_key` | Required | A row of `changes` has the `subscription` (its id), and what will be different: `plan` (a slug), `quantity`, `custom_unit_amount` (`null` is the plan's own price), or only `ends` |
-| `when` | Optional | Without it, a dearer plan starts now and the rest with the next period. `next_period` lets all of it wait. `now` also lowers a plan now, and gives back what is left with a credit note. That needs a `reason`, and can wait for a [second approval](#second-approval). |
-| `version` | Optional | From the preview. When something is different by now, it answers 409 `record_changed`. |
+| `when` | Optional | Without it, a dearer plan starts now and the rest with the next period. `next_period` lets all of it wait. `now` also lowers a plan now, and gives back what is left with a credit note. It ends a subscription today, without giving anything back. A lower plan now needs a `reason`, and can wait for a [second approval](#second-approval). |
+| `version` | Optional | From the preview. When something is different by now, it answers 409 `record_changed`. A request that waits for approval fails when something else was planned for its subscriptions since. |
 | `state` | | `unpaid`, `waiting`, `done`, `canceled` |
 | `counts`, `groups` | | How many are in each state, and the same change of many as one row |
 | `credit_amount`, `invoice_id`, `by_customer`, `expires_at` | | What was given back, the bill of an offer to a customer, and until when that can be paid |

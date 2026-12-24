@@ -23,6 +23,8 @@ def load(rows):
         found[item.subscription_id].append(item)
     for row in rows:
         row._kept = found[row.pk]
+        for item in row._kept:
+            item.subscription = row
 
 
 # ---- in force ----

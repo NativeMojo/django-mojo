@@ -124,18 +124,11 @@ def _discounts(account, posted, include_pending, made, day):
 
 
 def _skips(discount, made):
-    """The subscriptions that moved between monthly and yearly after this discount was made,
-    each with the first day it covers no more. Only a percentage without an end stays."""
-    if discount.pk is None or discount.is_standing():
-        return {}
-    found = {}
-    for row in {line.subscription_id: line.subscription for line in made
-                if line.subscription_id}.values():
-        days = [item.bills_from for item in row.kept_changes()
-                if item.is_switch() and item.created > discount.created]
-        if days:
-            found[str(row.pk)] = _iso(min(days))
-    return found
+    """The subscriptions it covers no more, each with the first day of that."""
+    rows = {line.subscription_id: line.subscription for line in made if line.subscription_id
+            and discount.subscription_id in (None, line.subscription_id)}
+    days = {pk: discounts.stops_on(discount, row) for pk, row in rows.items()}
+    return {str(pk): _iso(day) for pk, day in days.items() if day}
 
 
 def choose_shipping(account, invoice, ship_to, **choice):

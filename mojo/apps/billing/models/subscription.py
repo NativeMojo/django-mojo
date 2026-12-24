@@ -4,6 +4,7 @@ from django.db.models import F, OuterRef, Prefetch, Subquery
 from objict import objict
 
 from mojo.models import MojoModel
+from mojo.apps.billing.errors import BillingError
 from .invoice_line import InvoiceLine
 from .revisioned import MONEY, Revisioned, new_uuid
 from .subscription_change_item import KEPT, SubscriptionChangeItem
@@ -51,8 +52,8 @@ class Subscription(Revisioned, MojoModel):
         SEARCH_FIELDS = ["reference", "account__name"]
         JSON_REPLACE_FIELDS = ["detail"]
         NO_SAVE_FIELDS = [
-            "modified", "revision", "account", "plan", "quantity", "state", "starts_on", "ends_on",
-            "period_start", "period_end", "bills_on", "lines", "changes"]
+            "modified", "revision", "account", "plan", "quantity", "custom_unit_amount", "state",
+            "starts_on", "ends_on", "period_start", "period_end", "bills_on", "lines", "changes"]
         GRAPHS = {
             "basic": {
                 "fields": ["id", "uuid", "revision", "account_id", "plan_id", "quantity", "state",
@@ -185,6 +186,12 @@ class Subscription(Revisioned, MojoModel):
         key = inputs.request_key(data.pop("idempotency_key", None))
         data.pop("account")
         return subscriptions.subscribe(account, data.pop("plan", None), key=key, request=request, **data)
+
+    def on_rest_save(self, request, data_dict):
+        # What is billed comes from its changes, so a price that is only edited would not count.
+        if data_dict.get("custom_unit_amount", self.custom_unit_amount) != self.custom_unit_amount:
+            raise BillingError("invalid_field", "Agree on a new price with subscription_change")
+        return super().on_rest_save(request, data_dict)
 
     def _run(self, call, value, *names):
         from mojo.apps.billing.services import attempts, inputs

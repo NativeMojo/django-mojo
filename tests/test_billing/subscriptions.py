@@ -363,13 +363,15 @@ def test_rest(opts):
         got = bt.answer(boss.post("subscription", {**body, "idempotency_key": bt.new_key(), **bad}))
         assert got == (400, "invalid_field"), f"{bad} must be refused, got {got}"
     path = f"subscription/{data['id']}"
-    edited = boss.post(path, {"custom_unit_amount": None, "reference": "K-10", "quantity": 50, "bills_on": None,
+    refused = bt.answer(boss.post(path, {"custom_unit_amount": None, "expected_revision": data["revision"]}))
+    assert refused == (400, "invalid_field"), f"a new price is a change, or it would not be billed: {refused}"
+    edited = boss.post(path, {"custom_unit_amount": 8900, "reference": "K-10", "quantity": 50, "bills_on": None,
                               "expected_revision": data["revision"]}).json["data"]
-    assert (edited["custom_unit_amount"], edited["unit_amount"], edited["reference"], edited["quantity"],
-            edited["bills_on"]) == (None, 9900, "K-10", 2, "2020-01-15"), f"only the price and the names: {edited}"
+    assert (edited["custom_unit_amount"], edited["reference"], edited["quantity"], edited["bills_on"]) == \
+        (8900, "K-10", 2, "2020-01-15"), f"only the names: {edited}"
     event = BillingEvent.objects.filter(account=account).latest("pk")
     assert (event.kind, event.data) == ("subscription.updated", {
-        "fields": ["custom_unit_amount", "reference"], "subscription": data["id"]}), f"{event.kind} {event.data}"
+        "fields": ["reference"], "subscription": data["id"]}), f"{event.kind} {event.data}"
 
     signup = boss.post("subscription", {"account": account.pk, "idempotency_key": bt.new_key(), "plan": plan.slug,
                                         "pay_first": True}).json["data"]

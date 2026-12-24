@@ -42,7 +42,7 @@ class _Undo(Exception):
 
 
 def start(account, changes=None, when=None, reason="", version=None, by_customer=False, key=None,
-          expected_revision=None, request=None, today=None):
+          expected_revision=None, request=None, today=None, replaces=None):
     """Change or end subscriptions of an account. `changes` is a list with for each one its
     `subscription` id and what will be different: `plan` (a slug), `quantity`,
     `custom_unit_amount` (None is the plan's own price), or `ends` as true.
@@ -50,7 +50,8 @@ def start(account, changes=None, when=None, reason="", version=None, by_customer
     A dearer plan starts now and anything else with the next period. With `when` as
     `next_period` all of it waits, and as `now` a lower plan starts now too: a credit note
     gives back what is left of the dearer one, which needs a `reason`. `version` is from
-    `preview`: when the days or amounts are not the same any more, nothing happens.
+    `preview`: when the days or amounts are not the same any more, nothing happens. So it is
+    with `replaces`, the ids of the waiting rows that it may take the place of.
 
     With `by_customer` the subscriptions are named by uuid, and it follows what the business
     lets customers do. Unless its `upgrade_when` is `now`, a dearer plan is an offer then: all
@@ -59,12 +60,12 @@ def start(account, changes=None, when=None, reason="", version=None, by_customer
     through `attempts.run`."""
     return taxes.answer(lambda answered=None: _start(
         account, changes, when, reason, version, by_customer, key, expected_revision, request, today,
-        answered))
+        replaces, answered))
 
 
 @transaction.atomic
 def _start(account, asked, when, reason, version, by_customer, key, expected_revision, request,
-           today, answered):
+           today, replaces, answered):
     asked = _read(asked, by_customer)
     # A request that only ends something goes through also while live billing is not set up.
     is_end = all(values.get("ends") for values in asked.values())
@@ -82,6 +83,8 @@ def _start(account, asked, when, reason, version, by_customer, key, expected_rev
                              answered, request)
     if version is not None and version != now:
         raise BillingError("record_changed", "The days or amounts changed. Look at them again")
+    if replaces is not None and replaces != change.replaces:
+        raise BillingError("record_changed", "Something else was planned for them since")
     ledger.finish(account, "subscription.change_scheduled", fingerprint, key, request, reason=reason,
                   invoice=change.invoice, change=change.pk, counts=change.counts())
     return change
@@ -185,9 +188,9 @@ def _price_now(row, period, currency):
     first day."""
     if period is None:
         return _price(row, currency, row.starts_on)
-    dearer = [item for item in row.kept_changes() if item.bills_from == period.end]
-    if dearer:
-        return dearer[-1].unit_amount
+    before = _in_period(row, period)
+    if before:
+        return before[-1].unit_amount
     return _price(row.terms_on(period.start), currency, period.start)
 
 
@@ -201,7 +204,8 @@ def _item(row, values, waiting, offer, rules):
         raise _Refused("Its first invoice is not paid yet")
     is_set = row.ends_on and not was_ending and not values.get("ends")     # they may end it sooner
     if rules.by_customer and (is_set or waiting and not waiting.change.by_customer):
-        raise _Refused("The business has set what happens next. Ask them")
+        raise _Refused("The business planned a change for it. Cancel it on its own"
+                       if values.get("ends") else "The business has set what happens next. Ask them")
     planned_end = row.ends_on
     if was_ending:                      # this takes its place
         row.ends_on = waiting.old_ends_on
@@ -211,6 +215,11 @@ def _item(row, values, waiting, offer, rules):
         subscription=row, old_ends_on=row.ends_on, old_unit_amount=old_unit, unit_amount=old_unit,
         **{name: getattr(row, name) for name in TERMS},
         **{f"old_{name}": getattr(row, name) for name in TERMS})
+    item._period = period
+    # The next days on which something happens to it. An offer has to be over by then.
+    item._until = min((each for each in (row.bills_on, row.starts_on, period and period.end,
+                                         waiting and waiting.starts_on)
+                       if each and each > today), default=None)
     if values.get("ends"):
         paid_until = max(row.period_end or today, today)
         item.ends = True
@@ -221,7 +230,6 @@ def _item(row, values, waiting, offer, rules):
         return item if waiting or offer else None
     if period and row.ends_on and row.ends_on <= period.end:
         raise _Refused(f"It ends on {row.ends_on}, before another period starts")
-    item._period = period
     _set_days(item, period, rules, currency)
     return item
 
@@ -253,7 +261,8 @@ def _set_days(item, period, rules, currency):
         item.starts_on = item.bills_from = period.end if period else row.starts_on
         item.unit_amount = _price(item, currency, item.bills_from)
         return
-    if not period.is_billed and not rules.is_offer:
+    if not period.is_billed and not rules.is_offer and not any(
+            each.net_amount for each in _in_period(row, period)):
         item.bills_from = today             # the bill of this period has both
         return
     item.bills_from = period.end
@@ -262,19 +271,28 @@ def _set_days(item, period, rules, currency):
     item._is_lower = new < old
 
 
+def _in_period(row, period):
+    """The changes that started in this period and are billed as such from the next one."""
+    return [each for each in row.kept_changes() if each.bills_from == period.end]
+
+
+def _percentages(row, rules):
+    return [each for each in rules.percentages if not discounts.stops_on(each, row)]
+
+
 def _charge(item, period, rules, more):
-    today = rules.today
+    today, percentages = rules.today, _percentages(item.subscription, rules)
     amount = pricing.difference(0, more, 0, today, period.first, period.following, period.end)[0]
     found = pricing.price([{"kind": "subscription", "amount": amount,
                             "subscription": item.subscription_id, "start": today.isoformat()}],
-                          [_percentage(row) for row in rules.percentages])[0]
+                          [_percentage(row) for row in percentages])[0]
     if not found["net"]:
         return
     item.charge_start, item.charge_end = today, period.end
     item.charge_days = pricing.days(period.first, period.following)
     item.list_amount, item.discount_amount, item.net_amount = amount, found["discount"], found["net"]
     item.discounts = [{"key": None, "name": row.name, "amount": share}
-                      for row, share in zip(rules.percentages, found["shares"]) if share]
+                      for row, share in zip(percentages, found["shares"]) if share]
     if not rules.is_offer:
         following = item.subscription.bills_on or period.end
         item.bills_on = following if item.plan.interval == "month" else today
@@ -288,15 +306,16 @@ def _percentage(row):
 
 # ---- a lower plan before the period ends ----
 
-def _give_back(items, rules):
+def _give_back(account, items, rules):
     """Work out what each of these rows gives back, and keep it on the row. Returns what
     goes on credit notes, {invoice: {line: net}}, and [(subscription, why not)].
     pricing.early_downgrade has the rule."""
     subs = [item.subscription_id for item in items]
     lines, notes, refused = {}, {}, []
     for line in InvoiceLine.objects.filter(
-            Q(subscription__in=subs) | Q(change_item__subscription__in=subs),
-            period_end__gt=rules.today).select_related("invoice", "change_item__subscription").annotate(
+            Q(subscription__in=subs) | Q(change_item__subscription__in=subs, change_item__state="started"),
+            invoice__account=account, period_end__gt=rules.today).select_related(
+            "invoice", "change_item").annotate(
             credited_net=Sum("credits__net_amount", default=0),
             credited_tax=Sum("credits__tax_amount", default=0)).order_by("-period_start", "-pk"):
         pk = line.subscription_id or line.change_item.subscription_id
@@ -311,7 +330,7 @@ def _give_back(items, rules):
 
 def _give_back_one(item, lines, rules, notes):
     row, period = item.subscription, item._period
-    before = [each for each in row.kept_changes() if each.bills_from == period.end]
+    before = _in_period(row, period)
     waits = [each for each in reversed(before) if each.bills_on]
     billed = [line for line in lines if not line.is_void and line.invoice.state == "issued"]
     charges = [line for line in billed if line.change_item_id]
@@ -322,22 +341,24 @@ def _give_back_one(item, lines, rules, notes):
         raise _Refused(_why_not(lines))
     unused = [{"net": each.net_amount, "tax": 0, "start": each.charge_start,
                "credited_net": changes.given_back(each), "item": each.pk} for each in waits]
-    for line in charges:        # what was taken off before it was billed counts as given back
-        gone = changes.given_back(line.change_item)
+    kept = {each.pk: each for each in row.kept_changes()}
+    for line in [*charges, *periods]:
+        # What was taken off a difference before it was billed counts as given back.
+        gone = changes.given_back(kept[line.change_item_id]) if line.change_item_id else 0
+        by_changes = sum(credit["net"] for each in kept.values() for credit in each.credits
+                         if credit.get("line") == line.pk)
         unused.append({"net": line.net_amount + gone, "tax": line.tax_amount,
                        "start": line.period_start, "credited_net": line.credited_net + gone,
-                       "credited_tax": line.credited_tax, "line": line})
-    unused += [{"net": line.net_amount, "tax": line.tax_amount, "start": line.period_start,
-                "credited_net": line.credited_net, "credited_tax": line.credited_tax, "line": line}
-               for line in periods]
+                       "credited_tax": line.credited_tax, "line": line,
+                       "lowered_net": line.credited_net - by_changes})
     earlier = [{"net": sum(credit["net"] for credit in each.credits), "start": each.starts_on}
                for each in before if each.credits]
     percent = min(pricing.ALL_BPS, sum(
-        each.percent_bps for each in rules.percentages
+        each.percent_bps for each in _percentages(row, rules)
         if each.subscription_id in (None, row.pk) and (not each.covers or "subscription" in each.covers)))
     shares = pricing.early_downgrade(
         unused, item.quantity * item.unit_amount, percent, rules.today, period.first,
-        period.following, earlier)
+        period.following, earlier, period.end)
     for source, (net, tax) in zip(unused, shares):
         if net and "item" in source:
             item.credits.append({"item": source["item"], "net": net})
@@ -370,6 +391,10 @@ def _rules(account, asked, when, by_customer, today):
         raise BillingError("invalid_field", "when is now or next_period")
     timing = {"now": "now", "next_period": "next"}.get(when) or (
         "next" if issuer.change_timing == "next_period" else "dearer")
+    if by_customer:
+        for values in asked.values():
+            if not (issuer.customer_can_cancel if values.get("ends") else issuer.customer_can_change):
+                raise BillingError("not_supported", "Ask the business to do this")
     found = Plan.objects.filter(
         issuer=issuer, is_active=True,
         slug__in={values["plan"] for values in asked.values() if "plan" in values}
@@ -402,7 +427,7 @@ def _work_out(account, asked, rules):
             items.append(item)
             replaced += [each for each in (waiting, offer) if each]
     lower = [item for item in items if getattr(item, "_is_lower", False)]
-    notes, more = _give_back(lower, rules) if lower else ({}, [])
+    notes, more = _give_back(account, lower, rules) if lower else ({}, [])
     return items, notes, refused + more, replaced
 
 
@@ -427,7 +452,7 @@ def _carry_out(account, asked, rules, reason, answered, request):
 
 def _save(account, asked, rules, reason, answered, request):
     """Returns the change, and its version."""
-    items, notes, refused, _ = _work_out(account, asked, rules)
+    items, notes, refused, replaced = _work_out(account, asked, rules)
     if refused:
         row, why = refused[0]
         more = f", and {len(refused) - 1} more" if len(refused) > 1 else ""
@@ -436,6 +461,7 @@ def _save(account, asked, rules, reason, answered, request):
         raise BillingError("invalid_field", "This would change nothing")
     offers.end_all([item.subscription for item in items], request)
     change, total = _new_change(account, items, rules, reason), None
+    change.replaces = _ids(replaced)
     if _is_offer(items, rules):
         total = _offer(account, change, items, rules, answered, request)
     else:
@@ -443,7 +469,7 @@ def _save(account, asked, rules, reason, answered, request):
             credits.credit(invoice, inputs.text(reason, "reason"), lines=[
                 {"line": pk, "amount": net} for pk, net in lines.items()], request=request)
         changes.apply(account, change, items, rules.today, request)
-    return change, _version(items, total)
+    return change, _version(items, total, change.replaces)
 
 
 def _is_offer(items, rules):
@@ -452,7 +478,7 @@ def _is_offer(items, rules):
 
 def _bill_of(account, items, rules):
     """The bill of an offer and its lines, not saved."""
-    ends = min(item._period.end for item in items if getattr(item, "_period", None))
+    ends = min(item._until for item in items if item._until)
     pay_by = min(dates.utcnow() + OFFER, account.issuer.end_of_day(ends - DAY)).replace(microsecond=0)
     return drafts.build(
         account, made=list(filter(None, map(changes.charge_line, items))), day=rules.today,
@@ -486,9 +512,13 @@ def _can_pay(account, invoice):
         attempts.allowed(invoice, invoice.total_amount))
 
 
-def _version(items, total):
-    """The same for as long as every day and amount is the same."""
-    return hashlib.sha256(json.dumps([total] + [
+def _ids(items):
+    return sorted(item.pk for item in items)
+
+
+def _version(items, total, replaces):
+    """The same for as long as every day and amount is the same, and what it replaces."""
+    return hashlib.sha256(json.dumps([total, replaces] + [
         [item.subscription_id, item.ends, item.plan_id, item.quantity, item.old_unit_amount,
          item.unit_amount, str(item.starts_on), str(item.bills_from), str(item.bills_on),
          item.net_amount, item.credits] for item in items]).encode()).hexdigest()
@@ -531,13 +561,14 @@ def preview(account, changes=None, when=None, by_customer=False, today=None):
         "card_only": bool(due), "expires_at": due and due.pay_by,
         "over_limit": bool(consent and consent.max_amount is not None and any(
             amount > consent.max_amount for _, amount in found.estimates)),
-        "version": None if found.refused else _version(found.items_kept, due and due.total_amount)}
+        "version": None if found.refused else _version(
+            found.items_kept, due and due.total_amount, found.replaces)}
 
 
 def _trial(account, asked, rules):
     """Do it all but for payments, look at what comes of it, and roll it back."""
     found = objict(offer=None, estimates=[], groups=[], before={}, after={}, discounts=[],
-                   replaced=[], refused=[], items_kept=[])
+                   replaced=[], replaces=[], refused=[], items_kept=[])
     try:
         with transaction.atomic():
             account = ledger.lock_account(account.pk)
@@ -551,8 +582,8 @@ def _trial(account, asked, rules):
                            if item.state == "unpaid"}.values():
                 changes.close_offer(change.invoice)
                 ledger.save(change.invoice)
-            found.replaced = changes.groups(replaced)
-            found.discounts = _ended_discounts(account, items)
+            found.replaced, found.replaces = changes.groups(replaced), _ids(replaced)
+            found.discounts = _ended_discounts(account, items, rules)
             change = _new_change(account, items, rules, "")
             if _is_offer(items, rules):
                 _save_unpaid(items)
@@ -596,13 +627,16 @@ def _totals(account, items):
     return before, after
 
 
-def _ended_discounts(account, items):
-    """The discounts that stop for subscriptions that move between monthly and yearly."""
-    moved = {item.subscription_id for item in items if item.is_switch()}
+def _ended_discounts(account, items, rules):
+    """The discounts that stop for subscriptions that move between monthly and yearly. Their
+    names are for staff."""
+    moved = {item.subscription_id: item.bills_from for item in items if item.is_switch()}
     if not moved:
         return []
-    return [{"name": row.name, "percent_bps": row.percent_bps, "fixed_amount": row.fixed_amount,
-             "ends_on": row.ends_on and row.ends_on.isoformat()}
+    first = min(moved.values())
+    return [{**({} if rules.by_customer else {"name": row.name}), "percent_bps": row.percent_bps,
+             "fixed_amount": row.fixed_amount, "ends_on": row.ends_on and row.ends_on.isoformat()}
             for row in Discount.objects.filter(account=account, is_active=True, used_on=None).order_by("pk")
             if not row.is_standing() and (not row.covers or "subscription" in row.covers)
-            and row.subscription_id in (None, *moved)]
+            and row.subscription_id in (None, *moved)
+            and (row.ends_on is None or row.ends_on >= moved.get(row.subscription_id, first))]

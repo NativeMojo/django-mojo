@@ -231,7 +231,8 @@ def test_rebill(opts):
     row = w.subscribe(account, plan, "2037-01-10", reference="K-1")
     item = pending.add_pending(account, "Setup", 700, reason="x")
     w.run(account, "2037-02-01")
-    bill = invoices.issue(drafts.add_line(_bills(account)[0], "Rush", description="Rush", quantity=1, unit_amount=50))
+    bill = invoices.issue(drafts.add_line(_bills(account)[0], "Rush", description="Rush", quantity=1, unit_amount=50,
+                                          kind="subscription"))
     assert bt.refusal(recurring.rebill, bill) == "wrong_state", "only a void one can be billed again"
     invoices.void(bill, "Wrong address")
     type(w.issuer).objects.filter(pk=w.issuer.pk).update(auto_issue_days=0)

@@ -60,13 +60,18 @@ class SubscriptionChange(Revisioned, MojoModel):
 
     def counts(self):
         """How many of its subscriptions are in each state."""
-        states = [item.state for item in self.items.all()]
+        states = [item.state for item in self._rows()]
         return {state: states.count(state) for state in sorted(set(states))}
 
     def groups(self):
         """The same change of many subscriptions as one row."""
         from mojo.apps.billing.services import changes
-        return changes.groups(self.items.all())
+        return changes.groups(self._rows())
+
+    def _rows(self):
+        rows = self.items.all()
+        is_loaded = "items" in getattr(self, "_prefetched_objects_cache", {})      # see for_list
+        return rows if is_loaded else rows.prefetch_related("plan", "old_plan")
 
     def expires_at(self):
         """Until when an offer can be paid."""

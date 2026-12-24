@@ -145,18 +145,23 @@ def credit_share(net, tax, credited_net, credited_tax, ask):
     return amount, max(0, min(back, tax - credited_tax))
 
 
-def early_downgrade(unused, new, percent_bps, on, period_start, period_end, earlier=()):
-    """Credits for a downgrade that staff apply before the period ends.
+def early_downgrade(unused, new, percent_bps, on, period_start, period_end, earlier=(), until=None):
+    """Credits for a downgrade that staff apply before the period ends, or before `until`
+    when only that part of it was billed.
 
     `unused` are the lines that cover the days left, newest first: dicts with
     `net`, `tax`, `start` and what was `credited_net` and `credited_tax` so far.
+    `lowered_net` is the part of it that no downgrade gave back, so it lowers what was paid.
     `earlier` are credits already given for those days: `net` and `start`.
     Returns a (net, tax) pair per line.
     """
+    until = until or period_end
+
     def rest(row):
-        return prorate(row["net"], on, row["start"], period_end)
+        return prorate(row["net"] - row.get("lowered_net", 0), on, row["start"], until)
     owed = sum(rest(row) for row in unused) - sum(rest(row) for row in earlier)
-    ask = max(0, owed - prorate(new - ratio(new, percent_bps, ALL_BPS), on, period_start, period_end))
+    ask = max(0, owed - ratio(new - ratio(new, percent_bps, ALL_BPS), days(on, until),
+                              days(period_start, period_end)))
     credits = []
     for row in unused:
         found = credit_share(row["net"], row["tax"], row.get("credited_net", 0),

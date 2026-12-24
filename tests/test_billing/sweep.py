@@ -17,7 +17,7 @@ EDITABLE = {
                        "unit_amount", "free_over_amount", "min_days", "max_days", "regions",
                        "tax_category", "accounting_code", "is_active"},
     "Plan": {"slug", "name", "description", "tax_category", "accounting_code", "customer_can_choose", "is_active"},
-    "Subscription": {"custom_unit_amount", "reference", "detail"},
+    "Subscription": {"reference", "detail"},
     "Invoice": {"reference", "po_number", "customer_note", "internal_notes",
                 "payment_instructions"},
     "AccountingConnection": {"starts_on", "is_active"},

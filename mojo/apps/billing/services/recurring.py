@@ -217,7 +217,7 @@ def rebill(invoice, key=None, expected_revision=None, request=None):
         return event.invoice
     row = Invoice.objects.get(pk=invoice.pk)
     ledger.check(row, expected_revision, "void")
-    lines = row.lines.filter(kind="subscription").select_related(
+    lines = row.lines.exclude(subscription=None, change_item=None).select_related(
         "subscription__plan", "subscription__account", "change_item__subscription",
         "change_item__plan", "change_item__old_plan").order_by("position")
     made = [line for line in map(_again, lines) if line]

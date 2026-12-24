@@ -242,12 +242,17 @@ def on_my_subscriptions(request):
 @md.requires_auth()
 @billing_errors
 def on_my_cancel(request, uuid):
-    """End a subscription with the period that is paid. Until then `my/change_undo` takes it back."""
+    """End a subscription with the period that is paid. Until then `my/change_undo` takes it
+    back, unless a change by staff waited for it: that one would be gone."""
     row = find(Subscription.objects.filter(account__in=accounts(request, CHANGE)), uuid)
     _allow_end(row.account)
     fresh_auth.require_fresh(request, 900)
     values = _values(request, "reason")
-    if row.is_unpaid_signup():
+    today = row.account.issuer.local_day()
+    if row.ends_on and row.ends_on <= max(row.period_end or today, today):
+        pass                    # it ends then already, or this is a repeat
+    elif row.is_unpaid_signup() or row.changes.filter(
+            state="waiting", change__by_customer=False).exists():
         attempts.run(lambda: subscriptions.cancel(row, request=request, **values))
     else:
         attempts.run(lambda: plan_changes.start(
@@ -266,9 +271,6 @@ def _changing(request):
     account = find(accounts(request, CHANGE).select_related("issuer"), request.DATA.get("account"))
     if not account.issuer.customer_can_change:
         raise BillingError("not_supported", "Ask the business to change this subscription")
-    if any(isinstance(row, dict) and row.get("ends")
-           for row in inputs.rows(request.DATA.get("changes"), "changes")):
-        _allow_end(account)
     return account
 
 
