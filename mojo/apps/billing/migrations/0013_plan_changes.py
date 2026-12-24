@@ -6,6 +6,15 @@ import django.db.models.expressions
 import mojo.apps.billing.models.revisioned
 import mojo.models.rest
 from django.db import migrations, models
+from django.db.models import OuterRef, Subquery
+
+
+def fill_plans(apps, schema_editor):
+    """Until now a subscription kept its plan, so what it has is what its lines were for."""
+    rows = apps.get_model("billing", "Subscription").objects.filter(pk=OuterRef("subscription_id"))
+    apps.get_model("billing", "InvoiceLine").objects.filter(
+        subscription__isnull=False, plan__isnull=True).update(
+        plan=Subquery(rows.values("plan")[:1]), title=Subquery(rows.values("plan__name")[:1]))
 
 
 class Migration(migrations.Migration):
@@ -137,4 +146,5 @@ class Migration(migrations.Migration):
             model_name='subscriptionchangeitem',
             constraint=models.CheckConstraint(condition=models.Q(('discount_amount__gte', 0), ('list_amount__gte', 0), ('net_amount', django.db.models.expressions.CombinedExpression(models.F('list_amount'), '-', models.F('discount_amount'))), ('net_amount__gte', 0)), name='billing_change_net'),
         ),
+        migrations.RunPython(fill_plans, migrations.RunPython.noop),
     ]

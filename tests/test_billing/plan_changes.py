@@ -504,3 +504,18 @@ def test_rest(opts):
     assert bt.refusal(replacements.start, _bills(account)[1], None, None, bt.new_key(), None, None) == "not_supported", \
         "a bill with only a difference on it"
     bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: a line billed before there were plan changes keeps the plan it was for")
+def test_older_lines(opts):
+    from importlib import import_module
+    from django.apps import apps
+    from mojo.apps.billing.models import InvoiceLine
+    w = _world(opts, "chg-old")
+    account, row = _april(w, _calendar(w, 1200, name="Pro"), reference="Desk 1")
+    line = InvoiceLine.objects.get(invoice__account=account)
+    InvoiceLine.objects.filter(pk=line.pk).update(plan=None, title="")
+    import_module("mojo.apps.billing.migrations.0013_plan_changes").fill_plans(apps, None)
+    line = bt.fresh(line)
+    assert (line.plan_id, line.title, line.description) == (row.plan_id, "Pro", "Pro: Desk 1"), \
+        f"it says what it was for: {(line.plan_id, line.title, line.description)}"
