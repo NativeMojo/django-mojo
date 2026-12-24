@@ -103,8 +103,8 @@ POST /api/fileman/file/123
 
 - `image.py` — Pillow-based thumbnails and resizes. Pillow 13 is the lowest
   version allowed: older ones could write past a buffer while shrinking a
-  crafted lossless JPEG (CVE-2026-112403). Pillow 13 refuses that picture, so
-  it gets no smaller copy.
+  crafted lossless JPEG (CVE-2026-112403). Pillow 13 refuses to shrink a large
+  colour one that way, so its thumbnails fail; the square crop is still made.
 - `vector.py` — SVG rasterized to PNG, then handed to the image path. See [SVG rasterization](#svg-rasterization) below.
 - `mesh.py` — STL, 3MF and OBJ 3D models drawn to PNG, then handed to the image path. See [3D model thumbnails](#3d-model-thumbnails-stl-3mf) below.
 - `video.py` — ffmpeg-based thumbnails and transcodes. The mp4 (H.265) runs

@@ -413,6 +413,7 @@ def test_lossless_jpeg(opts):
     """Pillow before 13 writes past its buffer here (CVE-2026-112403, maestro #5141)."""
     from mojo.apps.fileman.renderer.image import ImageRenderer
     from mojo.apps.fileman.services import extract as ex
+    import PIL
     from PIL import Image
 
     grey = _make_file(opts, "grey.jpg", "image/jpeg", "image", _lossless_jpeg(4000, 3400, 1))
@@ -433,6 +434,9 @@ def test_lossless_jpeg(opts):
                            capture_output=True, text=True, timeout=60)
     assert_eq(child.returncode, 0,
               "shrinking a lossless JPEG crashed Pillow: %s" % child.stderr[-300:])
+    # Not every system notices the overwrite, so the version is checked too.
+    assert_true(int(PIL.__version__.split(".")[0]) >= 13,
+                "Pillow %s is older than the fixed 13.0.0" % PIL.__version__)
 
     log = _Log()
     assert_eq(ex.extract(grey, log=log).reason, "error", "the file reader refuses the picture")
