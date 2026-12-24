@@ -29,10 +29,10 @@ def test_whole_way(opts):
         assert url.startswith(f"{PAGE}#"), f"the link is to this server, with the token after the #: {url}"
         assert opts.client.get("/api/billing/pay", headers={"Authorization": ""}).status_code == 200, "the page"
         shown = guest("invoice", url).json["data"]
-        assert (shown["can_pay"], shown["balance_text"]) == (True, "USD 120.00"), f"{shown}"
+        assert (shown["can_pay"], shown["balance_text"]) == (True, "$120.00"), f"{shown}"
         got = try_to_pay(url).json["data"]
         assert set(got) == {"redirect_url", "payment"} and set(got["payment"]) == {
-            "status", "amount", "currency", "transfer"}, f"no id of anything: {got}"
+            "status", "amount", "currency", "method_text", "transfer"}, f"no id of anything: {got}"
         assert (got["payment"]["status"], got["payment"]["amount"]) == ("waiting", 12000), f"{got}"
         attempt = PaymentAttempt.objects.get(invoice=bill)
         assert got["redirect_url"].endswith(attempt.provider_ref) and attempt.source == "guest", "the provider's page"
@@ -40,7 +40,8 @@ def test_whole_way(opts):
         sandbox.complete(attempt.provider_ref, "succeeded")
         PaymentAttempt.objects.filter(pk=attempt.pk).update(checked_at=None)
         assert guest("payment", url).json["data"] == {
-            "status": "cleared", "amount": 12000, "currency": "USD", "transfer": None}, "until the provider says so"
+            "status": "cleared", "amount": 12000, "currency": "USD", "method_text": "Visa ending 4242",
+            "transfer": None}, "until the provider says so"
         shown = guest("invoice", url).json["data"]
         assert (shown["status"], shown["can_pay"]) == ("paid", False) and "Receipt" in shown["html"]["receipt"], \
             f"then there is a receipt: {shown['status']}"

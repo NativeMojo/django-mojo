@@ -7,11 +7,11 @@ import mojo.decorators as md
 from mojo.decorators.limits import check_account_attempt
 from mojo.helpers.request import API_ROOT
 from mojo.apps.billing.errors import billing_errors
-from mojo.apps.billing.services import inputs, links
+from mojo.apps.billing.services import inputs, links, methods, money
 from mojo.apps.billing.services.customer import VIEW, find, invoices
 from .customer import COMMON
 
-PATHS = {name: f"{API_ROOT}/billing/guest/{name}" for name in ("invoice", "pay", "payment")}
+PATHS = {name: f"{API_ROOT}/billing/guest/{name}" for name in ("invoice", "lines", "pay", "payment")}
 HEADERS = {"Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "X-Robots-Tag": "noindex"}
 # Styles are inline because a bill brings its own.
 POLICY = ("default-src 'none'; script-src 'nonce-{}'; style-src 'unsafe-inline'; img-src https:; "
@@ -30,8 +30,11 @@ def on_pay_page(request):
 
 
 def _payment(attempt):
+    transfer, name = attempt.waiting_transfer(), methods.name_of(attempt)
     return {"status": attempt.customer_status(), "amount": attempt.amount,
-            "currency": attempt.currency, "transfer": attempt.waiting_transfer()}
+            "currency": attempt.currency, "method_text": name[:1].upper() + name[1:],
+            "transfer": transfer and {
+                **transfer, "missing_text": money.short(transfer["missing_amount"], attempt.currency)}}
 
 
 @md.POST('guest/invoice')

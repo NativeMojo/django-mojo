@@ -177,7 +177,7 @@ class Invoice(Revisioned, MojoModel):
                     "customer_note", "internal_notes", "payment_instructions"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount"),
                           ("tax_rows", "taxes"), ("first_bill", "replaces"),
-                          ("new_bill", "replaced_by"), ("what_changes", "change")],
+                          ("new_bill", "replaced_by"), ("what_changes", "change"), ("rows", "rows")],
                 "graphs": {"account": "basic", "issuer": "basic", "lines": "default",
                            "allocations": "default", "credit_notes": "basic"}},
             "customer": {
@@ -199,8 +199,9 @@ class Invoice(Revisioned, MojoModel):
                           ("payable_online", "can_pay_online"), ("ways_to_pay", "pay_with"),
                           ("account_uuid", "account"), ("first_page", "replaces"),
                           ("new_page", "replaced_by"),
-                          ("is_held", "needs_approval"), ("charge_day", "charge_on")],
-                "graphs": {"lines": "customer", "credit_notes": "customer"}},
+                          ("is_held", "needs_approval"), ("charge_day", "charge_on"),
+                          ("rows", "lines")],
+                "graphs": {"credit_notes": "customer"}},
         }
 
     def applied_amount(self):
@@ -290,6 +291,11 @@ class Invoice(Revisioned, MojoModel):
         if not self.replaces_id or self.state != "draft":
             return None
         return replacements.outcome(self)
+
+    def rows(self):
+        """Its lines as people read them. Sent to customers as `lines`."""
+        from mojo.apps.billing.services import bill_lines
+        return bill_lines.groups(bill_lines.of(self))
 
     def tax_rows(self):
         """The tax of each name and percent. Sent as `taxes`."""

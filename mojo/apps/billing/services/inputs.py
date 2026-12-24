@@ -56,12 +56,12 @@ def pk(value, name):
     return _whole(value, name)
 
 
-def account(request, model):
+def account(request, model, perms="CREATE_PERMS"):
     """The account named in a create. The framework only checked the group in
     the request, so this checks the permission on the account's own group."""
     from mojo.apps.billing.models import BillingAccount
     row = BillingAccount.get_instance_or_404(pk(request.DATA.get("account"), "account"))
-    model.rest_check_permission_or_raise(request, "CREATE_PERMS", model(account=row))
+    model.rest_check_permission_or_raise(request, perms, model(account=row))
     return row
 
 

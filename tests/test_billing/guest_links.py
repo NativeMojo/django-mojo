@@ -7,7 +7,7 @@ from tests.test_billing import _helpers as bt
 
 LINK_PAGE = bt.PAGE       # stands in for our own page, whose address needs BASE_URL
 GONE = (404, "not_found")
-SHOWN = {"revision", "status", "can_pay", "pay_with", "balance_text", "back", "html"}
+SHOWN = {"revision", "status", "can_pay", "pay_with", "balance_text", "number", "list", "back", "html"}
 
 
 def _link(invoice, **values):
@@ -49,7 +49,7 @@ def test_one_invoice(opts):
     data = got.json["data"]
     assert set(data) == SHOWN and data["back"] is None, f"only these, and no way back was set: {data}"
     assert (data["revision"], data["status"], data["can_pay"], data["pay_with"], data["balance_text"]) == (
-        bt.fresh(bill).revision, "open", False, [], "USD 120.00"), f"this business has no provider: {data}"
+        bt.fresh(bill).revision, "open", False, [], "$120.00"), f"this business has no provider: {data}"
     assert set(data["html"]) == {"invoice", "receipt"} and data["html"]["receipt"] == "", "no receipt before money"
     page = data["html"]["invoice"]
     assert bill.number in page and "ORDER-7" in page and "Customer &lt;b&gt;&amp; Co" in page, "it is the bill"
@@ -153,7 +153,7 @@ def test_pay(opts):
     w.pay(account, 2000, bill)
     link, _ = _link(bill)
     shown, key = links.show(link), bt.new_key()
-    assert (shown["can_pay"], shown["balance_text"], shown["status"]) == (True, "USD 100.00", "part_paid"), f"{shown}"
+    assert (shown["can_pay"], shown["balance_text"], shown["status"]) == (True, "$100.00", "part_paid"), f"{shown}"
     assert bt.refusal(links.pay, link, key, bt.fresh(bill).revision - 1, page=LINK_PAGE) == "record_changed", \
         "the amount on their screen is an old one"
     first, again = _pay(link, bill, key=key), _pay(link, bill, key=key)
@@ -233,7 +233,7 @@ def test_result(opts):
     def status():
         _look(mine)
         got = _guest(opts, "payment", token).json["data"]
-        assert set(got) == {"status", "amount", "currency", "transfer"}, f"{sorted(got)}"
+        assert set(got) == {"status", "amount", "currency", "method_text", "transfer"}, f"{sorted(got)}"
         assert (got["amount"], got["transfer"]) == (100, None), f"{got}"
         return got["status"], links.show(link)["status"], links.show(link)["can_pay"]
     assert bt.answer(_guest(opts, "payment", _link(bill, can_pay=False, minutes=15)[1])) == GONE, \
@@ -250,9 +250,8 @@ def test_result(opts):
     bt.assert_books(account)
 
 
-@th.django_unit_test("pay link: a guest and a printed bill never show which card or bank account paid")
-def test_paid_with_hidden(opts):
-    from mojo.apps.billing.models import Payment
+@th.django_unit_test("pay link: a guest and a printed bill name what paid with its last four, and no more")
+def test_paid_with(opts):
     from mojo.apps.billing.services import attempts, documents
     w = bt.World(opts, "link-paid-with")
     sandbox, group = w.provider(), w.group()
@@ -264,17 +263,16 @@ def test_paid_with_hidden(opts):
     mine = attempts.sync(mine)
     for row in (mine, mine.payment):
         assert (row.paid_with, row.brand, row.last4) == ("card", "visa", "4242"), f"it is kept: {row.brand}"
-        type(row).objects.filter(pk=row.pk).update(brand="BRAND-MARK")
-    assert Payment.objects.get(attempt=mine).brand == "BRAND-MARK", "easy to find in a page"
     _look(mine)
     replies = {name: _guest(opts, name, token) for name in ("invoice", "payment")}
     assert [got.status_code for got in replies.values()] == [200, 200], f"both answer: {replies}"
     texts = {**{name: str(got.response) for name, got in replies.items()}, "print": str(documents.render(bt.fresh(bill)))}
     for what, text in texts.items():
-        found = [word for word in ("BRAND-MARK", "last4", "paid_with") if word in text]
+        assert "Visa ending 4242" in text, f"{what} must say what paid: {text}"
+        found = [word for word in ("last4", "paid_with", mine.payment.uuid, mine.provider_ref) if word in text]
         assert not found, f"{what} shows {found}"
     row = see.get(f"my/invoice/{bill.uuid}").json["data"]["payments"][0]
-    assert (row["paid_with"], row["brand"], row["last4"]) == ("card", "BRAND-MARK", "4242"), \
+    assert (row["paid_with"], row["brand"], row["last4"]) == ("card", "visa", "4242"), \
         f"the signed-in customer sees it on their own bill: {row}"
 
 
@@ -305,13 +303,14 @@ def test_transfer(opts):
     assert (got["redirect_url"], got["payment"]["status"]) == (None, "awaiting_transfer"), f"sent nowhere: {got}"
     assert _guest(opts, "pay", token, **asked).json["data"] == got, "a double click gets the same"
     mine = PaymentAttempt.objects.get(invoice=bill, status="action_required")
-    assert got["payment"]["transfer"] == mine.waiting_transfer(), f"and told where the details are: {got}"
+    assert got["payment"]["transfer"] == {**mine.waiting_transfer(), "missing_text": "$50.00"}, \
+        f"and told where the details are: {got}"
     sandbox.fund(mine.customer.provider_ref, 2000)
     attempts.sync(mine)
     got = _guest(opts, "payment", token).json["data"]
     assert (got["status"], got["transfer"]["missing_amount"]) == ("awaiting_transfer", 3000), f"{got}"
     assert got["transfer"]["url"].startswith("https://") and set(got["transfer"]) == {
-        "url", "waits_until", "missing_amount"}, f"their own has the details: {got}"
+        "url", "waits_until", "missing_amount", "missing_text"}, f"their own has the details: {got}"
     assert (mine.customer.is_guest, theirs.customer.is_guest) == (True, False), "each has its own"
     assert [sandbox.payment(one.provider_ref).guest for one in (mine, theirs)] == [True, False], \
         "and the provider is told who is a guest"

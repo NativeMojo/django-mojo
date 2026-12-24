@@ -1,5 +1,3 @@
-from django.db.models import BigIntegerField
-
 import mojo.decorators as md
 from mojo.apps.account.services import fresh_auth
 from mojo.db.pinning import use_primary
@@ -11,6 +9,7 @@ from mojo.apps.billing.services import (
     subscriptions, taxes)
 from mojo.apps.billing.services.customer import (
     CHANGE, PAY, VIEW, accounts, chosen, find, invoices, overview)
+from .bill_lines import paging, texts
 
 # Every customer action may carry these two, also where they change nothing.
 COMMON = ("idempotency_key", "expected_revision")
@@ -18,8 +17,7 @@ COMMON = ("idempotency_key", "expected_revision")
 
 def _page(request, rows, model, ready=list, **more):
     """`ready` gets the rows of the page, to add what their graph needs."""
-    start = min(max(request.DATA.get_typed("start", 0, int), 0), BigIntegerField.MAX_BIGINT)
-    size = min(max(request.DATA.get_typed("size", 10, int), 1), 100)
+    start, size = paging(request)
     return {"status": True, "count": rows.count(), "start": start, "size": size,
             "data": model.queryset_to_dict(
                 ready(rows.order_by("-id")[start:start + size]), "customer"), **more}
@@ -233,9 +231,26 @@ def on_my_autopay_change(request):
 @md.requires_auth()
 @billing_errors
 def on_my_subscriptions(request):
-    rows = Subscription.objects.filter(
-        account__in=chosen(request, VIEW, request.DATA.get("account")))
+    """`open=1` leaves out those that ended. `ids_only=1` answers with the IDs of all that were
+    found, for a page that lets a person choose them all."""
+    rows = subscriptions.search(
+        Subscription.objects.filter(account__in=chosen(request, VIEW, request.DATA.get("account"))),
+        **texts(request, plan="plan", text="search"))
+    if request.DATA.get_typed("open", False, bool):
+        rows = rows.exclude(state="ended")
+    if request.DATA.get_typed("ids_only", False, bool):
+        found = list(rows.order_by("-id").values_list("uuid", flat=True))
+        return {"status": True, "count": len(found), "data": found}
     return _page(request, Subscription.for_list(rows), Subscription)
+
+
+@md.GET('my/subscription_groups')
+@md.requires_auth()
+@billing_errors
+def on_my_subscription_groups(request):
+    """The same as a row for each plan and price, for an account that has many."""
+    account = find(accounts(request, VIEW).select_related("issuer"), request.DATA.get("account"))
+    return {"status": True, "data": subscriptions.groups(account)}
 
 
 @md.POST('my/cancel/<str:uuid>')

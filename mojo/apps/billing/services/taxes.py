@@ -34,11 +34,11 @@ def _category(line, issuer):
     is the business's, but not for shipping: a tax service knows what shipping is."""
     if line.kind == pricing.SHIPPING:
         return line.tax_category
-    source = _plan(line) or line
+    source = plan_of(line) or line
     return source.tax_category or issuer.default_tax_category
 
 
-def _plan(line):
+def plan_of(line):
     """What a line for a period, or for a change of plan, was billed for."""
     return line.plan or line.subscription and line.subscription.plan
 
@@ -181,8 +181,8 @@ def apply(invoice, lines, asked, answers):
     reset(invoice, lines)
     rows, parts = {line.position: line for line in lines}, []
     for line in lines:
-        if _plan(line):                 # it may have been corrected since
-            line.tax_category = _plan(line).tax_category
+        if plan_of(line):                 # it may have been corrected since
+            line.tax_category = plan_of(line).tax_category
     for position, reason in asked.known.items():
         rows[position].zero_tax_reason = reason
     for part, answer in zip(asked.parts, answers):

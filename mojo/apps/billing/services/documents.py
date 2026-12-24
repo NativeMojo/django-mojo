@@ -6,11 +6,13 @@ add the next version and raise VERSION, so that an old invoice keeps its look.
 import datetime
 
 from django.template.loader import render_to_string
+from objict import objict
 
+from mojo.apps.billing.models import PaymentAttempt
 from mojo.apps.billing.models.payment import METHODS
-from mojo.apps.billing.services import pricing, taxes
+from mojo.apps.billing.services import bill_lines, methods, pricing, taxes
 
-VERSION = 2
+VERSION = 3
 
 
 def render(invoice):
@@ -31,11 +33,19 @@ def taken_off(invoice):
             "paid_amount": found[False], "closed_amount": invoice.written_off_amount}
 
 
+def listed(invoice):
+    """See bill_lines.about. A bill from before version 3 shows each line."""
+    return bill_lines.about(bill_lines.of(invoice)) if invoice.template_version > 2 else None
+
+
 def values(invoice):
     """What was agreed comes from the invoice's own copies, never from the account
-    or the issuer. Total less credited, goodwill, paid and closed is the balance."""
+    or the issuer. Total less credited, goodwill, paid and closed is the balance.
+    `on_its_way` is not in any of these yet."""
     issuer = invoice.issued_by_profile
-    lines = list(invoice.lines.all())
+    lines = list(bill_lines.of(invoice))
+    is_old = invoice.template_version < 3
+    subscriptions = None if is_old else bill_lines.about(lines)
     paid = [row for row in invoice.customer_payments() if row["method_kind"] != "goodwill"]
     color = issuer.get("brand_color", "")
     return {
@@ -54,7 +64,9 @@ def values(invoice):
                     "address": _address(invoice.bill_to["address"]),
                     "tax_number": invoice.bill_to.get("tax_number", "")},
         "ship_to": _address(invoice.ship_to), "shipping_name": invoice.shipping_label(),
-        "lines": [_line(row) for row in lines if row.kind != pricing.SHIPPING],
+        "lines": [_line(row) for row in lines if row.kind != pricing.SHIPPING] if is_old else [
+            _row(row) for row in bill_lines.groups(lines) if row["kind"] != pricing.SHIPPING],
+        "subscriptions": subscriptions and subscriptions["count"],
         "subtotal_amount": invoice.subtotal_amount, "discount_amount": invoice.discount_amount,
         "shipping_list_amount": sum(
             row.list_amount for row in lines if row.kind == pricing.SHIPPING),
@@ -64,8 +76,11 @@ def values(invoice):
         "total_amount": invoice.total_amount,
         **taken_off(invoice), "balance_amount": invoice.balance_amount,
         "payments": [{"received_on": datetime.date.fromisoformat(row["received_on"]),
-                      "method": dict(METHODS)[row["method_kind"]], "amount": row["amount"]}
-                     for row in paid],
+                      "method": dict(METHODS)[row["method_kind"]], "amount": row["amount"],
+                      "name": _name(objict(row), dict(METHODS)[row["method_kind"]])} for row in paid],
+        "on_its_way": [{"received_on": invoice.issuer.local_day(row.created), "amount": row.amount,
+                        "name": _name(row, "Online")} for row in PaymentAttempt.objects.filter(
+                            invoice=invoice, status="submitted").order_by("pk")],
         "credit_notes": [{"number": row.number, "issued_on": row.issued_on,
                           "tax_amount": row.tax_amount, "total_amount": row.total_amount,
                           "customer_note": row.customer_note}
@@ -84,6 +99,24 @@ def _line(row):
             "list_amount": row.list_amount, "discount_amount": row.discount_amount,
             "net_amount": row.net_amount, "tax_amount": row.tax_amount,
             "tax_percent": row.tax_percent if taxes.is_taxed(row) else ""}
+
+
+def _row(row):
+    """The same of a row for many. The price is what one costs in these days, and None when
+    that is no whole amount."""
+    period = row["period_start"] and {
+        "first": datetime.date.fromisoformat(row["period_start"]),
+        "last": datetime.date.fromisoformat(row["period_end"]) - datetime.timedelta(days=1)}
+    return {"description": row["description"], "period": period, "quantity": row["quantity"],
+            "unit_amount": row["each_amount" if row["is_part"] else "unit_amount"],
+            **{name: row[name] for name in (
+                "list_amount", "discount_amount", "net_amount", "tax_amount", "tax_percent")}}
+
+
+def _name(payment, otherwise):
+    """What it was made with, such as `Visa ending 4242`."""
+    name = methods.name_of(payment) or otherwise
+    return name[:1].upper() + name[1:]
 
 
 def _address(value):

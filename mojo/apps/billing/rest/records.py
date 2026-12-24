@@ -5,7 +5,7 @@ from mojo.apps.billing.models import (
     IssuerProfile, Payment, PaymentAttempt, PendingItem, Plan, ProviderEvent, ShippingOption,
     Subscription, SubscriptionChange)
 from mojo.apps.billing.models.invoice import PRICED
-from mojo.apps.billing.services import inputs, invoices, plan_changes, plans, shipping
+from mojo.apps.billing.services import inputs, invoices, plan_changes, plans, shipping, subscriptions
 
 
 @md.URL('issuer')
@@ -126,6 +126,15 @@ def on_attempt(request, pk=None):
 @billing_errors
 def on_provider_event(request, pk=None):
     return ProviderEvent.on_rest_request(request, pk)
+
+
+@md.GET('subscription_groups')
+@md.requires_auth()
+@billing_errors
+def on_subscription_groups(request):
+    """The subscriptions of one account, as a row for each plan and price."""
+    return {"status": True, "data": subscriptions.groups(
+        inputs.account(request, Subscription, "VIEW_PERMS"))}
 
 
 @md.URL('subscription_change')

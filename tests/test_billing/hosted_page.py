@@ -83,20 +83,21 @@ def test_back(opts):
 
 @th.django_unit_test("pay page: a button for each way to pay, and a bank transfer stays on the page")
 def test_transfer(opts):
-    details = {"url": "https://pay.example.com/details", "waits_until": "2027-01-15", "missing_amount": 123450}
+    details = {"url": "https://pay.example.com/details", "waits_until": "2027-01-15", "missing_amount": 123450,
+               "missing_text": "$1,234.50"}
     waiting = {"status": "awaiting_transfer", "amount": 123450, "currency": "USD", "transfer": details}
     started = [200, {"status": True, "data": {"payment": waiting, "redirect_url": None}}]
     for ways, before, after in ((["card", "bank_debit"], ["pay"], None), ([], [], None),
                                 (["card", "bank_transfer"], ["pay", "transfer"], ["pay"]),
                                 (["bank_transfer"], ["transfer"], [])):
-        bill = {"pay_with": ways, "balance_text": "USD 1,234.50"}
+        bill = {"pay_with": ways, "balance_text": "$1,234.50"}
         shown = _press(opts, bill=bill)
         assert (shown["buttons"], shown["says"]) == (before, ""), f"{ways}: {shown}"
         if after is None:
             continue
         for name, buttons in (("pressed", ["transfer"]), ("the link opened again", [])):
             shown = _press(opts, *buttons, bill=bill, reply=started, payment=waiting)
-            assert shown["says"] == "Waiting for your bank transfer. Still missing: USD 1,234.50. See the bank details", \
+            assert shown["says"] == "Waiting for your bank transfer. Still missing: $1,234.50. See the bank details", \
                 f"{ways}, {name}: {shown}"
             assert shown["link"] == [details["url"], "_blank"], f"the details open beside this page: {shown}"
             assert shown["buttons"] == after and shown["went"] == [], \
@@ -110,3 +111,57 @@ def test_transfer(opts):
     assert [one["transfer"] for one in sent] == [True, True, False, True], f"each button asks for its own way: {sent}"
     keys = [one["idempotency_key"] for one in sent]
     assert keys[0] == keys[1] and len(set(keys)) == 3, f"without an answer the same try is sent again: {keys}"
+
+
+def _lines(count, title="Pro"):
+    return [{"name": f"{title} {number}", "title": title, "note": f"number {number}", "amount_text": "$12.00"}
+            for number in range(1, count + 1)]
+
+
+LIST = {"count": 14, "lines": 15, "period": "1 February 2037 to 28 February 2037", "titles": ["Pro", "Zoo"]}
+
+
+@th.django_unit_test("pay page: the list of what is on the bill opens over it, in pages, and Back closes it")
+def test_list(opts):
+    lines = _lines(12) + _lines(3, "Zoo")
+    shown = _press(opts, bill={"list": LIST})
+    assert shown["list"] is None and shown["asked"] == [], f"nothing is asked before it opens: {shown}"
+    shown = _press(opts, "all", bill={"list": LIST}, lines=lines)
+    assert shown["asked"] == [{"search": "", "title": "", "start": 0, "size": 10}], f"{shown['asked']}"
+    rows = shown["list"].pop("rows")
+    assert (len(rows), rows[0]) == (10, ["Pro 1number 1", "$12.00"]), f"{rows}"
+    assert shown["list"] == {
+        "title": "14 subscriptions", "about": "Invoice INV-1, 1 February 2037 to 28 February 2037",
+        "plans": ["All plans", "Pro", "Zoo"], "says": "", "typed": "", "range": "1 to 10 of 15 lines",
+        "buttons": ["next"]}, f"{shown['list']}"
+    assert shown["focus"] == "list_title", "a screen reader starts at the top of the list"
+    shown = _press(opts, "all", "next", bill={"list": {**LIST, "lines": 14}}, lines=lines[:14])
+    assert (shown["list"]["range"], len(shown["list"]["rows"]), shown["list"]["buttons"]) == (
+        "11 to 14 of 14", 4, ["previous"]), f"the last page: {shown['list']}"
+    for presses, expected in ((["next next"], ("11 to 14 of 14", ["previous"])),
+                              (["next", "previous previous"], ("1 to 10 of 14", ["next"]))):
+        shown = _press(opts, "all", *presses, bill={"list": {**LIST, "lines": 14}}, lines=lines[:14])["list"]
+        assert (shown["range"], shown["buttons"]) == expected, f"pressed twice is once: {shown}"
+    shown = _press(opts, "all", "next", "bill_back", bill={"list": LIST}, lines=lines)
+    assert shown["list"] is None and shown["focus"] == "all", f"Back shows the bill, where they were: {shown}"
+    assert shown["buttons"] == ["pay"], f"and they can still pay: {shown}"
+
+
+@th.django_unit_test("pay page: the list can be searched, says when nothing matches, and can be downloaded")
+def test_list_search(opts):
+    values = {"bill": {"list": LIST}, "lines": _lines(12) + _lines(3, "Zoo")}
+    shown = _press(opts, "all", "next", {"search": " zoo "}, **values)
+    assert [row[1] for row in shown["list"]["rows"]] == ["$12.00"] * 3, f"{shown['list']}"
+    assert shown["asked"][-1] == {"search": "zoo", "title": "", "start": 0, "size": 10}, "from the first page again"
+    shown = _press(opts, "all", {"plan": "Pro"}, {"search": "zoo"}, **values)
+    assert (shown["list"]["rows"], shown["list"]["says"], shown["list"]["range"]) == (
+        [], "Nothing matches. Clear the search", ""), f"{shown['list']}"
+    shown = _press(opts, "all", {"plan": "Pro"}, {"search": "zoo"}, "again", **values)
+    assert (len(shown["list"]["rows"]), shown["list"]["says"], shown["list"]["typed"]) == (10, "", ""), \
+        f"all of them again: {shown['list']}"
+    shown = _press(opts, "all", lost=1, **values)
+    assert shown["list"]["says"] == "There was no answer. Check your connection and try again. Try again", \
+        f"{shown['list']}"
+    assert len(_press(opts, "all", "again", lost=1, **values)["list"]["rows"]) == 10, "and it does"
+    shown = _press(opts, "all", {"search": "zoo"}, "download", **values)
+    assert (shown["went"], shown["asked"][-1]) == (["INV-1.csv"], {"download_format": "csv"}), f"all, as a file: {shown}"

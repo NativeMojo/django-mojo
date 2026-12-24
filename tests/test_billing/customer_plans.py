@@ -324,3 +324,56 @@ def test_overview(opts):
     attempts.sync(debit)
     assert (read()["balance_amount"], read()["overdue_amount"]) == (250, 0), "what is on its way is not late"
     assert Invoice.objects.filter(account=account, state="draft").count() == 1, "reading makes no invoice"
+
+
+@th.django_unit_test("customer plans: many subscriptions are a row for each plan and price, and can be found")
+def test_groups(opts):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from mojo.apps.billing.services import plan_changes, subscriptions
+    w = bt.World(opts, "plan-rows")
+    group, other = w.group(), w.group()
+    account, theirs = w.account(group), w.account(other)
+    today = w.issuer.local_day().isoformat()
+    pro, basic = w.plan(1200, name="Pro"), w.plan(600, name="Basic")
+    rows = [w.subscribe(account, pro, today, reference=f"Harbor {number}", detail={"serial_number": f"A-{number}"})
+            for number in range(5)]
+    rows += [w.subscribe(account, basic, today, quantity=3, reference="Zoo"),
+             w.subscribe(account, pro, today, custom_unit_amount=1000, reference="Agreed")]
+    gone = w.subscribe(account, basic, today, reference="Gone")
+    w.subscribe(theirs, pro, today, reference="Harbor other")
+    w.run(account, today)
+    type(gone).objects.filter(pk=gone.pk).update(state="ended")
+    plan_changes.start(account, [{"subscription": row.pk, "plan": basic.slug} for row in rows[:2]], when="next_period",
+                       key=bt.new_key())
+    plan_changes.start(account, [{"subscription": rows[2].pk, "ends": True}], key=bt.new_key())
+    caller, staff = w.signed_in(w.member(group, SEE)), w.staff("view_billing")
+    expected = [
+        {"plan": {"slug": plan.slug, "name": plan.name}, "interval": "month", "unit_amount": price, "currency": "USD",
+         "count": count, "quantity": quantity, "amount": price * quantity, "ending": ending, "changing": changing}
+        for plan, price, count, quantity, ending, changing in (
+            (basic, 600, 1, 3, 0, 0), (pro, 1200, 5, 5, 1, 2), (pro, 1000, 1, 1, 0, 0))]
+    got = caller.get("my/subscription_groups", account=account.uuid)
+    assert got.json["data"] == expected, f"{got.json}"
+    assert staff.get("subscription_groups", account=account.pk).json["data"] == expected, "the same for staff"
+    assert w.signed_in(w.member(group, "view_billing")).get(
+        "subscription_groups", account=account.pk).status_code == 200, "and for staff of the group"
+    assert bt.answer(caller.get("my/subscription_groups", account=theirs.uuid)) == (404, "not_found"), "not of others"
+    for who, one in (("a customer", caller), ("staff of another", w.signed_in(w.member(other, "view_billing")))):
+        got = one.get("subscription_groups", account=account.pk)
+        assert got.status_code == 403, f"{who}: {got.status_code}"
+    with CaptureQueriesContext(connection) as queries:
+        subscriptions.groups(bt.fresh(account))
+    assert len(queries) < 8, f"not one query for each: {len(queries)}"
+
+    def found(**values):
+        got = caller.get("my/subscriptions", account=account.uuid, **values).json
+        assert got["count"] == len(got["data"]), f"{values}: {got}"
+        return {row if isinstance(row, str) else row["reference"] for row in got["data"]}
+    assert found(search="harbor") == {f"Harbor {number}" for number in range(5)}, "by its name"
+    assert found(search="a-3") == {"Harbor 3"} and found(search="basic") == {"Zoo", "Gone"}, "its facts, or its plan"
+    assert found(search="serial number a-3") == {"Harbor 3"}, "a fact in the words that the bill's list has"
+    assert found(plan=basic.slug, open=1) == {"Zoo"}, "without what ended"
+    assert found(plan=pro.slug, search="harbor", ids_only=1) == {str(row.uuid) for row in rows[:5]}, "all to choose"
+    got = caller.get("my/subscriptions", search="harbor", ids_only=1).json
+    assert got["count"] == 5, f"never those of another customer: {got}"

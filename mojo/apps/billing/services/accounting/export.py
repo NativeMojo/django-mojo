@@ -30,10 +30,7 @@ def _cell(name, value, currency):
         return ""
     if name in AMOUNTS:
         return money.plain(value, currency)
-    # A spreadsheet would run a text that starts like this as a formula.
-    if name != "quantity" and value.startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
-        return f"'{value}"
-    return value
+    return value if name == "quantity" else money.cell(value)
 
 
 class CsvExport(AccountingConnector):

@@ -219,9 +219,9 @@ def test_shapes(opts):
     assert full["bill_to"] == {"name": "Customer", "address": {}, "email": "ap@example.com", "tax_number": ""}, \
         f"and so is the customer: {full['bill_to']}"
     assert set(full["lines"][0]) == {
-        "kind", "title", "description", "quantity", "unit_amount", "list_amount", "discount_amount",
-        "waived_amount", "net_amount", "tax_amount", "tax_name", "tax_percent", "zero_tax_reason", "detail",
-        "period_start", "period_end"}, f"line fields: {sorted(full['lines'][0])}"
+        "row", "kind", "title", "description", "count", "quantity", "unit_amount", "each_amount", "interval",
+        "is_part", "list_amount", "discount_amount", "waived_amount", "net_amount", "tax_amount", "tax_name",
+        "tax_percent", "zero_tax_reason", "detail", "period_start", "period_end"}, f"line fields: {sorted(full['lines'][0])}"
     assert set(full["payments"][0]) == {"uuid", "status", "amount", "currency", "method_kind", "paid_with", "brand",
                                         "last4", "received_on"}, "payment fields"
     assert [full["payments"][0][name] for name in ("paid_with", "brand", "last4")] == ["", "", ""], \

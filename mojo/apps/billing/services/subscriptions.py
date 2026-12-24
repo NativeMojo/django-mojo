@@ -4,11 +4,12 @@ Every call runs under the account lock, see ledger.py. Which day the next period
 billed is worked out by `ledger.recount_subscription`.
 """
 from django.db import transaction
+from django.db.models import Q
 
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Invoice, InvoiceLine, Plan, Subscription
 from mojo.apps.billing.services import (
-    changes, drafts, inputs, invoices, ledger, offers, plans, pricing, taxes)
+    bill_lines, changes, drafts, inputs, invoices, ledger, offers, plans, pricing, taxes)
 
 MONTHS = {"month": 1, "year": 12}
 
@@ -17,6 +18,36 @@ def whole_period(terms, day):
     """The first day of the month or year that has `day` in it, and of the next one."""
     base = terms.base.replace(day=1) if terms.plan.calendar_month else terms.base
     return pricing.anchors(base, MONTHS[terms.plan.interval], day)
+
+
+def groups(account):
+    """The subscriptions of an account that did not end, as a row for each plan and price of
+    today. `ending` and `changing` are how many of them have such a day."""
+    found, today = {}, account.issuer.local_day()
+    rows = Subscription.for_list(Subscription.objects.filter(account=account).exclude(state="ended"))
+    for row in rows.order_by("plan__name", "plan", "pk"):
+        amount = plans.unit_price(row, account.currency, today)
+        group = found.setdefault((row.plan_id, amount), {
+            "plan": {"slug": row.plan.slug, "name": row.plan.name}, "interval": row.plan.interval,
+            "unit_amount": amount, "currency": account.currency, "count": 0, "quantity": 0, "amount": 0,
+            "ending": 0, "changing": 0})
+        group["count"] += 1
+        group["quantity"] += row.quantity
+        group["amount"] += row.quantity * (amount or 0)
+        group["ending"] += row.ends_on is not None
+        group["changing"] += any(not item.ends for item in row._next)
+    return list(found.values())
+
+
+def search(rows, plan=None, text=None):
+    """Those of one plan, or with this text in their name, their facts or the name of the plan."""
+    if plan:
+        rows = rows.filter(plan__slug=plan)
+    if text:
+        told = [pk for pk, detail in rows.values_list("pk", "detail")
+                if text.lower() in bill_lines.facts_of(detail).lower()]
+        rows = rows.filter(Q(reference__icontains=text) | Q(plan__name__icontains=text) | Q(pk__in=told))
+    return rows
 
 
 def make_line(row, start, until=None):

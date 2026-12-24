@@ -31,6 +31,11 @@ def plain(amount, currency):
     return _format(amount, currency)
 
 
+def cell(text):
+    """Text for a spreadsheet, which would run one that starts like this as a formula."""
+    return f"'{text}" if text.startswith(("=", "+", "-", "@", "\t", "\r", "\n")) else text
+
+
 def short(amount, currency):
     """For people, in an email: `$1,234.50`, or `CAD 1,234.50`."""
     sign, amount = "−" if amount < 0 else "", abs(amount)

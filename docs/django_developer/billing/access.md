@@ -100,6 +100,8 @@ def on_payment(request, pk=None):
 
 `preview` and `options` are not records, so they check for themselves: the caller must be signed in and allowed to create an invoice on the named account. `options` is how staff of one group, or its key, find a plan or a shipping option they cannot list. It shows only what that account can use today.
 
+`invoice_lines/<id>` needs what reading that invoice needs, and `subscription_groups` what reading the subscriptions of the named account needs.
+
 There is no endpoint for totals. The standard lists add up: `GET /api/billing/invoice?_mode=...`, see the [REST API](../../web_developer/billing/README.md#totals). It covers only what the caller can read.
 
 `accounting/export`, `accounting/summary` and `accounting/missing` are not records either. They cover the whole business, so they need `view_billing` or `manage_billing` globally (`@md.requires_global_perms`). A group's staff and its key use the ordinary lists and their downloads. The books of an issuer that is switched off can still be read.
@@ -273,7 +275,7 @@ The customer handlers read the person's own membership row, or the key's own per
 
 Whoever holds the link can use it, without signing in. How to make one is in [calls.md](calls.md#pay-links-and-printed-bills).
 
-- The link shows and pays **one** issued invoice. It never shows other invoices, saved methods or account details beyond that invoice. The answers hold no `id` and no `uuid`, and not the customer's billing email.
+- The link shows and pays **one** issued invoice. It never shows other invoices, saved methods or account details beyond that invoice. It does show what is on the bill, so also what paid it, such as "Visa ending 4242", and the list of each subscription with its `reference` and the facts in `detail`. The answers hold no `id` and no `uuid`, and not the customer's billing email.
 - The token has 256 random bits. Only its hash is stored. It expires, can be revoked, and stops when the invoice is void. After payment it shows the receipt until it expires.
 - A link that was emailed also stops when its address is no longer one of the account's billing addresses. This is checked each time it is used.
 - The token travels in the URL fragment and is posted in the request body, so it stays out of server logs, referrers and analytics. The page takes it out of the address bar. No link is made while `MOJO_SENSITIVE_BODY_PATHS` does not cover the billing path.

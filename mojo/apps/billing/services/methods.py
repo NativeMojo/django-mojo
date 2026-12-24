@@ -19,7 +19,7 @@ CARDS = {"amex": "American Express", "diners": "Diners Club", "jcb": "JCB", "uni
 
 def kind_of(row):
     """What a payment was made with, or a saved method is: `card`, `bank` or empty."""
-    found = getattr(row, "paid_with", "") or getattr(row, "kind", "")
+    found = getattr(row, "paid_with", "") or getattr(row, "kind", "") or ""
     return "bank" if found.startswith("bank") else "card" if found == "card" else ""
 
 

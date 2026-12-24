@@ -60,7 +60,7 @@ def find(token):
         expires_at__gt=dates.utcnow(), invoice__state="issued").first()
     if link is None or (link.recipient and link.recipient.lower() not in {
             email.lower() for email in accounts.recipients(link.invoice.account)}):
-        raise BillingError("not_found", "This link no longer works. Ask for a new one.")
+        raise BillingError("not_found", "This link no longer works. Ask the sender for a new one.")
     return link
 
 
@@ -73,7 +73,8 @@ def show(link):
     pay_with = invoice.ways_to_pay(own_page=True) if link.can_pay else []
     return {"revision": invoice.revision, "status": invoice.page_status(),
             "can_pay": bool(pay_with), "pay_with": pay_with,
-            "balance_text": money.text(invoice.balance_amount, invoice.currency),
+            "balance_text": money.short(invoice.balance_amount, invoice.currency),
+            "number": invoice.number, "list": documents.listed(invoice),
             "back": {"url": invoice.back_url, "label": invoice.back_label or "Back"}
             if invoice.back_url else None,
             "html": html}

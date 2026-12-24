@@ -118,10 +118,11 @@ def test_graphs(opts):
                "provider", "provider_id", "provider_ref", "accounting_code",
                "tax_provider", "tax_status", "tax_problem", "tax_warning", "tax_facts", "tax_fingerprint",
                "tax_tried_at", "tax_part", "tax_line_ref", "zero_tax_reason", "tax_category"}
-    for model in (BillingAccount, Invoice, InvoiceLine, CreditNote, PaymentAttempt, PaymentMethod,
-                  Plan, Subscription, SubscriptionChange):
+    for model in (BillingAccount, Invoice, CreditNote, PaymentAttempt, PaymentMethod, Plan, Subscription,
+                  SubscriptionChange):
         assert "customer" in model.RestMeta.GRAPHS, f"{model.__name__} needs a customer graph"
     assert "customer_detail" in Invoice.RestMeta.GRAPHS, "Invoice needs a customer_detail graph"
+    assert "customer" not in InvoiceLine.RestMeta.GRAPHS, "customers get rows of lines, see services.bill_lines"
     for model in _models():
         for graph, spec in model.RestMeta.GRAPHS.items():
             if graph.startswith("customer"):

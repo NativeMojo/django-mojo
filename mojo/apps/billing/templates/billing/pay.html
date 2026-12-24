@@ -1,6 +1,7 @@
 {% comment %}
 The page behind every pay link and print link. It holds no customer data: the
-script posts the token after the # and puts in the bill the server drew.
+script posts the token after the # and puts in the bill the server drew. The list of
+its subscriptions is a page of its own, and then `main` is `listing`.
 Nothing may be written into the style or script element. The paths are in a
 json_script block.
 {% endcomment %}<!DOCTYPE html>
@@ -17,21 +18,44 @@ body{margin:0;background:#e5e7eb;color:#111827;font:16px/1.5 system-ui,-apple-sy
 main{max-width:820px;margin:0 auto;padding:0 0 40px}
 [hidden]{display:none!important}
 #bar{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:12px 0;background:#e5e7eb}
-#back{display:flex;align-items:center;gap:8px;min-height:44px;max-width:100%;margin-right:auto;padding:0 8px;border-radius:8px;color:inherit;font-weight:600;text-decoration:none;overflow-wrap:anywhere}
-#back:hover span+span{text-decoration:underline}
+#back,#bill_back{display:flex;align-items:center;gap:8px;min-height:44px;max-width:100%;margin-right:auto;padding:0 8px;border-radius:8px;color:inherit;font-weight:600;text-decoration:none;overflow-wrap:anywhere}
+#bill_back{border:0;background:none;text-align:left}
+#back:hover span+span,#bill_back:hover span+span{text-decoration:underline}
 #views{display:flex;flex:1;gap:8px}
 button{min-height:44px;padding:0 16px;border:1px solid #9ca3af;border-radius:8px;background:#fff;color:#111827;font:inherit;font-weight:600;cursor:pointer}
 button[aria-pressed=true]{border-color:#111827;box-shadow:inset 0 0 0 1px #111827}
-#back:focus-visible,button:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
+#back:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
 button:disabled{opacity:.6;cursor:default}
-#pay,#pay[hidden]+#transfer{min-width:200px;border-color:var(--brand);background:var(--brand);color:var(--on-brand)}
+button.main{min-width:200px;border-color:var(--brand);background:var(--brand);color:var(--on-brand)}
 #say{margin:0 0 12px;padding:12px 16px;border-left:4px solid var(--brand);background:#fff}
 #say:empty{display:none}
 #say.alone{margin:64px 0 12px;text-align:center;border:0}
 #again{display:block;margin:0 auto}
+main.listing :is(#back,#views,#print,#pay,#transfer,#say,#bill),main:not(.listing) :is(#bill_back,#download,#list){display:none!important}
+#list{padding:36px 40px;border-top:6px solid var(--brand);background:#fff;font-size:15px;overflow-wrap:anywhere}
+#list h1,#list p{margin:0}
+#list h1{font-size:26px;line-height:1.2;outline:0}
+#find{display:grid;grid-template-columns:2fr 1fr;gap:12px;margin:20px 0 14px}
+#find label{min-width:0;font-size:13px;color:#4b5563}
+#find :is(input,select){display:block;width:100%;min-height:42px;margin-top:6px;padding:9px 12px;border:1px solid #c3cad5;border-radius:8px;background:#fff;color:#111827;font:inherit;font-size:14px}
+#list table{width:100%;border-collapse:collapse}
+#list th{padding:8px 0;border-bottom:2px solid #111827;font-size:13px;text-align:left}
+#list td{padding:10px 0;border-bottom:1px solid #d1d5db;vertical-align:top}
+#list th+th,#list td+td{padding-left:16px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#list small{display:block;font-size:13px;color:#4b5563}
+#list_say{padding:30px 0;text-align:center}
+#list_say:empty{display:none}
+#list_say button{min-height:0;padding:4px 0;border:0;background:none;color:#2f6bdf;text-decoration:underline}
+#turn{display:flex;align-items:center;gap:8px;margin-top:14px}
+#turn small{margin-right:auto}
+#turn button{font-size:13px}
 @media (max-width:480px){
 #bar{padding:12px}
-#pay,#transfer{flex:1 0 200px;min-height:52px;font-size:18px}
+#back,#bill_back,#pay,#transfer{flex:1 0 100%}
+#views,#views button,#print,#download{flex:1 0 auto}
+#pay{min-height:52px;font-size:18px}
+#list{padding:20px 16px;font-size:16px}
+#find :is(input,select){font-size:16px}
 #say{margin:0 12px 12px}
 #say.alone{margin:64px 12px 12px}
 }
@@ -39,12 +63,13 @@ button:disabled{opacity:.6;cursor:default}
 @media print{
 body{background:none}
 main{max-width:none;padding:0}
-#bar,#say,#again{display:none!important}
+#bar,#say,#again,#find,#turn button{display:none!important}
+#list{padding:0;border:0}
 }
 </style>
 </head>
 <body>
-<main>
+<main id="page">
 <div id="bar" hidden>
 <a id="back" hidden><span aria-hidden="true">&larr;</span><span id="back_label"></span></a>
 <div id="views">
@@ -52,12 +77,32 @@ main{max-width:none;padding:0}
 <button id="receipt" type="button">Receipt</button>
 </div>
 <button id="print" type="button">Print</button>
-<button id="pay" type="button"></button>
 <button id="transfer" type="button">Pay by bank transfer</button>
+<button id="pay" type="button" class="main"></button>
+<button id="bill_back" type="button"><span aria-hidden="true">&larr;</span><span id="bill_name"></span></button>
+<button id="download" type="button">Download list</button>
 </div>
 <p id="say" class="alone" role="status">Loading</p>
 <button id="again" type="button" hidden>Try again</button>
 <div id="bill"></div>
+<section id="list" aria-labelledby="list_title">
+<h1 id="list_title" tabindex="-1"></h1>
+<p id="list_about"></p>
+<div id="find">
+<label>Find<input id="search" type="search" placeholder="Name or number" autocomplete="off"></label>
+<label>Plan<select id="plan"></select></label>
+</div>
+<table id="table" hidden>
+<thead><tr><th>Name</th><th>Before tax</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<p id="list_say" role="status"></p>
+<div id="turn" hidden>
+<small id="range" role="status"></small>
+<button id="previous" type="button">Previous</button>
+<button id="next" type="button">Next</button>
+</div>
+</section>
 <noscript>This page needs JavaScript.</noscript>
 </main>
 {{ paths|json_script:"paths" }}
@@ -92,16 +137,20 @@ main{max-width:none;padding:0}
   }
 
   // Throws with `code`, or without one when there was no answer.
-  async function post(path, values) {
+  async function send(path, values) {
     const reply = await fetch(path, {
       method: "POST", credentials: "omit", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({token, ...values}),
     });
+    if (reply.ok) return reply;
     const answer = await reply.json().catch(() => ({}));
-    if (reply.ok && answer.status) return answer.data;
     const problem = new Error(answer.error || "");
     problem.code = reply.status < 500 && (answer.error_code || reply.status);
     throw problem;
+  }
+
+  async function post(path, values) {
+    return (await (await send(path, values)).json()).data;
   }
 
   function explain(problem) {
@@ -120,12 +169,15 @@ main{max-width:none;padding:0}
       const value = paper.style.getPropertyValue(color);
       if (value) document.documentElement.style.setProperty(color, value);
     }
+    const all = at("bill").querySelector(".full button");
+    if (all) all.addEventListener("click", () => { history.pushState({list: true}, ""); listing(true); });
   }
 
   function payable(yes) {
     const ways = yes ? bill.pay_with : [];
     at("pay").hidden = !ways.some((way) => way !== "bank_transfer");
     at("transfer").hidden = !ways.includes("bank_transfer");
+    at("transfer").className = at("pay").hidden ? "main" : "";
     at("pay").disabled = at("transfer").disabled = false;
     at("pay").textContent = "Pay " + bill.balance_text;
   }
@@ -138,6 +190,7 @@ main{max-width:none;padding:0}
       for (const id of ["views", "print", "pay", "transfer"]) at(id).hidden = true;
       at("bar").hidden = at("back").hidden;
       at("bill").textContent = "";
+      listing(false);
       at("again").hidden = Boolean(problem.code) && problem.code !== 429;
       say(explain(problem), true);
       return false;
@@ -163,17 +216,12 @@ main{max-width:none;padding:0}
   async function waitForTransfer(payment) {
     if (!await load()) return;
     at("transfer").hidden = true;
-    // As many decimals as the server wrote. A browser has other rules for some currencies.
-    const digits = (bill.balance_text.split(".")[1] || "").length;
-    const missing = (payment.transfer.missing_amount / 10 ** digits).toLocaleString(
-      "en", {minimumFractionDigits: digits, maximumFractionDigits: digits});
     const link = document.createElement("a");
     link.setAttribute("href", payment.transfer.url);
     link.target = "_blank";
     link.rel = "noopener";
     link.textContent = "See the bank details";
-    say("Waiting for your bank transfer. Still missing: " + payment.currency + " " + missing + ".",
-      false, link);
+    say("Waiting for your bank transfer. Still missing: " + payment.transfer.missing_text + ".", false, link);
   }
 
   // Ask how the payment went. Nothing in this page decides that.
@@ -182,10 +230,11 @@ main{max-width:none;padding:0}
     payable(false);
     say("Checking your payment");
     for (;;) {
-      let status = "waiting";
+      let status = "waiting", method = "";
       try {
         const payment = await post(paths.payment);
         status = payment.status;
+        method = payment.method_text;
         // It takes days. The tab remembers it, so a reload shows this again.
         if (status === "awaiting_transfer") return waitForTransfer(payment);
       } catch (problem) {
@@ -194,7 +243,7 @@ main{max-width:none;padding:0}
       if (status !== "waiting") keep.drop(TRIED);
       if (status === "cleared") return load("Thank you. Your payment arrived.");
       if (status === "pending") return load();
-      if (status === "failed") return load("The payment did not go through. You can try again.");
+      if (status === "failed") return load((method || "The payment") + " did not go through. You can try again.");
       if (status === "canceled") return load("Nothing was paid. You can try again.");
       if (status === "returned") return load("The bank took the payment back. You can pay again.");
       if (Date.now() >= until) break;
@@ -232,9 +281,115 @@ main{max-width:none;padding:0}
     }
   }
 
+  // ---- the list of its subscriptions ----
+
+  const SIZE = 10;
+  let from = 0, asks = 0, typing = null, waits = false;
+
+  function listing(yes) {
+    const was = at("page").className === "listing";
+    if (was === yes) return;
+    at("page").className = yes ? "listing" : "";
+    if (!yes) {
+      const all = at("bill").querySelector(".full button");
+      if (all) all.focus();
+      return;
+    }
+    at("bill_name").textContent = "Invoice " + bill.number;
+    at("list_title").textContent = bill.list.count + " subscriptions";
+    at("list_about").textContent = "Invoice " + bill.number + ", " + bill.list.period;
+    at("plan").replaceChildren(...["", ...bill.list.titles].map((title) => {
+      const option = document.createElement("option");
+      option.value = title;
+      option.textContent = title || "All plans";
+      return option;
+    }));
+    clear();
+    window.scrollTo(0, 0);
+    at("list_title").focus();
+  }
+
+  function clear() {
+    at("search").value = at("plan").value = "";
+    find();
+  }
+
+  function find() {
+    clearTimeout(typing);
+    from = 0;
+    fill();
+  }
+
+  function tell(text, press, call) {
+    at("list_say").textContent = text;
+    if (!press) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = press;
+    button.addEventListener("click", call);
+    at("list_say").append(" ", button);
+  }
+
+  function element(name, text, inside) {
+    const made = document.createElement(name);
+    made.textContent = text;
+    if (inside) made.append(inside);
+    return made;
+  }
+
+  async function fill() {
+    const mine = ++asks;        // what was typed later may be answered earlier
+    waits = true;
+    if (at("table").hidden) tell("Loading");
+    let got = null, problem = null;
+    try {
+      got = await (await send(paths.lines, {
+        search: at("search").value.trim(), title: at("plan").value, start: from, size: SIZE})).json();
+    } catch (one) {
+      problem = one;
+    }
+    if (mine !== asks) return;
+    waits = false;
+    at("table").hidden = at("turn").hidden = !got || !got.count;
+    if (problem) return tell(explain(problem), "Try again", fill);
+    if (!got.count) return tell("Nothing matches.", "Clear the search", clear);
+    tell("");
+    at("rows").replaceChildren(...got.data.map((row) => {
+      const line = element("tr", "", element("td", row.name, row.note && element("small", row.note)));
+      line.append(element("td", row.amount_text));
+      return line;
+    }));
+    at("range").textContent = from + 1 + " to " + (from + got.data.length) + " of " + got.count
+      + (bill.list.lines === bill.list.count ? "" : " lines");
+    at("previous").disabled = !from;
+    at("next").disabled = from + SIZE >= got.count;
+  }
+
+  function turn(by) {
+    if (waits) return;      // pressed twice
+    from += by;
+    fill();
+  }
+
+  async function download() {
+    at("download").disabled = true;
+    try {
+      const file = URL.createObjectURL(await (await send(paths.lines, {download_format: "csv"})).blob());
+      const link = document.createElement("a");
+      link.setAttribute("href", file);
+      link.download = bill.number + ".csv";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(file), 60000);
+    } catch (problem) {
+      tell(explain(problem));
+    }
+    at("download").disabled = false;
+  }
+
   async function start() {
     if (!token) return say("Open the link in your email again.", true);
     if (!await load()) return;
+    if (bill.list && history.state && history.state.list) listing(true);
     if (keep.get(TRIED)) return follow();
     // A transfer from a link takes days, so this may be another tab or device.
     const payment = await post(paths.payment).catch(() => null);
@@ -247,6 +402,13 @@ main{max-width:none;padding:0}
   at("pay").addEventListener("click", () => pay(false));
   at("transfer").addEventListener("click", () => pay(true));
   at("again").addEventListener("click", start);
+  at("bill_back").addEventListener("click", () => history.back());
+  at("download").addEventListener("click", download);
+  at("search").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(find, 250); });
+  at("plan").addEventListener("change", find);
+  at("previous").addEventListener("click", () => turn(-SIZE));
+  at("next").addEventListener("click", () => turn(SIZE));
+  window.addEventListener("popstate", (event) => listing(Boolean(bill && bill.list && event.state && event.state.list)));
   window.addEventListener("hashchange", () => location.reload());
   window.addEventListener("pageshow", (event) => { if (event.persisted) location.reload(); });
   start();

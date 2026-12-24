@@ -94,8 +94,8 @@ def _lines(groups, currency, tax_amount, total_amount, before=()):
 
 
 def _bill_rows(invoice):
-    rows = _lines(bill_lines.groups(invoice.lines.select_related("plan").order_by("position")),
-                  invoice.currency, invoice.tax_amount, invoice.total_amount)
+    rows = _lines(bill_lines.groups(bill_lines.of(invoice)), invoice.currency, invoice.tax_amount,
+                  invoice.total_amount)
     less = documents.taken_off(invoice)
     names = (("Credit notes", less["credited_amount"]),
              (f"Credit from {invoice.issued_by_profile['name']}", less["goodwill_amount"]),

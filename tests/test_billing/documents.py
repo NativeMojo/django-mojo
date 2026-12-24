@@ -67,6 +67,26 @@ def _taxed(w):
     return bt.fresh(bill)
 
 
+def _many(w):
+    """Four subscriptions on one bill: two alike, one more with a part month, and one alone."""
+    from mojo.apps.billing.models import CreditNote, Invoice, Payment
+    from mojo.apps.billing.services import credits, discounts, invoices, subscriptions
+    account = w.account(name="Customer & Co", mode="test", billing_address={
+        "line1": "Unit 3", "city": "Northville", "region": "NO", "postal_code": "10001", "country": "XA"})
+    pro, basic = (w.plan(price, name=name, calendar_month=True) for price, name in ((1200, "Pro"), (610, "Basic & more")))
+    discounts.add_discount(account, name="Partner", percent_bps=1000, reason="x")
+    rows = [w.subscribe(account, plan, start, reference=name) for name, plan, start in (
+        ("Harbor 1", pro, "2037-02-01"), ("Harbor 2", pro, "2037-02-01"), ("Harbor 3", pro, "2037-01-20"),
+        ("Zoo <1>", basic, "2037-02-01"))]
+    bill = invoices.issue(subscriptions.bill(account, rows, datetime.date(2037, 2, 1)))
+    Invoice.objects.filter(pk=bill.pk).update(issued_on="2037-02-01", due_on="2037-02-15", supplied_on="2037-02-01")
+    credits.credit(bill, "x", [{"line": bill.lines.first().pk, "amount": 100}], customer_note="Closed for a day")
+    CreditNote.objects.filter(invoice=bill).update(issued_on="2037-02-05")
+    paid = w.pay(account, 1000, bill, method_kind="bank", received_on="2037-02-07")
+    Payment.objects.filter(pk=paid.pk).update(method_kind="card", paid_with="card", brand="visa", last4="4242")
+    return bt.fresh(bill)
+
+
 def _check_page(version, bill):
     from mojo.apps.billing.models import Invoice
     from mojo.apps.billing.services import documents
@@ -85,6 +105,11 @@ def test_version_one(opts):
 @th.django_unit_test("printed invoice: version 2 is exactly the stored page, with two rates and a reverse charge")
 def test_version_two(opts):
     _check_page(2, _taxed(_world(opts, "doc-two", tax="fixed", **TAX)))
+
+
+@th.django_unit_test("printed invoice: version 3 is exactly the stored page, with many subscriptions as one row")
+def test_version_three(opts):
+    _check_page(3, _many(_world(opts, "doc-three", tax="fixed", **TAX)))
 
 
 @th.django_unit_test("printed invoice: the tax of each line, of each rate, and in another currency")
@@ -118,7 +143,7 @@ def test_no_tax(opts):
         {"region": "XB", "name": "VAT", "percent": "0", "zero_reason": "zero_rated"}])
     zero, exempt = (documents.render(bt.fresh(invoices.issue(w.draft(w.account(billing_address={"country": country}))))
                                      )["invoice"].partition("</style>")[2] for country in ("XB", "XC"))
-    assert "VAT 0%" in zero and "Tax 0%: USD 0.00" in zero, f"a rate of 0 is shown: {zero}"
+    assert "VAT 0%" in zero and "Tax 0%: $0.00" in zero, f"a rate of 0 is shown: {zero}"
     assert "tax" not in exempt.lower(), f"a place where the business is not registered is not: {exempt}"
 
 
@@ -161,6 +186,7 @@ def test_values(opts):
     assert set(got) == {
         "number", "status", "is_test", "currency", "issued_on", "due_on", "po_number", "reference",
         "customer_note", "payment_instructions", "business", "bill_to", "ship_to", "shipping_name", "lines",
+        "subscriptions", "on_its_way",
         "tax_date", "tax_amount", "taxes", "tax_notes", "tax_converted",
         "subtotal_amount", "discount_amount", "shipping_list_amount", "shipping_amount", "total_amount",
         "credited_amount", "goodwill_amount", "paid_amount", "closed_amount", "balance_amount", "payments",
@@ -172,7 +198,7 @@ def test_values(opts):
         "bill_to": {"name", "address", "tax_number"},
         "lines": {"description", "period", "quantity", "unit_amount", "list_amount", "discount_amount", "net_amount",
                   "tax_amount", "tax_percent"},
-        "payments": {"received_on", "method", "amount"},
+        "payments": {"received_on", "method", "name", "amount"},
         "credit_notes": {"number", "issued_on", "tax_amount", "total_amount", "customer_note"}}, f"{inside}"
     for private in ("ap@example.com", bill.uuid, bill.account.uuid, "-BOOKS"):
         assert private not in str(got), f"a printed page would have {private}"
@@ -226,7 +252,7 @@ def test_amounts(opts):
 def test_currencies_and_periods(opts):
     from mojo.apps.billing.services import documents, invoices, subscriptions
     w = _world(opts, "doc-money")
-    for currency, text in (("USD", "USD 1,234.56"), ("JPY", "JPY 123,456"), ("KWD", "KWD 123.456")):
+    for currency, text in (("USD", "$1,234.56"), ("JPY", "JPY 123,456"), ("KWD", "KWD 123.456")):
         bill = w.issued(w.account(w.group(), currency=currency), 123456)
         page = documents.render(bt.fresh(bill))["invoice"]
         assert page.count(text) == 6, f"{currency}: {page.count(text)} times {text}"

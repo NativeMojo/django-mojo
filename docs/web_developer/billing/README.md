@@ -6,9 +6,9 @@ Billing accounts, plans and subscriptions, invoices, discounts, shipping, tax, c
 
 | For | Endpoints |
 |---|---|
-| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `refund`, `credit_refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`credit_refund/preview`](#credit-and-refund-in-one-step), [`tax_exemption`, `tax_record`](#tax), [`transfer/<id>`](#bank-transfers), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
-| Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/transfer/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
-| Whoever has a pay link | [`pay`, `guest/invoice`, `guest/pay`, `guest/payment`](#pay-by-link) |
+| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `refund`, `credit_refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`invoice_lines/<id>`, `subscription_groups`](#many-subscriptions-on-one-bill), [`credit_refund/preview`](#credit-and-refund-in-one-step), [`tax_exemption`, `tax_record`](#tax), [`transfer/<id>`](#bank-transfers), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
+| Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/invoice_lines/<uuid>`, `my/subscription_groups`](#many-subscriptions-on-one-bill), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/transfer/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
+| Whoever has a pay link | [`pay`, `guest/invoice`, `guest/lines`, `guest/pay`, `guest/payment`](#pay-by-link) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
 
 Everything marked **Later** is a design contract and does not exist yet. Online payment works with live money too, but has been tried in test mode only.
@@ -100,7 +100,7 @@ Needs a signed-in person, or a group API key that holds the permission. The serv
 
 - These four need `view_account_billing` on the caller's own membership of the group, or on the group's API key. A person's own account needs no permission. Staff permissions do not open these endpoints. A caller with nothing to see gets an empty list.
 - Being a member of a parent group does not show a child group's bills. Add the person to the child group.
-- On a list, only `start`, `size` (at most 100, default 10), `account` and `open` are read. `graph`, `sort`, `search`, filters and `download_format` have no effect.
+- On these lists, only `start`, `size` (at most 100, default 10), `account` and `open` are read. `graph`, `sort`, `search`, filters and `download_format` have no effect.
 
 ### What customers see
 
@@ -112,11 +112,11 @@ This is the complete list. Anything else is staff only.
 - **Full invoice**: the list fields plus `account` (its `uuid`), `subtotal_amount`, `discount_amount`, `shipping_amount`, `credited_amount`, `paid_amount`, `po_number`, `reference`, `bill_to` (`name`, `address`, `email`, `tax_number`), `ship_to` (an address, or `{}`), `shipping_name` (empty without shipping), `issuer` (`name`, `address`, `email`, `timezone`, `logo_url`, `brand_color`, `footer`, and `tax_ids`, a list of `name` and `value`; an older invoice can lack the last four, and `bill_to` its `tax_number`), `pay_by` (the bill of an [offer](#change-a-plan): when it is over, or `null`), `taxes` (one row for each rate: `name`, `percent`, `taxable_amount`, `amount`), `tax_notes` (texts to print, such as that the customer accounts for the tax), `customer_note`, `payment_instructions`, `lines`, `payments`, `credit_notes`, `replaces` and `replaced_by` (`uuid` and `number` of the invoice whose place this one took, or that took its place, or `null`), `can_pay_online`, `pay_with` (how the balance can be [paid online](#pay-an-invoice-online) now), `transfer` (the bank transfer it waits for, or `null`), `refunds`, `is_disputed` (the customer's bank has an open dispute about a payment on it)
 - **Transfer**: `url` (the provider's page with the bank details), `waits_until` (a date), `missing_amount` (all of it, or what a transfer that arrived was short of). See [Bank transfers](#bank-transfers).
 - **Refund**: `amount`, `currency`, `status`, `created`, of the online payments started for this invoice, or made together with a credit note of it. One that still waits for returned goods is not shown. On `action_required`, tell the customer to look for an email that asks for their bank details. `submitted` is on its way, `succeeded` sent, `failed` did not arrive.
-- **Line**: `kind`, `title`, `description`, `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `tax_amount`, `tax_name`, `tax_percent` (text such as `8.25`), [`zero_tax_reason`](#tax) (why it has no tax, or empty), `detail`, `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`)
+- **Line**: a row of the bill. Many subscriptions with the same plan, price, days and tax are one: "150 × Pro, $12.00 each". `row` (its number), `kind`, `title` ("Pro"), `description` (the text to show), `count` (how many subscriptions, and 1 on a row that is for none, such as setup work), `quantity` (all of them together, as text such as `150` or `1.5`), `unit_amount` (the price for a whole period), `each_amount` (what one cost in these days, or `null` when that is no whole amount), `interval` (`month`, `year` or empty), `is_part` (less than a whole period), `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `tax_amount`, `tax_name`, `tax_percent` (text such as `8.25`), [`zero_tax_reason`](#tax) (why it has no tax, or empty), `detail` (empty when `count` is above 1), `period_start`, `period_end` (the first day it covers, and the first day after it, or `null`). The rows add up to the bill. [Each subscription](#many-subscriptions-on-one-bill) has a list of its own.
 - **Credit note**: `number`, `issued_on`, `tax_amount` (the part of the total that is tax), `total_amount`, `customer_note`
 - **Payment on an invoice**: `uuid`, `status`, `amount` (what it pays on this invoice), `currency`, `method_kind`, `paid_with`, `brand`, `last4`, `received_on`. They add up to `paid_amount`. A returned payment is not listed. `method_kind` `goodwill` is credit from the business. Do not show it as money the customer paid. `card` always came through the provider.
 - **Online payment**: `uuid`, `status`, `amount`, `currency`, `transfer`, `paid_with`, `brand`, `last4`
-- `paid_with`, `brand` and `last4` say what an online payment was made with, saved or not. `paid_with` is `card` ("Visa ending 4242"), `bank_debit` ("Bank account ending 6789"), `bank_transfer` ("Bank transfer") or empty. `brand` is the card's brand or the bank's name as the provider writes it, such as `visa`, so make the first letter a capital. Each can be empty: then leave out that part. On an online payment they are empty until the customer has chosen, and there already while a bank debit is on its way. A [pay link](#pay-by-link) and a printed bill never show them.
+- `paid_with`, `brand` and `last4` say what an online payment was made with, saved or not. `paid_with` is `card` ("Visa ending 4242"), `bank_debit` ("Bank account ending 6789"), `bank_transfer` ("Bank transfer") or empty. `brand` is the card's brand or the bank's name as the provider writes it, such as `visa`, so make the first letter a capital. Each can be empty: then leave out that part. On an online payment they are empty until the customer has chosen, and there already while a bank debit is on its way. A printed bill and the page behind a [pay link](#pay-by-link) show them too, so whoever holds the link sees "Visa ending 4242".
 - **Saved method**: `uuid`, `kind` (`card`, `bank`, `other`), `brand`, `last4`, `exp_month`, `exp_year`, `is_default`, `needs_action`
 - **Subscription** and **autopay**: [below](#subscriptions)
 
@@ -134,6 +134,32 @@ This is the complete list. Anything else is staff only.
 The amounts add up like this: `subtotal_amount - discount_amount + shipping_amount + tax_amount = total_amount`, and `balance_amount = total_amount - credited_amount - paid_amount`, less anything the business has written off. A void invoice owes nothing. A `waived_amount` above zero is shipping that became free.
 
 An invoice with `mode` `test` is not a real bill. Mark it clearly.
+
+### Many subscriptions on one bill
+
+An account can have hundreds of subscriptions. Its bill has a row for each kind, and these have each of them, for when someone opens it.
+
+| Endpoint | Needs | Returns |
+|---|---|---|
+| `GET /api/billing/my/invoice_lines/<invoice uuid>` | What `my/invoice` needs | A list of what is on the bill |
+| `GET /api/billing/invoice_lines/<invoice id>` | `view_billing`, as for the invoice | The same for staff, with the ids in `line` and `subscription` |
+| `POST /api/billing/guest/lines` | The `token` of a [pay link](#pay-by-link) in the body | The same as for the customer |
+| `GET /api/billing/my/subscription_groups?account=<uuid>` | `view_account_billing` | What the account has now, as a row for each plan and price |
+| `GET /api/billing/subscription_groups?account=<id>` | `view_billing` | The same for staff |
+
+What the first three take, all optional:
+
+| Parameter | Meaning |
+|---|---|
+| `search` | A part of the name, the plan or a fact in `detail` |
+| `title` | Only those with this `title` |
+| `row` | Only those of one row of the bill, by its number |
+| `start`, `size` | The page: at most 100, 10 without it |
+| `download_format=csv` | A spreadsheet of all that was found, in place of a page |
+
+An entry has `row`, `name` (what the subscription was called when it was billed), `title`, `facts` ("serial number 9001", from `detail`), `note` (the plan and the facts in one text, with the days when it is a part period, or when the subscription has more than one whole period on the bill), `detail`, `quantity` (text), `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `tax_amount`, `period_start`, `period_end`, `currency` and `amount_text` (`net_amount` as `$12.00`). They are in the order of their names, with 2 before 10. A subscription with a part month and the next month on one bill has two. What is not for a subscription, such as setup work, is on the bill and not in this list.
+
+A row of `subscription_groups` has `plan` (`slug`, `name`), `interval`, `unit_amount` (today's price of one), `currency`, `count` (subscriptions), `quantity`, `amount` (all of them for one period), and how many are `ending` and `changing`. While a plan has no price yet, because it starts later, `unit_amount` is `null` and `amount` 0. It leaves out those that ended. To open one, ask [`my/subscriptions`](#subscriptions) with the `account`, its `plan` and `open=1`. Two rows of one plan, at two prices, open the same list.
 
 ### Pay an invoice online
 
@@ -345,7 +371,7 @@ GET /api/billing/my/transfer/<invoice uuid>
 
 | Endpoint | Permission | Purpose |
 |---|---|---|
-| `GET /api/billing/my/subscriptions` | `view_account_billing` | Subscriptions, newest first. `account=<uuid>` narrows it to one account. |
+| `GET /api/billing/my/subscriptions` | `view_account_billing` | Subscriptions, newest first. `account=<uuid>` narrows it to one account, `plan=<slug>` to one plan, `search` to a part of the `reference`, a fact or the plan's name, and `open=1` to those that did not end. With `ids_only=1` it answers with the `uuid` of all that were found, not a page: for "Select all 150". |
 | `POST /api/billing/my/cancel/<subscription uuid>` | `change_account_plan` | End one |
 
 | Field | Notes |
@@ -487,12 +513,15 @@ The page itself is `GET /api/billing/pay` and the same for everyone. It reads th
 
 | Endpoint | Body | Returns |
 |---|---|---|
-| `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `pay_with`, `balance_text` (such as `USD 120.00`), `back`, and `html` with `invoice` and `receipt` |
-| `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision`, and `transfer` to pay by [bank transfer](#bank-transfers) | `redirect_url` and `payment` (`status`, `amount`, `currency`, `transfer`). Always the full balance. |
-| `POST /api/billing/guest/payment` | `token` | `status`, `amount`, `currency` and `transfer` of the last payment started from a link to this invoice. A link that only prints answers 404. |
+| `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `pay_with`, `balance_text` (such as `$120.00`), `number`, `list`, `back`, and `html` with `invoice` and `receipt` |
+| `POST /api/billing/guest/lines` | `token`, and what to look for | [Each subscription](#many-subscriptions-on-one-bill) on the invoice |
+| `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision`, and `transfer` to pay by [bank transfer](#bank-transfers) | `redirect_url` and `payment` (`status`, `amount`, `currency`, `method_text`, `transfer`). Always the full balance. |
+| `POST /api/billing/guest/payment` | `token` | `status`, `amount`, `currency`, `method_text` and `transfer` of the last payment started from a link to this invoice. A link that only prints answers 404. |
 
 - `html` is ready to show and safe to put in a page. It brings its own styles. `receipt` is empty until money was paid. While a [bank transfer](#bank-transfers) is expected, `invoice` starts with a sentence that says so, whoever chose it. It is not printed. `guest/payment` has the details, only of one that was started from a link. Ask it once when your page opens, so that someone who comes back finds them again.
 - `pay_with` is as on the [full invoice](#pay-an-invoice-online). It is empty, and `can_pay` is `false`, when the link cannot pay.
+- `list` is `null` when the bill shows all there is. Otherwise it is what a page needs to offer the list: `count` (subscriptions), `lines` (entries in the list), `period` (a text) and `titles` (to choose from). `html` then has a button in an element with the class `full`. It does nothing by itself: open your list when it is pressed.
+- `method_text` is what they paid with, such as "Visa ending 4242", or empty. `transfer` also has `missing_text`, such as `$49,975.00`.
 - `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, an autopay charge without a result yet, and a payment that waits for a person.
 - `back` is a link to the project's own page, `{"url": "https://shop.example.com/#/orders/7", "label": "Back to your order"}`, or `null`. Only the project's server [can set it](../../django_developer/billing/calls.md#a-way-back-to-your-pages). Show it before and after paying, so that people can leave your page.
 - `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again and show it.
@@ -750,7 +779,8 @@ Read only:
 | `autopay_state` | Empty, `held` (waits for the customer's approval), `approved`, or `failed` (autopay gave up) |
 | `remind_on` | The day of the next reminder, or `null` |
 | `replaces`, `replaced_by`, `change` | For [an updated invoice](#an-updated-invoice). On one invoice. A list has `replaces_id`. |
-| `lines`, `allocations`, `credit_notes` | On one invoice, not in a list |
+| `lines`, `allocations`, `credit_notes` | On one invoice, not in a list. `lines` are the stored ones, one for each subscription. |
+| `rows` | On one invoice: its lines [as customers see them](#what-customers-see), many of the same as one |
 
 `status` and `paid_amount` are worked out for each reply, so lists cannot filter on them. Use `state=issued&balance_amount__gt=0` for what is owed, and add `due_on__lt=<today>` for what is overdue.
 

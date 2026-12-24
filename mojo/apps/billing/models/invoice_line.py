@@ -12,15 +12,17 @@ LINE_KINDS = [("item", "Item"), ("subscription", "Subscription"), ("charge", "Ch
 
 
 class InvoiceLine(models.Model, MojoModel):
-    """One line of an invoice. Read through the invoice, it has no route.
+    """One line of an invoice. Read through the invoice, it has no route. Customers get rows
+    of them, see services.bill_lines.
 
     `net = list - discount - waived`. `waived_amount` is shipping that became
     free. `discounts` says which discount took what. A subscription's line covers
     `period_start` up to `period_end`, and `list_amount` is its share of the full
     price. A `change_item` is there instead when it is the difference that a dearer plan
     costs until the next period. Both have the `plan` they were billed for, and a `title`:
-    lines with the same one can be shown as a group. The tax comes on top of `net_amount`. `tax_percent` is all its rates as one, on
-    `taxable_amount`, and without tax `zero_tax_reason` says why. `tax_part` and
+    lines with the same one can be shown as one row. The tax comes on top of `net_amount`.
+    `tax_percent` is all its rates as one, on `taxable_amount`, and without tax
+    `zero_tax_reason` says why. `tax_part` and
     `tax_line_ref` find it in the calculation it came from. `is_void` is set with the
     invoice's, because a constraint cannot see that.
     """
@@ -110,11 +112,6 @@ class InvoiceLine(models.Model, MojoModel):
                                    "net_amount", "discounts", "tax_category", "tax_amount",
                                    "taxable_amount", "tax_name", "tax_percent", "zero_tax_reason",
                                    "tax_part", "accounting_code", "detail"]},
-            "customer": {"fields": ["kind", "title", "description", "quantity", "unit_amount",
-                                    "list_amount", "discount_amount", "waived_amount",
-                                    "net_amount", "tax_amount", "tax_name", "tax_percent",
-                                    "detail", "period_start", "period_end"],
-                         "extra": [("shown_reason", "zero_tax_reason")]},
         }
 
     def shown_reason(self):
