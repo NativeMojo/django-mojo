@@ -104,6 +104,7 @@ def test_waive(opts):
     event = BillingEvent.objects.get(account=account, kind="credit.granted")
     assert event.reason == WHY, "with the reason"
     assert BillingEvent.objects.get(account=account, kind="invoice.replaced").data["waived_amount"] == 175, "on record"
+    assert BillingEvent.objects.filter(invoice=new, kind="invoice.paid").count() == 1, "projects hear that it is paid"
     assert invoices.status(new).funds_cleared is True, "so it can ship"
 
     unpaid = _bill(account, 10000, ship_to=NORTH)
@@ -116,6 +117,7 @@ def test_waive(opts):
 
 @th.django_unit_test("updated bill: a lower total leaves credit that can go back to the card")
 def test_lower(opts):
+    from mojo.apps.billing.models import BillingEvent
     from mojo.apps.billing.services import drafts
     w, sandbox, account = _world(opts, "rp-lower")
     first = _bill(account, 6000, 4000)
@@ -128,6 +130,7 @@ def test_lower(opts):
         "paid_amount": 10000, "due_amount": 0, "credit_amount": 4000, "waive_amount": 0}, "staff see it first"
     new = _issue(draft)
     assert _money(new) == (6000, 6000, 0, "paid") and bt.fresh(account).credit_amount == 4000, "the rest is credit"
+    assert BillingEvent.objects.filter(invoice=new, kind="invoice.paid").count() == 1, "projects hear that it is paid"
     payment = bt.fresh(payment)
     assert (payment.amount, payment.unused_amount) == (9000, 3000), \
         f"the goodwill comes off first, as with a credit note: {payment.unused_amount}"
@@ -201,16 +204,45 @@ def test_refused(opts):
     assert bt.refusal(replacements.start, part) == "wrong_state", "one with a credit note"
     assert bt.refusal(invoices.issue, waiting, reason=WHY) == "wrong_state", "also when that came later"
     assert bt.refusal(replacements.start, w.draft(account)) == "wrong_state", "a draft is just changed"
+    stored = _stored(account)
+    assert bt.refusal(invoices.void, new, "x") == "wrong_state", "the new one is paid too, so it cannot just be voided"
+    assert _stored(account) == stored, "the money stays where it is"
     void = invoices.void(_bill(account, 5000), "x")
     assert bt.refusal(replacements.start, void) == "wrong_state", "a void one is over"
     assert bt.refusal(replacements.start, _bill(account, 0)) == "wrong_state", "one of zero has nothing to credit"
     bt.assert_books(account)
 
 
+@th.django_unit_test("updated bill: the day the goods were supplied stays, and the day it is due is new")
+def test_days(opts):
+    import datetime
+    w = bt.World(opts, "rp-days", tax="fixed")
+    account = w.account(billing_address=NORTH)
+    today = account.issuer.local_day()
+    supplied = today - datetime.timedelta(days=9)
+    new = _issue(_start(_bill(account, 5000, supplied_on=supplied.isoformat(), due_on=today.isoformat())))
+    assert (new.supplied_on, new.issued_on) == (supplied, today), f"the tax date stays: {new.supplied_on}"
+    assert new.due_on == today + datetime.timedelta(days=30), f"it is due as any new bill: {new.due_on}"
+    plain = _bill(account, 5000)
+    type(plain).objects.filter(pk=plain.pk).update(issued_on=supplied, supplied_on=supplied)
+    assert _issue(_start(bt.fresh(plain))).supplied_on == today, "without one it is the day of issue"
+
+
+@th.django_unit_test("updated bill: it can ship another way, to another place")
+def test_shipping(opts):
+    w = bt.World(opts, "rp-ship", tax="fixed")
+    w.option(amount=1000)
+    w.option("express", amount=1500)
+    first = _bill(w.account(billing_address=NORTH), 10000, shipping={"option": "ground"}, ship_to=NORTH)
+    new = _issue(_start(first, ship_to=SOUTH, shipping={"option": "express"}))
+    assert (first.shipping_amount, new.shipping_amount, new.total_amount) == (1000, 1500, 12650), \
+        f"the new price, and the tax of the new place: {new.shipping_amount} {new.total_amount}"
+
+
 @th.django_unit_test("updated bill: not while the bank has the money, and an open payment page is closed")
 def test_payment_open(opts):
     from mojo.apps.billing.services import attempts, invoices, replacements
-    w, sandbox, account = _world(opts, "rp-open")
+    w, sandbox, account = _world(opts, "rp-open", bank_hold_days=5)
     first = _bill(account, 5000)
     draft, attempt = _start(first), w.start(first)
     new = _issue(draft)
@@ -228,6 +260,9 @@ def test_payment_open(opts):
     payment = attempts.sync(attempt).payment
     paid = _issue(draft)
     assert _paid_by(paid) == [(payment.pk, 5000)], "once it is here it moves over"
+    status = invoices.status(paid)
+    assert (status.is_paid, status.funds_cleared, status.hold_until) == (True, False, payment.hold_until), \
+        f"goods still wait as long as for any bank payment: {status}"
 
     sandbox.dispute(payment.provider_ref, 5000)
     attempts.sync(attempt)
@@ -278,8 +313,10 @@ def test_rest(opts):
     for caller in (reader, customer):
         assert caller.post(path, {"replace": bt.action(first)}).status_code == 403, "only who manages billing"
     assert bt.answer(staff.post(path, {"replace": bt.action(first, amount=5)})) == (400, "invalid_field"), "no such value"
-    answer = staff.post(path, {"replace": bt.action(first, ship_to=SOUTH)})
+    asked = {"replace": bt.action(first, ship_to=SOUTH)}
+    answer = staff.post(path, asked)
     data = answer.json["data"]
+    assert staff.post(path, asked).json["data"]["id"] == data["id"], "pressed twice it is one draft"
     assert answer.status_code == 200 and data["state"] == "draft", f"the answer is the draft: {answer.json}"
     assert (data["replaces"], data["change"]) == (
         {"id": first.pk, "number": first.number},
@@ -337,6 +374,10 @@ def test_approval(opts):
     assert bt.answer(_decide(maker, waiting)) == (403, "own_request"), "not by who asked"
     assert _decide(other, waiting).status_code == 200 and _money(waived)[3] == "paid", "someone else allows it"
 
+    more = _start(paid())
+    drafts.add_line(more, "More", description="Late fee", quantity=1, unit_amount=600)
+    waiting = issue(taxes.prepare(more))
+    assert waiting and waiting.amount == 600, f"a charge typed in by hand, as on any bill: {waiting and waiting.amount}"
     lower = _start(paid(ship_to=SOUTH), ship_to=NORTH)
     assert issue(lower) is None and bt.fresh(account).credit_amount == 350, "a small difference in the customer's favor"
     lower = _start(paid())

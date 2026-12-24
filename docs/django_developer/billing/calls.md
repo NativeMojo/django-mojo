@@ -16,7 +16,7 @@ Import the module you need from `mojo.apps.billing.services`.
 | `create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False, reference="", po_number=None, due_on=None, supplied_on=None, customer_note="", internal_notes="", payment_instructions="", back_url="", back_label="", key=None, request=None)` | A priced draft. See [What goes on a draft](#what-goes-on-a-draft). Without `po_number` it takes the account's. Its [tax](#tax) is added when it is issued, or before that by `taxes.prepare`. |
 | `preview(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False)` | The price of that draft as a plain dict: `currency`, `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `taxes`, `tax_status`, `tax_problem`, `tax_warning`, `total_amount`, `discounts`, `shipping`, `ship_to` and `lines`. Takes no lock and saves nothing. Without an answer from the tax service, `tax_amount` is `None`, `tax_problem` says why, and the total is before tax. |
 | `issue(invoice, due_on=None, key=None, expected_revision=None, request=None, waive=False, reason=None)` | Freeze both parties, date it and number it. The amounts stay as they were on the draft, and its [tax](#issue-with-tax) is worked out first when that was not done for today. A draft without lines is refused. `reason` and `waive` are for [an updated bill](#an-updated-bill) only. |
-| `void(invoice, reason, key=None, expected_revision=None, request=None)` | Cancel a draft or an issued invoice. Refused while payment money is on it, while an [online payment](#an-open-online-payment) is open, or when it has a credit note. Credit used on it goes back. Charges and discounts that were waiting for the next invoice wait again. |
+| `void(invoice, reason, key=None, expected_revision=None, request=None)` | Cancel a draft or an issued invoice. Refused while payment money is on it, also money that an [updated bill](#an-updated-bill) took over, while an [online payment](#an-open-online-payment) is open, or when it has a credit note. Credit used on it goes back. Charges and discounts that were waiting for the next invoice wait again. |
 | `write_off(invoice, reason, key=None, expected_revision=None, request=None)` | Stop expecting the rest of the balance |
 | `status(invoice)` | Whether it is paid, and whether goods may leave. See [below](#has-it-been-paid). |
 
@@ -441,7 +441,7 @@ attempts.run(lambda: credit_refunds.go_ahead(both))       # when the goods are c
 An issued invoice never changes. When a customer has paid and something is different after all, such as the address, an item or a price, make an updated one. Only the difference is owed:
 
 ```python
-from mojo.apps.billing.services import replacements, taxes
+from mojo.apps.billing.services import drafts, invoices, replacements, taxes
 
 draft = taxes.prepare(replacements.start(bill, ship_to=new_address, key=key))
 draft = drafts.add_line(draft, "Asked by phone", description="Case", quantity=1, unit_amount=900)
@@ -449,10 +449,11 @@ replacements.outcome(taxes.prepare(draft))      # show it before anybody agrees
 new = invoices.issue(draft, reason="The customer moved", key=str(uuid.uuid4()))
 ```
 
-- **The draft** has the lines, prices, discounts and shipping of the first invoice, as they are on it, whatever the account's discounts or the price list say today. It is an ordinary draft: change it with the [`drafts` calls](#built), or `void` it when nothing comes of it. Nothing moves until it is issued, and the first invoice still counts.
+- **The draft** has the lines, prices, discounts and shipping of the first invoice, as they are on it, whatever the account's discounts or the price list say today. Its references, notes and way back come along too, and a `supplied_on` that you gave. It is due as any new invoice, so send `due_on` with `issue` to keep the first day. It is an ordinary draft: change it with the [`drafts` calls](#built), or `void` it when nothing comes of it. Nothing moves until it is issued, and the first invoice still counts.
 - **Shipping keeps its price** when only `ship_to` changes. Send `shipping` too when the new place costs something else.
 - **Issuing it does everything in one transaction.** The new invoice gets its number. The first one is credited in full, with its own tax, and stays on record as `credited`. The same payments then pay the new one, so each keeps its `hold_until`, and can still go back to the card it came from. When any part is refused, the first invoice stands as it was. The customer gets one email, the new invoice with what is left to pay.
 - **It costs more:** the customer owes the difference, `due_amount`. With `waive=True` they do not pay it: it is given as goodwill, with your `reason`. What was still owed on the first invoice is never waived, also not a part that was written off.
+- **A small difference cannot always be paid online.** A provider has a minimum, such as 0.50 USD at Stripe. A new tax rate alone often makes less than that, so waive it when you issue.
 - **It costs less:** the rest is the account's credit, goodwill first, then from the newest payment. To send it back, [refund](providers.md#refunds) that payment.
 - **Ship on the new invoice.** `funds_cleared` is false on the first one from then on, and true on the new one once the difference is paid or waived. So move your order over when you hear of it:
 
@@ -460,16 +461,19 @@ new = invoices.issue(draft, reason="The customer moved", key=str(uuid.uuid4()))
 def on_replaced(event):
     Order.objects.filter(invoice=event.invoice_id).update(invoice=event.data["replaced_by"])
 
-events.on("invoice.replaced", on_replaced)      # event.invoice is the first one
+billing.on("invoice.replaced", on_replaced)     # event.invoice is the first one
 ```
+
+If the order is being packed already, stop it and let it wait again, with the address and lines of the new invoice.
 
 - **Refused:** an invoice for a subscription, with `not_supported`, because its periods are billed once. One with a credit note, or of zero, with `wrong_state`: make a new invoice instead. One whose money was sent back or is disputed, with `dispute_open`. While a bank payment for it is on its way, issuing answers [`payment_in_progress`](#an-open-online-payment).
 - The checks run again when it is issued. When two drafts replace the same invoice, the second one is refused. The new invoice can be updated again.
-- **Second person.** Over REST someone else issues it when what the customer gets back, need not pay or gets off by hand reaches the [limit](access.md#second-approval). A difference that the customer pays needs nobody.
+- **Waiting charges and one-time discounts** were used up by the first invoice. When you take one off the updated bill, or void it, it does not wait again: add it once more if a later invoice should have it.
+- **Second person.** Over REST someone else issues it when what the customer gets back, need not pay or gets off by hand reaches the [limit](access.md#second-approval). So do `charge` lines added by hand, as on any invoice. A difference that comes from the tax, the shipping or an `item` needs nobody.
 
 ### An open online payment
 
-An open attempt could still take the customer's money. So `void`, `credit`, `credit_refunds.start` and `go_ahead`, `use_credit`, issuing an updated bill, ending a sign-up, and `record_payment` for that invoice are refused with `payment_in_progress` while there is one. They are plain database calls and never talk to the provider themselves.
+An open attempt could still take the customer's money. So `void`, `credit`, `credit_refunds.start` and `go_ahead`, `use_credit`, ending a sign-up, and `record_payment` for that invoice are refused with `payment_in_progress` while there is one. They are plain database calls and never talk to the provider themselves. Issuing an [updated bill](#an-updated-bill) closes the page by itself, unless you call it inside a transaction of your own.
 
 Wrap the call in `attempts.run`. It closes the open page at the provider and runs the call again:
 
@@ -843,7 +847,7 @@ def start_waiting_orders():
 
 Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes after it is published, so it would never run.
 
-**An order that is being packed.** To stop it, listen to `refund.started`, `dispute.opened` and `payment.returned`. An event names one invoice at most, so ask `status` again for every open order of `event.account`.
+**An order that is being packed.** To stop it, listen to `refund.started`, `dispute.opened`, `payment.returned` and `invoice.replaced`. An event names one invoice at most, so ask `status` again for every open order of `event.account`.
 
 - The handler gets the `BillingEvent`: `kind`, `created`, `account`, `invoice`, `payment`, `user`, `reason` and `data`. See [the record](records.md#history-and-accounting).
 - It runs in a job, after the change is committed. A change that is rolled back sends nothing.

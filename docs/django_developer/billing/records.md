@@ -248,7 +248,7 @@ Filter lists on the stored fields, not on `status`. For example `state=issued&ba
 **PaymentAllocation**: `payment`, `invoice`, `amount`, `kind`, `dispute`. Money moved between a payment and an invoice. `dispute` is set when a bank moved it.
 
 - Rows are only added, never edited. `amount` is signed: a negative row takes money back.
-- `kind` is `payment` when the money was assigned as it was recorded, and `credit` when it was left over and used later. Money taken back carries the kind it was given with. Voiding an invoice gives back `credit` money and is refused while `payment` money is on it.
+- `kind` is `payment` when the money was assigned as it was recorded, and `credit` when it was left over and used later, or moved to an [updated bill](calls.md#an-updated-bill). Money taken back carries the kind it was given with. Voiding an invoice gives back `credit` money and is refused while `payment` money is on it. For an updated bill it is refused with either.
 
 ### Credit
 

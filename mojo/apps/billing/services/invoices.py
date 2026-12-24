@@ -142,8 +142,9 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
         # Voiding would free charges the credit note already settled.
         raise BillingError("wrong_state", "This invoice has a credit note. Credit the rest instead.")
     used = ledger.net_rows(row)
-    if any(part["kind"] == "payment" for part in used):
-        raise BillingError("wrong_state", "Return the payment on this invoice first")
+    # What an updated bill took over from the first one was paid as well.
+    if used and (row.replaces_id or any(part["kind"] == "payment" for part in used)):
+        raise BillingError("wrong_state", "Return the payment on this invoice first, or credit it")
     ledger.check_no_attempt(row)
     for part in used:
         payment = Payment.objects.get(pk=part["payment"])

@@ -672,7 +672,7 @@ Read only:
 
 `status` and `paid_amount` are worked out for each reply, so lists cannot filter on them. Use `state=issued&balance_amount__gt=0` for what is owed, and add `due_on__lt=<today>` for what is overdue.
 
-An allocation is money on an invoice, listed on the invoice and on the payment: `invoice_id`, `payment_id`, `amount` and `kind` (`payment`, or `credit` for money left over earlier). A negative `amount` is money taken back.
+An allocation is money on an invoice, listed on the invoice and on the payment: `invoice_id`, `payment_id`, `amount` and `kind` (`payment`, or `credit` for money left over earlier or taken over from a replaced invoice). A negative `amount` is money taken back.
 
 **Lines**
 
@@ -702,7 +702,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `issue` | Optional `due_on`, not before today in the issuer's time zone | Dated, numbered and final. The amounts stay as on the draft. When its [tax](#tax) was not worked out for today, that is done first. If it changes the total, the answer is `record_changed`: show the new total and ask again. Blank `payment_instructions` are filled from the issuer's. A draft without lines is refused. For [an updated invoice](#an-updated-invoice) also `reason`, and optional `waive`. Can wait for approval. |
 | `credit` | `reason`, optional `customer_note` and `lines` | A [credit note](#credit-notes). Can wait for approval. |
 | `credit_refund` | `reason`, optional `customer_note`, `lines` and `wait` | A credit note, and [the money sent back](#credit-and-refund-in-one-step). **The reply is the new `credit_refund`**, not this invoice. Can wait for approval. |
-| `void` | `reason` | Cancelled. Refused while a payment is on it, or when it has a credit note. Credit used on it goes back, and waiting charges and discounts wait again. |
+| `void` | `reason` | Cancelled. Refused while a payment is on it, also one that an [updated invoice](#an-updated-invoice) took over, or when it has a credit note. Credit used on it goes back, and waiting charges and discounts wait again. |
 | `write_off` | `reason` | The rest of the balance is no longer expected |
 | `use_credit` | Optional `amount` | Paid from the account's credit, as much as possible without `amount` |
 | `rebill` | Nothing more | For a voided invoice with a `recurring_on`: a **new draft** for the same periods, at the prices that hold for them. **The reply is the new draft**, not this invoice. Staff issue it. Refused with `wrong_state` when a period was billed again already. |
@@ -908,14 +908,14 @@ POST /api/billing/invoice/81
 {"issue": {"idempotency_key": "<uuid>", "expected_revision": 1, "reason": "The customer moved", "waive": false}}
 ```
 
-1. **`replace`** on the issued invoice answers with a new draft: the same lines, prices, discounts and shipping, with its tax worked out. Nothing has moved, and the first invoice still counts. Shipping keeps its price unless you send `shipping`.
+1. **`replace`** on the issued invoice answers with a new draft: the same lines, prices, discounts and shipping, with its tax worked out. It is due as any new invoice, so send `due_on` with `issue` to keep the first day. Nothing has moved, and the first invoice still counts. Shipping keeps its price unless you send `shipping`.
 2. Change the draft with the [draft actions](#invoices) if more is different. `void` drops it.
 3. **Show `change` before you ask.** It is on the draft, and says what issuing it will do:
 
 | Field of `change` | Notes |
 |---|---|
 | `paid_amount` | What was paid on the first invoice and moves over |
-| `due_amount` | What the customer still has to pay |
+| `due_amount` | What the customer still has to pay. A very small amount, such as less than 0.50 USD at Stripe, cannot be paid online. Offer to waive it. |
 | `credit_amount` | What is left over, because the new total is lower. It becomes the account's credit. To send it back, use the payment's `refund`. |
 | `waive_amount` | What `waive` would take off `due_amount`: only what the new one costs more than the first |
 
@@ -924,12 +924,13 @@ POST /api/billing/invoice/81
 4. **`issue`** needs a `reason` here. In one step the new invoice gets its number, the first one is credited in full and shows `credited`, and the money moves over. If anything is refused, nothing has changed. With `"waive": true` the customer does not pay what it costs more. That is goodwill, so it also needs `record_payments` and a recent login.
 
 - `replaces` (`id`, `number`) is on the new one, and `replaced_by` on the first one once the new one is issued.
-- It can wait for [a second person](#second-approval) when the customer gets back, need not pay or gets off by hand at least the limit. A difference that the customer pays does not.
+- It can wait for [a second person](#second-approval) when the customer gets back, need not pay or gets off by hand at least the limit, or when `charge` lines of that much were added. A difference that comes from the tax, the shipping or an `item` does not.
+- A waiting charge or one-time discount that you take off here, or that was on it when you `void` it, does not wait again. Add it once more for a later invoice.
 - `not_supported` for a subscription's invoice. `wrong_state` when the invoice has a credit note, is of zero, or was replaced already. `dispute_open` when its money was sent back or is disputed. `payment_in_progress` while a bank payment for it is on its way.
 
 ### Second approval
 
-When the issuer has a `second_approval_amount`, these can wait for another person: recording, returning or refunding a payment, goodwill, `credit`, `credit_refund`, `issue`, creating a discount or a waiting charge, and raising the limit itself. For `issue`, all discounts and `charge` lines entered on that invoice count together, so splitting one does not avoid the limit. For [an updated invoice](#an-updated-invoice) it is what the customer gets back, need not pay or gets off since the first one. The [exact rules](../../django_developer/billing/access.md#second-approval) are in the developer pages. The reply is then:
+When the issuer has a `second_approval_amount`, these can wait for another person: recording, returning or refunding a payment, goodwill, `credit`, `credit_refund`, `issue`, creating a discount or a waiting charge, and raising the limit itself. For `issue`, all discounts and `charge` lines entered on that invoice count together, so splitting one does not avoid the limit. For [an updated invoice](#an-updated-invoice) it is what the customer gets back or need not pay, or what was added by hand since the first one. The [exact rules](../../django_developer/billing/access.md#second-approval) are in the developer pages. The reply is then:
 
 ```json
 {"status": true, "data": {"approval": {

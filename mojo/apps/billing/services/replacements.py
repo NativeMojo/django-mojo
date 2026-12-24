@@ -51,6 +51,8 @@ def start(invoice, ship_to=None, shipping=None, key=None, expected_revision=None
     draft = Invoice(account=account, issuer=account.issuer, mode=account.mode,
                     currency=account.currency, replaces=first,
                     **{name: getattr(first, name) for name in COPIED})
+    if first.supplied_on != first.issued_on:        # it was given, and not just the day of issue
+        draft.supplied_on = first.supplied_on
     if ship_to is not None:
         draft.ship_to = ship_to
     if shipping is not None:
