@@ -3,6 +3,7 @@
 Email is off here, so an event has no job. A test sends its email itself, with a mail
 service that keeps what it is given."""
 import datetime
+import html
 import re
 
 from testit import helpers as th
@@ -89,17 +90,18 @@ def _waits(event, post):
 
 
 def _tokens(mail):
-    """Of every link in an email. Both formats have the same ones."""
+    """Of every link in an email, once. Both formats have the same ones."""
     page = re.escape(bt.PAGE)
-    found = re.findall(rf"{page}#(\S+)", mail.body_text)
-    assert re.findall(rf'href="{page}#([^"]+)"', mail.body_html) == found, f"the same links in both: {mail}"
+    found = list(dict.fromkeys(re.findall(rf"{page}#(\S+)", mail.body_text)))
+    in_page = re.findall(rf'href="{page}#([^"]+)"', mail.body_html)
+    assert list(dict.fromkeys(in_page)) == found, f"the same links in both: {mail}"
     return found
 
 
 def _says(mail, *words):
     """Both formats have the words."""
     text = " ".join(mail.body_text.split())
-    page = " ".join(re.sub(r"<[^>]+>", " ", mail.body_html).split()).replace(" .", ".")
+    page = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", mail.body_html)).split()).replace(" .", ".")
     for word in words:
         assert word in text, f"the text must say {word!r}: {text}"
         assert word in page, f"the page must say {word!r}: {page}"
@@ -123,12 +125,12 @@ def test_invoice(opts):
     opened = set()
     for mail in mails:
         assert (mail.subject, mail.reply_to, mail.mailbox.pk) == (
-            f"Invoice {bill.number} from Acme & Sons Ltd", w.issuer.email, w.mailbox.pk), f"{mail.subject}"
+            "Your bill from Acme & Sons Ltd: $120.00", w.issuer.email, w.mailbox.pk), f"{mail.subject}"
         token, = _tokens(mail)
         link = links.find(token)
         assert (link.invoice_id, link.recipient, link.can_pay) == (bill.pk, mail.to, True), "it opens this bill"
         opened.add(token)
-        _says(mail, bill.number, "USD 120.00", "See the invoice")
+        _says(mail, f"Your invoice {bill.number} is ready.", "$120.00 due ", "Work", "Total", "See the invoice")
         assert "Fish & <b>Chips</b>" in mail.body_text, f"plain text is as typed: {mail.body_text}"
         assert "Fish &amp; &lt;b&gt;Chips&lt;/b&gt;" in mail.body_html, "and escaped on the page"
         assert "Acme & Sons" in mail.body_text and "Acme &amp; Sons" in mail.body_html, "so is the business"
@@ -149,7 +151,7 @@ def test_what_next(opts):
     from mojo.apps.billing.services import attempts, autopay, notices
     w = _world(opts, "mail-next", terms_days=5000, auto_issue_days=0, payment_instructions="Bank: A & B\nNo: 77")
     sandbox = w.provider()
-    link, how = "See the invoice", ["Bank: A & B", "will be charged", "waits for your approval", "nothing to pay",
+    link, how = "See the invoice", ["Bank: A & B", "will be charged", "over your limit", "nothing to pay",
                                     "being processed"]
 
     def check(bill, label, *words, kind="invoice.issued"):
@@ -164,7 +166,7 @@ def test_what_next(opts):
     mail = check(live, link, "Bank: A & B")
     assert "Bank: A & B\nNo: 77" in mail.body_text and "Bank: A &amp; B<br>No: 77" in mail.body_html, "line by line"
     due = f"{live.due_on.day} {live.due_on:%B %Y}"
-    assert f"due on {due}" in mail.body_text and f"due {due}" in mail.body_html, f"when it is due: {mail.body_text}"
+    _says(mail, f"$1.00 due {due}")
 
     account = w.account(mode="test")
     mail = check(w.issued(account), "See and pay")
@@ -178,7 +180,7 @@ def test_what_next(opts):
     attempts.sync(attempt)
     check(slow, link, "being processed")
 
-    for limit, label, word in ((None, link, "will be charged"), (50, "pay it here", "waits for your approval")):
+    for limit, label, word in ((None, link, "will be charged"), (50, "Check the bill", "over your limit")):
         account = w.account(mode="test")
         w.save_method(sandbox, account)
         w.agree(account, max_amount=limit)
@@ -188,7 +190,7 @@ def test_what_next(opts):
         if limit is None:
             mail = check(bill, label, word)
             on = autopay.will_charge(bill)
-            _says(mail, f"Your default payment method will be charged on {on.day} {on:%B %Y}.")
+            _says(mail, f"Visa ending 4242 will be charged on {on.day} {on:%B %Y}. You do not need to do anything.")
             attempt = autopay._next_try(bill, on)       # the run charges it now, or got no answer
             for status in ("created", "unknown"):
                 PaymentAttempt.objects.filter(pk=attempt.pk).update(status=status)
@@ -196,9 +198,10 @@ def test_what_next(opts):
                 check(bill, link, "being processed", kind="invoice.send_requested")
                 assert not bt.fresh(bill).payable_online(own_page=True), f"{status}: nor does its page ask for money"
         else:
-            mail, = _tell(_event(bill, "invoice.issued"))
-            _says(mail, "This charge waits for your approval. Sign in to approve it, or pay it here")
-            assert "will be charged" not in mail.body_text, f"it is not charged: {mail.body_text}"
+            mail = check(bill, label, word)
+            assert mail.subject == "Your bill from Acme Ltd needs your OK", f"{mail.subject}"
+            _says(mail, f"Your invoice {bill.number} is over your limit of $0.50. We have not charged Visa ending 4242.",
+                  "Sign in to say OK, or pay it another way.")
 
 
 @th.django_unit_test("email: what was handled too late says nothing")
@@ -234,25 +237,27 @@ def test_receipt(opts):
     bill = w.issued(account)
     w.pay(account, 40, bill)
     mail, = _tell(_event(account, "payment.cleared"))
-    assert mail.subject == f"Receipt for invoice {bill.number} from Acme Ltd", f"{mail.subject}"
-    _says(mail, "payment of USD 0.40 on 1 December 2026", f"Invoice {bill.number}: USD 0.40",
-          "See the invoice and receipt")
+    assert mail.subject == "Receipt from Acme Ltd: $0.40", f"{mail.subject}"
+    _says(mail, "Thank you. We received your payment. $0.40 paid on 1 December 2026", "For this invoice:",
+          f"Invoice {bill.number}", "See the receipt")
+    assert "Total" not in mail.body_text, "it paid a part, so it does not say what all of it was for"
     assert links.find(*_tokens(mail)).invoice_id == bill.pk, "the link opens it"
 
     three = [w.issued(account) for _ in range(3)]
     w.pay(account, 350, *three)
     event, post = _event(account, "payment.cleared"), Post()
     mail, = _tell(event, post)
-    assert mail.subject == "Receipt from Acme Ltd", f"no number, when there are three: {mail.subject}"
+    assert mail.subject == "Receipt from Acme Ltd: $3.50", f"{mail.subject}"
     assert [links.find(token).invoice_id for token in _tokens(mail)] == [row.pk for row in three], "a link for each"
-    _says(mail, *(f"Invoice {row.number}: USD 1.00" for row in three), "USD 0.50 of it is credit on your account.")
+    _says(mail, "For these invoices:", *(f"Invoice {row.number}" for row in three), "$1.00",
+          "$0.50 of it is credit on your account.")
     assert not any(token in bt.fresh(mail.kept).body_html for token in _tokens(mail)), "the copy has none of them"
     assert _tell(event, post) == [], "one email for the payment"
 
     w.pay(account, 500)
     mail, = _tell(_event(account, "payment.cleared"))
-    assert (mail.subject, _tokens(mail)) == ("Receipt from Acme Ltd", []), "money without an invoice"
-    _says(mail, "USD 5.00 of it is credit on your account.")
+    assert (mail.subject, _tokens(mail)) == ("Receipt from Acme Ltd: $5.00", []), "money without an invoice"
+    _says(mail, "$5.00 of it is credit on your account.")
     assert [(row.invoice_id, row.shown_kind()) for row in _notices(account)] == [
         (bill.pk, "receipt"), (None, "receipt"), (None, "receipt")], "only one invoice is named"
     assert "credit.granted" not in KINDS and "autopay.held" not in KINDS, "goodwill and a bill that waits say nothing"
@@ -261,7 +266,8 @@ def test_receipt(opts):
     attempt = w.start(w.issued(account))
     sandbox.complete(attempt.provider_ref, "succeeded")
     attempts.sync(attempt)
-    assert len(_tell(_event(account, "payment.cleared"))) == 1, "an online payment has one too"
+    mail, = _tell(_event(account, "payment.cleared"))
+    _says(mail, "with Visa ending 4242", f"For invoice {attempt.invoice.number}", "Total", "$1.00", "See the receipt")
 
 
 @th.django_unit_test("email: a refund that was sent says so, wherever it was made")
@@ -285,7 +291,7 @@ def test_refund(opts):
     attempt = attempts.sync(attempt)
     credits.credit(bill, "Late", lines=[{"line": bill.lines.get().pk, "amount": 4000}])
     refund = refunds.send(refunds.create(attempt.payment, "Late", bt.new_key()))
-    check(bill, "USD 40.00", f"Refund for invoice {bill.number} from Acme Ltd", [bill.pk])
+    check(bill, "$40.00", f"Refund for invoice {bill.number} from Acme Ltd", [bill.pk])
     assert _tell(_event(bill, "refund.succeeded")) == [], "one email for it"
     sandbox.settle_refund(refund.provider_ref, "failed")
     attempts.sync(attempt)
@@ -306,7 +312,7 @@ def test_refund(opts):
     sandbox.complete(attempt.provider_ref, "refunded")
     attempts.sync(attempt)
     assert bt.fresh(bill).state == "void", "its money came too late, and staff sent it back at the provider"
-    check(bill, "USD 1.00", "Refund from Acme Ltd", [])
+    check(bill, "$1.00", f"Refund for invoice {bill.number} from Acme Ltd", [])
 
 
 @th.django_unit_test("email: a failed payment says why, and only once for one failure")
@@ -316,10 +322,10 @@ def test_failed(opts):
     w = _world(opts, "mail-fail", auto_issue_days=0, terms_days=5000)
     sandbox, account = w.provider(), w.account(mode="test")
 
-    def check(event, bill, reason, owed="USD 1.00"):
+    def check(event, bill, subject, *words):
         mail, = _tell(event)
-        assert mail.subject == f"Payment failed for invoice {bill.number} from Acme Ltd", f"{mail.subject}"
-        _says(mail, f"payment of {owed} for invoice {bill.number}", f"{reason}.", f"You still owe {owed}")
+        assert mail.subject == subject, f"{mail.subject}"
+        _says(mail, *words)
         assert links.find(*_tokens(mail)).invoice_id == bill.pk, "with the link to pay it"
         assert [(row.invoice_id, row.shown_kind()) for row in _notices(event.account)][-1] == (
             bill.pk, "payment_failed"), "and it is noted"
@@ -327,13 +333,16 @@ def test_failed(opts):
     attempt = w.start(bill)
     sandbox.complete(attempt.provider_ref, "failed")
     attempts.sync(attempt)
-    check(_event(bill, "payment.failed"), bill, "The payment was declined")
+    check(_event(bill, "payment.failed"), bill, "We couldn't charge Visa ending 4242",
+          f"Your payment for invoice {bill.number} did not go through. The bank declined the card.",
+          "$1.00 still to pay", "You can try again, or pay it another way.", "Pay now")
     attempt = w.start(bill)
     sandbox.complete(attempt.provider_ref, "succeeded")
     attempts.sync(attempt)
     sandbox.complete(attempt.provider_ref, "returned")
     attempts.sync(attempt)
-    check(_event(account, "payment.returned"), bill, "Your bank took the payment back")
+    back = "Your bank returned a payment to Acme Ltd", "so this bill is open again.", "$1.00 to pay", "See and pay"
+    check(_event(account, "payment.returned"), bill, *back, "Your bank took back the payment from Visa ending 4242")
     first, later = w.issued(account), w.issued(account)
     attempt = w.start(first)
     sandbox.complete(attempt.provider_ref, "succeeded")
@@ -342,7 +351,7 @@ def test_failed(opts):
     payments.use_credit(later)
     sandbox.complete(attempt.provider_ref, "returned")
     attempts.sync(attempt)
-    check(_event(account, "payment.returned"), later, "Your bank took the payment back")
+    check(_event(account, "payment.returned"), later, *back)
     account = w.account()
     bounced = w.pay(account, 100, w.issued(account))
     payments.return_payment(bounced, "Typed twice")
@@ -359,14 +368,16 @@ def test_failed(opts):
         return bt.fresh(account), bill
     account, bill = due(confirm=True)
     w.run(account, "2037-03-01")
-    check(_event(bill, "payment.action_required"), bill, "Your bank asks you to confirm this payment")
+    check(_event(bill, "payment.action_required"), bill, "We couldn't charge Visa ending 4242",
+          "did not go through. Your bank asks you to confirm it.", "Please pay now, or sign in to use another card.")
     assert not BillingEvent.objects.filter(invoice=bill, kind__in=("payment.failed", "autopay.failed")).exists(), \
         "nothing else says it again"
     account, bill = due()
     methods.remove(account.default_payment_method)
     w.run(account, "2037-03-01")
     event = _event(bill, "autopay.failed")
-    check(event, bill, "There was no card or bank account to charge")
+    check(event, bill, "We couldn't charge your Acme Ltd bill", "Please pay now, or sign in to add a card or bank account.",
+          f"There was no card or bank account to charge for invoice {bill.number}.")
     for code in ("returned", "declined"):
         again = BillingEvent.objects.create(
             issuer=w.issuer, account=account, invoice=bill, kind="autopay.failed",

@@ -118,6 +118,8 @@ def _requests(account, rows, group):
     yield "edit account", f"account/{account.pk}", {
         **where, "name": "Changed", "expected_revision": bt.fresh(account).revision}
     yield "stop_autopay", f"account/{account.pk}", {**where, "stop_autopay": bt.action(account, reason="x")}
+    yield "hold", f"account/{account.pk}", {**where, "hold": bt.action(account, reason="x")}
+    yield "release_hold", f"account/{account.pk}", {**where, "release_hold": bt.action(account)}
     yield "edit invoice", f"invoice/{draft.pk}", {
         **where, "po_number": "Changed", "expected_revision": bt.fresh(draft).revision}
     yield "create invoice", "invoice", {

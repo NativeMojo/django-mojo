@@ -1,12 +1,9 @@
-{% load billing_text %}{% autoescape off %}{% if is_test %}TEST. This is not a real bill. No money is owed or paid.
+{% extends "billing/email/base.txt" %}{% load billing_text %}{% block content %}{% if not has_method %}There was no card or bank account to charge for invoice {{ bills.0.number }}.{% else %}Your payment for invoice {{ bills.0.number }} did not go through.{% if by_itself and not try_on and not needs_customer %} We will not try this {{ is_card|yesno:"card,bank account" }} again.{% elif reason %} {{ reason }}{% endif %}{% endif %}
 
-{% endif %}Hello {{ customer }},
+{{ balance_amount|short_money:currency }} still to pay
 
-{{ business.name }} did not get your payment of {{ amount|money:currency }} for invoice {{ bills.0.number }}.
-{{ reason }}.
+{% if try_on %}We try again on {{ try_on|date:"j F Y" }}. You can also pay now, or sign in to use another {{ is_card|yesno:"card,bank account" }}.{% elif not has_method %}Please pay now, or sign in to add a card or bank account.{% elif by_itself %}Please pay now, or sign in to use another {{ is_card|yesno:"card,bank account" }}.{% else %}You can try again, or pay it another way.{% endif %}
 
-You still owe {{ balance_amount|money:currency }} on this invoice. See and pay it here:
+Pay now:
 {{ bills.0.url }}
-
-Whoever has this link can open the bill, so take care who you send this to.{% if business.email %} Questions? Reply to this email.{% endif %}
-{% endautoescape %}
+{% endblock %}

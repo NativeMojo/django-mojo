@@ -22,13 +22,21 @@ def render(invoice):
             if shown["paid_amount"] else ""}
 
 
+def taken_off(invoice):
+    """What stands between the total and the balance."""
+    found = {True: 0, False: 0}
+    for row in invoice.customer_payments():
+        found[row["method_kind"] == "goodwill"] += row["amount"]
+    return {"credited_amount": invoice.credited_amount, "goodwill_amount": found[True],
+            "paid_amount": found[False], "closed_amount": invoice.written_off_amount}
+
+
 def values(invoice):
     """What was agreed comes from the invoice's own copies, never from the account
     or the issuer. Total less credited, goodwill, paid and closed is the balance."""
     issuer = invoice.issued_by_profile
     lines = list(invoice.lines.all())
-    received = invoice.customer_payments()
-    paid = [row for row in received if row["method_kind"] != "goodwill"]
+    paid = [row for row in invoice.customer_payments() if row["method_kind"] != "goodwill"]
     color = issuer.get("brand_color", "")
     return {
         "number": invoice.number, "status": invoice.page_status(),
@@ -54,11 +62,7 @@ def values(invoice):
         "taxes": taxes.summary(lines), "tax_notes": invoice.tax_words(),
         "tax_converted": invoice.tax_facts.get("converted", []),
         "total_amount": invoice.total_amount,
-        "credited_amount": invoice.credited_amount,
-        "goodwill_amount": sum(row["amount"] for row in received) - sum(
-            row["amount"] for row in paid),
-        "paid_amount": sum(row["amount"] for row in paid),
-        "closed_amount": invoice.written_off_amount, "balance_amount": invoice.balance_amount,
+        **taken_off(invoice), "balance_amount": invoice.balance_amount,
         "payments": [{"received_on": datetime.date.fromisoformat(row["received_on"]),
                       "method": dict(METHODS)[row["method_kind"]], "amount": row["amount"]}
                      for row in paid],

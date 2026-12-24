@@ -11,7 +11,9 @@ ACTIONS = {
     "remove_discount": {"discount": 1}, "set_shipping": {"option": "ground"}, "rebill": {},
     "end": {"reason": "x"}, "remove": {"reason": "x"},
     "cancel": {"reason": "x", "ends_on": "2099-01-01"}, "undo_cancel": {"reason": "x"},
-    "stop_autopay": {"reason": "x"}, "undo": {"reason": "x"}}
+    "stop_autopay": {"reason": "x"}, "undo": {"reason": "x"},
+    "hold": {"reason": "x", "until": "2099-01-01"}, "release_hold": {"reason": "x"}}
+ON_ACCOUNT = ("stop_autopay", "hold", "release_hold")
 AUDIT = {   # the event each action writes, and what its data must hold
     "credit": ("credit_note.issued", {"amount": 100}),
     "add_line": ("invoice.line_added", {"total_amount": 150, "values": CHARGE}),
@@ -24,6 +26,7 @@ AUDIT = {   # the event each action writes, and what its data must hold
     "cancel": ("subscription.end_set", {"ends_on": "2099-01-01"}),
     "undo_cancel": ("subscription.end_cleared", {"ends_on": None}),
     "stop_autopay": ("autopay.turned_off", {"max_amount": 50}),
+    "hold": ("account.held", {"until": "2099-01-01"}), "release_hold": ("account.hold_released", {}),
     "undo": ("subscription.change_ended", {"counts": {"canceled": 1}}),
     "issue": ("invoice.issued", {"total_amount": 100}), "void": ("invoice.voided", {}),
     "write_off": ("invoice.written_off", {"amount": 100}),
@@ -33,7 +36,8 @@ AUDIT = {   # the event each action writes, and what its data must hold
 
 def _target(w, account, name):
     from mojo.apps.billing.models import AutopayConsent
-    from mojo.apps.billing.services import discounts, drafts, invoices, pending, plan_changes, subscriptions
+    from mojo.apps.billing.services import (
+        accounts, discounts, drafts, invoices, pending, plan_changes, subscriptions)
     if name in ("issue", "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping"):
         row = w.draft(account)
         if name == "remove_discount":
@@ -55,6 +59,10 @@ def _target(w, account, name):
         row = account
         if not AutopayConsent.objects.filter(account=account, revoked_at=None).exists():
             AutopayConsent.objects.create(account=account, max_amount=50, text="x", starts_on="2020-01-01")
+    elif name in ("hold", "release_hold"):
+        row = account
+        if name == "release_hold":
+            accounts.hold(account, "Promised")
     elif name == "rebill":
         row = w.subscribe(account, w.plan())
         row = invoices.void(subscriptions.bill(account, [row], row.starts_on), "x")
@@ -63,8 +71,8 @@ def _target(w, account, name):
         if name == "use_credit":
             w.pay(account, 50)
     path = {"return_payment": "payment", "end": "discount", "remove": "pending_item",
-            "cancel": "subscription", "undo_cancel": "subscription", "stop_autopay": "account",
-            "undo": "subscription_change"}.get(name, "invoice")
+            "cancel": "subscription", "undo_cancel": "subscription", "undo": "subscription_change",
+            **dict.fromkeys(ON_ACCOUNT, "account")}.get(name, "invoice")
     return row, f"{path}/{row.pk}"
 
 
@@ -122,7 +130,7 @@ def test_every_action(opts):
             kind, event.data, values.get("reason", "")) and row.pk in (
             event.invoice_id, event.payment_id, event.data.get("discount"), event.data.get("pending_item"),
             event.data.get("subscription"), event.data.get("rebill_of"), event.data.get("change"),
-            event.account_id if name == "stop_autopay" else None), \
+            event.account_id if name in ON_ACCOUNT else None), \
             f"{name} wrote the wrong event: {event.kind} {event.data} {event.reason!r}"
         again = boss.post(path, {name: good})
         assert again.status_code == 200 and again.json["data"] == done.json["data"], \
@@ -144,7 +152,7 @@ def test_reason(opts):
     w = bt.World(opts, "act-why")
     account, boss = w.account(), w.staff()
     for name in ("void", "write_off", "return_payment", "credit", "add_line", "add_discount", "end", "remove",
-                 "stop_autopay"):
+                 "stop_autopay", "hold"):
         others = {k: v for k, v in ACTIONS[name].items() if k != "reason"}
         row, path = _target(w, account, name)
         revision = bt.fresh(row).revision

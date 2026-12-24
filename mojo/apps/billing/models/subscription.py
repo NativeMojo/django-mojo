@@ -20,7 +20,8 @@ class Subscription(Revisioned, MojoModel):
     the last period billed. `bills_on` is the day the next one is billed, and only
     services.ledger writes it. The plan, quantity and agreed price are those of today. What
     a period is billed for is in `terms_on`. `pending` with a period is a sign-up that is not paid
-    yet. Without one it starts on a later day.
+    yet. Without one it starts on a later day. `renewal_notice` is the event of the last notice
+    before a yearly renewal. See services.renewals.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -37,6 +38,8 @@ class Subscription(Revisioned, MojoModel):
     period_start = models.DateField(null=True, blank=True)
     period_end = models.DateField(null=True, blank=True)
     bills_on = models.DateField(null=True, blank=True, db_index=True)
+    renewal_notice = models.ForeignKey("billing.BillingEvent", null=True, blank=True,
+                                       on_delete=models.PROTECT, related_name="+")
     reference = models.CharField(max_length=128, blank=True, default="", db_index=True)
     detail = models.JSONField(blank=True, default=dict)
     _kept = None
@@ -53,7 +56,8 @@ class Subscription(Revisioned, MojoModel):
         JSON_REPLACE_FIELDS = ["detail"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "plan", "quantity", "custom_unit_amount", "state",
-            "starts_on", "ends_on", "period_start", "period_end", "bills_on", "lines", "changes"]
+            "starts_on", "ends_on", "period_start", "period_end", "bills_on", "renewal_notice",
+            "lines", "changes"]
         GRAPHS = {
             "basic": {
                 "fields": ["id", "uuid", "revision", "account_id", "plan_id", "quantity", "state",
@@ -69,7 +73,8 @@ class Subscription(Revisioned, MojoModel):
             "default": {
                 "fields": ["id", "uuid", "revision", "created", "modified", "account_id", "plan_id",
                            "quantity", "state", "reference", "custom_unit_amount", "starts_on",
-                           "period_start", "period_end", "bills_on", "ends_on", "detail"],
+                           "period_start", "period_end", "bills_on", "ends_on", "renewal_notice_id",
+                           "detail"],
                 "extra": [("shown_status", "status"), ("price_today", "unit_amount"),
                           ("account_currency", "currency"), ("signup_invoice", "pay_invoice"),
                           ("next_changes", "changes")],

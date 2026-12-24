@@ -52,6 +52,18 @@ def _iso(day):
     return day and day.isoformat()
 
 
+def _priced(lines, copies, free_over=None):
+    return pricing.price(
+        [{"kind": line.kind, "amount": line.list_amount, "subscription": line.subscription_id,
+          "start": _iso(line.period_start)} for line in lines], copies, free_over)
+
+
+def alone(invoice, lines):
+    """What each of these lines would cost before tax when no other were on the bill. A fixed
+    discount is shared by all lines, so a line can cost more because of the others."""
+    return [found["net"] for found in _priced(lines, invoice.discounts)]
+
+
 def price(invoice, lines):
     """Set every amount on a draft, before tax. Returns its lines, shipping last."""
     lines = [line for line in lines if line.kind != pricing.SHIPPING]
@@ -62,10 +74,7 @@ def price(invoice, lines):
     for line in open_lines:
         if line.subscription_id is None:    # a period's line has its share of the price
             line.list_amount = pricing.line_amount(line.quantity, line.unit_amount)
-    priced = pricing.price(
-        [{"kind": line.kind, "amount": line.list_amount, "subscription": line.subscription_id,
-          "start": _iso(line.period_start)} for line in open_lines],
-        invoice.discounts, invoice.shipping.get("free_over_amount"))
+    priced = _priced(open_lines, invoice.discounts, invoice.shipping.get("free_over_amount"))
     for line, found in zip(open_lines, priced):
         line.waived_amount, line.net_amount = found["waived"], found["net"]
         line.discount_amount = found["discount"]

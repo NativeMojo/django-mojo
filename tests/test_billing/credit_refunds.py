@@ -37,7 +37,7 @@ def _stored(account):
 @th.django_unit_test("credit and refund: an item with its tax goes back to the card in one step")
 def test_now(opts):
     from mojo.apps.billing.models import BillingEvent, CreditNote, CreditRefund
-    from mojo.apps.billing.services import credit_refunds, invoices, notices
+    from mojo.apps.billing.services import credit_refunds, emails, invoices
     w, sandbox, _ = _world(opts, "cr-now", tax="fixed")
     account = w.account(mode="test", billing_address=NORTH)
     bill, (first, second), payment = _bill(w, sandbox, account, 10000, 4000)
@@ -68,7 +68,7 @@ def test_now(opts):
                      "refund.succeeded"], f"each step is on record: {kinds}"
     event = BillingEvent.objects.get(account=account, kind="refund.succeeded")
     assert (event.invoice_id, event.data["credit_refund"]) == (bill.pk, row.pk), f"it says which one: {event.data}"
-    assert notices._about(event)[1]["amount"] == 4330, "the customer is told"
+    assert emails.write(event).context["amount"] == 4330, "the customer is told"
     assert invoices.status(bill).funds_cleared is True, "the rest of the bill is still paid for"
 
 

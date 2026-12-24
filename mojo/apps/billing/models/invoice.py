@@ -30,6 +30,8 @@ class Invoice(Revisioned, MojoModel):
     card, all at once, and before that moment. services.offers ends it.
     `back_url` is where the Back link on its page leads, with `back_label` as its words.
     `is_disputed` while the customer's bank has an open dispute about a payment on it.
+    `remind_from` is the day its reminders are counted from, and `remind_on` the day of the
+    next one. Without a `remind_from` it never has any. See services.schedule.
     services.taxes writes everything about tax. An empty `tax_status` means that the
     business adds none. `tax_problem` says why a draft waits or is held, and
     `tax_fingerprint` is of the question that was asked. `supplied_on` is the tax date.
@@ -73,6 +75,8 @@ class Invoice(Revisioned, MojoModel):
     back_url = models.CharField(max_length=2000, blank=True, default="")
     back_label = models.CharField(max_length=40, blank=True, default="")
     template_version = models.PositiveSmallIntegerField(default=1)
+    remind_from = models.DateField(null=True, blank=True)
+    remind_on = models.DateField(null=True, blank=True, db_index=True)
     is_disputed = models.BooleanField(default=False, db_index=True)
     supplied_on = models.DateField(null=True, blank=True)
     tax_status = models.CharField(
@@ -135,7 +139,8 @@ class Invoice(Revisioned, MojoModel):
             "tax_fingerprint", "tax_tried_at", "tax_facts",
             "discounts", "shipping",
             "ship_to", "issued_on", "due_on", "recurring_on", "pay_by", "autopay_state", "replaces", "bill_to",
-            "issued_by_profile", "back_url", "back_label", "template_version", "is_disputed",
+            "issued_by_profile", "back_url", "back_label", "template_version", "remind_from", "remind_on",
+            "is_disputed",
             "lines", "allocations", "credit_notes"]
         GRAPHS = {
             "basic": {
@@ -166,7 +171,7 @@ class Invoice(Revisioned, MojoModel):
                     "tax_facts", "supplied_on",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
                     "pending_amount", "is_disputed",
-                    "issued_on", "due_on", "recurring_on", "pay_by", "autopay_state",
+                    "issued_on", "due_on", "recurring_on", "pay_by", "autopay_state", "remind_on",
                     "reference", "po_number",
                     "bill_to", "ship_to", "discounts", "shipping", "issued_by_profile",
                     "customer_note", "internal_notes", "payment_instructions"],
@@ -241,11 +246,10 @@ class Invoice(Revisioned, MojoModel):
     def payment_on_its_way(self):
         """A payment is at the bank, waits for a person to look at it, or autopay has
         started one that has no result yet."""
-        from mojo.apps.billing.models.payment_attempt import AUTOPAY, PaymentAttempt
+        from mojo.apps.billing.models import PaymentAttempt
         return bool(self.balance_amount and (
             self.pending_amount or PaymentAttempt.objects.filter(
-                Q(status="held") | Q(source=AUTOPAY, status__in=("created", "unknown")),
-                invoice=self).exists()))
+                PaymentAttempt.WAITS_FOR_RESULT, invoice=self).exists()))
 
     def page_status(self):
         """The status on the bill itself and on its page, which offers no payment

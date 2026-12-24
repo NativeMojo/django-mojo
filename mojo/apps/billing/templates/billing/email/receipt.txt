@@ -1,13 +1,15 @@
-{% load billing_text %}{% autoescape off %}{% if is_test %}TEST. This is not a real bill. No money is owed or paid.
+{% extends "billing/email/base.txt" %}{% load billing_text %}{% block content %}Thank you. We received your payment.
 
-{% endif %}Hello {{ customer }},
-
-Thank you. {{ business.name }} received your payment of {{ amount|money:currency }} on {{ received_on|date:"j F Y" }}.
-{% for bill in bills %}
-Invoice {{ bill.number }}: {{ bill.amount|money:currency }}
-See the invoice and receipt: {{ bill.url }}
-{% endfor %}{% if credit_amount %}
-{{ credit_amount|money:currency }} of it is credit on your account.
-{% endif %}
-{% if bills %}Whoever has {{ bills|pluralize:"this link,these links" }} can open the bill, so take care who you send this to.{% endif %}{% if business.email %} Questions? Reply to this email.{% endif %}
-{% endautoescape %}
+{{ amount|short_money:currency }} paid on {{ received_on|date:"j F Y" }}{% if method %} with {{ method }}{% endif %}
+{% if rows %}
+For invoice {{ bills.0.number }}
+{% include "billing/email/_rows.txt" %}{% elif bills %}
+For {{ bills|length|pluralize:"this invoice,these invoices" }}:
+{% for bill in bills %}Invoice {{ bill.number }}: {{ bill.amount|short_money:currency }}{% if bills|length > 1 %}
+{{ bill.url }}{% endif %}
+{% endfor %}{% endif %}{% if credit_amount %}
+{{ credit_amount|short_money:currency }} of it is credit on your account.
+{% endif %}{% if bills|length == 1 %}
+See the receipt:
+{{ bills.0.url }}
+{% endif %}{% endblock %}

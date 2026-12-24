@@ -449,8 +449,8 @@ To turn it on:
 
 Send the same to change the limit. `{"account": ..., "enabled": false, "idempotency_key": ...}` turns it off. Turning it on asks a signed-in person for a login within the last 15 minutes (440). Turning it off never does.
 
-- **`needs_approval`** on an invoice: the charge is over the limit or much larger than usual, so it waits. Show the amount and two buttons: approve, or pay now. Nothing is charged until then.
-- **`charge_on`** is the day it will be charged, also after a failed try. It is `null` when nothing will be: autopay is off, has given up, waits for approval, or has no working method. Then show how to pay.
+- **`needs_approval`** on an invoice: the charge is over the limit, much larger than usual, or for a yearly renewal that the customer was not told of in time. So it waits. Show the amount and two buttons: approve, or pay now. Nothing is charged until then.
+- **`charge_on`** is the day it will be charged, also after a failed try. It is `null` when nothing will be: autopay is off, has given up, waits for approval, has no working method, or was paused by staff without an end day. Then show how to pay.
 - When the customer's bank wants them to confirm, or all tries failed, the invoice stays open and `charge_on` is `null`. They pay it with `my/pay`.
 - The account's credit is used before the method is charged.
 
@@ -508,7 +508,7 @@ A permission held globally covers every account. One held on a group, by a membe
 
 | Record | Read | Create and edit | Actions |
 |---|---|---|---|
-| `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | `stop_autopay`, `confirm_tax_number`: `manage_billing` |
+| `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | `stop_autopay`, `confirm_tax_number`, `hold`, `release_hold`: `manage_billing` |
 | `plan` | `view_billing`, `manage_billing`, global | `manage_billing`, global | `add_price`: `manage_billing`, global |
 | `subscription` | `view_billing`, `manage_billing` | `manage_billing` | `cancel`, `undo_cancel`: `manage_billing` |
 | `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `replace`, `create_link`, `revoke_links`, `send`, `use_transfer`, `calculate_tax`: `manage_billing`. `credit_refund`: `manage_billing` and `refund_payments`, both. `issue` with `waive`: `manage_billing` and `record_payments`, both. |
@@ -595,6 +595,7 @@ It counts for every period that starts on that day or later. Prices are never ed
 | `unit_amount`, `currency` | | | Today's full price of one |
 | `period_start`, `period_end` | | | The last period billed |
 | `bills_on` | | | When the next period is billed, or `null` |
+| `renewal_notice_id` | | | The [event](#events) of the last notice before a yearly renewal, or `null` |
 | `ends_on` | | | The first day without service, or `null` |
 | `pay_invoice` | | | On one subscription: the `uuid` of the invoice that starts it, or `null` |
 
@@ -655,10 +656,15 @@ POST /api/billing/subscription_change
 | `unplaced_amount` | | | Read only. Money the customer sent by bank transfer that no payment took. It is at the provider, and not credit. `GET account?unplaced=1` lists the accounts that have some. Use it with the invoice's `use_transfer`, or send it back at the provider. |
 | `default_payment_method` | | | Read only, on one account, or `null`: `id`, `uuid`, `kind`, `brand`, `last4`, `exp_month`, `exp_year`, `status`. Staff cannot choose it. |
 | `autopay` | | | Read only, on one account: `max_amount` and `starts_on`, or `null` when the customer has it off |
+| `hold_reason`, `hold_until` | | | Read only. Why the account is on hold, or empty, and the last day of it, or `null` for no end. Staff only. |
 
 `{"stop_autopay": {"idempotency_key": "...", "expected_revision": 3, "reason": "Asked by phone"}}` ends autopay for a customer who asks. Staff cannot turn it on, or approve a charge that waits.
 
 `{"confirm_tax_number": {"idempotency_key": "...", "expected_revision": 3, "reason": "Looked up today"}}` says that the number is right. Ask staff to look it up first, because billing does not. It can take the tax off every later bill.
+
+`{"hold": {"idempotency_key": "...", "expected_revision": 3, "reason": "Pays on the 15th", "until": "2027-03-15"}}` stops reminders and automatic charges, through that day. Without `until` it has no end. Invoices are still made and emailed. `{"release_hold": {"idempotency_key": "...", "expected_revision": 4}}` ends it, with an optional `reason`. It answers 409 `wrong_state` when the account is not on hold.
+
+`GET account?follow_up=1` lists the accounts with an overdue invoice that had its last [reminder](../../django_developer/billing/calls.md#reminders). Somebody should call them.
 
 **`issuer`**. Here an unknown field is ignored, not refused. All fields can be edited.
 
@@ -688,6 +694,9 @@ POST /api/billing/subscription_change
 | `ships_from` | `{}` | The address goods are sent from. Only `stripe` uses it. |
 | `reverse_charge_note` | A sentence | Printed when the customer accounts for the tax |
 | `tax_exchange_rates` | `[]` | Up to 50 of `{"country": "XX", "from": "USD", "to": "EUR", "rate": "0.8"}`. The tax of that country is also printed in the currency `to`. |
+| `reminder_days` | `[-3, 0, 7, 14, 30]` | When customers are reminded of an unpaid bill, counted from its due date. Below zero is before it. Up to 12 whole numbers from -90 to 365, replaced as a whole. `[]` is never. New days also count for unpaid bills. |
+| `renewal_notice_days` | 30 | How long before a yearly renewal the customer is told. `null` is never. Autopay asks for approval of a renewal that they were not told of in time. |
+| `customer_url` | Empty | The page where a customer sees their subscriptions, for a button in emails. It must be under one of the `return_origins`. |
 | `is_active` | `true` | Off also stops the invoices of its subscriptions |
 
 Edits need `expected_revision`. An address takes `line1`, `line2`, `city`, `region`, `postal_code` and `country`, and is replaced as a whole. For the tax, `country` must be its two-letter code and `region` the short code of the state or region, such as `XX` and `YY`. The lists are replaced as a whole too. `null` clears an optional field. On an issuer, a `null` `timezone`, `currency`, prefix or `terms_days` goes back to its default.
@@ -739,6 +748,7 @@ Read only:
 | `shipping` | The option as it was when chosen: `option`, `name`, `rule`, prices and days. `{}` without shipping. |
 | `recurring_on` | The billing date, when subscriptions made the invoice. `null` on any other. |
 | `autopay_state` | Empty, `held` (waits for the customer's approval), `approved`, or `failed` (autopay gave up) |
+| `remind_on` | The day of the next reminder, or `null` |
 | `replaces`, `replaced_by`, `change` | For [an updated invoice](#an-updated-invoice). On one invoice. A list has `replaces_id`. |
 | `lines`, `allocations`, `credit_notes` | On one invoice, not in a list |
 
@@ -1218,26 +1228,20 @@ These replies hold internal notes and staff names, so never show them to custome
 
 ### Emails
 
-When the server has email on, billing sends the customer each invoice, a receipt for each payment, and a message when a payment fails or a refund was sent. The [exact rules](../../django_developer/billing/calls.md#customer-emails) are in the developer pages.
+When the server has email on, billing sends the customer each invoice, a receipt for each payment, a message when a payment fails or a refund was sent, reminders of unpaid bills, a notice before a yearly plan renews, and one when a change of plan waits for its day. The [exact rules](../../django_developer/billing/calls.md#customer-emails) are in the developer pages.
 
 **`notice`** is one email to one address. Filter it with `account` or `invoice`.
 
 | Field | Notes |
 |---|---|
-| `kind` | `invoice`, `receipt`, `payment_failed` or `refund`. Not a filter. |
+| `kind` | `invoice`, `receipt`, `payment_failed`, `refund`, `reminder`, `renewal` or `plan_change`. Not a filter. |
 | `recipient` | |
 | `status` | `sent`: the mail service took it. `unknown`: it may not have arrived, and it is not sent again by itself. Not a filter. |
 | `sent_at` | `null` while `status` is `unknown` |
-| `account_id`, `invoice_id`, `invoice_number` | The invoice is `null` on a receipt for several invoices, or for none, and on a refund when the invoice is void |
+| `account_id`, `invoice_id`, `invoice_number` | The invoice is `null` on a receipt or a reminder for several invoices, on an email about none, and on a refund when the invoice is void |
 | `account` | Its `id`, `uuid`, `name` and `mode` |
 
 List what a person should look at with `sent_at__isnull=true`. An email that is being sent right now is in it too, for a moment. Ask the customer, or use the invoice's `send`.
-
-### Later records and actions
-
-| Record | Read | Create and edit | Actions |
-|---|---|---|---|
-| `account` | | | `hold`, `release_hold`: `manage_billing` (#14837) |
 
 `manage_billing` can also read wherever `view_billing` can. The later `configure_billing` changes also ask for a recent login.
 

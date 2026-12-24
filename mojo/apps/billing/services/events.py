@@ -33,6 +33,8 @@ KINDS = frozenset((
     "link.created", "link.revoked",
     "accounting.created", "accounting.updated",
     "exemption.created", "exemption.updated", "account.tax_number_confirmed",
+    "account.held", "account.hold_released", "account.reminder_due", "invoice.final_notice",
+    "subscription.renewal_notice",
 ))
 _handlers = {}
 
@@ -52,8 +54,8 @@ def off(kind, handler):
     _handlers[_known(kind)].remove(handler)
 
 
-def has_handler(kind):
-    return bool(_handlers.get(_known(kind)))
+def has_handler(kind, besides=None):
+    return any(handler is not besides for handler in _handlers.get(_known(kind), ()))
 
 
 def send(event):

@@ -1,12 +1,6 @@
-{% load billing_text %}{% autoescape off %}{% if is_test %}TEST. This is not a real bill. No money is owed or paid.
-
-{% endif %}Hello {{ customer }},
-
-{{ business.name }} sent you {{ amount|money:currency }} back for invoice {{ number }}.
+{% extends "billing/email/base.txt" %}{% load billing_text %}{% block content %}We sent you {{ amount|short_money:currency }} back for invoice {{ number }}.
 The money goes back to your card or bank account. It can take some days until you see it there.
 {% if bills %}
 See the invoice:
 {{ bills.0.url }}
-
-Whoever has this link can open the bill, so take care who you send this to.{% endif %}{% if business.email %} Questions? Reply to this email.{% endif %}
-{% endautoescape %}
+{% endif %}{% endblock %}

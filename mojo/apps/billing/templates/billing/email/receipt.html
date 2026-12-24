@@ -1,4 +1,6 @@
-{% extends "billing/email/base.html" %}{% load billing_text %}{% block content %}<p>Thank you. We received your payment of <strong>{{ amount|money:currency }}</strong> on {{ received_on|date:"j F Y" }}.</p>
-{% for bill in bills %}<p style="margin:16px 0 0;font-weight:600">Invoice {{ bill.number }}: {{ bill.amount|money:currency }}</p>
-{% include "billing/email/_button.html" with url=bill.url label="See the invoice and receipt" %}{% endfor %}{% if credit_amount %}<p>{{ credit_amount|money:currency }} of it is credit on your account.</p>
-{% endif %}{% endblock %}
+{% extends "billing/email/base.html" %}{% load billing_text %}{% block content %}<p>Thank you. We received your payment.</p>
+<p style="font-size:22px;font-weight:700">{{ amount|short_money:currency }} <span style="font-size:16px;font-weight:400">paid on {{ received_on|date:"j F Y" }}{% if method %} with {{ method }}{% endif %}</span></p>
+{% if rows %}<p>For invoice {{ bills.0.number }}</p>
+{% include "billing/email/_rows.html" %}{% elif bills %}<p>For {{ bills|length|pluralize:"this invoice,these invoices" }}:</p>
+{% include "billing/email/_bills.html" %}{% endif %}{% if credit_amount %}<p>{{ credit_amount|short_money:currency }} of it is credit on your account.</p>
+{% endif %}{% if bills|length == 1 %}{% include "billing/email/_button.html" with url=bills.0.url label="See the receipt" %}{% endif %}{% endblock %}

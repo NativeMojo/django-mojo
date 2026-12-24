@@ -2,7 +2,7 @@ from django.db import transaction
 
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Invoice, Payment
-from mojo.apps.billing.services import inputs, ledger
+from mojo.apps.billing.services import inputs, ledger, schedule
 
 
 def _pay(account, payment, values, left):
@@ -95,7 +95,8 @@ def use_credit(invoice, amount=None, key=None, expected_revision=None, request=N
 
 
 def take_back(account, payment):
-    """Take a payment off every invoice it paid, and off the account's credit."""
+    """Take a payment off every invoice it paid, and off the account's credit. Returns those
+    invoices."""
     # One row per invoice and kind. One row for both would let a later void
     # strand another payment's money.
     parts = ledger.net_rows(payment)
@@ -109,6 +110,7 @@ def take_back(account, payment):
     payment.returned_amount = payment.amount
     ledger.recount_payment(payment)
     ledger.recount_account(account)
+    return list(invoices.values())
 
 
 @transaction.atomic
@@ -126,7 +128,8 @@ def return_payment(payment, reason=None, key=None, expected_revision=None, reque
     ledger.check(row, expected_revision, "cleared")
     if row.attempt_id:
         raise BillingError("wrong_state", "The payment provider reports when this one is returned")
-    take_back(account, row)
+    invoices = take_back(account, row)
     ledger.finish(account, kind, fingerprint, key, request, reason=reason, payment=row,
                   amount=row.amount)
+    schedule.begin_again(account, invoices, is_told=kind != "payment.returned")
     return row

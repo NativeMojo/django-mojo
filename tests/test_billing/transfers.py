@@ -330,8 +330,8 @@ def test_use_transfer_twice_pays_once(opts):
     assert bt.refusal(_use, bill) == "payment_refused" and not paid.exists(), "the money was gone after all"
     assert _kinds(account, before) == ["payment.started", "payment.failed"], f"{_kinds(account, before)}"
     from mojo.apps.billing.models import BillingEvent
-    from mojo.apps.billing.services import notices
-    assert notices._about(BillingEvent.objects.get(account=account, kind="payment.failed")) is None, \
+    from mojo.apps.billing.services import emails
+    assert emails.write(BillingEvent.objects.get(account=account, kind="payment.failed")) is None, \
         "the customer did nothing, so no email says that a payment failed"
     bt.assert_books(account)
 

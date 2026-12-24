@@ -20,7 +20,7 @@
 
 ## Who is billing, and who pays
 
-**IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `logo_url`, `brand_color`, `footer`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `customer_can_change`, `upgrade_when`, `change_timing`, `card_max_amount`, `bank_debit_max_amount`, `bank_transfer_min_amount`, `bank_hold_days`, `transfer_wait_days`, `tax_provider`, `tax_rates`, `default_tax_category`, `tax_ids`, `ships_from`, `reverse_charge_note`, `tax_exchange_rates`, `is_active`, `revision`.
+**IssuerProfile**, a company that sends invoices: `slug`, `legal_name`, `address`, `email`, `timezone`, `currency`, `invoice_prefix`, `credit_prefix`, `terms_days`, `payment_instructions`, `logo_url`, `brand_color`, `footer`, `second_approval_amount`, `return_origins`, `auto_issue_days`, `customer_can_cancel`, `customer_can_change`, `upgrade_when`, `change_timing`, `card_max_amount`, `bank_debit_max_amount`, `bank_transfer_min_amount`, `bank_hold_days`, `transfer_wait_days`, `tax_provider`, `tax_rates`, `default_tax_category`, `tax_ids`, `ships_from`, `reverse_charge_note`, `tax_exchange_rates`, `reminder_days`, `renewal_notice_days`, `customer_url`, `is_active`, `revision`.
 
 - `timezone` decides the issue date, when an invoice becomes overdue, which day it is for the [billing run](calls.md#the-billing-run), and which days are in an [accounting spreadsheet](accounting.md#the-spreadsheet), where it says what to do after a change.
 - `currency` is only the default for new accounts.
@@ -32,7 +32,9 @@
 - `customer_can_cancel` lets customers end their own subscriptions, and `customer_can_change` change them, to a plan with `customer_can_choose`. Both are off by default.
 - `upgrade_when` says when a dearer plan starts that a customer chose: when its difference is `paid`, or `now`. `change_timing` is `standard`, or `next_period` to let every change wait. See [Plan changes](pricing.md#plan-changes).
 - `card_max_amount`, `bank_debit_max_amount` and `bank_transfer_min_amount` limit [which way a customer may pay online](providers.md#which-way-to-pay-and-how-much). `bank_hold_days` is how long goods wait after a bank payment, and `transfer_wait_days` how long a bill waits for a bank transfer after its due date.
-- Later: `reminder_days`, `renewal_notice_days` and `customer_url` (#14837).
+- `reminder_days` are the days of the [reminders](calls.md#reminders), counted from the due date: up to 12 whole numbers from -90 to 365. They are sorted when saved. An empty list sends none.
+- `renewal_notice_days` is how long before a [yearly renewal](calls.md#yearly-renewals) the customer is told. Empty means never.
+- `customer_url` is your own page where a signed-in customer sees their subscriptions. It must be under one of the `return_origins`. Some [emails](calls.md#customer-emails) have a button to it, and without one they have none.
 
 Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 
@@ -50,7 +52,7 @@ Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 
 **NumberSequence**: `issuer`, `mode`, `kind` (`invoice`, `credit_note`), `next_number`. Unique on the first three. Locked last, inside the issue transaction, so numbers have no gaps. A number is the issuer's prefix and at least five digits, such as `INV-00001`. Test numbers start with `TEST-`.
 
-**BillingAccount**, who pays one issuer in one currency: `uuid`, `issuer`, `group` or `user` (exactly one), `name`, `email`, `extra_emails`, `billing_address`, `shipping_address`, `currency`, `mode`, `terms_days`, `po_number`, `internal_notes`, `credit_amount`, `tax_number`, `tax_number_confirmed`, `default_payment_method`, `revision`.
+**BillingAccount**, who pays one issuer in one currency: `uuid`, `issuer`, `group` or `user` (exactly one), `name`, `email`, `extra_emails`, `billing_address`, `shipping_address`, `currency`, `mode`, `terms_days`, `po_number`, `internal_notes`, `credit_amount`, `tax_number`, `tax_number_confirmed`, `hold_reason`, `hold_until`, `default_payment_method`, `revision`.
 
 - One account per issuer, payer, mode and currency.
 - `extra_emails` holds up to 20 more addresses for billing email. `accounts.recipients(account)` returns them all without repeats.
@@ -60,7 +62,8 @@ Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 - `tax_number` is the customer's own, with its country letters first. It is printed on every bill from then on. It can change the tax only while `tax_number_confirmed` is on, which staff set with [`confirm_number`](calls.md#built). Changing the number switches that off again.
 - Staff also get `unplaced_amount`: money sent by bank transfer that is still at the provider. It is [not credit](providers.md#bank-transfers).
 - `default_payment_method` is one of its [saved methods](#money-through-a-provider), or empty.
-- Later: `contact_name`, `phone`, and `hold_reason` and `hold_until` (#14837). `allow_parent_access` and `parent_access_group`, the parent the staff member approved, have no task yet.
+- With a `hold_reason` it is [on hold](calls.md#an-account-on-hold), until `hold_until` is over. An empty `hold_until` is without an end.
+- Later: `contact_name` and `phone`. `allow_parent_access` and `parent_access_group`, the parent the staff member approved, have no task yet.
 
 **AutopayConsent**, a customer's permission to charge the account's default payment method: `account`, `max_amount`, `text`, `starts_on`, `user`, `ip`, `revoked_at`.
 
@@ -75,7 +78,7 @@ Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 - `region` is a country, or a part of one such as `XX-YY`. One for a country covers all its parts. It cannot be changed later. For another place, add another.
 - It counts for what is issued from `starts_on` to `expires_on`, both included. Empty `expires_on` means it goes on. With `is_active` off it does not count.
 - An issued invoice keeps the tax it had, also when the exemption is added or ends later. Its `tax_facts` name the exemption by its id only, never its number.
-- Staff who save one have checked the certificate. Billing does not, and does not warn before one ends (Later, #14837).
+- Staff who save one have checked the certificate. Billing does not, and does not warn before one ends.
 - `certificate_file` is a [fileman](../fileman/README.md) file. See [who can open it](access.md#tax).
 
 ## What is sold
@@ -93,12 +96,13 @@ Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 - Rows are only added. A period costs the price with the latest `starts_on` on or before its first day. Of two for one day, the newer counts. So a price can be set ahead of time, and a mistake is corrected with a second row for the same day.
 - A new price never changes an invoice or a draft that exists.
 
-**Subscription**, a plan an account has: `uuid`, `account`, `plan`, `quantity`, `custom_unit_amount`, `state`, `starts_on`, `ends_on`, `period_start`, `period_end`, `bills_on`, `reference`, `detail`, `revision`.
+**Subscription**, a plan an account has: `uuid`, `account`, `plan`, `quantity`, `custom_unit_amount`, `state`, `starts_on`, `ends_on`, `period_start`, `period_end`, `bills_on`, `renewal_notice`, `reference`, `detail`, `revision`.
 
 - `custom_unit_amount` is an agreed price, in place of the plan's. It also counts in a part month, and stays when the plan's price goes up. After the start only a [plan change](calls.md#change-a-plan) sets another one, or takes it away.
 - `ends_on` is the first day without service. Empty means it goes on.
 - `period_start` and `period_end` are the last period billed. For a sign-up that was paid after its first period, `period_end` is the day it started. A period runs from its first day up to, not including, its `period_end`. See [Part periods](pricing.md#part-periods).
 - `bills_on` is the day the next period is billed. Billing works it out, and it is all the billing run looks at.
+- `renewal_notice` is the event of the last [notice](calls.md#yearly-renewals) before a yearly renewal.
 - `reference` is the project's own name for it, such as an asset tag. Customers see it, also on the invoice line. `detail` is a small object, up to 4 KB, copied to the line. Customers see it there.
 - Only `reference` and `detail` can be edited. They count for what is billed afterwards.
 
@@ -158,7 +162,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 
 ## Invoices
 
-**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `supplied_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `back_url`, `back_label`, `recurring_on`, `autopay_state`, `replaces`, `is_disputed`, `template_version`, `tax_status`, `tax_problem`, `tax_warning`, `tax_provider`, `tax_fingerprint`, `tax_tried_at`, `tax_facts`, `pay_by`, `revision`.
+**Invoice**: `uuid`, `account`, `issuer`, `mode`, `currency`, `state`, `number` (set at issue), `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `total_amount`, `balance_amount`, `written_off_amount`, `credited_amount`, `pending_amount`, `discounts`, `shipping`, `ship_to`, `issued_on`, `due_on`, `supplied_on`, `reference`, `po_number`, `bill_to`, `issued_by_profile`, `customer_note`, `internal_notes`, `payment_instructions`, `back_url`, `back_label`, `recurring_on`, `autopay_state`, `replaces`, `is_disputed`, `remind_from`, `remind_on`, `template_version`, `tax_status`, `tax_problem`, `tax_warning`, `tax_provider`, `tax_fingerprint`, `tax_tried_at`, `tax_facts`, `pay_by`, `revision`.
 
 - `total_amount = subtotal_amount - discount_amount + shipping_amount + tax_amount`. `subtotal_amount` is the full price of every line but shipping, and `discount_amount` is what discounts take off those lines. `shipping_amount` is what shipping costs after its own discount.
 - `discounts` and `shipping` are the draft's own copies of each discount and of the shipping option. Each discount has a `key` (its number on this invoice), `discount` (the id of the account's discount, or empty when it was given to this invoice only), `name`, `percent_bps`, `fixed_amount`, `covers` and `reason`. Only staff see these two fields.
@@ -172,6 +176,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - `pending_amount` is money on its way through a provider. It lowers no balance until it arrives.
 - `recurring_on` is the billing date, on an invoice that subscriptions made. One invoice covers every subscription of the account due that day. It is empty on any other invoice.
 - `autopay_state` says how [autopay](calls.md#autopay) stands: empty (nothing in the way), `held` (waits for the customer's approval), `approved`, or `failed` (no more tries).
+- `remind_on` is the day of the next [reminder](calls.md#reminders), and `remind_from` the day they are counted from. An invoice without a `remind_from`, such as an imported one, has none.
 - `pay_by` is set while the bill is an [offer](pricing.md#upgrades-that-wait-for-payment): the last moment somebody can pay it. It is empty again once it is paid or over.
 - `replaces` is the issued invoice whose place this one takes, or has taken. See [An updated bill](calls.md#an-updated-bill).
 - `is_disputed` is set while the customer's bank has an open [dispute](providers.md#when-a-bank-takes-money-back) about a payment that is or was on it. It changes no status and no balance.

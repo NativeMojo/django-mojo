@@ -9,7 +9,8 @@ from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAllocation
 from mojo.apps.billing.services import (
-    attempts, autopay, changes, documents, drafts, inputs, ledger, pricing, replacements, taxes)
+    attempts, autopay, changes, documents, drafts, inputs, ledger, pricing, replacements, schedule,
+    taxes)
 from mojo.apps.billing.services.tax.base import TaxProblem, TaxUnavailable
 
 
@@ -116,13 +117,13 @@ def _issue(invoice, due_on, key, expected_revision, request, tax, waive, reason)
     if due_on is not None:
         row.due_on = inputs.day(due_on, "due_on")
     elif row.due_on is None:
-        terms = issuer.terms_days if account.terms_days is None else account.terms_days
-        row.due_on = row.issued_on + datetime.timedelta(days=terms)
+        row.due_on = row.issued_on + datetime.timedelta(days=account.days_to_pay())
     if row.due_on < row.issued_on:
         raise BillingError("invalid_field", "due_on is before the issue date")
     row.state = "issued"
     taxes.freeze(row)
     row.number = ledger.next_number(issuer, row.mode, "invoice")
+    schedule.begin(row)
     ledger.recount_invoice(row)
     ledger.finish(account, "invoice.issued", fingerprint, key, request, invoice=row,
                   total_amount=row.total_amount)

@@ -2,7 +2,7 @@ import datetime
 
 import pytz
 from django.core.validators import RegexValidator, URLValidator
-from django.db import models
+from django.db import models, transaction
 
 from mojo.apps.account.services import fresh_auth, group_hierarchy
 from mojo.helpers import dates
@@ -14,6 +14,10 @@ UPGRADES = [("paid", "When it is paid"), ("now", "At once")]
 TIMINGS = [("standard", "By the kind of change"), ("next_period", "With the next period")]
 
 
+def reminder_days():
+    return [-3, 0, 7, 14, 30]
+
+
 class IssuerProfile(Revisioned, MojoModel):
     """A company that sends invoices.
 
@@ -22,6 +26,9 @@ class IssuerProfile(Revisioned, MojoModel):
     `tax_provider` names a service in services.tax. Empty means that no tax is added.
     A dearer plan that a customer chooses starts when the difference is `paid`, or `now`.
     With `change_timing` as `next_period` every change waits, unless staff ask for now.
+    `reminder_days` are days after the due date of a bill, or before it. An empty list sends no
+    reminder. A yearly renewal is announced `renewal_notice_days` before. Empty means never.
+    `customer_url` is the project's own page, where its customers sign in.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -67,6 +74,9 @@ class IssuerProfile(Revisioned, MojoModel):
     reverse_charge_note = models.CharField(
         max_length=255, blank=True, default="Reverse charge: the customer accounts for the tax.")
     tax_exchange_rates = models.JSONField(blank=True, default=list)
+    reminder_days = models.JSONField(blank=True, default=reminder_days)
+    renewal_notice_days = models.PositiveSmallIntegerField(null=True, blank=True, default=30)
+    customer_url = models.CharField(max_length=500, blank=True, default="")
     is_active = models.BooleanField(default=True)
 
     class RestMeta:
@@ -78,7 +88,7 @@ class IssuerProfile(Revisioned, MojoModel):
         POST_SAVE_ACTIONS = []
         SEARCH_FIELDS = ["slug", "legal_name"]
         JSON_REPLACE_FIELDS = ["address", "return_origins", "tax_rates", "tax_ids", "ships_from",
-                               "tax_exchange_rates"]
+                               "tax_exchange_rates", "reminder_days"]
         NO_SAVE_FIELDS = ["revision", "modified"]
         GRAPHS = {
             "basic": {"fields": ["id", "slug", "legal_name"]},
@@ -93,12 +103,15 @@ class IssuerProfile(Revisioned, MojoModel):
                 "bank_debit_max_amount", "bank_transfer_min_amount", "bank_hold_days",
                 "transfer_wait_days", "tax_provider", "tax_rates", "default_tax_category",
                 "tax_ids", "ships_from", "reverse_charge_note", "tax_exchange_rates",
-                "is_active"]},
+                "reminder_days", "renewal_notice_days", "customer_url", "is_active"]},
         }
+
+    def local_time(self, now=None):
+        return dates.get_local_time(self.timezone, now)
 
     def local_day(self, now=None):
         """The day it is in the issuer's time zone."""
-        return dates.get_local_time(self.timezone, now).date()
+        return self.local_time(now).date()
 
     def end_of_day(self, day):
         """The last moment of a day in the issuer's time zone."""
@@ -118,3 +131,11 @@ class IssuerProfile(Revisioned, MojoModel):
         if not created:
             from mojo.apps.billing.services import approvals
             approvals.ask_to_raise_limit(self)
+
+    @transaction.atomic
+    def atomic_save(self):
+        from mojo.apps.billing.services import schedule
+        before = IssuerProfile.objects.filter(pk=self.pk).values_list("reminder_days", flat=True).first()
+        super().atomic_save()
+        if before not in (None, self.reminder_days):
+            schedule.count_anew(self)

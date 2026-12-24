@@ -114,7 +114,9 @@ class World:
 
     def new_issuer(self, **fields):
         from mojo.apps.billing.models import IssuerProfile
-        return IssuerProfile.objects.create(slug=self._next(), **{"legal_name": "Issuer", **fields})
+        # A run on a day far from now would find every reminder late.
+        return IssuerProfile.objects.create(slug=self._next(), **{
+            "legal_name": "Issuer", "reminder_days": [], "renewal_notice_days": None, **fields})
 
     def group(self, parent=None, **fields):
         from mojo.apps.account.models import Group

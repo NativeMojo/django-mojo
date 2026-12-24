@@ -10,7 +10,7 @@ from mojo.helpers import dates
 from mojo.apps.incident import report_event_suppressed
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAllocation
-from mojo.apps.billing.services import inputs, ledger
+from mojo.apps.billing.services import inputs, ledger, schedule
 
 READ = ("amount", "taken_amount", "reason", "status", "due_at", "opened_at")
 
@@ -44,9 +44,13 @@ def apply(account, payment, found):
             put_back(account, payment, row, taken - row.taken_amount)
         if is_dispute and row.status != "open" and (is_new or was == "open"):
             _note(account, payment, row, "dispute.closed")
+        is_lost = row.status == "lost" and (is_new or was != "lost")
         if is_dispute:
-            flag(Invoice.objects.filter(allocations__payment=payment).distinct())
-        is_over = is_over or row.status == "lost" and (is_new or was != "lost")
+            invoices = Invoice.objects.filter(allocations__payment=payment).distinct()
+            flag(invoices)
+            if is_lost:                 # until now nobody asked for the money
+                schedule.begin_again(account, invoices)
+        is_over = is_over or is_lost
     if is_over:
         # Here, because autopay needs attempts, and attempts needs this module.
         from mojo.apps.billing.services import autopay
@@ -68,6 +72,8 @@ def take(account, payment, row, amount, fingerprint="", key=None, request=None):
             ledger.move(payment, invoice, -used, part["kind"], dispute=row)
             left -= used
     _recount(account, payment, invoices.values())
+    if row.kind == "return":
+        schedule.begin_again(account, invoices.values())
 
 
 def put_back(account, payment, row, amount):

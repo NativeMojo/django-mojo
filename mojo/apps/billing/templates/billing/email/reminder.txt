@@ -1,0 +1,20 @@
+{% extends "billing/email/base.txt" %}{% load billing_text %}{% block content %}{% if about == "several" %}{% if is_late %}We have not received these payments yet.{% else %}A friendly reminder.{% endif %}{% elif about == "returned" %}{% if is_by_bank %}Your bank took back the payment{% if method %} from {{ method }}{% endif %}, so this bill is open again.{% else %}A payment for this bill was taken back, so it is open again.{% endif %}{% elif about == "short" %}We have received {{ received_amount|short_money:currency }} of your bank transfer. The rest is still missing.{% elif about == "last" %}We have not received your payment. This is our last automatic reminder. Someone from our team may contact you.{% elif about == "late" %}We have not received your payment yet.{% else %}A friendly reminder.{% endif %}
+
+{{ total_amount|short_money:currency }} {% if about == "several" %}to pay in total{% elif about == "returned" or about == "short" %}to pay{% elif is_late %}was due {{ due_on|date:"j F Y" }}{% elif is_today %}due today{% else %}due {{ due_on|date:"j F Y" }}{% endif %}
+
+{% for bill in bills %}Invoice {{ bill.number }}: {{ bill.amount|short_money:currency }} ({{ bill.note }})
+{% if about == "several" %}{{ bill.url }}
+{% endif %}{% endfor %}
+{% if credit_amount %}You have {{ credit_amount|short_money:currency }} of credit with us. Reply to this email if you want to use it for {{ bills|length|pluralize:"this bill,these bills" }}.
+
+{% endif %}{% if about == "several" %}Open a bill to see it and pay it.
+{% else %}{% if about == "last" %}Trouble paying? Reply and we will help.
+
+{% endif %}{% if can_pay %}See and pay:{% else %}{% if payment_instructions %}How to pay:
+{{ payment_instructions }}
+
+{% endif %}See the invoice:{% endif %}
+{{ bills.0.url }}
+{% endif %}{% if is_late and about != "last" and about != "returned" and about != "short" %}
+Paid in the last few days? You can ignore this email.
+{% endif %}{% endblock %}

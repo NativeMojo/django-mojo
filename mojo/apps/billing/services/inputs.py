@@ -25,6 +25,7 @@ REGION = re.compile(r"[A-Z]{2}(-[A-Z0-9]{1,3})?")
 MAX_TAX_RATES = 300
 MAX_TAX_IDS = 5
 MAX_EXCHANGE_RATES = 50
+MAX_REMINDERS = 12
 PERCENT = re.compile(r"\d{1,3}(\.\d{1,4})?")
 EXCHANGE_RATE = re.compile(r"\d{1,9}(\.\d{1,8})?")
 CODE = re.compile(r"[A-Z]{3}")
@@ -184,6 +185,17 @@ def clean(row):
         _bad("return_origins must be a list of addresses such as https://app.example.com")
     if "timezone" in fields and row.timezone not in pytz.all_timezones_set:
         _bad("timezone is not known")
+    if "reminder_days" in fields:
+        row.reminder_days = _reminder_days(row.reminder_days)
+        if row.customer_url:
+            return_url(row.customer_url, row, "customer_url")
+
+
+def _reminder_days(value):
+    if not isinstance(value, list) or len(value) > MAX_REMINDERS or any(
+            isinstance(day, bool) or not isinstance(day, int) or not -90 <= day <= 365 for day in value):
+        _bad(f"reminder_days must be a list of at most {MAX_REMINDERS} whole numbers from -90 to 365")
+    return sorted(set(value))
 
 
 def _is_region_list(value):

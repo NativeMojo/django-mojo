@@ -1,4 +1,3 @@
-{% extends "billing/email/base.html" %}{% load billing_text %}{% block content %}<p>We did not get your payment of {{ amount|money:currency }} for invoice {{ bills.0.number }}.</p>
-<p>{{ reason }}.</p>
-<p>You still owe <strong>{{ balance_amount|money:currency }}</strong> on this invoice.</p>
-{% include "billing/email/_button.html" with url=bills.0.url label="See and pay" %}{% endblock %}
+{% extends "billing/email/base.html" %}{% block content %}{% if not has_method %}<p>There was no card or bank account to charge for invoice {{ bills.0.number }}.</p>{% else %}<p>Your payment for invoice {{ bills.0.number }} did not go through.{% if by_itself and not try_on and not needs_customer %} We will not try this {{ is_card|yesno:"card,bank account" }} again.{% elif reason %} {{ reason }}{% endif %}</p>{% endif %}
+{% include "billing/email/_amount.html" with amount=balance_amount about="still to pay" %}<p>{% if try_on %}We try again on {{ try_on|date:"j F Y" }}. You can also pay now, or sign in to use another {{ is_card|yesno:"card,bank account" }}.{% elif not has_method %}Please pay now, or sign in to add a card or bank account.{% elif by_itself %}Please pay now, or sign in to use another {{ is_card|yesno:"card,bank account" }}.{% else %}You can try again, or pay it another way.{% endif %}</p>
+{% include "billing/email/_button.html" with url=bills.0.url label="Pay now" %}{% endblock %}

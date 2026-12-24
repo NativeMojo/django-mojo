@@ -14,20 +14,11 @@ from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates, logit
 from mojo.helpers.settings import settings
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import BillingEvent, Invoice, Notice, PaymentAttempt, Refund
+from mojo.apps.billing.models import BillingEvent, Invoice, Notice
 from mojo.apps.billing.models.notice import KINDS
-from mojo.apps.billing.models.payment_attempt import STAFF
-from mojo.apps.billing.services import accounts, autopay, documents, events, keys, ledger, links
-from mojo.apps.billing.services.providers.base import FAILURES
+from mojo.apps.billing.services import accounts, documents, emails, events, keys, ledger, links
 
 ANSWERS = datetime.timedelta(minutes=10)    # after this, a send without an answer was lost
-SUBJECTS = {"invoice": "Invoice {number} from {business}",
-            "receipt": "Receipt for invoice {number} from {business}",
-            "payment_failed": "Payment failed for invoice {number} from {business}",
-            "refund": "Refund for invoice {number} from {business}"}
-REASONS = {"payment.action_required": "Your bank asks you to confirm this payment",
-           "payment.returned": "Your bank took the payment back",
-           "autopay.failed": "There was no card or bank account to charge"}
 
 
 def _is_on(enabled=None):
@@ -39,6 +30,11 @@ def listen():
     if _is_on():
         for kind in KINDS:
             events.on(kind, on_event)
+
+
+def reaches(account, kind):
+    """Whether this event is told to the customer: by an email, or by the project itself."""
+    return bool(_is_on() and accounts.recipients(account)) or events.has_handler(kind, besides=on_event)
 
 
 @transaction.atomic
@@ -63,13 +59,13 @@ def on_event(event, mailer=None, page=None):
     """Send what this event calls for. Safe to repeat. It raises when it has to be
     looked at again. `mailer` and `page` are for tests."""
     event = BillingEvent.objects.get(pk=event.pk)
-    about, emails = _about(event), accounts.recipients(event.account)
-    if about is None or not emails:
+    letter, recipients = emails.write(event), accounts.recipients(event.account)
+    if letter is None or not recipients:
         return
     page = page or links.own_page()
     mailbox, is_busy = _mailbox(event.account.issuer, page), False
-    for email in emails:
-        notice, message, tokens = _prepare(event, email, *about, page)
+    for email in recipients:
+        notice, message, tokens = _prepare(event, email, letter, page)
         if message:
             _send(notice, message, tokens, mailbox, mailer or _mail)
         elif not notice.sent_at:
@@ -79,75 +75,6 @@ def on_event(event, mailer=None, page=None):
                 is_busy = True
     if is_busy:
         raise RuntimeError("Another run may be sending this. Look again later")
-
-
-# ---- what an email says ----
-
-def _about(event):
-    """The invoices an email is about, each with its values, and what else it says.
-    None when there is nothing left to say."""
-    invoice, payment = event.invoice, event.payment
-    if KINDS[event.kind] == "invoice":
-        return _bill(invoice) if invoice.state == "issued" else None
-    if event.kind == "payment.cleared":
-        return _receipt(payment) if payment.state == "cleared" else None
-    if event.kind == "refund.succeeded":
-        return _sent_back(Refund.objects.get(uuid=event.data["refund"]), invoice)
-    if event.kind == "payment.returned":
-        # By staff it is often to correct a mistake. In a dispute the customer asked for it.
-        if "attempt" not in event.data or event.data.get("dispute_kind") == "dispute":
-            return None
-        # The bill it was for, or one that its money paid later, as credit.
-        covered = payment.allocations.filter(invoice__balance_amount__gt=0).order_by("pk").first()
-        if covered is None:
-            return None
-        invoice = covered.invoice
-    if event.kind == "payment.failed" and PaymentAttempt.objects.filter(
-            uuid=event.data["attempt"], source=STAFF).exists():
-        return None                         # staff tried it, not the customer
-    if event.kind == "autopay.failed" and event.data["failure_code"] != "no_method":
-        return None                         # the payment's own event said it
-    if not invoice.balance_amount or invoice.payment_on_its_way():
-        return None
-    reason = REASONS.get(event.kind) or FAILURES[event.data["failure_code"]]
-    return [(invoice, {})], {"reason": reason, "amount": event.data["amount"],
-                             "balance_amount": invoice.balance_amount}
-
-
-def _bill(invoice):
-    day = autopay.will_charge(invoice)
-    if not invoice.balance_amount:
-        how = "nothing"
-    elif invoice.payment_on_its_way():
-        how = "on_its_way"
-    elif day:
-        how = "autopay"
-    elif invoice.is_held():
-        how = "approval"
-    else:
-        how = "online" if invoice.payable_online(own_page=True) else "instructions"
-    return [(invoice, {})], {
-        "how": how, "charge_on": day, "due_on": invoice.due_on,
-        "total_amount": invoice.total_amount, "balance_amount": invoice.balance_amount,
-        "payment_instructions": invoice.payment_instructions}
-
-
-def _receipt(payment):
-    paid = {}
-    for row in ledger.net_rows(payment):
-        paid[row["invoice"]] = paid.get(row["invoice"], 0) + row["net"]
-    invoices = Invoice.objects.filter(pk__in=paid).select_related("issuer").order_by("pk")
-    return [(row, {"amount": paid[row.pk]}) for row in invoices], {
-        "amount": payment.amount, "received_on": payment.received_on,
-        "credit_amount": payment.unused_amount}
-
-
-def _sent_back(refund, invoice):
-    if refund.status != "succeeded":
-        return None                         # it failed after all
-    # The money of an invoice that is void can go back too, but nobody can open that one.
-    return [(invoice, {})] if invoice.state == "issued" else [], {
-        "amount": refund.amount, "number": invoice.number}
 
 
 # ---- sending ----
@@ -168,32 +95,27 @@ def _mailbox(issuer, page):
 
 
 @transaction.atomic
-def _prepare(event, email, invoices, values, page):
+def _prepare(event, email, letter, page):
     """Save the notice, then make the email with a link of its own to each invoice.
     Without an email when there is a notice already. Returns the links' tokens too."""
     notice, is_new = Notice.objects.get_or_create(event=event, recipient=email, defaults={
-        "account": event.account, "invoice": invoices[0][0] if len(invoices) == 1 else None})
+        "account": event.account, "invoice": letter.bills[0][0] if len(letter.bills) == 1 else None})
     if not is_new:
         return notice, None, []
     account, issuer, bills, tokens = event.account, event.account.issuer, [], []
-    for invoice, shown in invoices:
+    for invoice, shown in letter.bills:
         url = links.make(invoice, recipient=email, page=page)[1]
         tokens.append(url.partition("#")[2])
         bills.append({"number": invoice.number, "url": url, **shown})
-    name = notice.shown_kind()
-    # Only a receipt and a refund can have none, and only a receipt several.
-    subject = SUBJECTS[name] if len(bills) == 1 else f"{name.capitalize()} from {{business}}"
     values = {
         "business": {"name": issuer.legal_name, "email": issuer.email, "logo_url": issuer.logo_url,
                      "brand_color": issuer.brand_color, "text_color": documents.text_on(issuer.brand_color)},
         "customer": account.name, "is_test": account.mode == "test", "currency": account.currency,
-        "bills": bills, **values}
+        "bills": bills, **letter.context}
     return notice, {
-        "to": email, "reply_to": issuer.email,
-        "subject": " ".join(subject.format(
-            number=bills[0]["number"] if bills else "", business=issuer.legal_name).split()),
-        "body_text": render_to_string(f"billing/email/{name}.txt", values),
-        "body_html": render_to_string(f"billing/email/{name}.html", values)}, tokens
+        "to": email, "reply_to": issuer.email, "subject": " ".join(letter.subject.split()),
+        "body_text": render_to_string(f"billing/email/{letter.template}.txt", values),
+        "body_html": render_to_string(f"billing/email/{letter.template}.html", values)}, tokens
 
 
 def _mail(mailbox, **message):

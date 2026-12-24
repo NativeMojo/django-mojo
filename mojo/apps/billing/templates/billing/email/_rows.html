@@ -1,0 +1,4 @@
+<table role="presentation" style="width:100%;border-collapse:collapse;margin:0 0 20px;font-size:15px">{% for row in rows %}
+<tr><td style="padding:9px 0;border-top:1px solid #d1d5db;vertical-align:top{% if row.strong %};font-weight:700{% endif %}">{{ row.text }}{% if row.note %}<br><span style="font-size:13px;font-weight:400;color:#4b5563">{{ row.note }}</span>{% endif %}</td>
+<td style="padding:9px 0 9px 16px;border-top:1px solid #d1d5db;vertical-align:top;text-align:right;white-space:nowrap{% if row.strong %};font-weight:700{% endif %}">{{ row.amount }}</td></tr>{% endfor %}
+</table>

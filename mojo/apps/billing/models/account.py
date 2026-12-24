@@ -12,6 +12,8 @@ class BillingAccount(Revisioned, MojoModel):
     `credit_amount` is the unused money on the account's payments. Only
     services.ledger writes it. `tax_number` changes the tax only once staff looked it
     up and confirmed it.
+    With a `hold_reason` it is on hold, until `hold_until` is over: no reminder goes out and
+    nothing is charged by itself.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -35,6 +37,8 @@ class BillingAccount(Revisioned, MojoModel):
     credit_amount = models.BigIntegerField(default=0, validators=MONEY)
     tax_number = models.CharField(max_length=32, blank=True, default="")
     tax_number_confirmed = models.BooleanField(default=False)
+    hold_reason = models.CharField(max_length=500, blank=True, default="")
+    hold_until = models.DateField(null=True, blank=True)
     default_payment_method = models.ForeignKey(
         "billing.PaymentMethod", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
 
@@ -60,11 +64,12 @@ class BillingAccount(Revisioned, MojoModel):
         SAVE_PERMS = ["manage_billing"]
         CAN_DELETE = False
         DENY_AI = True
-        POST_SAVE_ACTIONS = ["stop_autopay", "confirm_tax_number"]
+        POST_SAVE_ACTIONS = ["stop_autopay", "confirm_tax_number", "hold", "release_hold"]
         SEARCH_FIELDS = ["name", "email", "po_number"]
         JSON_REPLACE_FIELDS = ["billing_address", "shipping_address"]
         NO_SAVE_FIELDS = ["modified", "revision", "issuer", "group", "user", "currency", "mode",
-                          "credit_amount", "tax_number_confirmed", "default_payment_method"]
+                          "credit_amount", "tax_number_confirmed", "hold_reason", "hold_until",
+                          "default_payment_method"]
         GRAPHS = {
             "name": {"fields": ["id", "uuid", "name", "mode"]},
             "basic": {"fields": [
@@ -72,7 +77,8 @@ class BillingAccount(Revisioned, MojoModel):
                 "mode", "terms_days", "po_number", "credit_amount"]},
             "list": {"fields": [
                 "id", "uuid", "revision", "issuer_id", "group_id", "user_id", "name", "email", "currency",
-                "mode", "terms_days", "po_number", "credit_amount", "created"],
+                "mode", "terms_days", "po_number", "credit_amount", "created", "hold_reason",
+                "hold_until"],
                 "extra": [("money_unplaced", "unplaced_amount")]},
             "default": {
                 "fields": [
@@ -80,7 +86,7 @@ class BillingAccount(Revisioned, MojoModel):
                     "email", "extra_emails", "billing_address", "shipping_address", "currency",
                     "mode", "terms_days",
                     "po_number", "internal_notes", "credit_amount", "tax_number",
-                    "tax_number_confirmed"],
+                    "tax_number_confirmed", "hold_reason", "hold_until"],
                 "extra": [("autopay_terms", "autopay"), ("money_unplaced", "unplaced_amount")],
                 "graphs": {"issuer": "basic", "default_payment_method": "default"}},
             "customer": {"fields": ["uuid", "name", "mode", "currency", "credit_amount",
@@ -98,6 +104,19 @@ class BillingAccount(Revisioned, MojoModel):
         from mojo.apps.billing.services import ledger
         return ledger.lock_account(self.pk)
 
+    @staticmethod
+    def held(day, account=""):
+        """What is on hold on this day, for a query. `account` is the path to the account."""
+        return ~Q(**{f"{account}hold_reason": ""}) & (
+            Q(**{f"{account}hold_until": None}) | Q(**{f"{account}hold_until__gte": day}))
+
+    def is_on_hold(self, day=None):
+        return bool(self.hold_reason) and (
+            self.hold_until is None or self.hold_until >= (day or self.issuer.local_day()))
+
+    def days_to_pay(self):
+        return self.issuer.terms_days if self.terms_days is None else self.terms_days
+
     def autopay_terms(self):
         """What the customer agreed to, or None. Sent as `autopay`."""
         from mojo.apps.billing.services import autopay
@@ -107,8 +126,10 @@ class BillingAccount(Revisioned, MojoModel):
 
     @classmethod
     def on_rest_list_filter(cls, request, queryset):
-        """Every row has its `unplaced_amount`. `unplaced=1` keeps those that have some."""
+        """Every row has its `unplaced_amount`. `unplaced=1` keeps those that have some.
+        `follow_up=1` keeps those with a bill that is late and has had its last reminder."""
         from mojo.apps.billing.models import ProviderCustomer
+        from mojo.apps.billing.services import schedule
         waits = ProviderCustomer.objects.filter(
             account=models.OuterRef("pk"), unplaced_amount__gt=0).values("account").annotate(
             total=models.Sum("unplaced_amount")).values("total")
@@ -116,6 +137,8 @@ class BillingAccount(Revisioned, MojoModel):
             unplaced_total=models.Subquery(waits))
         if request.DATA.get_typed("unplaced", False, bool):
             rows = rows.filter(unplaced_total__gt=0)
+        if request.DATA.get_typed("follow_up", False, bool):
+            rows = rows.filter(pk__in=schedule.over().values("account"))
         return rows
 
     def money_unplaced(self):
@@ -139,6 +162,17 @@ class BillingAccount(Revisioned, MojoModel):
         """Staff looked the number up themselves."""
         from mojo.apps.billing.services import inputs, taxes
         taxes.confirm_number(self, request=self.active_request, **inputs.action(value, "reason"))
+        self.refresh_from_db()
+
+    def on_action_hold(self, value):
+        """Send no reminder and charge nothing by itself, `until` a day or without an end."""
+        from mojo.apps.billing.services import accounts, inputs
+        accounts.hold(self, request=self.active_request, **inputs.action(value, "reason", "until"))
+        self.refresh_from_db()
+
+    def on_action_release_hold(self, value):
+        from mojo.apps.billing.services import accounts, inputs
+        accounts.release_hold(self, request=self.active_request, **inputs.action(value, "reason"))
         self.refresh_from_db()
 
     @classmethod

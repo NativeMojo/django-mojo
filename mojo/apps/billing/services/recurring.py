@@ -17,7 +17,8 @@ from mojo.apps.billing.models import (
     SubscriptionChange, SubscriptionChangeItem)
 from mojo.apps.billing.models.payment_attempt import OPEN
 from mojo.apps.billing.services import (
-    attempts, autopay, changes, drafts, invoices, ledger, live, offers, subscriptions, taxes)
+    attempts, autopay, changes, drafts, invoices, ledger, live, offers, renewals, schedule,
+    subscriptions, taxes)
 
 SIGNUP_OPEN = datetime.timedelta(days=3)
 DAY = datetime.timedelta(days=1)
@@ -79,6 +80,16 @@ def _unpaid(issuer, today):
         ~Exists(kept), state="pending", period_start__lte=today - SIGNUP_OPEN)
 
 
+def _told(issuer, today, now):
+    """What customers hear of in the morning. A renewal is looked at once a day, because a
+    price can change after its notice."""
+    hour = issuer.local_time(now).hour
+    if hour >= schedule.MORNING:
+        yield schedule.due(issuer, today)
+    if hour == schedule.MORNING:
+        yield renewals.due(issuer, today)
+
+
 def due_accounts(now=None):
     """The ids of the accounts with something to do, each on its issuer's own day."""
     found = set()
@@ -86,7 +97,7 @@ def due_accounts(now=None):
         today = issuer.local_day(now)
         for rows in (_starting(today), _ending(today), _billable(today), _changing(today),
                      _over(issuer, today), _issuable(issuer, today), autopay.due(today),
-                     _unpaid(issuer, today)):
+                     _unpaid(issuer, today), *_told(issuer, today, now)):
             found.update(rows.filter(account__issuer=issuer).values_list("account", flat=True))
     return sorted(found)
 
@@ -95,7 +106,7 @@ def due_accounts(now=None):
 
 def run_account(account_id, today=None):
     """End offers that nobody paid, start and end subscriptions and their changes, bill,
-    issue, charge, and close unpaid sign-ups.
+    issue, charge, close unpaid sign-ups, and remind.
 
     Each invoice has its own transaction. One that fails stops no other, and the
     first failure is raised at the end. Between billing and issuing, outside any
@@ -103,8 +114,9 @@ def run_account(account_id, today=None):
     account = BillingAccount.objects.select_related("issuer").get(pk=account_id)
     if account.mode == "live":
         live.require()
-    issuer = account.issuer
-    today, failed = today or issuer.local_day(), []
+    issuer, failed = account.issuer, []
+    is_morning = bool(today) or schedule.is_morning(issuer)
+    today = today or issuer.local_day()
 
     def step(call, *args, **values):
         try:
@@ -126,6 +138,9 @@ def run_account(account_id, today=None):
         step(autopay.charge, invoice, today)
     for row in _unpaid(issuer, today).filter(account=account_id):
         step(_close, row, today)
+    if is_morning:
+        step(schedule.remind, account_id, today)
+        step(renewals.announce, account, today)
     if failed:
         raise failed[0]
 

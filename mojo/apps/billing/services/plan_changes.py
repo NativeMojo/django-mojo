@@ -547,10 +547,9 @@ def preview(account, changes=None, when=None, by_customer=False, today=None):
         bills.append({"date": today.isoformat(), "due_on": due.due_on.isoformat(),
                       "tax_amount": None if due.tax_problem else due.tax_amount,
                       "total_amount": due.total_amount, "plus_tax": bool(due.tax_problem)})
-    terms = account.issuer.terms_days if account.terms_days is None else account.terms_days
     for day, amount in found.estimates:
         bills.append({"date": day.isoformat(),
-                      "due_on": (day + datetime.timedelta(days=terms)).isoformat(),
+                      "due_on": (day + datetime.timedelta(days=account.days_to_pay())).isoformat(),
                       "tax_amount": None if plus_tax else 0, "total_amount": amount,
                       "plus_tax": plus_tax})
     consent = autopay.find(account)
@@ -591,7 +590,7 @@ def _trial(account, asked, rules):
             starts = [item.starts_on for item in items]
             changes.apply(account, change, items, rules.today)
             found.groups = changes.groups(items)
-            found.before, found.after = _totals(account, items)
+            found.before, found.after = totals(account, items)
             found.estimates = list(_estimates(account, items))
             for item, day in zip(items, starts):        # as `start` has it, for the version
                 item.starts_on = day if found.offer else item.starts_on
@@ -611,19 +610,25 @@ def _estimates(account, items):
             yield day, bill[0].total_amount
 
 
-def _totals(account, items):
-    """What the account pays for a month and for a year, before discounts and tax."""
+def totals(account, items):
+    """What the account pays for a month and for a year, before discounts and tax: now, and when
+    all of these changes have started. Others that start or end by then count too."""
     before, after = {"month": 0, "year": 0}, {"month": 0, "year": 0}
     for item in items:
         before[item.old_plan.interval] += item.old_quantity * item.old_unit_amount
         if not item.ends:
             after[item.plan.interval] += item.quantity * item.unit_amount
-    others = Subscription.objects.filter(account=account, ends_on=None).exclude(
-        state="ended").exclude(pk__in=[item.subscription_id for item in items])
-    for row in others.select_related("plan", "account__issuer").prefetch_related("plan__prices"):
-        amount = row.quantity * (row.price_today() or 0)
-        before[row.plan.interval] += amount
-        after[row.plan.interval] += amount
+    today = account.issuer.local_day()
+    last = max([today, *(item.starts_on for item in items if item.starts_on)])
+    others = list(Subscription.objects.filter(account=account).exclude(state="ended").exclude(
+        pk__in=[item.subscription_id for item in items]).select_related("plan").prefetch_related("plan__prices"))
+    changes.load(others)
+    for row in others:
+        for day, found in ((today, before), (last, after)):
+            if row.ends_on is None or row.ends_on > day:
+                terms = row.terms_on(day)
+                found[terms.plan.interval] += terms.quantity * (
+                    plans.unit_price(terms, account.currency, day) or 0)
     return before, after
 
 

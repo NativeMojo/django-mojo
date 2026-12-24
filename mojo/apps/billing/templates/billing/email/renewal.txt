@@ -1,0 +1,10 @@
+{% extends "billing/email/base.txt" %}{% load billing_text %}{% block content %}{% if is_new_price %}The price of your plan has changed since our last email. It {{ is_first|yesno:"starts,renews" }} on {{ renews_on|date:"j F Y" }}{% if method %}, and {{ method }} will be charged {% if charge_on == renews_on %}that day{% elif charge_on %}on {{ charge_on|date:"j F Y" }}{% else %}when the bill is due{% endif %}.{% else %}. We will send you a bill{% if billed_on == renews_on %} that day{% endif %}. Nothing is charged automatically.{% endif %}{% else %}{% if is_first %}Your yearly plan starts on {{ renews_on|date:"j F Y" }}{% elif until %}Your plan renews on {{ renews_on|date:"j F Y" }} and ends after {{ until|date:"j F Y" }}{% else %}Your plan renews for another year on {{ renews_on|date:"j F Y" }}{% endif %}. {% if method %}{{ method|capfirst }} will be charged {% if charge_on == renews_on %}that day{% elif charge_on %}on {{ charge_on|date:"j F Y" }}{% else %}when the bill is due{% endif %}.{% else %}We will send you a bill{% if billed_on == renews_on %} that day{% endif %}. Nothing is charged automatically.{% endif %}{% endif %}
+
+{{ amount|short_money:currency }} {% if plus_tax %}plus tax, {% endif %}{% if until %}until {{ until|date:"j F Y" }}{% else %}for one year{% endif %}{% if before_amount is not None %}, was {{ before_amount|short_money:currency }}{% endif %}
+
+{% include "billing/email/_rows.txt" %}
+To stop or change it, {% if customer_url %}sign in before {{ renews_on|date:"j F Y" }} or reply to this email.{% else %}reply to this email before {{ renews_on|date:"j F Y" }}.{% endif %}
+{% if customer_url %}
+See your subscriptions:
+{{ customer_url }}
+{% endif %}{% endblock %}

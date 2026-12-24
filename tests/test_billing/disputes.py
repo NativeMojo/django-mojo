@@ -46,7 +46,7 @@ def _ship(bill):
 @th.django_unit_test("returned debit, case 4: 220.00 comes back on day 3")
 def test_returned_debit(opts):
     from mojo.apps.billing.models import BillingEvent, Dispute
-    from mojo.apps.billing.services import autopay, notices
+    from mojo.apps.billing.services import autopay, emails
     w, sandbox, account = _world(opts, "dis-debit")
     w.save_method(sandbox, account, "bank")
     w.agree(account)
@@ -59,15 +59,15 @@ def test_returned_debit(opts):
     row = Dispute.objects.get(account=account)
     assert (row.kind, row.status, row.amount, row.taken_amount) == ("return", "lost", 22000, 22000), f"{row.status}"
     assert autopay.find(account) is None and bt.fresh(bill).is_disputed is False, "no debit is tried again"
-    said = notices._about(BillingEvent.objects.get(account=account, kind="payment.returned"))
-    assert said[1]["reason"] == "Your bank took the payment back", f"the customer is told: {said}"
+    said = emails.write(BillingEvent.objects.get(account=account, kind="payment.returned"))
+    assert said.subject == "Your bank returned a payment to Issuer", f"the customer is told: {said}"
 
 
 @th.django_unit_test("dispute, case 7: won, lost, and what became of the bill meanwhile")
 def test_dispute(opts):
     from mojo.apps.incident.models import Event
     from mojo.apps.billing.models import BillingEvent, Dispute
-    from mojo.apps.billing.services import invoices, notices
+    from mojo.apps.billing.services import emails, invoices
     from mojo.apps.billing.services.accounting import documents
     w, sandbox, _ = _world(opts, "dis-card")
 
@@ -87,7 +87,7 @@ def test_dispute(opts):
     event = BillingEvent.objects.get(account=account, kind="dispute.opened")
     assert (event.data["status"], event.invoice_id, event.data["due_at"][:4]) == ("open", bill.pk, str(row.due_at.year)), \
         f"with the day to answer: {event.data}"
-    assert notices._about(BillingEvent.objects.get(account=account, kind="payment.returned")) is None, \
+    assert emails.write(BillingEvent.objects.get(account=account, kind="payment.returned")) is None, \
         "no email: the customer asked their bank for it"
     sandbox.settle_dispute(ref, "won")
     assert _read(attempt) == ("cleared", 0, 0) and _owes(bill) == ("paid", 0), "won: paid again"

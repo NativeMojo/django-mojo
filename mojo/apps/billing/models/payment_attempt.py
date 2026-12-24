@@ -60,6 +60,7 @@ class PaymentAttempt(Revisioned, MojoModel):
     last4 = models.CharField(max_length=4, blank=True, default="")
 
     WAITS_FOR_TRANSFER = Q(status="action_required") & ~Q(instructions_url="")
+    WAITS_FOR_RESULT = Q(status="held") | Q(source=AUTOPAY, status__in=("created", "unknown"))
 
     # From the last read, never stored: the page to send the customer to, or what the form on
     # the project's own page needs, its row in the provider's balance, and why an answer was

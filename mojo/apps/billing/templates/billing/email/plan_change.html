@@ -1,0 +1,3 @@
+{% extends "billing/email/base.html" %}{% block content %}<p>{% for each in changes %}{{ each }}{% if not forloop.last %} {% endif %}{% endfor %}{% if is_end %} You are not billed for {{ is_one|yesno:"it,them" }} after that.{% elif is_all %} Nothing is charged today.{% endif %}</p>
+{% include "billing/email/_rows.html" %}<p>{% if can_undo %}You can undo this until {% if is_end %}{{ ends_on|date:"j F Y" }}{% else %}it starts{% endif %}. {% endif %}Did not ask for it? Reply to this email.</p>
+{% if customer_url %}{% include "billing/email/_button.html" with url=customer_url label="See your subscriptions" %}{% endif %}{% endblock %}

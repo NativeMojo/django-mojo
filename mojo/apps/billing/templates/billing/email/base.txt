@@ -1,0 +1,8 @@
+{% autoescape off %}{% if is_test %}TEST. This is not a real bill. No money is owed or paid.
+
+{% endif %}Hello {{ customer }},
+
+{% block content %}{% endblock %}
+{% if bills %}Whoever has {{ bills|pluralize:"this link,these links" }} can open the bill, so take care who you send this to.{% endif %}{% if business.email %} Questions? Reply to this email.{% endif %}
+{{ business.name }}
+{% endautoescape %}

@@ -8,11 +8,11 @@ from mojo.apps.billing.models import (
     AccountingConnection, BillingEvent, BillingProvider, Invoice, IssuerProfile, ProviderEvent,
     Refund, TaxRecord)
 from mojo.apps.billing.services import (
-    attempts, events, reconcile, recurring, refunds, tax_records, taxes, webhooks)
+    attempts, events, reconcile, recurring, refunds, renewals, tax_records, taxes, webhooks)
 from mojo.apps.billing.services.accounting import queue
 
 WAIT = datetime.timedelta(minutes=5)
-GIVE_UP = datetime.timedelta(days=3)
+GIVE_UP = renewals.GIVE_UP
 MAX_ROWS = 200
 TAX_WAIT = datetime.timedelta(minutes=15)       # a short outage is no news
 

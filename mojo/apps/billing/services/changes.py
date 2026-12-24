@@ -19,7 +19,8 @@ def load(rows):
     found = {row.pk: [] for row in rows}
     for item in SubscriptionChangeItem.objects.filter(
             subscription__in=list(found), state__in=KEPT, bills_from__isnull=False).select_related(
-            "plan", "old_plan").prefetch_related("plan__prices", "old_plan__prices").order_by("pk"):
+            "plan", "old_plan", "change").prefetch_related(
+            "plan__prices", "old_plan__prices").order_by("pk"):
         found[item.subscription_id].append(item)
     for row in rows:
         row._kept = found[row.pk]
@@ -179,11 +180,11 @@ def charge_line(item):
     used = pricing.days(item.charge_start, item.charge_end)
     whole = item.charge_days
     quantity, unit_amount = _change_of(item)
-    title = _title(item)
+    title, text = _title(item)
     return InvoiceLine(
         change_item=item, plan=plan, kind="subscription", title=title,
         period_start=item.charge_start, period_end=item.charge_end,
-        description=title + (f": {row.reference}" if row.reference else "")
+        description=text + (f": {row.reference}" if row.reference else "")
         + f" ({used} of {whole} days)",
         quantity=quantity, unit_amount=unit_amount, list_amount=left + discount,
         discount_amount=discount, net_amount=left,
@@ -202,12 +203,15 @@ def _change_of(item):
 
 
 def _title(item):
+    """What a charge is called next to a quantity, and on its own."""
+    name, more = item.plan.name, item.quantity - item.old_quantity
     if item.plan_id != item.old_plan_id:
-        return f"Change from {item.old_plan.name} to {item.plan.name}"
-    more = item.quantity - item.old_quantity
-    if more > 0 and item.unit_amount == item.old_unit_amount:
-        return f"{more} more {'seat' if more == 1 else 'seats'} of {item.plan.name}"
-    return f"New price for {item.plan.name}"
+        title = f"Change from {item.old_plan.name} to {name}"
+    elif more > 0 and item.unit_amount == item.old_unit_amount:
+        return f"Extra seat of {name}", f"{more} more {'seat' if more == 1 else 'seats'} of {name}"
+    else:
+        title = f"New price for {name}"
+    return title, title
 
 
 def billed(items):

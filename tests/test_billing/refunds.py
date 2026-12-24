@@ -94,7 +94,7 @@ def _credit_of(account):
 @th.django_unit_test("refund, case 5: 40.00 sent back, which fails two days later")
 def test_fails_later(opts):
     from mojo.apps.billing.models import BillingEvent
-    from mojo.apps.billing.services import invoices, notices
+    from mojo.apps.billing.services import emails, invoices
     from mojo.apps.billing.services.accounting import documents
     w, sandbox, account = _world(opts, "ref-late")
     bill = w.issued(account, 10000)
@@ -114,14 +114,14 @@ def test_fails_later(opts):
     event = BillingEvent.objects.get(account=account, kind="refund.succeeded")
     assert (event.payment_id, event.invoice_id, event.data["amount"], event.data["source"]) == (
         payment.pk, bill.pk, 4000, "staff"), f"which payment and bill: {event.data}"
-    assert notices._about(event)[1]["amount"] == 4000, "the customer is told"
+    assert emails.write(event).context["amount"] == 4000, "the customer is told"
     assert _look(refund) == "succeeded" and len(_kinds(account)) == before + 2, "a webhook changes nothing"
     assert invoices.status(bill).funds_cleared is True, "and goods may leave all the time"
 
     sandbox.settle_refund(refund.provider_ref, "failed")
     assert _look(refund) == "failed" and _credit_of(account) == 4000, "the money is back, so it is credit again"
     assert _kinds(account, before + 2) == ["refund.failed"], f"{_kinds(account, before)}"
-    assert _incidents("refund_failed", refund) == 1 and notices._about(event) is None, "staff are told, not the customer"
+    assert _incidents("refund_failed", refund) == 1 and emails.write(event) is None, "staff are told, not the customer"
     posted = [(row.kind, row.total_amount, row.reason) for row in documents.read(
         BillingEvent.objects.filter(account=account, kind__in=("refund.started", "refund.failed")).order_by("pk"))]
     assert posted == [("refund", 4000, "Late"), ("refund_failed", -4000, "Late")], f"accounting: {posted}"

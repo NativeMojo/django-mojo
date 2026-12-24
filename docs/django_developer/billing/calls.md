@@ -1,6 +1,6 @@
 # Billing calls and events
 
-> Everything up to and including [Settings](#settings) is built, online payment in test mode only. From [Later calls](#later-calls) on it is a design contract. The number is the maestro task that adds it. See [README.md](README.md).
+> All of this is built, online payment in test mode only. See [README.md](README.md).
 
 ## Built
 
@@ -10,6 +10,8 @@ Import the module you need from `mojo.apps.billing.services`.
 |---|---|
 | `get_account(group=None, user=None, issuer=None, currency=None, mode="live", create=False, **fields)` | The payer's account, or `None`. Send a group or a user, not both. `issuer` is an `IssuerProfile` or its `slug`, and may be left out when only one is active. `currency` defaults to the issuer's. With `create=True` a missing account is created from `fields`, which must include `name`. An existing one comes back unchanged. |
 | `recipients(account)` | Every address billing email goes to, main one first, without repeats |
+| `hold(account, reason, until=None, key=None, expected_revision=None, request=None)` | Stop reminders and automatic charges. See [An account on hold](#an-account-on-hold). `until` is the last day of it. Calling it again replaces both. |
+| `release_hold(account, reason="", key=None, expected_revision=None, request=None)` | End that. Refused with `wrong_state` when there is none. |
 
 | `invoices` | What it does |
 |---|---|
@@ -661,11 +663,11 @@ An invoice issued after an outage has the date of the day it is issued.
 | Incident category | When |
 |---|---|
 | `billing:tax_waiting` | The service gives no answer, and drafts have waited for over 15 minutes |
-| `billing:tax_held` | Drafts of the [billing run](#the-billing-run) are held |
+| `billing:tax_held` | Drafts of the [billing run](#the-billing-run) are held. Or a [notice of a renewal](#yearly-renewals) went out without its tax: this one is for an account. |
 | `billing:tax_record_failed` | A sale or a reversal was refused |
 | `billing:tax_record_stuck` | One could not be sent for 3 days. Stripe forgets a calculation after 90. |
 
-Each comes once a day for a business at most, with the number of rows and their ids.
+Each comes once a day for a business, or for that account, at most. Those for a business have the number of rows and their ids.
 
 ### Tax interface
 
@@ -697,6 +699,7 @@ A day is a day in the issuer's time zone. An account's run does this, in order:
 4. **Issue** the drafts that are `auto_issue_days` old. The days count from when the draft was made. When the field is empty, staff issue them.
 5. **Charge** what is due, where the customer agreed to [autopay](#autopay).
 6. **Close sign-ups** that were not paid within 3 days.
+7. **Tell the customer**, from 8:00 on: [reminders](#reminders) of unpaid bills, and [notices](#yearly-renewals) of yearly renewals.
 
 - **No period is billed twice.** The run reads what is due again under the account lock, and the database refuses a second line for one period. Running it again changes nothing.
 - A draft that anybody touched is left to staff, also when they only asked for an approval. So is one from `rebill`.
@@ -725,11 +728,18 @@ It charges only what the customer agreed to:
 - Invoices due on or after the day they turned it on, and only those with a `recurring_on`. A sign-up's first invoice is never charged. The customer pays that one.
 - Nothing when the person who pays is inactive, or the group that pays is not active. The project must still end the subscription, or bills keep coming.
 
-**A charge that is too large waits.** The invoice becomes `held`, with the event `autopay.held`, until the customer approves it. The reason is `limit` when what it owes is over `max_amount`, and `unusual` when it is more than twice what is usual:
+**A charge that is too large waits.** The invoice becomes `held`, with the event `autopay.held`, until the customer approves it. The reason is one of these:
 
-- What is usual is the largest full price among the last invoice of each subscription on this one. What a dearer plan costs more does not count when the customer chose it. When all of them are new, it is the last invoice of each other subscription of the account. Without any, only the limit counts. An invoice that still waits for approval does not count, so the same mistake waits again the next time.
+- `limit`: what it owes is over `max_amount`.
+- `renewal`: it has a [yearly renewal](#yearly-renewals) that the customer was not told of in time, or that costs more than they were told.
+- `unusual`: it is more than twice what is usual.
+
+What is usual:
+
+- It is the largest full price among the last invoice of each subscription on this one. What a dearer plan costs more does not count when the customer chose it. When all of them are new, it is the last invoice of each other subscription of the account. Without any, only the limit counts. An invoice that still waits for approval does not count, so the same mistake waits again the next time.
 - Full price means without part months and discounts. So the first full month after a short or a free one is not unusual. Both sides are before tax. The customer's own `max_amount` is compared with what is owed, tax included.
 - The first bill of an added subscription does not count, as long as it costs no more than the largest one the account already pays for. So a second kiosk is not unusual. A plan ten times as expensive is.
+- A yearly renewal that the customer was told of never counts.
 
 A held invoice stays held when credit brings it under the limit. When the customer agrees again with a new limit, open invoices are looked at again. Without an approval it is never charged, and becomes overdue like any other.
 
@@ -748,8 +758,45 @@ A held invoice stays held when credit brings it under the limit. When the custom
 - After that the invoice is not charged again, also not when the customer turns autopay off and on. They can pay it themselves. The next invoice is charged as usual.
 - **Billing never stops service.** Listen for `autopay.failed` and `payment.action_required`, and decide.
 - A customer who turns it off stops every charge that has not been started.
+- Nothing is charged while the [account is on hold](#an-account-on-hold). What came due in that time is charged when the hold is over.
 - An invoice is not charged while a [bank transfer](providers.md#bank-transfers) is expected for it, or while a payment on it is disputed.
 - A lost dispute or a returned bank debit [turns autopay off](providers.md#when-a-bank-takes-money-back).
+
+### Reminders
+
+The issuer's `reminder_days` are days counted from the due date. Below zero is before it. `[-3, 0, 7, 14, 30]` is the default, and an empty list switches reminders off.
+
+- **One email a day at most**, for all bills of the account that are due. After an outage only the latest reminder is sent. The run starts at 8:00 in the business's time zone.
+- **Not every unpaid bill.** Left out are bills with a payment on its way, with a dispute, that [autopay](#autopay) will still charge, that are an [offer](#change-a-plan) of a day, or of an account on hold. When an email about a failed payment went out that day, the reminder waits for the next day on the list.
+- All of this is looked at again just before the email is sent. When nothing is left to pay by then, there is no email.
+- A bill never starts a reminder on its day of issue, because the bill itself was sent then. One that is due at once is listed when the account gets a reminder of others that day. An imported bill is never reminded of, nor one that was issued before billing had reminders.
+- When a part of a bank transfer has arrived, the reminder says how much, and asks for the rest.
+- **After the last day** billing sends `invoice.final_notice` and stops. Somebody has to talk to the customer: `GET account?follow_up=1` lists them. The last day is not passed over. While something is in its way it waits.
+- When a payment is taken back, or a dispute is lost, the days start again: from that day, or from the due date when that is later. A return that staff record sends no email of its own, so the first reminder comes the next morning and says it. So does the first one after a dispute that was lost.
+- Other days count at once, for unpaid bills too. A day that is over is not made up for.
+- **A reminder never says that service will stop.** Billing does not decide that. Your project does.
+
+`invoice.remind_on` is the day of the next one, or empty. The days are counted from `invoice.remind_from`.
+
+### An account on hold
+
+Use it when a customer promised to pay on a day, or while you sort something out. While it lasts:
+
+- No reminder is sent, and nothing is charged by itself.
+- Invoices are still made, issued and emailed. The customer can still pay, and autopay still asks for approval.
+
+It ends after the day in `until`, or when staff call `release_hold`. Staff also have it as the account's actions `hold` and `release_hold`. The reason is for staff only.
+
+### Yearly renewals
+
+A customer hears `renewal_notice_days` before a yearly plan renews: when, what it will cost, and how to stop it. The default is 30, and empty is never. A law may ask for such a notice, and for certain words in it. Have a lawyer check that for the places you sell in.
+
+- Everything that renews on one day is in one event, `subscription.renewal_notice`, and one email.
+- The first period of a plan that just started is no renewal. A plan that changes to yearly is one, unless the customer chose it after the day of the notice.
+- **When the price goes up after the notice**, a new one says so, as long as at least half of the days are left. A price that goes down needs none.
+- The amount has the tax in it. When the tax service gives no answer it is asked again for 3 days. After that, or when the address is not good enough, the notice says "plus tax" and `billing:tax_held` is filed.
+- **Autopay charges a renewal only when the customer knew.** The notice must have gone out at least half of the days before, and must name at least what this costs, before tax. Otherwise the invoice waits for approval with the reason `renewal`. The customer's own `max_amount` counts too.
+- A notice went out when billing's email was sent. With email off, it is when your own handler of the event was done. When neither can reach the customer, no event is made, and a later run makes it.
 
 ## Pay links and printed bills
 
@@ -801,13 +848,19 @@ With `BILLING_EMAIL_ENABLED` on, billing emails the customer after some of its o
 | `invoice.issued`, `invoice.send_requested` | The invoice | It is void |
 | `payment.cleared` | A receipt: one for the payment, with a link to each invoice it paid | The payment was returned |
 | `payment.failed`, `payment.action_required` | The payment failed, why, and a link to pay | The invoice is void or owes nothing, or another payment for it is on its way |
-| `payment.returned`, when a bank debit or transfer came back | The same, about the invoice it was for, or one that its money paid later as credit | The same |
+| `payment.returned`, when a bank debit or transfer came back | The bank took back the payment, and which invoice is open again: the one it was for, or one that its money paid later as credit | The same |
 | `autopay.failed`, only for `no_method` | The same | The same |
 | `refund.succeeded` | A refund, also one that was made at the provider: how much, and a link to the invoice, unless that is void | The refund failed after all |
+| `account.reminder_due` | A [reminder](#reminders): every bill that is due, how much, how late, and a link to each. Also the account's credit | It is another day, or nothing is left to remind of |
+| `subscription.renewal_notice` | A [yearly renewal](#yearly-renewals): the day, the price, and what will be charged | One of the plans no longer renews that day |
+| `subscription.change_scheduled` | A [change](#change-a-plan) that waits for its day: what each month costs now and from then on, with other changes that wait. These are before tax, and before discounts when the account has any: the email says so. | Nothing waits any more, or it all started at once. That is on a bill. |
 
-- Nothing else sends an email. Not a return that staff record, which is often a correction, and not goodwill. Not a card dispute, because the customer asked for it, and not a `use_transfer` that failed, because staff tried it. Not `autopay.held`, because the invoice email says it. And not an `autopay.failed` for another reason: it comes after a failed payment or a return.
+- Nothing else sends an email. Not a return that staff record, which is often a correction: the next reminder says it. Not goodwill. Not a card dispute, because the customer asked for it, and not a `use_transfer` that failed, because staff tried it. Not `autopay.held`, because the invoice email says it. Not an `autopay.failed` for another reason: it comes after a failed payment or a return. And not an end of a subscription that staff set with `cancel`.
 - **The invoice email says what happens next**: there is nothing to pay, a payment is on its way or autopay is charging it now, the default method will be charged on a day, the charge waits for approval, or how to pay. It is worked out when the email is sent. When the customer cannot pay online, it shows the invoice's `payment_instructions`.
-- A charge that waits can only be approved after signing in. The email says so, and offers the link to pay instead.
+- A charge that waits can only be approved after signing in. The email says why it waits, and offers the link to pay instead.
+- **What was taken off the total has a row each**: credit notes, credit from the business, what was paid, and what is no longer due.
+- **Lines of one kind are one row**: the same plan or text, price, days and tax. So 150 subscriptions are "150 × Pro, $12.00 each". There are at most 10 rows, and one for the rest. Discounts are one row, and all rows add up to the total.
+- After a failed try of autopay, the email says when it tries again, or that it does not.
 - To email an invoice again, call `notices.send_invoice` or use the `send` action. The other emails are not sent again.
 
 **The sender.** Billing sends from the `Mailbox` with the issuer's `email`. Without one it takes the default mailbox of that address's domain, and then the system's. The mailbox must allow outbound mail, on a verified domain. Answers go to the issuer's `email`.
@@ -816,17 +869,21 @@ With `BILLING_EMAIL_ENABLED` on, billing emails the customer after some of its o
 
 **Each email goes out once.** A [`Notice`](records.md#history-and-accounting) is saved for each event and address before the email is sent, and gets its `sent_at` when the mail service has taken it. When the service refuses, or gives no clear answer, nobody knows whether the email went out. So it is not sent again by itself. Billing files `billing:email_unknown`, and the other addresses still get theirs. A person looks at it, and can send the invoice again. So an email can be missing. Very rarely the mail service delivers one twice.
 
-**Your own wording.** Put a file of the same name in your own templates folder: `billing/email/invoice`, `receipt`, `payment_failed` and `refund`, each as `.html` and `.txt`, with `billing/email/base.html` around the pages. Start a `.txt` with `{% autoescape off %}`, or a name like "A & B" comes out wrong. The subject is fixed.
+**Your own wording.** Put a file of the same name in your own templates folder: `billing/email/invoice`, `receipt`, `payment_failed`, `refund`, `reminder`, `renewal` and `plan_change`, each as `.html` and `.txt`, with `billing/email/base.html` and `base.txt` around them. Start a `.txt` with `{% autoescape off %}`, or a name like "A & B" comes out wrong. The subject is fixed.
 
 | Value | What it is |
 |---|---|
 | `business` | `name`, `email`, `logo_url`, `brand_color` and `text_color`, as they are now |
 | `customer`, `currency`, `is_test` | The account's name and currency, and whether it is test money |
-| `bills` | One for each invoice: `number` and `url`. On a receipt also `amount`, what the payment put on it. |
-| On an invoice | `how`, which is `nothing`, `on_its_way`, `autopay`, `approval`, `online` or `instructions`, and `charge_on`, `due_on`, `total_amount`, `balance_amount`, `payment_instructions` |
-| On a receipt | `amount`, `received_on`, and `credit_amount`, what is left of it as credit |
-| On a failed payment | `reason`, `amount`, and `balance_amount`, what the invoice still owes |
+| `bills` | One for each invoice: `number` and `url`. On a receipt also `amount`, what the payment put on it. On a reminder `amount` is what is missing, and `note` when it is due. |
+| `rows` | On an invoice, a receipt, a renewal and a change of plan: `text`, `amount` (text already), `note` and `strong` |
+| On an invoice | `how`, which is `nothing`, `on_its_way`, `autopay`, `approval`, `online` or `instructions`, and `charge_on`, `due_on`, `total_amount`, `balance_amount`, `payment_instructions`. Also `method`, such as "Visa ending 4242", `max_amount`, the customer's limit, and `why`, a text for another reason to wait. |
+| On a receipt | `amount`, `received_on`, `method`, and `credit_amount`, what is left of it as credit |
+| On a failed payment | `reason`, `amount`, `method`, `try_on`, `is_card`, `by_itself` (autopay tried), `has_method`, `needs_customer`, and `balance_amount`, what the invoice still owes |
 | On a refund | `amount`, and `number`, the invoice's. `bills` is empty when that is void. |
+| On a reminder | `about`, which is `soon`, `late`, `last`, `returned`, `short` or `several`, and `total_amount`, `received_amount` (what is there of a transfer that is `short`), `due_on`, `is_late`, `is_today`, `can_pay`, `credit_amount`, `payment_instructions`, `method`, `is_by_bank` |
+| On a renewal | `renews_on`, `amount`, `plus_tax`, `is_new_price`, `before_amount`, `is_first` (the first year of a yearly plan), `until` (its last day, when it ends within that year), `method`, `billed_on` and `charge_on` (empty when staff issue the bill), and `customer_url`, which is empty when customers cannot cancel |
+| On a change of plan | `changes`, one sentence each, `is_end`, `is_all`, `is_one`, `ends_on`, `can_undo`, `customer_url` |
 
 To send emails of your own instead, leave the setting off, listen for the events and call `links.make`.
 
@@ -917,6 +974,9 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 | `method.saved`, `method.removed` | A saved method. `data.is_default` or `data.was_default` says whether it is or was the default. |
 | `method.default_changed` | Someone chose another default, or a method that needed action became the first usable one |
 | `account.created`, `account.updated` | |
+| `account.held`, `account.hold_released` | It was put [on hold](#an-account-on-hold), or is not any more. `data.until` is the last day, or `null`. |
+| `account.reminder_due` | The customer is [reminded](#reminders) today. `data.day`, `data.invoices`, the ids of the bills whose day it is, and `data.last`, those with no other reminder after this. |
+| `invoice.final_notice` | This invoice had its last reminder and is not paid. `data.balance_amount` is what it owes. |
 | `account.tax_number_confirmed` | Staff confirmed the number in `data.tax_number` |
 | `exemption.created`, `exemption.updated` | `data.exemption` is its id |
 | `discount.created`, `discount.ended`, `pending_item.created`, `pending_item.removed` | An account's own discount, or a waiting charge |
@@ -933,7 +993,8 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 | `subscription.change_scheduled` | A change was asked for: one for each request. `data.change` is its id, and `data.counts` how many are `started`, `waiting` or `unpaid`. |
 | `subscription.change_ended` | A change is over, and what had not started does not start: it was undone, not paid in time, or another one took its place |
 | `autopay.turned_on`, `autopay.turned_off` | `data.consent` is the id of the consent, and `data.max_amount` its limit |
-| `autopay.held`, `autopay.approved` | An invoice waits for the customer's approval, or has it. `data.amount`, and `data.why`: `limit` or `unusual`. |
+| `subscription.renewal_notice` | Yearly plans [renew](#yearly-renewals) on `data.day`. `data.amounts` has the price before tax of each, by the id of the subscription. `data.total_amount` is with tax, unless `data.tax_amount` is `null`: then it is not known. `data.lines` are the lines in groups, and `data.before` is the notice whose price went up, or `null`. |
+| `autopay.held`, `autopay.approved` | An invoice waits for the customer's approval, or has it. `data.amount`, and `data.why`: `limit`, `renewal` or `unusual`. |
 | `autopay.failed` | No more tries for this invoice. `data.failure_code` is the last one, or `returned` or `no_method`. Also `data.amount` and `data.tries`. |
 | `payment.action_required` | The bank wants the customer to confirm an autopay charge, and nothing was taken. Ask them to pay the invoice. `data.attempt` and `data.amount`. |
 | `payout.paid` | No account. The provider sent money to the business's bank, and the [daily check](providers.md#the-daily-check) knows what is in it. `data.payout` is its id. Also `data.amount`, below zero when it took money, `data.currency` and `data.mode`. |
@@ -946,8 +1007,6 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 - `payment.started`, `payment.pending`, `payment.failed`, and `payment.cleared` and `payment.returned` from a provider, carry `data.attempt`, the attempt's `uuid`. A payment page that is closed without money sends nothing.
 - A `payment.cleared` that staff or an integration recorded, and a `payment.returned` by staff, name no `invoice`. The other events about an online payment, its refunds and its disputes name the invoice it was started for. A refund made in one step with a credit note names the invoice that was credited. A payment can pay others too, from what is left of it, so read `event.payment.allocations`.
 
-Later: `account.reminder_due`, `invoice.final_notice` and `subscription.renewal_notice` (#14837).
-
 ## Settings
 
 `BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Live money is on by default and the fake provider is off. Both also cover [tax](#tax). [Pay links](#pay-links-and-printed-bills) need `BASE_URL`, a setting of the whole project.
@@ -958,15 +1017,4 @@ Later: `account.reminder_due`, `invoice.final_notice` and `subscription.renewal_
 
 The `BILLING_` settings are read from the settings file only, not from database settings. Live money also needs the framework's `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION` to name [the permissions only staff give out](access.md#who-can-grant-them). Business choices live on `IssuerProfile`. The [billing run](#the-billing-run) has no switch: it finds nothing to do until there is a subscription.
 
-## Later calls
-
-| Plans and accounts | What it does |
-|---|---|
-| `hold(account, reason)`, `release_hold(account)` | Put an account on hold (#14837) |
-
-- Later calls follow the built ones: `key`, `expected_revision` and `request` mean the same, and each locks the account first.
-- Plain records, such as accounting connections and tax exemptions, are saved with ordinary REST edits and have no call. Secrets can be set, never read.
-
-### Later in the billing run
-
-- Reminders before and after the due date, with `invoice.overdue` and `invoice.final_notice`, and a notice before a yearly renewal (#14837). An account on hold is not charged.
+Plain records, such as accounting connections and tax exemptions, are saved with ordinary REST edits and have no call. Secrets can be set, never read.

@@ -15,8 +15,8 @@ from mojo.helpers.crypto.hash import hash_to_hex
 from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import BillingError, PaymentInProgress
 from mojo.apps.billing.models import (
-    AutopayConsent, BillingEvent, Invoice, InvoiceLine, PaymentAllocation, PaymentAttempt,
-    SubscriptionChangeItem)
+    AutopayConsent, BillingAccount, BillingEvent, Invoice, InvoiceLine, PaymentAllocation,
+    PaymentAttempt, SubscriptionChangeItem)
 from mojo.apps.billing.models.payment_attempt import AUTOPAY, OPEN
 from mojo.apps.billing.services import attempts, inputs, ledger, payments, providers
 from mojo.apps.billing.services.attempts import OFFERS
@@ -26,6 +26,7 @@ TEXT = (
     "I allow {business} to charge my default payment method for each recurring invoice on its "
     "due date. If a payment fails, it may be tried again within about a week. A charge above my "
     "limit, or much larger than usual, waits for my approval. I can turn this off at any time.")
+DAY = datetime.timedelta(days=1)
 EXPIRES = datetime.timedelta(hours=24)      # how long a lost answer blocks the next try
 # Days to wait after each failure. After any other code, or the last one, it gives up.
 WAITS = {("card", "declined"): (3, 2, 2), ("card", "insufficient_funds"): (3, 2, 2),
@@ -125,13 +126,16 @@ def _covered(*states):
 
 def review(account, invoice):
     """Hold a bill that needs the customer's approval. The caller has the lock."""
+    from mojo.apps.billing.services import renewals     # here, because it needs invoices
     if not _covered("", "held").filter(pk=invoice.pk).exists():
         return
-    limit = find(account).max_amount
+    limit, renewal = find(account).max_amount, renewals.check(account, invoice)
     if limit is not None and invoice.balance_amount > limit:
         why = "limit"
+    elif renewal.waits:
+        why = "renewal"
     else:
-        why = "unusual" if _is_unusual(account, invoice) else ""
+        why = "unusual" if _is_unusual(account, invoice, renewal.told) else ""
     was, invoice.autopay_state = invoice.autopay_state, "held" if why else ""
     if invoice.autopay_state != was:
         ledger.save(invoice)
@@ -140,13 +144,15 @@ def review(account, invoice):
                           amount=invoice.balance_amount, why=why)
 
 
-def _is_unusual(account, invoice):
+def _is_unusual(account, invoice, told=()):
     """Whether it is over twice the largest of the bills before it: the last one of each
     subscription on it, or of each other one of the account when all of these are new.
 
     All of it is before tax. Those count at full price, without part periods and discounts.
     A new subscription is left out when it costs no more than the largest one the account
-    already pays for. So is what a dearer plan costs more, when the customer chose it. A bill that still waits for approval says nothing about what is usual."""
+    already pays for. So is what a dearer plan costs more, when the customer chose it, and a
+    yearly renewal that they were `told` of. A bill that still waits for approval says nothing
+    about what is usual."""
     billed = InvoiceLine.objects.filter(
         invoice__account=account, invoice__state="issued", subscription__isnull=False
     ).exclude(invoice=invoice).exclude(invoice__autopay_state="held", invoice__balance_amount__gt=0)
@@ -168,7 +174,8 @@ def _is_unusual(account, invoice):
         largest = max(largest, *full)
     largest = max([largest] + [_full_price(line) for line in lines if line.before])
     total = invoice.total_amount - invoice.tax_amount - sum(
-        line.net_amount for line in lines if not line.before and _full_price(line) <= largest)
+        line.net_amount for line in lines if line.subscription_id in told
+        or not line.before and _full_price(line) <= largest)
     return total - _agreed(invoice, lines) > 2 * usual
 
 
@@ -246,6 +253,13 @@ def _is_closed(account):
     return not account.group.is_effectively_active()
 
 
+def _after_hold(account, day):
+    """The first day from `day` on when nothing holds a charge back, or None."""
+    if not account.is_on_hold(day):
+        return day
+    return account.hold_until and account.hold_until + DAY
+
+
 def charge_dates(invoices):
     """The day each invoice will be charged, by its id. None for one that will not be."""
     rows = list(_covered("", "approved").filter(pk__in=[row.pk for row in invoices]).select_related(
@@ -257,7 +271,8 @@ def charge_dates(invoices):
         past, method = history[row.pk], can[row.account_id]
         if method and _may_pay(method, row) and not past.is_open and not past.returned:
             day = _next_day(row, past.tries)
-            found[row.pk] = day and max(day, row.issuer.local_day())    # a day that is over is today
+            # A day that is over is today.
+            found[row.pk] = day and _after_hold(row.account, max(day, row.issuer.local_day()))
     return found
 
 
@@ -271,14 +286,33 @@ def will_charge(invoice):
     return charge_dates([invoice])[invoice.pk]
 
 
+def day_for(account, issued_on):
+    """The day that a bill to come will be charged on: when it is due, or after a hold. None
+    when a hold has no end."""
+    return _after_hold(account, issued_on + DAY * account.days_to_pay())
+
+
+def method_for(account, amount, day):
+    """The method that a bill to come will be charged to on this day, as far as anybody can tell
+    now. Or None."""
+    consent, method = find(account), find_method(account)
+    if consent is None or method is None or _is_closed(account) or account.is_on_hold(day):
+        return None
+    if consent.max_amount is not None and amount > consent.max_amount:
+        return None
+    return method if _may_pay(method, Invoice(account=account, issuer=account.issuer,
+                                              currency=account.currency, balance_amount=amount)) else None
+
+
 # ---- charging, one invoice at a time ----
 
 def due(today):
-    """Invoices to look at today. An open payment is in the way, except for a try that
-    still has to be closed."""
+    """Invoices to look at today. An account on hold is in the way, and an open payment, except
+    for a try that still has to be closed."""
     busy = PaymentAttempt.objects.filter(invoice=OuterRef("pk"), status__in=OPEN).exclude(
         source=AUTOPAY, status="action_required")
-    return _covered("", "approved").filter(~Exists(busy), due_on__lte=today)
+    return _covered("", "approved").filter(~Exists(busy), due_on__lte=today).exclude(
+        BillingAccount.held(today, "account__"))
 
 
 def charge(invoice, today):

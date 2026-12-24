@@ -14,6 +14,30 @@ POLL = datetime.timedelta(seconds=3)
 TRIES = 3
 
 
+CARDS = {"amex": "American Express", "diners": "Diners Club", "jcb": "JCB", "unionpay": "UnionPay"}
+
+
+def kind_of(row):
+    """What a payment was made with, or a saved method is: `card`, `bank` or empty."""
+    found = getattr(row, "paid_with", "") or getattr(row, "kind", "")
+    return "bank" if found.startswith("bank") else "card" if found == "card" else ""
+
+
+def name_of(row):
+    """A payment, a try or a saved method for people: "Visa ending 4242" or "Chase bank account
+    ending 6789". Empty when nobody knows what it was."""
+    kind = kind_of(row)
+    if not kind:
+        return ""
+    if getattr(row, "paid_with", "") == "bank_transfer":
+        return "a bank transfer"
+    brand = "" if row.brand == "unknown" else CARDS.get(row.brand) or (
+        row.brand.capitalize() if kind == "card" else row.brand)
+    if kind == "bank":
+        brand = f"{brand or 'your'} {'account' if 'bank' in brand.lower() else 'bank account'}"
+    return (brand or "your card") + (f" ending {row.last4}" if row.last4 else "")
+
+
 def find_customer(account_id, provider_id, is_guest=False):
     return ProviderCustomer.objects.filter(
         account=account_id, provider=provider_id, is_guest=is_guest).first()

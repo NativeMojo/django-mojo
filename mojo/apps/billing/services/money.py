@@ -7,6 +7,7 @@ DECIMALS = {
     3: "BHD IQD JOD KWD LYD OMR TND",
     4: "CLF UYW",
 }
+SIGNS = {"USD": "$", "EUR": "€", "GBP": "£"}     # other dollars and pounds show their code
 _KNOWN = {code: places for places, codes in DECIMALS.items() for code in codes.split()}
 
 
@@ -28,6 +29,13 @@ def _format(amount, currency, comma=""):
 def plain(amount, currency):
     """For a spreadsheet: `-35.00`."""
     return _format(amount, currency)
+
+
+def short(amount, currency):
+    """For people, in an email: `$1,234.50`, or `CAD 1,234.50`."""
+    sign, amount = "−" if amount < 0 else "", abs(amount)
+    return sign + (f"{SIGNS[currency]}{_format(amount, currency, ',')}" if currency in SIGNS
+                   else text(amount, currency))
 
 
 def text(amount, currency):

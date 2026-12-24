@@ -7,14 +7,16 @@ KINDS = {
     "invoice.issued": "invoice", "invoice.send_requested": "invoice",
     "payment.cleared": "receipt", "payment.failed": "payment_failed",
     "payment.action_required": "payment_failed", "payment.returned": "payment_failed",
-    "autopay.failed": "payment_failed", "refund.succeeded": "refund"}
+    "autopay.failed": "payment_failed", "refund.succeeded": "refund",
+    "account.reminder_due": "reminder", "subscription.renewal_notice": "renewal",
+    "subscription.change_scheduled": "plan_change"}
 
 
 class Notice(models.Model, MojoModel):
     """One email about one event to one address. It is written before the email goes out.
 
     Without `sent_at` nobody knows whether it arrived, so it is never sent again
-    by itself. `invoice` is empty when a payment paid several invoices, or none.
+    by itself. `invoice` is empty when it is about several invoices, or none.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -56,7 +58,8 @@ class Notice(models.Model, MojoModel):
         return super().on_rest_list(request, queryset.select_related("account", "invoice", "event"))
 
     def shown_kind(self):
-        """Sent as `kind`: `invoice`, `receipt`, `payment_failed` or `refund`."""
+        """Sent as `kind`: `invoice`, `receipt`, `payment_failed`, `refund`, `reminder`,
+        `renewal` or `plan_change`."""
         return KINDS[self.event.kind]
 
     def shown_status(self):
