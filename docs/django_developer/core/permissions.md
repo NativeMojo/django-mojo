@@ -420,7 +420,7 @@ The `metrics` category grants full read+write access to all metrics operations. 
 | Refund | view_billing, manage_billing, record_payments, refund_payments | (read-only) | GROUP_FIELD=`account__group`. Made with the payment's `refund` action |
 | CreditRefund | view_billing, manage_billing, refund_payments | manage_billing, refund_payments | GROUP_FIELD=`account__group`. Actions only, made with the invoice's `credit_refund` action. That action and `go_ahead` need both permissions, `cancel` needs `manage_billing`, `retry` needs `refund_payments` |
 | Dispute | view_billing, manage_billing, record_payments, refund_payments | record_payments | GROUP_FIELD=`account__group`. Only its `set_payment` action changes it |
-| Subscription, Discount, PendingItem | view_billing, manage_billing | manage_billing | GROUP_FIELD=`account__group` |
+| Subscription, SubscriptionChange, Discount, PendingItem | view_billing, manage_billing | manage_billing | GROUP_FIELD=`account__group` |
 | CreditNote | view_billing, manage_billing | (read-only) | GROUP_FIELD=`account__group`. Made with the invoice's `credit` action |
 | Plan, ShippingOption | view_billing, manage_billing | manage_billing | Groupless: only a global grant reads it. With `manage_billing` on one account, `GET options` lists what it can have |
 | ApprovalRequest | view_billing, manage_billing, record_payments, refund_payments, approve_money | approve_money | GROUP_FIELD=`account__group`. Only its `approve` and `reject` actions change it |

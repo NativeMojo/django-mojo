@@ -6,6 +6,8 @@ from .plan_price import PlanPrice
 from .invoice import Invoice
 from .invoice_line import InvoiceLine
 from .subscription import Subscription
+from .subscription_change import SubscriptionChange
+from .subscription_change_item import SubscriptionChangeItem
 from .autopay_consent import AutopayConsent
 from .provider import BillingProvider
 from .provider_customer import ProviderCustomer

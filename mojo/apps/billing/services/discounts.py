@@ -1,6 +1,5 @@
 """Discounts an account keeps. Drafts take a copy, see drafts.py."""
 from django.db import transaction
-from django.db.models import Q
 
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Discount, Subscription
@@ -29,22 +28,30 @@ def read(account, name=None, percent_bps=None, fixed_amount=None, covers=None, r
     return row
 
 
-def _on(day, subscription=None):
-    return Q(Q(starts_on=None) | Q(starts_on__lte=day), Q(ends_on=None) | Q(ends_on__gte=day),
-             subscription=subscription)
+def _is_on(row, day):
+    return (row.starts_on or day) <= day <= (row.ends_on or day)
 
 
 def in_force(account, day, next_invoice=False, lines=()):
     """The discounts a draft made on `day` takes, oldest first. Those for the
     next invoice only come along when `next_invoice` is set. One for a subscription
     comes along when a period of it, in `lines`, starts inside its dates."""
-    found = _on(day)
+    starts = {None: [day]}
     for line in lines:
-        found |= _on(line.period_start, line.subscription)
-    rows = Discount.objects.filter(found, account=account, is_active=True, used_on=None)
+        if line.subscription_id:
+            starts.setdefault(line.subscription_id, []).append(line.period_start)
+    rows = Discount.objects.filter(account=account, is_active=True, used_on=None).order_by("pk")
     if not next_invoice:
         rows = rows.filter(next_invoice_only=False)
-    return list(rows.order_by("pk"))
+    return [row for row in rows
+            if any(_is_on(row, start) for start in starts.get(row.subscription_id, ()))]
+
+
+def percentages(account, day):
+    """The percentages in force on `day` that take something off a dearer plan's charge."""
+    return [row for row in Discount.objects.filter(
+        account=account, is_active=True, percent_bps__isnull=False,
+        next_invoice_only=False).order_by("pk") if _is_on(row, day)]
 
 
 @transaction.atomic

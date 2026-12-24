@@ -3,9 +3,9 @@ from mojo.apps.billing.errors import billing_errors
 from mojo.apps.billing.models import (
     ApprovalRequest, BillingAccount, BillingEvent, BillingProvider, CreditNote, Discount, Invoice,
     IssuerProfile, Payment, PaymentAttempt, PendingItem, Plan, ProviderEvent, ShippingOption,
-    Subscription)
+    Subscription, SubscriptionChange)
 from mojo.apps.billing.models.invoice import PRICED
-from mojo.apps.billing.services import inputs, invoices, plans, shipping
+from mojo.apps.billing.services import inputs, invoices, plan_changes, plans, shipping
 
 
 @md.URL('issuer')
@@ -126,6 +126,25 @@ def on_attempt(request, pk=None):
 @billing_errors
 def on_provider_event(request, pk=None):
     return ProviderEvent.on_rest_request(request, pk)
+
+
+@md.URL('subscription_change')
+@md.URL('subscription_change/<int:pk>')
+@md.uses_model_security(SubscriptionChange)
+@billing_errors
+def on_subscription_change(request, pk=None):
+    return SubscriptionChange.on_rest_request(request, pk)
+
+
+@md.POST('preview_change')
+@md.requires_auth()
+@billing_errors
+def on_preview_change(request):
+    """What a change of subscriptions would do and cost. It needs what making one needs."""
+    account = inputs.account(request, SubscriptionChange)
+    values = inputs.only(request.DATA, "account", "changes", "when")
+    values.pop("account")
+    return {"status": True, "data": plan_changes.preview(account, **values)}
 
 
 @md.POST('preview')

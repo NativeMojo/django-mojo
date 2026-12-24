@@ -13,6 +13,7 @@ class Plan(Revisioned, MojoModel):
 
     A `calendar_month` plan is billed on the 1st, any other on the day it started.
     One that is switched off takes no new subscriptions. Those it has go on.
+    With `customer_can_choose` customers may change to it themselves.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -26,6 +27,7 @@ class Plan(Revisioned, MojoModel):
     tax_category = models.CharField(max_length=64, blank=True, default="")
     accounting_code = models.CharField(max_length=64, blank=True, default="")
     is_active = models.BooleanField(default=True, db_index=True)
+    customer_can_choose = models.BooleanField(default=False)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["issuer", "slug"], name="billing_plan_slug")]
@@ -42,20 +44,20 @@ class Plan(Revisioned, MojoModel):
         GRAPHS = {
             "basic": {"fields": [
                 "id", "revision", "issuer_id", "slug", "name", "interval", "calendar_month",
-                "is_active"]},
+                "is_active", "customer_can_choose"]},
             "list": {
                 "fields": [
                     "id", "revision", "created", "issuer_id", "slug", "name", "interval",
-                    "calendar_month", "accounting_code", "is_active"],
+                    "calendar_month", "accounting_code", "is_active", "customer_can_choose"],
                 "extra": [("prices_today", "current_prices")]},
             "default": {
                 "fields": [
                     "id", "revision", "created", "modified", "issuer_id", "slug", "name",
                     "description", "interval", "calendar_month", "tax_category", "accounting_code",
-                    "is_active"],
+                    "is_active", "customer_can_choose"],
                 "extra": [("prices_today", "current_prices")],
                 "graphs": {"issuer": "basic", "prices": "default"}},
-            "customer": {"fields": ["name", "description", "interval"]},
+            "customer": {"fields": ["slug", "name", "description", "interval"]},
         }
 
     def prices_today(self):
@@ -77,7 +79,8 @@ class Plan(Revisioned, MojoModel):
     def create_from_request(cls, request, **kwargs):
         from mojo.apps.billing.services import accounts, inputs
         data = inputs.only(request.DATA, "issuer", "slug", "name", "description", "interval",
-                           "calendar_month", "tax_category", "accounting_code", "is_active")
+                           "calendar_month", "tax_category", "accounting_code", "is_active",
+                           "customer_can_choose")
         return super().create_from_request(
             request, issuer=accounts.find_issuer(data.get("issuer")), interval=data.get("interval"),
             calendar_month=inputs.flag(data.get("calendar_month", False), "calendar_month"))

@@ -13,6 +13,7 @@ def _pay(account, payment, values, left):
     if invoice is None:
         raise BillingError("not_found", "Invoice not found on this account")
     ledger.check(invoice, None, "issued")
+    ledger.check_no_offer(invoice)
     limit = min(left, invoice.balance_amount + invoice.written_off_amount)
     amount = values.get("amount")
     amount = limit if amount is None else inputs.amount(amount)
@@ -71,6 +72,7 @@ def use_credit(invoice, amount=None, key=None, expected_revision=None, request=N
         return event.invoice
     row = Invoice.objects.get(pk=invoice.pk)
     ledger.check(row, expected_revision, "issued")
+    ledger.check_no_offer(row)
     limit = min(row.balance_amount, account.credit_amount)
     amount = limit if amount is None else inputs.amount(amount)
     if not 0 < amount <= limit:

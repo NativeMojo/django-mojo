@@ -210,7 +210,7 @@ def test_shapes(opts):
         "subtotal_amount", "discount_amount", "shipping_amount", "credited_amount", "paid_amount",
         "po_number", "reference", "bill_to", "ship_to", "shipping_name", "issuer", "customer_note",
         "payment_instructions", "lines", "payments", "credit_notes", "can_pay_online", "pay_with", "account",
-        "is_disputed", "refunds", "transfer", "taxes", "tax_notes", "replaces", "replaced_by"}, \
+        "is_disputed", "refunds", "transfer", "taxes", "tax_notes", "replaces", "replaced_by", "pay_by"}, \
         f"invoice fields: {sorted(full)}"
     assert full["po_number"] == "PO-5" and full["issuer"] == {
         "name": "Issuer Ltd", "address": {"city": "Old"}, "email": "old@example.com", "timezone": "UTC",
@@ -219,7 +219,7 @@ def test_shapes(opts):
     assert full["bill_to"] == {"name": "Customer", "address": {}, "email": "ap@example.com", "tax_number": ""}, \
         f"and so is the customer: {full['bill_to']}"
     assert set(full["lines"][0]) == {
-        "kind", "description", "quantity", "unit_amount", "list_amount", "discount_amount",
+        "kind", "title", "description", "quantity", "unit_amount", "list_amount", "discount_amount",
         "waived_amount", "net_amount", "tax_amount", "tax_name", "tax_percent", "zero_tax_reason", "detail",
         "period_start", "period_end"}, f"line fields: {sorted(full['lines'][0])}"
     assert set(full["payments"][0]) == {"uuid", "status", "amount", "currency", "method_kind", "paid_with", "brand",

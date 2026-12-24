@@ -94,12 +94,14 @@ def test_shapes(opts):
 
     def rights(caller):
         return [(row["group"], row["can"]) for row in caller.get("my/accounts").json["data"]]
-    for caller, may in ((looks, {"pay": False, "cancel": False}), (pays, {"pay": True, "cancel": False}),
-                        (ends, {"pay": False, "cancel": True})):
+    for caller, may in ((looks, {"pay": False, "cancel": False, "change": False}),
+                        (pays, {"pay": True, "cancel": False, "change": False}),
+                        (ends, {"pay": False, "cancel": True, "change": False})):
         assert rights(caller) == [(group.pk, may)], f"expected {may}: {rights(caller)}"
-    assert rights(w.signed_in(person)) == [(None, {"pay": True, "cancel": True})], "their own account, without a group"
-    IssuerProfile.objects.filter(pk=w.issuer.pk).update(customer_can_cancel=False)
-    assert rights(ends) == [(group.pk, {"pay": False, "cancel": False})], "only when the issuer allows it"
+    assert rights(w.signed_in(person)) == [(None, {"pay": True, "cancel": True, "change": False})], \
+        "their own account, without a group"
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(customer_can_cancel=False, customer_can_change=True)
+    assert rights(ends) == [(group.pk, {"pay": False, "cancel": False, "change": True})], "only what the issuer allows"
 
     row = w.subscribe(account, w.plan(name="Kiosk"), quantity=2, reference="K-9", detail={"site": "PRIVATE"})
     signup = w.subscribe(account, w.plan(), pay_first=True)
@@ -108,9 +110,10 @@ def test_shapes(opts):
     first, second = listed["data"]
     assert set(second) == {
         "uuid", "revision", "plan", "quantity", "unit_amount", "currency", "status", "reference", "starts_on",
-        "period_start", "period_end", "bills_on", "ends_on", "pay_invoice"}, f"no more than this: {sorted(second)}"
+        "period_start", "period_end", "bills_on", "ends_on", "pay_invoice", "changes"}, f"no more than this: {sorted(second)}"
     assert (second["plan"], second["quantity"], second["unit_amount"], second["status"], second["pay_invoice"]) == \
-        ({"name": "Kiosk", "description": "", "interval": "month"}, 2, 9900, "active", None), f"{second}"
+        ({"slug": row.plan.slug, "name": "Kiosk", "description": "", "interval": "month"}, 2, 9900, "active", None), \
+        f"{second}"
     assert (first["status"], first["pay_invoice"]) == ("pending", _bills(account)[0].uuid), "what a sign-up must pay"
     assert "PRIVATE" not in str(listed), "never the project's own details"
     assert looks.get("my/subscriptions", size=1, start=1).json["data"][0]["uuid"] == row.uuid, "in pages"

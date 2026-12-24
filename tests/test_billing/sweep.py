@@ -6,7 +6,7 @@ EDITABLE = {
                       "invoice_prefix", "credit_prefix", "terms_days", "payment_instructions",
                       "logo_url", "brand_color", "footer",
                       "second_approval_amount", "return_origins", "auto_issue_days",
-                      "customer_can_cancel", "card_max_amount", "bank_debit_max_amount",
+                      "customer_can_cancel", "customer_can_change", "upgrade_when", "change_timing", "card_max_amount", "bank_debit_max_amount",
                       "bank_transfer_min_amount", "bank_hold_days", "transfer_wait_days", "tax_provider",
                       "tax_rates", "default_tax_category", "tax_ids", "ships_from", "reverse_charge_note",
                       "tax_exchange_rates", "is_active"},
@@ -16,7 +16,7 @@ EDITABLE = {
     "ShippingOption": {"slug", "name", "speed", "description", "currency", "rule", "amount",
                        "unit_amount", "free_over_amount", "min_days", "max_days", "regions",
                        "tax_category", "accounting_code", "is_active"},
-    "Plan": {"slug", "name", "description", "tax_category", "accounting_code", "is_active"},
+    "Plan": {"slug", "name", "description", "tax_category", "accounting_code", "customer_can_choose", "is_active"},
     "Subscription": {"custom_unit_amount", "reference", "detail"},
     "Invoice": {"reference", "po_number", "customer_note", "internal_notes",
                 "payment_instructions"},
@@ -50,6 +50,8 @@ PERMS = {   # who may read, who may write, and who may create when that differs
     "Plan": (OFFICE, {"manage_billing"}),
     "PlanPrice": (OFFICE, {"manage_billing"}),
     "Subscription": (OFFICE, {"manage_billing"}),
+    "SubscriptionChange": (OFFICE, {"manage_billing"}),
+    "SubscriptionChangeItem": (OFFICE, {"manage_billing"}),
     "CreditNote": (OFFICE, {"manage_billing"}),
     "CreditNoteLine": (OFFICE, {"manage_billing"}),
     "ApprovalRequest": (MONEY | {"approve_money"}, {"approve_money"}),
@@ -110,13 +112,13 @@ def test_no_field_is_editable_by_accident(opts):
 def test_graphs(opts):
     from mojo.apps.billing.models import (
         ApprovalRequest, BillingAccount, BillingEvent, CreditNote, Invoice, InvoiceLine,
-        PaymentAttempt, PaymentMethod, Plan, Subscription)
+        PaymentAttempt, PaymentMethod, Plan, Subscription, SubscriptionChange)
     private = {"id", "internal_notes", "reason", "discounts", "shipping", "account", "account_id", "issuer_id", "email", "group", "user",
                "provider", "provider_id", "provider_ref", "accounting_code",
                "tax_provider", "tax_status", "tax_problem", "tax_warning", "tax_facts", "tax_fingerprint",
                "tax_tried_at", "tax_part", "tax_line_ref", "zero_tax_reason", "tax_category"}
     for model in (BillingAccount, Invoice, InvoiceLine, CreditNote, PaymentAttempt, PaymentMethod,
-                  Plan, Subscription):
+                  Plan, Subscription, SubscriptionChange):
         assert "customer" in model.RestMeta.GRAPHS, f"{model.__name__} needs a customer graph"
     assert "customer_detail" in Invoice.RestMeta.GRAPHS, "Invoice needs a customer_detail graph"
     for model in _models():

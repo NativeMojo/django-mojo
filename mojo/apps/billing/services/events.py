@@ -27,6 +27,7 @@ KINDS = frozenset((
     "plan.created", "plan.updated", "plan.price_added",
     "subscription.created", "subscription.updated", "subscription.started",
     "subscription.ended", "subscription.end_set", "subscription.end_cleared",
+    "subscription.changed", "subscription.change_scheduled", "subscription.change_ended",
     "autopay.turned_on", "autopay.turned_off", "autopay.held", "autopay.approved",
     "autopay.failed", "payment.action_required",
     "link.created", "link.revoked",

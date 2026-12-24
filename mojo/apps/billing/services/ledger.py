@@ -65,6 +65,12 @@ def check_no_attempt(invoice):
         raise PaymentInProgress(attempt)
 
 
+def check_no_offer(invoice):
+    """The bill of a change that waits for payment takes one card payment and no other money."""
+    if invoice.pay_by:
+        raise BillingError("wrong_state", "This invoice can only be paid by card, all at once")
+
+
 def actor_of(request):
     if request is None:
         return {"credential_kind": "system"}
@@ -208,7 +214,7 @@ def recount_invoice(invoice):
 
 def _note_paid(was, invoice):
     """An event of its own when an invoice becomes paid, or stops being paid.
-    A sign-up that waited for it starts."""
+    A sign-up or a change of plan that waited for it starts."""
     if invoice.shown_status() == "paid":
         kind = None if was.shown_status() == "paid" else "invoice.paid"
     else:
@@ -222,6 +228,9 @@ def _note_paid(was, invoice):
         for row in Subscription.objects.filter(
                 pk__in=invoice.lines.values("subscription"), state="pending"):
             start_subscription(row)
+        if invoice.pay_by:
+            from mojo.apps.billing.services import changes
+            changes.start_paid(invoice)
 
 
 def recount_account(account):
@@ -234,11 +243,12 @@ def recount_subscription(row, today=None):
     """Work out the next day it is billed. Nothing else writes `bills_on`.
 
     A calendar plan is billed on a 1st. One typed in late waits for the first one from
-    `today` on, and a later call never moves that day sooner."""
+    `today` on, and a later call never moves that day sooner. The plan of the first day that
+    is not billed decides, so a change of plan leaves the days before it on their own bill."""
     day = row.unbilled_from()
     if row.is_unpaid_signup() or (row.ends_on and day >= row.ends_on):
         day = None
-    elif row.plan.calendar_month:
+    elif row.terms_on(day).plan.calendar_month:
         day = max(day, today or day, row.bills_on or day)
         if day.day > 1:
             day = pricing.anchors(day.replace(day=1), 1, day)[1]

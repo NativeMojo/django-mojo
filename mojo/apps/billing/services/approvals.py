@@ -13,8 +13,8 @@ from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import ApprovalNeeded, BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import ApprovalRequest, BillingEvent
 from mojo.apps.billing.services import (
-    credit_refunds, credits, discounts, inputs, invoices, ledger, payments, pending, refunds,
-    replacements)
+    credit_refunds, credits, discounts, inputs, invoices, ledger, payments, pending,
+    plan_changes, refunds, replacements)
 
 EXPIRES_DAYS = 7
 WINDOW = datetime.timedelta(hours=24)
@@ -31,11 +31,14 @@ CALLS = {
     "discount": (discounts.add_discount, "account", lambda r: r.fixed_amount),
     "pending_item": (pending.add_pending, "account", pending.amount),
     "invoice_issue": (invoices.issue, "invoice", replacements.approval_amount),
+    "subscription_change": (plan_changes.start, "account", lambda r: r.credit_amount),
 }
 
 
 # A credit with its refund counts as each of them, or asking in turns would get round the limit.
-SHARED = (("credit_note.issued", "credit_refund.asked"), ("refund.started", "credit_refund.asked"))
+# So does a credit note with a lower plan, which credits the days that are left.
+SHARED = (("credit_note.issued", "credit_refund.asked", "subscription.change_scheduled"),
+          ("refund.started", "credit_refund.asked"))
 
 
 class _Undo(Exception):
@@ -132,6 +135,7 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
                 pass
             if kind == "invoice_issue":     # what is approved is this draft, as it is now
                 values = {**values, **revision}
+            values.pop("version", None)     # it says what was right today
             waiting = _save_request(
                 request, account.issuer, kind, values, values.get("reason") or "", account=account,
                 amount=amount, currency=account.currency, request_key=key, fingerprint=fingerprint,
@@ -164,7 +168,10 @@ def _decide(row, state, request, reason="", **found):
 def _run_saved(row, request):
     call, link, amount_of = CALLS[row.kind]
     result = call(getattr(row, link), key=row.request_key, request=request, **row.values)
-    if (amount_of(result), _refund_of(result)) != (row.amount, row.refund_amount):
+    amount, refund_amount = amount_of(result), _refund_of(result)
+    if row.kind == "subscription_change":       # each day there is less left to give back
+        amount = max(amount, row.amount)
+    if (amount, refund_amount) != (row.amount, row.refund_amount):
         raise BillingError("record_changed", "The amount changed since this was asked for")
     _note(BillingEvent.objects.get(account=row.account, request_key=row.request_key),
           approval=row.pk)

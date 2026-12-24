@@ -9,7 +9,7 @@ from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAllocation
 from mojo.apps.billing.services import (
-    attempts, autopay, documents, drafts, inputs, ledger, pricing, replacements, taxes)
+    attempts, autopay, changes, documents, drafts, inputs, ledger, pricing, replacements, taxes)
 from mojo.apps.billing.services.tax.base import TaxProblem, TaxUnavailable
 
 
@@ -31,12 +31,7 @@ def preview(account, lines=None, discounts=None, shipping=None, ship_to=None,
     When the tax cannot be worked out now, `tax_amount` is None and the total is before
     tax. Not inside a transaction, unless the business has tax rates of its own."""
     invoice, rows = drafts.build(account, lines, discounts, shipping, ship_to, include_pending)
-    asked = taxes.question(invoice, rows, account.issuer.local_day())
-    try:
-        if asked:
-            taxes.apply(invoice, rows, asked, taxes.ask(asked))
-    except (TaxProblem, TaxUnavailable) as err:
-        taxes.set_problem(invoice, asked, err.problem)
+    add_tax(invoice, rows, account.issuer.local_day())
     return {"currency": invoice.currency,
             **{name: getattr(invoice, name) for name in (
                 "subtotal_amount", "discount_amount", "shipping_amount", "total_amount",
@@ -44,6 +39,16 @@ def preview(account, lines=None, discounts=None, shipping=None, ship_to=None,
             "tax_amount": None if invoice.tax_problem else invoice.tax_amount,
             "taxes": taxes.summary(rows),
             "lines": [line.to_dict("preview") for line in rows]}
+
+
+def add_tax(invoice, rows, day):
+    """Work out the tax of a bill that is not saved. Without an answer it has a `tax_problem`."""
+    asked = taxes.question(invoice, rows, day)
+    try:
+        if asked:
+            taxes.apply(invoice, rows, asked, taxes.ask(asked))
+    except (TaxProblem, TaxUnavailable) as err:
+        taxes.set_problem(invoice, asked, err.problem)
 
 
 @transaction.atomic
@@ -153,6 +158,7 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
     drafts.release(row)
     row.lines.update(is_void=True)
     row.state = "void"
+    changes.close_offer(row, request)
     ledger.recount_invoice(row)
     if used:
         ledger.recount_account(account)

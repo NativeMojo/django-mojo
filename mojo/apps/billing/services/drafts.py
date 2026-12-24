@@ -57,14 +57,16 @@ def price(invoice, lines):
     lines = [line for line in lines if line.kind != pricing.SHIPPING]
     if invoice.shipping:
         lines.append(shipping.line(invoice.shipping, lines, _next(lines, "position")))
-    for line in lines:
+    # What a dearer plan costs until the next period was worked out when it was asked for.
+    open_lines = [line for line in lines if line.change_item_id is None]
+    for line in open_lines:
         if line.subscription_id is None:    # a period's line has its share of the price
             line.list_amount = pricing.line_amount(line.quantity, line.unit_amount)
     priced = pricing.price(
         [{"kind": line.kind, "amount": line.list_amount, "subscription": line.subscription_id,
-          "start": _iso(line.period_start)} for line in lines],
+          "start": _iso(line.period_start)} for line in open_lines],
         invoice.discounts, invoice.shipping.get("free_over_amount"))
-    for line, found in zip(lines, priced):
+    for line, found in zip(open_lines, priced):
         line.waived_amount, line.net_amount = found["waived"], found["net"]
         line.discount_amount = found["discount"]
         line.discounts = [{"key": row["key"], "name": row["name"], "amount": share}
@@ -82,15 +84,16 @@ def build(account, lines=None, discounts=None, shipping=None, ship_to=None, incl
           made=(), day=None, **fields):
     """A priced draft and its lines, not saved. It takes the discounts in force on
     `day`, or today, and with `include_pending` what waits for the next invoice.
-    `made` are ready subscription lines. They come first, and with `include_pending`
-    the project's own lines for their periods follow."""
+    `made` are ready lines for periods and for changes of plan. They come first, and with
+    `include_pending` the project's own lines for the periods follow."""
     invoice = Invoice(account=account, issuer=account.issuer, mode=account.mode,
                       currency=account.currency, ship_to={} if ship_to is None else ship_to, **fields)
     include_pending = inputs.flag(include_pending, "include_pending")
     rows = list(made)
     for position, line in enumerate(rows, 1):
         line.position = position
-    added = sources.lines(account, day, made) if made and include_pending else ()
+    periods = [line for line in rows if line.subscription_id]
+    added = sources.lines(account, day, periods) if periods and include_pending else ()
     for values in [*added, *inputs.rows(lines, "lines")]:
         rows.append(_line(len(rows) + 1, values))
     for item in pending.waiting(account) if include_pending else ():
@@ -114,7 +117,25 @@ def _discounts(account, posted, include_pending, made, day):
     copies = []
     for discount in found:
         copies.append(_copy(discount, copies))
+        skips = _skips(discount, made)
+        if skips:
+            copies[-1]["skips"] = skips
     return copies
+
+
+def _skips(discount, made):
+    """The subscriptions that moved between monthly and yearly after this discount was made,
+    each with the first day it covers no more. Only a percentage without an end stays."""
+    if discount.pk is None or discount.is_standing():
+        return {}
+    found = {}
+    for row in {line.subscription_id: line.subscription for line in made
+                if line.subscription_id}.values():
+        days = [item.bills_from for item in row.kept_changes()
+                if item.is_switch() and item.created > discount.created]
+        if days:
+            found[str(row.pk)] = _iso(min(days))
+    return found
 
 
 def choose_shipping(account, invoice, ship_to, **choice):

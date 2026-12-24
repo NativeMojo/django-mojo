@@ -32,7 +32,7 @@ def reset(name):
         BillingProvider, CreditNote, CreditNoteLine, CreditRefund, Discount, Dispute, GuestLink, Invoice, InvoiceLine,
         IssuerProfile, Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod,
         Payout, PayoutItem, PendingItem, Plan, PlanPrice, ProviderCustomer, ProviderEvent, Refund,
-        ShippingOption, Subscription, TaxExemption, TaxRecord)
+        ShippingOption, Subscription, SubscriptionChange, SubscriptionChangeItem, TaxExemption, TaxRecord)
     issuers = IssuerProfile.objects.filter(slug__startswith=name)
     accounts = BillingAccount.objects.filter(issuer__in=issuers)
     TaxRecord.objects.filter(invoice__account__in=accounts).delete()
@@ -53,6 +53,8 @@ def reset(name):
     CreditNote.objects.filter(account__in=accounts).delete()
     Dispute.objects.filter(account__in=accounts).delete()
     InvoiceLine.objects.filter(invoice__account__in=accounts).delete()
+    SubscriptionChangeItem.objects.filter(change__account__in=accounts).delete()
+    SubscriptionChange.objects.filter(account__in=accounts).delete()
     Subscription.objects.filter(account__in=accounts).delete()
     PlanPrice.objects.filter(plan__issuer__in=issuers).delete()
     Plan.objects.filter(issuer__in=issuers).delete()

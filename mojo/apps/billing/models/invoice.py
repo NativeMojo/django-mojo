@@ -26,6 +26,8 @@ class Invoice(Revisioned, MojoModel):
     `recurring_on` is the billing date of an invoice that subscriptions made.
     `template_version` is the page it was issued with, so it always prints the same.
     `replaces` is the issued invoice whose place a draft takes when it is issued.
+    `pay_by` is set while it is the bill of a plan change that starts when it is paid: by
+    card, all at once, and before that moment. services.offers ends it.
     `back_url` is where the Back link on its page leads, with `back_label` as its words.
     `is_disputed` while the customer's bank has an open dispute about a payment on it.
     services.taxes writes everything about tax. An empty `tax_status` means that the
@@ -57,6 +59,7 @@ class Invoice(Revisioned, MojoModel):
     issued_on = models.DateField(null=True, blank=True, db_index=True)
     due_on = models.DateField(null=True, blank=True, db_index=True)
     recurring_on = models.DateField(null=True, blank=True, db_index=True)
+    pay_by = models.DateTimeField(null=True, blank=True, db_index=True)
     autopay_state = models.CharField(max_length=8, choices=AUTOPAY, blank=True, default="")
     replaces = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT,
                                  related_name="+")
@@ -131,7 +134,7 @@ class Invoice(Revisioned, MojoModel):
             "supplied_on", "tax_status", "tax_problem", "tax_warning", "tax_provider",
             "tax_fingerprint", "tax_tried_at", "tax_facts",
             "discounts", "shipping",
-            "ship_to", "issued_on", "due_on", "recurring_on", "autopay_state", "replaces", "bill_to",
+            "ship_to", "issued_on", "due_on", "recurring_on", "pay_by", "autopay_state", "replaces", "bill_to",
             "issued_by_profile", "back_url", "back_label", "template_version", "is_disputed",
             "lines", "allocations", "credit_notes"]
         GRAPHS = {
@@ -163,8 +166,8 @@ class Invoice(Revisioned, MojoModel):
                     "tax_facts", "supplied_on",
                     "total_amount", "balance_amount", "written_off_amount", "credited_amount",
                     "pending_amount", "is_disputed",
-                    "issued_on", "due_on", "recurring_on", "autopay_state", "reference",
-                    "po_number",
+                    "issued_on", "due_on", "recurring_on", "pay_by", "autopay_state",
+                    "reference", "po_number",
                     "bill_to", "ship_to", "discounts", "shipping", "issued_by_profile",
                     "customer_note", "internal_notes", "payment_instructions"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount"),
@@ -182,7 +185,7 @@ class Invoice(Revisioned, MojoModel):
                            "balance_amount", "issued_on", "due_on", "revision",
                            "subtotal_amount", "discount_amount", "shipping_amount",
                            "credited_amount", "po_number", "reference", "bill_to", "ship_to",
-                           "customer_note", "payment_instructions", "is_disputed"],
+                           "customer_note", "payment_instructions", "is_disputed", "pay_by"],
                 "extra": [("customer_status", "status"), ("applied_amount", "paid_amount"),
                           ("issued_by_profile", "issuer"), ("customer_payments", "payments"),
                           ("sent_back", "refunds"), ("waiting_transfer", "transfer"),

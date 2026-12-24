@@ -15,11 +15,15 @@ def _rows(w, account):
         AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
         BillingProvider, CreditRefund, Dispute, GuestLink, Notice, PaymentAttempt, Payout, PayoutItem, Refund,
         TaxExemption, TaxRecord)
-    from mojo.apps.billing.services import credits, discounts, invoices, pending, subscriptions
+    from mojo.apps.billing.services import (
+        credits, discounts, invoices, pending, plan_changes, subscriptions)
     from mojo.helpers import dates
     paid, now = w.pay(account, 50), dates.utcnow()
     third = w.issued(account)
     subscription = w.subscribe(account, w.plan(issuer=account.issuer))
+    waits = w.subscribe(account, subscription.plan)
+    changed = plan_changes.start(account, [{"subscription": waits.pk, "quantity": 2}], when="next_period",
+                                 key=bt.new_key())
     AutopayConsent.objects.create(account=account, text="x", starts_on="2020-01-01")
     GuestLink.objects.create(invoice=third, token_hash=bt.new_key(), expires_at=dates.utcnow())
     provider, _ = BillingProvider.objects.get_or_create(issuer_id=account.issuer_id, kind="fake", mode="test")
@@ -49,7 +53,7 @@ def _rows(w, account):
         payment=w.pay(account, 10), note=credits.credit(third, "x", [{"line": third.lines.get().pk, "amount": 5}]),
         discount=discounts.add_discount(account, name="Off", fixed_amount=1, starts_on="2099-01-01", reason="x"),
         charge=pending.add_pending(account, "Overage", 5, reason="x"),
-        subscription=subscription,
+        subscription=subscription, change=changed,
         void=invoices.void(subscriptions.bill(account, [subscription], subscription.starts_on), "x"),
         ask=ApprovalRequest.objects.create(issuer_id=account.issuer_id, account=account, kind="goodwill",
                                            expires_at=dates.utcnow() + datetime.timedelta(days=1)))
@@ -67,6 +71,12 @@ def _requests(account, rows, group):
     yield "read charge", f"pending_item/{rows['charge'].pk}", None
     subscription = rows["subscription"]
     yield "read subscription", f"subscription/{subscription.pk}", None
+    changes = [{"subscription": subscription.pk, "quantity": 3}]
+    yield "read change", f"subscription_change/{rows['change'].pk}", None
+    yield "preview change", "preview_change", {**where, "account": account.pk, "changes": changes}
+    yield "change plans", "subscription_change", {
+        **where, "account": account.pk, "idempotency_key": bt.new_key(), "changes": changes}
+    yield "undo", f"subscription_change/{rows['change'].pk}", {**where, "undo": bt.action(rows["change"])}
     yield "read credit note", f"credit_note/{rows['note'].pk}", None
     yield "read approval", f"approval/{rows['ask'].pk}", None
     yield "read notice", f"notice/{rows['notice'].pk}", None
@@ -146,15 +156,15 @@ def _send(caller, path, body, group):
 def _stored(account):
     from mojo.apps.billing.models import (
         AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent, CreditNote, CreditRefund,
-        Discount, Dispute, GuestLink, Invoice, Notice, Payment, PendingItem, Refund, Subscription, TaxExemption,
-        TaxRecord)
+        Discount, Dispute, GuestLink, Invoice, Notice, Payment, PendingItem, Refund, Subscription,
+        SubscriptionChange, TaxExemption, TaxRecord)
     return [list(BillingAccount.objects.filter(pk=account.pk).values()),
             list(AccountingLink.objects.filter(event__account=account).order_by("pk").values()),
             list(TaxRecord.objects.filter(invoice__account=account).order_by("pk").values()),
             list(GuestLink.objects.filter(invoice__account=account).order_by("pk").values())] + [
         list(model.objects.filter(account=account).order_by("pk").values())
         for model in (Invoice, Payment, BillingEvent, Discount, PendingItem, CreditNote, ApprovalRequest,
-                      Subscription, AutopayConsent, Notice, Refund, CreditRefund, Dispute, TaxExemption)]
+                      Subscription, SubscriptionChange, AutopayConsent, Notice, Refund, CreditRefund, Dispute, TaxExemption)]
 
 
 def _family(w):
@@ -225,7 +235,7 @@ def test_lists(opts):
             row["invoice"] if path == "tax_record" else row)["account_id"]) for row in rows}
     for who, caller in _callers(w, groups["own"]).items():
         for path in ("account", "invoice", "payment", "event", "discount", "pending_item", "credit_note",
-                     "approval", "attempt", "subscription", "notice", "refund", "credit_refund", "dispute",
+                     "approval", "attempt", "subscription", "subscription_change", "notice", "refund", "credit_refund", "dispute",
                      "tax_exemption", "tax_record"):
             mine = seen(caller, path)
             assert "own" in mine and mine <= {"own", "child"}, f"{who} listing {path} saw {mine}"
@@ -282,7 +292,7 @@ def test_each_permission(opts):
     rows = _rows(w, account)
     back = {"read payment", "read approval", "read refund", "read dispute"}
     reads = back | {"read account", "read invoice", "read attempt"}
-    office = reads | {"read discount", "read charge", "read credit note", "read subscription", "read notice",
+    office = reads | {"read discount", "read charge", "read credit note", "read subscription", "read change", "read notice",
                       "read exemption", "read tax record", "read credit refund"}
     needs_both = {"credit and refund", "go_ahead"}
     money_in = {"record payment", "return_payment", "set_payment"}
@@ -325,6 +335,7 @@ def test_no_delete(opts):
                  f"pending_item/{rows['charge'].pk}", f"credit_note/{rows['note'].pk}",
                  f"approval/{rows['ask'].pk}", f"notice/{rows['notice'].pk}", f"shipping_option/{w.option().pk}",
                  f"plan/{rows['subscription'].plan_id}", f"subscription/{rows['subscription'].pk}",
+                 f"subscription_change/{rows['change'].pk}",
                  f"accounting/{rows['books'].pk}", f"accounting_link/{rows['sent'].pk}",
                  f"refund/{rows['refund'].pk}", f"credit_refund/{rows['both'].pk}", f"dispute/{rows['dispute'].pk}",
                  f"payout/{rows['item'].payout_id}", f"payout_item/{rows['item'].pk}",
@@ -357,7 +368,7 @@ def test_permission_page(opts):
         cells = [cell.strip() for cell in line.split("|")[1:-1]]
         for name in cells[0].split(", ") if cells else ():
             listed[name] = cells
-    inside_another = {"PaymentAllocation", "InvoiceLine", "CreditNoteLine", "PlanPrice"}
+    inside_another = {"PaymentAllocation", "InvoiceLine", "CreditNoteLine", "PlanPrice", "SubscriptionChangeItem"}
     used = set()
     for model in apps.get_app_config("billing").get_models():
         meta, name = getattr(model, "RestMeta", None), model.__name__

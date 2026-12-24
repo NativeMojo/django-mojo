@@ -5,7 +5,7 @@ from django.db.models import Sum
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import CreditNote, CreditNoteLine, Invoice
-from mojo.apps.billing.services import inputs, ledger, pricing, taxes
+from mojo.apps.billing.services import changes, inputs, ledger, pricing, taxes
 
 
 def _shares(invoice, lines):
@@ -59,7 +59,11 @@ def credit(invoice, reason=None, lines=None, customer_note="", key=None, expecte
     total = sum(share[0] for share in shares.values()) + tax
     if not total:
         raise BillingError("over_limit", "Nothing is left to credit")
+    if row.pay_by and total < row.total_amount:
+        raise BillingError("wrong_state", "A change of plan waits for this invoice. Credit all of "
+                           "it, or void it")
     ledger.check_no_attempt(row)
+    changes.close_offer(row, request)
     note = CreditNote(
         account=account, issuer=row.issuer, invoice=row, mode=row.mode, currency=row.currency,
         reason=reason, customer_note=customer_note, tax_amount=tax, total_amount=total,

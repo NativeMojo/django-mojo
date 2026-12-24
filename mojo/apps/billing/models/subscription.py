@@ -1,12 +1,15 @@
 from django.core.validators import MinValueValidator
 from django.db import models
-from django.db.models import F, OuterRef, Subquery
+from django.db.models import F, OuterRef, Prefetch, Subquery
+from objict import objict
 
 from mojo.models import MojoModel
 from .invoice_line import InvoiceLine
 from .revisioned import MONEY, Revisioned, new_uuid
+from .subscription_change_item import KEPT, SubscriptionChangeItem
 
 STATES = [("pending", "Pending"), ("active", "Active"), ("ended", "Ended")]
+TERMS = ("plan", "quantity", "custom_unit_amount")
 
 
 class Subscription(Revisioned, MojoModel):
@@ -14,7 +17,8 @@ class Subscription(Revisioned, MojoModel):
 
     `ends_on` is the first day without service. `period_start` and `period_end` are
     the last period billed. `bills_on` is the day the next one is billed, and only
-    services.ledger writes it. `pending` with a period is a sign-up that is not paid
+    services.ledger writes it. The plan, quantity and agreed price are those of today. What
+    a period is billed for is in `terms_on`. `pending` with a period is a sign-up that is not paid
     yet. Without one it starts on a later day.
     """
 
@@ -34,6 +38,7 @@ class Subscription(Revisioned, MojoModel):
     bills_on = models.DateField(null=True, blank=True, db_index=True)
     reference = models.CharField(max_length=128, blank=True, default="", db_index=True)
     detail = models.JSONField(blank=True, default=dict)
+    _kept = None
 
     class RestMeta:
         GROUP_FIELD = "account__group"
@@ -47,7 +52,7 @@ class Subscription(Revisioned, MojoModel):
         JSON_REPLACE_FIELDS = ["detail"]
         NO_SAVE_FIELDS = [
             "modified", "revision", "account", "plan", "quantity", "state", "starts_on", "ends_on",
-            "period_start", "period_end", "bills_on", "lines"]
+            "period_start", "period_end", "bills_on", "lines", "changes"]
         GRAPHS = {
             "basic": {
                 "fields": ["id", "uuid", "revision", "account_id", "plan_id", "quantity", "state",
@@ -65,13 +70,15 @@ class Subscription(Revisioned, MojoModel):
                            "quantity", "state", "reference", "custom_unit_amount", "starts_on",
                            "period_start", "period_end", "bills_on", "ends_on", "detail"],
                 "extra": [("shown_status", "status"), ("price_today", "unit_amount"),
-                          ("account_currency", "currency"), ("signup_invoice", "pay_invoice")],
+                          ("account_currency", "currency"), ("signup_invoice", "pay_invoice"),
+                          ("next_changes", "changes")],
                 "graphs": {"account": "basic", "plan": "basic"}},
             "customer": {
                 "fields": ["uuid", "revision", "quantity", "reference", "starts_on", "period_start",
                            "period_end", "bills_on", "ends_on"],
                 "extra": [("shown_status", "status"), ("price_today", "unit_amount"),
-                          ("account_currency", "currency"), ("signup_invoice", "pay_invoice")],
+                          ("account_currency", "currency"), ("signup_invoice", "pay_invoice"),
+                          ("next_changes", "changes")],
                 "graphs": {"plan": "customer"}},
         }
 
@@ -82,7 +89,10 @@ class Subscription(Revisioned, MojoModel):
             subscription=OuterRef("pk"), is_void=False, invoice__state="issued")
         # The balance is only covered when all of it is on its way, as in Invoice.shown_status.
         unpaid = lines.filter(invoice__balance_amount__gt=F("invoice__pending_amount"))
-        return rows.select_related("plan", "account__issuer").prefetch_related("plan__prices").annotate(
+        waiting = SubscriptionChangeItem.objects.filter(
+            state__in=("unpaid", "waiting")).select_related("plan", "old_plan", "change__invoice")
+        return rows.select_related("plan", "account__issuer").prefetch_related(
+            "plan__prices", Prefetch("changes", waiting, to_attr="_next")).annotate(
             unpaid_since=Subquery(unpaid.order_by("invoice__due_on").values("invoice__due_on")[:1]),
             invoice_uuid=Subquery(lines.values("invoice__uuid")[:1]))
 
@@ -94,6 +104,45 @@ class Subscription(Revisioned, MojoModel):
     def unbilled_from(self):
         """The first day that is not billed."""
         return self.period_end or self.starts_on
+
+    def kept_changes(self):
+        """Its changes that started or will, oldest first. services.changes loads those of
+        many at once, and forgets them after a write."""
+        if self.pk is None:
+            return []
+        if self._kept is None:
+            self._kept = list(self.changes.filter(state__in=KEPT, bills_from__isnull=False)
+                              .select_related("plan", "old_plan").order_by("pk"))
+        return self._kept
+
+    def terms_on(self, day):
+        """What a period that has this day is billed for: `plan`, `quantity` and
+        `custom_unit_amount`. Its periods are counted from `base`, and end by `until`, the
+        first day of other terms.
+
+        The newest change that bills from this day or an earlier one counts. Before the first
+        one it is what that one changed. So a period that is billed late, or again, gets what
+        it had."""
+        rows, base, until, found = self.kept_changes(), self.starts_on, None, None
+        for row in rows:
+            if row.bills_from > day:
+                until = min(until or row.bills_from, row.bills_from)
+            else:
+                found, base, until = row, row.bills_from if row.counts_anew() else base, None
+        old = "old_" if rows and not found else ""
+        source = found or (rows[0] if rows else self)
+        terms = objict({name: getattr(source, old + name) for name in TERMS})
+        terms.base, terms.until = base, until
+        return terms
+
+    def refresh_from_db(self, *args, **kwargs):
+        self._kept = None
+        return super().refresh_from_db(*args, **kwargs)
+
+    def next_changes(self):
+        """What will still change: with its next period, or when it is paid. Sent as `changes`."""
+        from mojo.apps.billing.services import changes
+        return [changes.shown(row) for row in self._found("_next")]
 
     def is_unpaid_signup(self):
         return self.state == "pending" and self.period_start is not None
@@ -112,11 +161,9 @@ class Subscription(Revisioned, MojoModel):
         return self._found("invoice_uuid") if self.is_unpaid_signup() else None
 
     def price_on(self, day):
-        """The full price of one, or None."""
+        """The full price of one as it is today, or None."""
         from mojo.apps.billing.services import plans
-        if self.custom_unit_amount is not None:
-            return self.custom_unit_amount
-        return plans.price_on(self.plan, self.account.currency, day)
+        return plans.unit_price(self, self.account.currency, day)
 
     def price_today(self):
         return self.price_on(self.account.issuer.local_day())

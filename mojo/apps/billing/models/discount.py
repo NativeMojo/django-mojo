@@ -72,6 +72,11 @@ class Discount(Revisioned, MojoModel):
                 "graphs": {"account": "basic"}},
         }
 
+    def is_standing(self):
+        """A percentage without an end. Any other one stops when a subscription moves
+        between monthly and yearly."""
+        return bool(self.percent_bps and not self.ends_on and not self.next_invoice_only)
+
     @classmethod
     def on_rest_list(cls, request, queryset=None):
         queryset = cls.objects.all() if queryset is None else queryset

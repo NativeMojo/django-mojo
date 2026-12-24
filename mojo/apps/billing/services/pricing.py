@@ -36,7 +36,11 @@ def line_amount(quantity, unit_amount):
 
 
 def _covers(discount, line):
-    """One for a subscription covers its lines, by the first day of their period."""
+    """One for a subscription covers its lines, by the first day of their period. `skips`
+    are subscriptions that it covers no more, each from a day on."""
+    skipped = (discount.get("skips") or {}).get(str(line.get("subscription")))
+    if skipped and skipped <= line["start"]:
+        return False
     if discount.get("subscription") is None:
         return line["kind"] in (discount.get("covers") or DEFAULT_COVERS)
     start = line.get("start")
@@ -72,9 +76,9 @@ def price(lines, discounts=(), free_over=None):
     `lines` are dicts with `kind` and `amount`, and for a subscription with
     `subscription` and `start`. `discounts` are dicts with `percent_bps` or
     `fixed_amount`, and `covers`, or for one subscription `subscription`,
-    `starts_on` and `ends_on`. Every day is ISO text. A discount that covers
-    shipping covers nothing else. `free_over` is the item total, after
-    discounts, from which shipping is free.
+    `starts_on` and `ends_on`. `skips` is a day by subscription. Every day is
+    ISO text. A discount that covers shipping covers nothing else. `free_over`
+    is the item total, after discounts, from which shipping is free.
 
     Returns one dict per line: `waived`, `shares` (one amount per discount),
     `discount` and `net`.
@@ -124,9 +128,10 @@ def prorate(amount, start, period_start, period_end):
     return ratio(amount, days(start, period_end), days(period_start, period_end))
 
 
-def difference(old, new, percent_bps, on, period_start, period_end):
-    """An upgrade: (list, discount, net) for the price difference over the days left."""
-    amount = prorate(new - old, on, period_start, period_end)
+def difference(old, new, percent_bps, on, period_start, period_end, until=None):
+    """An upgrade: (list, discount, net) for the price difference over the days left. They
+    are the days up to `until`, when only a part of the period was billed."""
+    amount = ratio(new - old, days(on, until or period_end), days(period_start, period_end))
     discount = ratio(amount, percent_bps, ALL_BPS)
     return amount, discount, amount - discount
 

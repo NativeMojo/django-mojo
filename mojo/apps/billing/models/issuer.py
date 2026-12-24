@@ -10,6 +10,9 @@ from mojo.models import MojoModel
 from mojo.apps.billing.errors import BillingError
 from .revisioned import CURRENCY, MONEY, Revisioned
 
+UPGRADES = [("paid", "When it is paid"), ("now", "At once")]
+TIMINGS = [("standard", "By the kind of change"), ("next_period", "With the next period")]
+
 
 class IssuerProfile(Revisioned, MojoModel):
     """A company that sends invoices.
@@ -17,6 +20,8 @@ class IssuerProfile(Revisioned, MojoModel):
     At or above `second_approval_amount`, someone else must approve. Empty means never.
     The invoices subscriptions make are issued after `auto_issue_days`. Empty means by staff.
     `tax_provider` names a service in services.tax. Empty means that no tax is added.
+    A dearer plan that a customer chooses starts when the difference is `paid`, or `now`.
+    With `change_timing` as `next_period` every change waits, unless staff ask for now.
     """
 
     created = models.DateTimeField(auto_now_add=True, editable=False, db_index=True)
@@ -42,6 +47,9 @@ class IssuerProfile(Revisioned, MojoModel):
     return_origins = models.JSONField(blank=True, default=list)
     auto_issue_days = models.PositiveSmallIntegerField(null=True, blank=True)
     customer_can_cancel = models.BooleanField(default=False)
+    customer_can_change = models.BooleanField(default=False)
+    upgrade_when = models.CharField(max_length=8, choices=UPGRADES, default="paid")
+    change_timing = models.CharField(max_length=12, choices=TIMINGS, default="standard")
     # Which payments may come this way online, in the bill's currency. An empty maximum is
     # no limit, and 0 never. Without a minimum nobody is offered a bank transfer.
     card_max_amount = models.BigIntegerField(null=True, blank=True, validators=MONEY)
@@ -80,7 +88,8 @@ class IssuerProfile(Revisioned, MojoModel):
                 "timezone", "currency", "invoice_prefix", "credit_prefix", "terms_days",
                 "payment_instructions", "logo_url", "brand_color", "footer",
                 "second_approval_amount", "return_origins",
-                "auto_issue_days", "customer_can_cancel", "card_max_amount",
+                "auto_issue_days", "customer_can_cancel", "customer_can_change", "upgrade_when",
+                "change_timing", "card_max_amount",
                 "bank_debit_max_amount", "bank_transfer_min_amount", "bank_hold_days",
                 "transfer_wait_days", "tax_provider", "tax_rates", "default_tax_category",
                 "tax_ids", "ships_from", "reverse_charge_note", "tax_exchange_rates",

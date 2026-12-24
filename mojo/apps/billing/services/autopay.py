@@ -15,7 +15,8 @@ from mojo.helpers.crypto.hash import hash_to_hex
 from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import BillingError, PaymentInProgress
 from mojo.apps.billing.models import (
-    AutopayConsent, BillingEvent, Invoice, InvoiceLine, PaymentAllocation, PaymentAttempt)
+    AutopayConsent, BillingEvent, Invoice, InvoiceLine, PaymentAllocation, PaymentAttempt,
+    SubscriptionChangeItem)
 from mojo.apps.billing.models.payment_attempt import AUTOPAY, OPEN
 from mojo.apps.billing.services import attempts, inputs, ledger, payments, providers
 from mojo.apps.billing.services.attempts import OFFERS
@@ -145,7 +146,7 @@ def _is_unusual(account, invoice):
 
     All of it is before tax. Those count at full price, without part periods and discounts.
     A new subscription is left out when it costs no more than the largest one the account
-    already pays for. A bill that still waits for approval says nothing about what is usual."""
+    already pays for. So is what a dearer plan costs more, when the customer chose it. A bill that still waits for approval says nothing about what is usual."""
     billed = InvoiceLine.objects.filter(
         invoice__account=account, invoice__state="issued", subscription__isnull=False
     ).exclude(invoice=invoice).exclude(invoice__autopay_state="held", invoice__balance_amount__gt=0)
@@ -168,7 +169,19 @@ def _is_unusual(account, invoice):
     largest = max([largest] + [_full_price(line) for line in lines if line.before])
     total = invoice.total_amount - invoice.tax_amount - sum(
         line.net_amount for line in lines if not line.before and _full_price(line) <= largest)
-    return total > 2 * usual
+    return total - _agreed(invoice, lines) > 2 * usual
+
+
+def _agreed(invoice, lines):
+    """What a bill costs more by changes that the customer asked for: the charge until the
+    next period, and the difference in price in the first period after it."""
+    charges = invoice.lines.filter(change_item__change__by_customer=True)
+    first = {line.subscription_id: line.period_start for line in lines}
+    items = SubscriptionChangeItem.objects.filter(
+        subscription__in=list(first), state="started", change__by_customer=True)
+    return sum(line.net_amount for line in charges) + sum(
+        max(0, item.quantity * item.unit_amount - item.old_quantity * item.old_unit_amount)
+        for item in items if item.bills_from and item.bills_from == first[item.subscription_id])
 
 
 def _full_price(line):

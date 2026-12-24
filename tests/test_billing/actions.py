@@ -11,7 +11,7 @@ ACTIONS = {
     "remove_discount": {"discount": 1}, "set_shipping": {"option": "ground"}, "rebill": {},
     "end": {"reason": "x"}, "remove": {"reason": "x"},
     "cancel": {"reason": "x", "ends_on": "2099-01-01"}, "undo_cancel": {"reason": "x"},
-    "stop_autopay": {"reason": "x"}}
+    "stop_autopay": {"reason": "x"}, "undo": {"reason": "x"}}
 AUDIT = {   # the event each action writes, and what its data must hold
     "credit": ("credit_note.issued", {"amount": 100}),
     "add_line": ("invoice.line_added", {"total_amount": 150, "values": CHARGE}),
@@ -24,6 +24,7 @@ AUDIT = {   # the event each action writes, and what its data must hold
     "cancel": ("subscription.end_set", {"ends_on": "2099-01-01"}),
     "undo_cancel": ("subscription.end_cleared", {"ends_on": None}),
     "stop_autopay": ("autopay.turned_off", {"max_amount": 50}),
+    "undo": ("subscription.change_ended", {"counts": {"canceled": 1}}),
     "issue": ("invoice.issued", {"total_amount": 100}), "void": ("invoice.voided", {}),
     "write_off": ("invoice.written_off", {"amount": 100}),
     "use_credit": ("invoice.credit_used", {"amount": 5}),
@@ -32,7 +33,7 @@ AUDIT = {   # the event each action writes, and what its data must hold
 
 def _target(w, account, name):
     from mojo.apps.billing.models import AutopayConsent
-    from mojo.apps.billing.services import discounts, drafts, invoices, pending, subscriptions
+    from mojo.apps.billing.services import discounts, drafts, invoices, pending, plan_changes, subscriptions
     if name in ("issue", "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping"):
         row = w.draft(account)
         if name == "remove_discount":
@@ -47,6 +48,9 @@ def _target(w, account, name):
         row = w.subscribe(account, w.plan())
         if name == "undo_cancel":
             subscriptions.cancel(row, ends_on="2099-01-01")
+    elif name == "undo":
+        row = plan_changes.start(account, [{"subscription": w.subscribe(account, w.plan()).pk, "quantity": 2}],
+                                 when="next_period", key=bt.new_key())
     elif name == "stop_autopay":
         row = account
         if not AutopayConsent.objects.filter(account=account, revoked_at=None).exists():
@@ -59,7 +63,8 @@ def _target(w, account, name):
         if name == "use_credit":
             w.pay(account, 50)
     path = {"return_payment": "payment", "end": "discount", "remove": "pending_item",
-            "cancel": "subscription", "undo_cancel": "subscription", "stop_autopay": "account"}.get(name, "invoice")
+            "cancel": "subscription", "undo_cancel": "subscription", "stop_autopay": "account",
+            "undo": "subscription_change"}.get(name, "invoice")
     return row, f"{path}/{row.pk}"
 
 

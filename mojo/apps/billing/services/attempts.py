@@ -14,7 +14,8 @@ from mojo.helpers import dates, logit
 from mojo.apps.billing.errors import BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import Invoice, Payment, PaymentAttempt, PaymentMethod
 from mojo.apps.billing.models.payment_attempt import AUTOPAY, GUEST, STAFF
-from mojo.apps.billing.services import disputes, inputs, ledger, methods, providers, refunds, taxes
+from mojo.apps.billing.services import (
+    changes, credits, disputes, inputs, ledger, methods, providers, refunds, taxes)
 from mojo.apps.billing.services.providers.base import (
     METHODS, TRANSFER_DETAILS, ProviderRefused, ProviderUnavailable)
 
@@ -51,12 +52,20 @@ def run(call):
 
 def allowed(invoice, amount, provider=None):
     """Ways to pay this much online: what the provider can take, within the limits of the
-    business. A bank transfer is only offered from the amount the business named."""
-    issuer = invoice.issuer
+    business. A bank transfer is only offered from the amount the business named.
+
+    The bill of a change that waits for payment takes a card only, for all of it, as long as
+    a payment that starts now is over in time."""
+    issuer, wants = invoice.issuer, None
+    if invoice.pay_by:
+        in_time = dates.utcnow() + EXPIRES <= invoice.pay_by
+        wants = ("card",) if in_time and amount == invoice.total_amount else ()
     most = {"card": issuer.card_max_amount, "bank_debit": issuer.bank_debit_max_amount}
     least = issuer.bank_transfer_min_amount
 
     def fits(name):
+        if wants is not None and name not in wants:
+            return False
         if name == "bank_transfer":
             return least is not None and amount >= least
         return most[name] is None or amount <= most[name]
@@ -498,11 +507,18 @@ def _record(account, row, state):
     used = min(row.amount, invoice.balance_amount + invoice.written_off_amount)
     if used:
         ledger.move(payment, invoice, used, "payment")
+    is_late = bool(invoice.pay_by and cleared_at > invoice.pay_by)
+    if is_late:
+        changes.close_offer(invoice)
     ledger.recount_invoice(invoice)
     ledger.recount_payment(payment)
     ledger.recount_account(account)
     ledger.finish(account, "payment.cleared", "", None, None, invoice=invoice, payment=payment,
                   attempt=row.uuid, amount=payment.amount)
+    if is_late:         # the change it was for is over, so the money is the account's credit
+        credits.credit(invoice, "The change was paid too late")
+        payment.refresh_from_db()
+        account.refresh_from_db()
     if used < row.amount:
         _incident("billing:payment_left_over", row,
                   "An online payment was more than its invoice still owed")

@@ -17,7 +17,9 @@ class InvoiceLine(models.Model, MojoModel):
     `net = list - discount - waived`. `waived_amount` is shipping that became
     free. `discounts` says which discount took what. A subscription's line covers
     `period_start` up to `period_end`, and `list_amount` is its share of the full
-    price. The tax comes on top of `net_amount`. `tax_percent` is all its rates as one, on
+    price. A `change_item` is there instead when it is the difference that a dearer plan
+    costs until the next period. Both have the `plan` they were billed for, and a `title`:
+    lines with the same one can be shown as a group. The tax comes on top of `net_amount`. `tax_percent` is all its rates as one, on
     `taxable_amount`, and without tax `zero_tax_reason` says why. `tax_part` and
     `tax_line_ref` find it in the calculation it came from. `is_void` is set with the
     invoice's, because a constraint cannot see that.
@@ -49,6 +51,11 @@ class InvoiceLine(models.Model, MojoModel):
     detail = models.JSONField(blank=True, default=dict)
     subscription = models.ForeignKey("billing.Subscription", null=True, blank=True,
                                      on_delete=models.PROTECT, related_name="lines")
+    change_item = models.ForeignKey("billing.SubscriptionChangeItem", null=True, blank=True,
+                                    on_delete=models.PROTECT, related_name="lines")
+    plan = models.ForeignKey("billing.Plan", null=True, blank=True, on_delete=models.PROTECT,
+                             related_name="+")
+    title = models.CharField(max_length=300, blank=True, default="")
     period_start = models.DateField(null=True, blank=True)
     period_end = models.DateField(null=True, blank=True)
     is_void = models.BooleanField(default=False)
@@ -61,6 +68,9 @@ class InvoiceLine(models.Model, MojoModel):
                 fields=["subscription", "period_start"],
                 condition=Q(subscription__isnull=False, is_void=False),
                 name="billing_line_period_once"),
+            models.UniqueConstraint(
+                fields=["change_item"], condition=Q(change_item__isnull=False, is_void=False),
+                name="billing_line_change_once"),
             models.CheckConstraint(
                 condition=Q(list_amount__gte=0, discount_amount__gte=0, waived_amount__gte=0,
                             net_amount__gte=0,
@@ -85,20 +95,22 @@ class InvoiceLine(models.Model, MojoModel):
                           "net_amount", "discounts", "tax_category", "tax_amount",
                           "taxable_amount", "tax_name", "tax_percent", "zero_tax_reason",
                           "tax_part", "tax_line_ref", "accounting_code", "detail",
-                          "subscription", "period_start", "period_end", "is_void", "credits"]
+                          "subscription", "change_item", "plan", "title", "period_start", "period_end",
+                          "is_void", "credits"]
         GRAPHS = {
             "default": {"fields": ["id", "position", "kind", "description", "quantity",
                                    "unit_amount", "list_amount", "discount_amount",
                                    "waived_amount", "net_amount", "discounts", "tax_category",
                                    "tax_amount", "taxable_amount", "tax_name", "tax_percent",
                                    "zero_tax_reason", "tax_part",
-                                   "accounting_code", "detail", "subscription_id", "period_start", "period_end"]},
+                                   "accounting_code", "detail", "subscription_id", "plan_id", "title",
+                                   "period_start", "period_end"]},
             "preview": {"fields": ["position", "kind", "description", "quantity", "unit_amount",
                                    "list_amount", "discount_amount", "waived_amount",
                                    "net_amount", "discounts", "tax_category", "tax_amount",
                                    "taxable_amount", "tax_name", "tax_percent", "zero_tax_reason",
                                    "tax_part", "accounting_code", "detail"]},
-            "customer": {"fields": ["kind", "description", "quantity", "unit_amount",
+            "customer": {"fields": ["kind", "title", "description", "quantity", "unit_amount",
                                     "list_amount", "discount_amount", "waived_amount",
                                     "net_amount", "tax_amount", "tax_name", "tax_percent",
                                     "detail", "period_start", "period_end"],

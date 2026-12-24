@@ -3,30 +3,37 @@
 Every call runs under the account lock, see ledger.py. Which day the next period is
 billed is worked out by `ledger.recount_subscription`.
 """
-from django.db import connection, transaction
+from django.db import transaction
 
-from mojo.apps.billing.errors import BillingError, TaxNeeded
+from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import Invoice, InvoiceLine, Plan, Subscription
-from mojo.apps.billing.services import drafts, inputs, invoices, ledger, pricing, tax, taxes
+from mojo.apps.billing.services import (
+    changes, drafts, inputs, invoices, ledger, offers, plans, pricing, taxes)
 
 MONTHS = {"month": 1, "year": 12}
 
 
+def whole_period(terms, day):
+    """The first day of the month or year that has `day` in it, and of the next one."""
+    base = terms.base.replace(day=1) if terms.plan.calendar_month else terms.base
+    return pricing.anchors(base, MONTHS[terms.plan.interval], day)
+
+
 def make_line(row, start, until=None):
-    """The line, not saved, for the period whose first day is `start`. It ends by
-    `until`, when that is given."""
-    plan = row.plan
-    base = row.starts_on.replace(day=1) if plan.calendar_month else row.starts_on
-    last, following = pricing.anchors(base, MONTHS[plan.interval], start)
-    end = min(following, row.ends_on or following, until or following)
+    """The line, not saved, for the period whose first day is `start`, on the terms of that
+    day. It ends by `until`, when that is given."""
+    terms = row.terms_on(start)
+    plan, (last, following) = terms.plan, whole_period(terms, start)
+    end = min(following, row.ends_on or following, terms.until or following, until or following)
     used, full = pricing.days(start, end), pricing.days(last, following)
-    unit_amount = row.price_on(start)
+    unit_amount = plans.unit_price(terms, row.account.currency, start)
     return InvoiceLine(
-        subscription=row, kind="subscription", period_start=start, period_end=end,
+        subscription=row, plan=plan, title=plan.name, kind="subscription",
+        period_start=start, period_end=end,
         description=plan.name + (f": {row.reference}" if row.reference else "")
         + (f" ({used} of {full} days)" if used < full else ""),
-        quantity=row.quantity, unit_amount=unit_amount,
-        list_amount=pricing.ratio(row.quantity * unit_amount, used, full),
+        quantity=terms.quantity, unit_amount=unit_amount,
+        list_amount=pricing.ratio(terms.quantity * unit_amount, used, full),
         tax_category=plan.tax_category, accounting_code=plan.accounting_code, detail=row.detail)
 
 
@@ -39,12 +46,15 @@ def unbilled(row, day):
     return lines
 
 
-def bill(account, rows, day, include_pending=False, request=None):
+def bill(account, rows, day, include_pending=False, request=None, charges=()):
     """One draft with every unbilled period of `rows` that starts by `day`, the
-    billing date. The caller has the lock."""
-    made = [line for row in rows for line in unbilled(row, day)]
-    invoice = save_draft(account, made, day, include_pending, request=request)
-    for line in made:
+    billing date, and what the `charges` cost, rows of a plan change. None when nothing is
+    left to bill. The caller has the lock."""
+    periods = [line for row in rows for line in unbilled(row, day)]
+    made = [*periods, *filter(None, map(changes.charge_line, charges))]
+    invoice = save_draft(account, made, day, include_pending, request=request) if made else None
+    changes.billed(charges)
+    for line in periods:
         row = line.subscription
         row.period_start, row.period_end = line.period_start, line.period_end
     for row in rows:
@@ -80,17 +90,9 @@ def subscribe(account, plan, quantity=1, starts_on=None, custom_unit_amount=None
     The tax of that invoice is asked for while nothing is saved. Without an answer nothing
     is, and the same `key` can be sent again. Inside a transaction that only works for a
     business with tax rates of its own."""
-    def call(answered=None):
-        return _subscribe(account, plan, quantity, starts_on, custom_unit_amount, pay_first,
-                          reference, detail, key, request, today, answered)
-    try:
-        return call()
-    except TaxNeeded as need:
-        asked = need.question
-        if connection.in_atomic_block and tax.find_class(asked.issuer.tax_provider).is_remote:
-            raise
-        # The invoice it names is rolled back. The next one asks the same question.
-        return call((asked, taxes.ask(asked)))
+    return taxes.answer(lambda answered=None: _subscribe(
+        account, plan, quantity, starts_on, custom_unit_amount, pay_first, reference, detail, key,
+        request, today, answered))
 
 
 @transaction.atomic
@@ -131,7 +133,8 @@ def cancel(subscription, reason="", ends_on=None, today=None, key=None, expected
     """End it on `ends_on`, its first day without service. By default that is when the
     paid period ends, or an earlier end that is set. A day already reached ends it now. An
     unpaid sign-up always ends now, and its invoice is voided, unless all of it was
-    credited. Call it through `attempts.run`."""
+    credited. A change that waits for this subscription is taken back. Call it through
+    `attempts.run`."""
     account, event, fingerprint = ledger.begin(
         subscription.account_id, "subscription.end_set", key,
         {"subscription": subscription.pk, "reason": reason, "ends_on": ends_on})
@@ -139,6 +142,7 @@ def cancel(subscription, reason="", ends_on=None, today=None, key=None, expected
     if event:
         return row
     ledger.check(row, expected_revision, "pending", "active")
+    offers.drop_all([row], request)
     today = today or account.issuer.local_day()
     if row.is_unpaid_signup():
         for invoice in Invoice.objects.filter(lines__subscription=row).exclude(state="void"):
@@ -170,6 +174,7 @@ def undo_cancel(subscription, reason="", key=None, expected_revision=None, reque
     ledger.check(row, expected_revision, "pending", "active")
     if row.ends_on is None:
         raise BillingError("wrong_state", "This subscription has no end")
+    offers.drop_all([row], request)
     row.ends_on = None
     ledger.recount_subscription(row)
     ledger.finish(account, "subscription.end_cleared", fingerprint, key, request, reason=reason,

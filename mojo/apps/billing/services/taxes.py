@@ -7,7 +7,7 @@ void only write a `TaxRecord` of what it must be told. tax_records.py sends thos
 """
 import datetime
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F, Q
 from objict import objict
 
@@ -30,12 +30,17 @@ MAX_DRAFTS = 200
 # ---- what is asked ----
 
 def _category(line, issuer):
-    """A subscription's line has what its plan has today, any other its own. Without one it
+    """The line of a plan has what that plan has today, any other its own. Without one it
     is the business's, but not for shipping: a tax service knows what shipping is."""
     if line.kind == pricing.SHIPPING:
         return line.tax_category
-    source = line.subscription.plan if line.subscription_id else line
+    source = _plan(line) or line
     return source.tax_category or issuer.default_tax_category
+
+
+def _plan(line):
+    """What a line for a period, or for a change of plan, was billed for."""
+    return line.plan or line.subscription and line.subscription.plan
 
 
 def _exemptions(account, day):
@@ -141,6 +146,20 @@ def ask(asked, transport=None):
 
 # ---- the figures on an invoice, not saved ----
 
+def answer(call):
+    """Run a call that makes a bill and issues it in one transaction. When that needs its
+    tax, the call is rolled back and runs again with the `answered` question. Inside a
+    transaction that only works for a business with tax rates of its own."""
+    try:
+        return call()
+    except TaxNeeded as need:
+        asked = need.question
+        if connection.in_atomic_block and tax.find_class(asked.issuer.tax_provider).is_remote:
+            raise
+        # The invoice it names is gone. The next one asks the same question.
+        return call((asked, ask(asked)))
+
+
 def _set_tax(invoice, amount):
     invoice.tax_amount = amount
     invoice.total_amount = (invoice.subtotal_amount - invoice.discount_amount
@@ -162,8 +181,8 @@ def apply(invoice, lines, asked, answers):
     reset(invoice, lines)
     rows, parts = {line.position: line for line in lines}, []
     for line in lines:
-        if line.subscription_id:        # the plan may have been corrected since
-            line.tax_category = line.subscription.plan.tax_category
+        if _plan(line):                 # it may have been corrected since
+            line.tax_category = _plan(line).tax_category
     for position, reason in asked.known.items():
         rows[position].zero_tax_reason = reason
     for part, answer in zip(asked.parts, answers):
@@ -214,7 +233,7 @@ def summary(lines):
 def _read(invoice):
     """The invoice as it is stored, its lines, and what would be asked now."""
     row = Invoice.objects.select_related("issuer", "account").get(pk=invoice.pk)
-    lines = list(row.lines.select_related("subscription__plan"))
+    lines = list(row.lines.select_related("plan", "subscription__plan"))
     return row, lines, question(row, lines, row.issuer.local_day())
 
 
@@ -326,7 +345,7 @@ def check(invoice, day, answered=None):
     question with its answers, from before this draft was saved."""
     if not invoice.issuer.tax_provider and not invoice.tax_status:
         return
-    lines = list(invoice.lines.select_related("subscription__plan"))
+    lines = list(invoice.lines.select_related("plan", "subscription__plan"))
     asked = question(invoice, lines, day)
     if answered and _fingerprint(asked) == answered[0].fingerprint:
         apply(invoice, lines, asked, answered[1])

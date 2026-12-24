@@ -115,6 +115,7 @@ def _save(invoice, key, expected_revision, request, customer, money):
         return PaymentAttempt.objects.get(uuid=event.data["attempt"]), False
     row = Invoice.objects.get(pk=invoice.pk)
     ledger.check(row, expected_revision, "issued")
+    ledger.check_no_offer(row)
     if not row.balance_amount:
         raise BillingError("wrong_state", "This invoice has no balance")
     if Dispute.objects.filter(account=account, payment=None).exists():

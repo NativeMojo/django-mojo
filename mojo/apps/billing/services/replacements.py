@@ -26,7 +26,7 @@ def _check(first):
     if first.credited_amount or not first.total_amount:
         raise BillingError("wrong_state", "This invoice has a credit note, or nothing to credit. "
                            "Make a new invoice instead")
-    if first.lines.filter(subscription__isnull=False).exists():
+    if first.lines.filter(kind="subscription").exists():
         raise BillingError("not_supported", "An invoice for a subscription cannot be replaced")
     if first.is_disputed or Payment.objects.filter(
             pk__in=[part["payment"] for part in ledger.net_rows(first)],

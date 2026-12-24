@@ -13,7 +13,8 @@ KINDS = [
     ("payment_return", "Returned payment"), ("refund", "Refund"), ("credit_note", "Credit note"),
     ("credit_refund", "Credit and refund"),
     ("discount", "Discount"), ("pending_item", "Charge for the next invoice"),
-    ("invoice_issue", "Issue an invoice"), ("limit_change", "Approval limit"),
+    ("invoice_issue", "Issue an invoice"), ("subscription_change", "Lower a plan early"),
+    ("limit_change", "Approval limit"),
 ]
 STATES = [("waiting", "Waiting"), ("approved", "Approved"), ("rejected", "Rejected"),
           ("failed", "Failed")]

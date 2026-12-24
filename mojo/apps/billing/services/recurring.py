@@ -10,15 +10,17 @@ from django.db import transaction
 from django.db.models import Exists, F, Min, OuterRef, Q
 from django.db.models.functions import TruncDate
 
-from mojo.helpers import logit
-from mojo.apps.billing.errors import BillingError, TaxNeeded
+from mojo.helpers import dates, logit
+from mojo.apps.billing.errors import BillingError, PaymentInProgress, TaxNeeded
 from mojo.apps.billing.models import (
-    BillingAccount, BillingEvent, Invoice, InvoiceLine, IssuerProfile, PaymentAttempt, Subscription)
+    BillingAccount, BillingEvent, Invoice, InvoiceLine, IssuerProfile, PaymentAttempt, Subscription,
+    SubscriptionChange, SubscriptionChangeItem)
 from mojo.apps.billing.models.payment_attempt import OPEN
 from mojo.apps.billing.services import (
-    attempts, autopay, drafts, invoices, ledger, live, subscriptions, taxes)
+    attempts, autopay, changes, drafts, invoices, ledger, live, offers, subscriptions, taxes)
 
 SIGNUP_OPEN = datetime.timedelta(days=3)
+DAY = datetime.timedelta(days=1)
 
 
 # ---- what is due, for any account ----
@@ -34,6 +36,19 @@ def _ending(today):
 
 def _billable(today):
     return Subscription.objects.filter(bills_on__lte=today)
+
+
+def _changing(today):
+    """Plan changes with a row to start, or with a charge that goes on a bill today."""
+    items = SubscriptionChangeItem.objects.filter(
+        Q(state="waiting", starts_on__lte=today) | Q(bills_on__lte=today))
+    return SubscriptionChange.objects.filter(pk__in=items.values("change"))
+
+
+def _over(issuer, today):
+    """Offers that nobody paid in time."""
+    return SubscriptionChange.objects.filter(state="unpaid", invoice__pay_by__lte=max(
+        dates.utcnow(), issuer.end_of_day(today - DAY)))
 
 
 def _issuable(issuer, today):
@@ -69,8 +84,9 @@ def due_accounts(now=None):
     found = set()
     for issuer in IssuerProfile.objects.filter(is_active=True):
         today = issuer.local_day(now)
-        for rows in (_starting(today), _ending(today), _billable(today), _issuable(issuer, today),
-                     autopay.due(today), _unpaid(issuer, today)):
+        for rows in (_starting(today), _ending(today), _billable(today), _changing(today),
+                     _over(issuer, today), _issuable(issuer, today), autopay.due(today),
+                     _unpaid(issuer, today)):
             found.update(rows.filter(account__issuer=issuer).values_list("account", flat=True))
     return sorted(found)
 
@@ -78,7 +94,8 @@ def due_accounts(now=None):
 # ---- the run of one account ----
 
 def run_account(account_id, today=None):
-    """Start and end subscriptions, bill, issue, charge, and close unpaid sign-ups.
+    """End offers that nobody paid, start and end subscriptions and their changes, bill,
+    issue, charge, and close unpaid sign-ups.
 
     Each invoice has its own transaction. One that fails stops no other, and the
     first failure is raised at the end. Between billing and issuing, outside any
@@ -95,6 +112,8 @@ def run_account(account_id, today=None):
         except Exception as err:
             logit.exception(f"billing: the run of account {account_id} failed")
             failed.append(err)
+    for change in _over(issuer, today).filter(account=account_id):
+        step(_end_offer, change)
     _start_and_end(account_id, today)
     made = [step(_bill, account_id, day) for day in _dates(account_id, today)]
     drafted = list(_issuable(issuer, today).filter(account=account_id).order_by("recurring_on", "pk"))
@@ -114,6 +133,7 @@ def run_account(account_id, today=None):
 @transaction.atomic
 def _start_and_end(account_id, today):
     account = ledger.lock_account(account_id)
+    changes.start_due(account, today)
     for row in _starting(today).filter(account=account).select_related("plan", "account"):
         ledger.start_subscription(row)
     for row in _ending(today).filter(account=account).select_related("plan"):
@@ -124,25 +144,44 @@ def _start_and_end(account_id, today):
 
 def _dates(account_id, today):
     """Each billing date that has come, oldest first. Billing one may bring the next."""
-    day = datetime.date.min
-    while day:
-        day = _billable(today).filter(account=account_id, bills_on__gt=day).aggregate(
-            day=Min("bills_on"))["day"]
-        if day:
-            yield day
+    day = next_day(account_id)
+    while day and day <= today:
+        yield day
+        day = next_day(account_id, day)
+
+
+def next_day(account, after=datetime.date.min):
+    """The first day after `after` on which something of an account is billed, or None."""
+    days = [Subscription.objects.filter(account=account, bills_on__gt=after),
+            SubscriptionChangeItem.objects.filter(subscription__account=account, bills_on__gt=after)]
+    return min(filter(None, (rows.aggregate(day=Min("bills_on"))["day"] for rows in days)), default=None)
 
 
 def _billed_on(account, day):
-    return Subscription.objects.filter(account=account, bills_on=day).select_related(
-        "plan", "account").prefetch_related("plan__prices").order_by("pk")
+    """The subscriptions whose next period is billed on this day, and the charges of plan
+    changes that are."""
+    rows = list(Subscription.objects.filter(account=account, bills_on=day).select_related(
+        "plan", "account__issuer").prefetch_related("plan__prices").order_by("pk"))
+    charges = list(SubscriptionChangeItem.objects.filter(
+        subscription__account=account, bills_on=day).select_related(
+        "plan", "old_plan", "subscription").order_by("pk"))
+    changes.load([*rows, *(item.subscription for item in charges)])
+    return rows, charges
 
 
 @transaction.atomic
 def _bill(account_id, day):
     account = ledger.lock_account(account_id)
-    rows = list(_billed_on(account, day))
-    if rows:
-        return subscriptions.bill(account, rows, day, include_pending=True)
+    rows, charges = _billed_on(account, day)
+    if rows or charges:
+        return subscriptions.bill(account, rows, day, include_pending=True, charges=charges)
+
+
+def _end_offer(change):
+    try:
+        attempts.run(lambda: offers.end_unpaid(change))
+    except PaymentInProgress:
+        pass            # somebody paid at the last moment. What the bank says decides
 
 
 def _issue(issuer, invoice, today):
@@ -169,7 +208,8 @@ def _close(row, today):
 def rebill(invoice, key=None, expected_revision=None, request=None):
     """Bill the periods of a void invoice again, on a new draft that a person issues.
 
-    It has the same billing date, and each period the price in force on its first day.
+    It has the same billing date, and each period the price in force on its first day. What a
+    change of plan cost comes again as it was.
     What the void put back comes along. Lines typed by hand do not."""
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "invoice.created", key, {"rebill_of": invoice.pk})
@@ -177,12 +217,14 @@ def rebill(invoice, key=None, expected_revision=None, request=None):
         return event.invoice
     row = Invoice.objects.get(pk=invoice.pk)
     ledger.check(row, expected_revision, "void")
-    lines = row.lines.filter(subscription__isnull=False).select_related(
-        "subscription__plan", "subscription__account")
+    lines = row.lines.filter(kind="subscription").select_related(
+        "subscription__plan", "subscription__account", "change_item__subscription",
+        "change_item__plan", "change_item__old_plan").order_by("position")
     made = [line for line in map(_again, lines) if line]
     if not made:
         raise BillingError("wrong_state", "This invoice has no period left to bill")
-    return subscriptions.save_draft(account, made, row.recurring_on, True, fingerprint, key, request,
+    day = row.recurring_on or account.issuer.local_day()
+    return subscriptions.save_draft(account, made, day, True, fingerprint, key, request,
                                     rebill_of=row.pk)
 
 
@@ -191,6 +233,8 @@ def _again(line):
 
     An end set since then cuts it. Days cut from the last period billed count as not
     billed again, for when that end is taken back."""
+    if line.change_item_id:
+        return _charged_again(line.change_item)
     row = line.subscription
     if row.lines.filter(is_void=False, period_start__lt=line.period_end,
                         period_end__gt=line.period_start).exists():
@@ -205,11 +249,25 @@ def _again(line):
     return made
 
 
+def _charged_again(item):
+    """An offer that was not paid is over, so there is nothing to charge."""
+    if item.state != "started":
+        return None
+    if item.lines.filter(is_void=False).exists():
+        raise BillingError("wrong_state", "A change on this invoice is billed already")
+    return changes.charge_line(item)
+
+
+def estimate(account, day, include_pending=True):
+    """The bill of a day as `(invoice, lines)`, not saved. None when nothing is left to bill."""
+    rows, charges = _billed_on(account, day)
+    made = [line for row in rows for line in subscriptions.unbilled(row, day)]
+    made += filter(None, map(changes.charge_line, charges))
+    return drafts.build(account, made=made, day=day, include_pending=include_pending) if made else None
+
+
 def upcoming(account):
     """`(date, estimated total)` of the next invoice, or None. It saves nothing."""
-    day = Subscription.objects.filter(account=account).aggregate(day=Min("bills_on"))["day"]
-    if day is None:
-        return None
-    made = [line for row in _billed_on(account, day) for line in subscriptions.unbilled(row, day)]
-    invoice, _ = drafts.build(account, made=made, day=day, include_pending=True)
-    return day, invoice.total_amount
+    day = next_day(account)
+    found = day and estimate(account, day)
+    return (day, found[0].total_amount) if found else None

@@ -19,10 +19,18 @@ def price_on(plan, currency, day):
     return prices_on(plan, day).get(currency)
 
 
-def options(account):
+def unit_price(terms, currency, day):
+    """The full price of one, or None. `terms` have a `plan` and maybe an agreed price."""
+    if terms.custom_unit_amount is not None:
+        return terms.custom_unit_amount
+    return price_on(terms.plan, currency, day)
+
+
+def options(account, **match):
     """The plans an account can start today, each with its price in the account's currency."""
     today, found = account.issuer.local_day(), []
-    for plan in Plan.objects.filter(issuer=account.issuer_id, is_active=True).prefetch_related(
+    for plan in Plan.objects.filter(
+            issuer=account.issuer_id, is_active=True, **match).prefetch_related(
             "prices").order_by("name", "pk"):
         amount = price_on(plan, account.currency, today)
         if amount is not None:
