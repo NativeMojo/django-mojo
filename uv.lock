@@ -690,7 +690,7 @@ requires-dist = [
     { name = "bcrypt", specifier = ">=5.0.0,<6.0.0" },
     { name = "boto3", specifier = ">=1.42.73" },
     { name = "bs4", specifier = ">=0.0.2" },
-    { name = "certifi", specifier = ">=2026.10.18" },
+    { name = "certifi", specifier = ">=2026.10.19" },
     { name = "cryptography", specifier = ">=50.0.0,<51.0.0" },
     { name = "django", specifier = ">=5.2.20,<6.0.0" },
     { name = "dnspython", specifier = ">=2.8.0,<3.0.0" },
