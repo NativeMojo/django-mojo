@@ -124,7 +124,8 @@ def _read(rows, by_customer):
         if "ends" in values and not inputs.flag(values["ends"], "ends"):
             values.pop("ends")
         if not values or "ends" in values and len(values) > 1:
-            raise BillingError("invalid_field", "Each takes a plan, quantity or price, or only ends")
+            raise BillingError(
+                "invalid_field", "Each takes a plan, a quantity or a price, or only ends")
         if "plan" in values:
             inputs.text(values["plan"], "plan")
         if "quantity" in values and inputs.amount(values["quantity"], "quantity") < 1:
@@ -227,9 +228,9 @@ def _item(row, values, waiting, offer, rules):
 
 def _set_terms(item, values, rules):
     if "plan" in values and values["plan"] != item.old_plan.slug:
-        item.plan = rules.plans.get(values["plan"])
-        if item.plan is None:
+        if values["plan"] not in rules.plans:
             raise _Refused("Plan not found")
+        item.plan = rules.plans[values["plan"]]
         item.custom_unit_amount = None          # an agreed price is for the plan it was agreed for
     item.quantity = values.get("quantity", item.quantity)
     if "custom_unit_amount" in values:
@@ -451,18 +452,22 @@ def _is_offer(items, rules):
 def _bill_of(account, items, rules):
     """The bill of an offer and its lines, not saved."""
     ends = min(item._period.end for item in items if getattr(item, "_period", None))
-    pay_by = min(dates.utcnow() + OFFER, account.issuer.end_of_day(ends - DAY))
+    pay_by = min(dates.utcnow() + OFFER, account.issuer.end_of_day(ends - DAY)).replace(microsecond=0)
     return drafts.build(
         account, made=list(filter(None, map(changes.charge_line, items))), day=rules.today,
         pay_by=pay_by, due_on=max(account.issuer.local_day(pay_by), account.issuer.local_day()),
         po_number=account.po_number)
 
 
-def _offer(account, change, items, rules, answered, request):
-    """Save the rows and issue their bill. Nothing changes until it is paid."""
+def _save_unpaid(items):
     for item in items:
         item.state = "unpaid"
     SubscriptionChangeItem.objects.bulk_create(items)
+
+
+def _offer(account, change, items, rules, answered, request):
+    """Save the rows and issue their bill. Nothing changes until it is paid."""
+    _save_unpaid(items)
     invoice, lines = _bill_of(account, items, rules)
     drafts.save_new(invoice, lines)
     ledger.finish(account, "invoice.created", "", None, request, invoice=invoice,
@@ -522,7 +527,7 @@ def preview(account, changes=None, when=None, by_customer=False, today=None):
         "currency": account.currency, "bills": bills, "groups": found.groups,
         "before": found.before, "after": found.after, "credit_amount": rules.credit_amount,
         "ended_discounts": found.discounts, "replaces": found.replaced, "refused": found.refused,
-        "card_only": bool(due), "expires_at": due and due.pay_by.isoformat(),
+        "card_only": bool(due), "expires_at": due and due.pay_by,
         "over_limit": bool(consent and consent.max_amount is not None and any(
             amount > consent.max_amount for _, amount in found.estimates)),
         "version": None if found.refused else _version(found.items_kept, due and due.total_amount)}
@@ -549,6 +554,7 @@ def _trial(account, asked, rules):
             found.discounts = _ended_discounts(account, items)
             change = _new_change(account, items, rules, "")
             if _is_offer(items, rules):
+                _save_unpaid(items)
                 found.offer = _bill_of(account, items, rules)
             starts = [item.starts_on for item in items]
             changes.apply(account, change, items, rules.today)

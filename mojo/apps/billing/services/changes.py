@@ -84,7 +84,7 @@ def _put(account, items, request=None, freed=()):
                 setattr(row, name, getattr(item, name))
         ledger.recount_subscription(row)
         if item.ends or row.pk in freed:
-            _tell_end(account, row, request)
+            _tell_end(account, row, request, item.change.reason)
         if is_started and item.is_new():
             ledger.finish(account, "subscription.changed", "", None, request, subscription=row.pk,
                           change=item.change_id, starts_on=item.starts_on.isoformat(),
@@ -92,10 +92,10 @@ def _put(account, items, request=None, freed=()):
                              "to": {"plan": item.plan.slug, "quantity": item.quantity}})
 
 
-def _tell_end(account, row, request):
+def _tell_end(account, row, request, reason=""):
     kind = ("subscription.ended" if row.state == "ended" else
             "subscription.end_set" if row.ends_on else "subscription.end_cleared")
-    ledger.finish(account, kind, "", None, request, **row.end_data())
+    ledger.finish(account, kind, "", None, request, reason=reason, **row.end_data())
 
 
 def take_out(rows, request=None):

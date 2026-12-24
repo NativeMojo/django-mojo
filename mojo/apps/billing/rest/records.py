@@ -136,10 +136,10 @@ def on_subscription_change(request, pk=None):
     return SubscriptionChange.on_rest_request(request, pk)
 
 
-@md.POST('preview_change')
+@md.POST('subscription_change/preview')
 @md.requires_auth()
 @billing_errors
-def on_preview_change(request):
+def on_subscription_change_preview(request):
     """What a change of subscriptions would do and cost. It needs what making one needs."""
     account = inputs.account(request, SubscriptionChange)
     values = inputs.only(request.DATA, "account", "changes", "when")

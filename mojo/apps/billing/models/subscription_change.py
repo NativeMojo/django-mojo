@@ -70,7 +70,7 @@ class SubscriptionChange(Revisioned, MojoModel):
 
     def expires_at(self):
         """Until when an offer can be paid."""
-        return self.invoice and self.invoice.pay_by and self.invoice.pay_by.isoformat()
+        return self.invoice and self.invoice.pay_by
 
     def pay_invoice(self):
         """The uuid of what the customer must pay to start it."""

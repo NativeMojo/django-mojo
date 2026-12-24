@@ -148,7 +148,7 @@ def test_list_queries(opts):
     from mojo.apps.billing.models import (
         AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, CreditRefund, Dispute, Notice,
         PaymentAttempt, PaymentMethod, Payout, PayoutItem, ProviderEvent, Refund, ShippingOption, TaxExemption, TaxRecord)
-    from mojo.apps.billing.services import credits, discounts, pending
+    from mojo.apps.billing.services import credits, discounts, pending, plan_changes
     from mojo.helpers import dates
     from tests.test_billing import _helpers as bt
     w = bt.World(opts, "sweep")
@@ -161,7 +161,9 @@ def test_list_queries(opts):
         pending.add_pending(account, "x", 5, reason="x")
         ShippingOption.objects.create(issuer=account.issuer, slug="x", name="x", currency="USD")
         for state in ({}, {"pay_first": True}):
-            w.subscribe(account, w.plan(issuer=account.issuer), **state)
+            row = w.subscribe(account, w.plan(issuer=account.issuer), **state)
+        waits = w.subscribe(account, row.plan)
+        plan_changes.start(account, [{"subscription": waits.pk, "quantity": 2}], when="next_period", key=bt.new_key())
         person = w.user()
         ApprovalRequest.objects.create(issuer=account.issuer, account=account, invoice=bill, kind="goodwill",
                                        expires_at=dates.utcnow(), requested_by=person, decided_by=person)
@@ -200,7 +202,7 @@ def test_list_queries(opts):
         assert len(got["data"]) == size, f"{url} returned {len(got['data'])} rows"
         return len(queries)
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
-                 "plan", "subscription", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
+                 "plan", "subscription", "subscription_change", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
                  "notice", "accounting", "accounting_link", "refund", "credit_refund", "dispute", "payout",
                  "payout_item", "tax_exemption", "tax_record"):
         one, twenty = count(path, 1), count(path, 20)

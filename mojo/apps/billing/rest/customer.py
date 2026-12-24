@@ -242,9 +242,9 @@ def on_my_subscriptions(request):
 @md.requires_auth()
 @billing_errors
 def on_my_cancel(request, uuid):
-    """End a subscription with the period that is paid. Until then `my/undo_change` takes it back."""
+    """End a subscription with the period that is paid. Until then `my/change_undo` takes it back."""
     row = find(Subscription.objects.filter(account__in=accounts(request, CHANGE)), uuid)
-    _allow(row.account, is_end=True)
+    _allow_end(row.account)
     fresh_auth.require_fresh(request, 900)
     values = _values(request, "reason")
     if row.is_unpaid_signup():
@@ -256,20 +256,19 @@ def on_my_cancel(request, uuid):
     return {"status": True, "data": Subscription.objects.get(pk=row.pk).to_dict("customer")}
 
 
-def _allow(account, is_end=False, is_change=False):
-    """Whether the business lets customers do this themselves."""
-    if is_end and not account.issuer.customer_can_cancel:
+def _allow_end(account):
+    if not account.issuer.customer_can_cancel:
         raise BillingError("not_supported", "Ask the business to end this subscription")
-    if is_change and not account.issuer.customer_can_change:
-        raise BillingError("not_supported", "Ask the business to change this subscription")
 
 
-def _asked(request):
-    """The account that a change is for, and what is asked."""
+def _changing(request):
+    """The account that a change is for, when the business lets its customers do this."""
     account = find(accounts(request, CHANGE).select_related("issuer"), request.DATA.get("account"))
-    rows = [row for row in inputs.rows(request.DATA.get("changes"), "changes") if isinstance(row, dict)]
-    _allow(account, is_end=any(row.get("ends") for row in rows),
-           is_change=not rows or any(not row.get("ends") for row in rows))
+    if not account.issuer.customer_can_change:
+        raise BillingError("not_supported", "Ask the business to change this subscription")
+    if any(isinstance(row, dict) and row.get("ends")
+           for row in inputs.rows(request.DATA.get("changes"), "changes")):
+        _allow_end(account)
     return account
 
 
@@ -285,12 +284,12 @@ def on_my_plans(request):
         account, customer_can_choose=True) if can_change else []}
 
 
-@md.POST('my/preview_change')
+@md.POST('my/change_preview')
 @md.requires_auth()
 @billing_errors
-def on_my_preview_change(request):
+def on_my_change_preview(request):
     """What a change would do and cost. Its `version` goes back with `my/change`."""
-    account = _asked(request)
+    account = _changing(request)
     values = inputs.only(request.DATA, "account", "changes", *COMMON)
     return {"status": True, "data": plan_changes.preview(
         account, values.get("changes"), by_customer=True)}
@@ -302,7 +301,7 @@ def on_my_preview_change(request):
 def on_my_change(request):
     """Change or end subscriptions. When the answer has a `pay_invoice`, nothing changes until
     that is paid."""
-    account = _asked(request)
+    account = _changing(request)
     fresh_auth.require_fresh(request, 900)
     values = _values(request, "account", "changes", "version", "reason")
     row = attempts.run(lambda: plan_changes.start(
@@ -329,10 +328,10 @@ def on_my_changes(request):
     return _page(request, SubscriptionChange.for_list(rows), SubscriptionChange)
 
 
-@md.POST('my/undo_change/<str:uuid>')
+@md.POST('my/change_undo/<str:uuid>')
 @md.requires_auth()
 @billing_errors
-def on_my_undo_change(request, uuid):
+def on_my_change_undo(request, uuid):
     """Take back what has not started. Only of what a customer asked for."""
     row = find(SubscriptionChange.objects.filter(account__in=accounts(request, CHANGE)), uuid)
     if not row.by_customer:

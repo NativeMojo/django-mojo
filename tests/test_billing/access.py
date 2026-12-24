@@ -73,7 +73,7 @@ def _requests(account, rows, group):
     yield "read subscription", f"subscription/{subscription.pk}", None
     changes = [{"subscription": subscription.pk, "quantity": 3}]
     yield "read change", f"subscription_change/{rows['change'].pk}", None
-    yield "preview change", "preview_change", {**where, "account": account.pk, "changes": changes}
+    yield "preview change", "subscription_change/preview", {**where, "account": account.pk, "changes": changes}
     yield "change plans", "subscription_change", {
         **where, "account": account.pk, "idempotency_key": bt.new_key(), "changes": changes}
     yield "undo", f"subscription_change/{rows['change'].pk}", {**where, "undo": bt.action(rows["change"])}

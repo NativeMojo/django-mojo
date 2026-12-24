@@ -121,7 +121,7 @@ def test_every_action(opts):
         assert (event.kind, {**event.data, **held}, event.reason) == (
             kind, event.data, values.get("reason", "")) and row.pk in (
             event.invoice_id, event.payment_id, event.data.get("discount"), event.data.get("pending_item"),
-            event.data.get("subscription"), event.data.get("rebill_of"),
+            event.data.get("subscription"), event.data.get("rebill_of"), event.data.get("change"),
             event.account_id if name == "stop_autopay" else None), \
             f"{name} wrote the wrong event: {event.kind} {event.data} {event.reason!r}"
         again = boss.post(path, {name: good})

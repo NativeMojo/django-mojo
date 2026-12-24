@@ -388,7 +388,8 @@ def test_rest(opts):
     w.pay(account, 9900, bill)
     assert status("zebra") == (["active"], "active"), "and paid it is gone"
     customer = Subscription.objects.get(pk=signup["id"]).to_dict("customer")
-    assert customer["plan"] == {"name": plan.name, "description": "", "interval": "month"}, f"{customer}"
+    assert customer["plan"] == {
+        "slug": plan.slug, "name": plan.name, "description": "", "interval": "month"}, f"{customer}"
     assert set(customer) == {
         "uuid", "revision", "plan", "quantity", "unit_amount", "currency", "status", "reference", "starts_on",
-        "period_start", "period_end", "bills_on", "ends_on", "pay_invoice"}, f"a customer sees no more: {customer}"
+        "period_start", "period_end", "bills_on", "ends_on", "pay_invoice", "changes"}, f"a customer sees no more: {customer}"
