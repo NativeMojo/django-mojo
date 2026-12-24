@@ -34,6 +34,8 @@ Django-MOJO ships all of that pre-integrated, with consistent patterns throughou
 pip install django-mojo
 ```
 
+Needs Python 3.11 or newer.
+
 ---
 
 ## Quick Start
