@@ -13,7 +13,7 @@ from types import MappingProxyType
 
 
 MANIFEST = "admin-artifact.json"
-PINNED_MANIFEST_SHA256 = "49f40172dba6f75354bdff2dd71271f81d61a2ba0578a469f3ccec29f4cef34c"
+PINNED_MANIFEST_SHA256 = "5e604513ed55b70439f2cd489600fb65092b8f28ada6d89475196c3f5cf62d7a"
 DOCUMENT_CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; "
                 "script-src 'self'; connect-src 'self'; base-uri 'none'; "
                 "form-action 'self'; frame-ancestors 'none'")

@@ -1,0 +1,1 @@
+function t(e){const n=e.indexOf("/storage/");return n<0?"":e.slice(0,n)}function r(e,n,o){return`${t(e)}/storage/files?group__exact=${encodeURIComponent(n)}&tags_any=${encodeURIComponent(o)}`}export{t as a,r as s};

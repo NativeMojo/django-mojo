@@ -8,289 +8,304 @@
     "src": "../../node_modules/bootstrap-icons/font/fonts/bootstrap-icons.woff2"
   },
   "../../packages/portal-mojo/src/account/index.ts": {
-    "file": "assets/index-d2qnTdFn.js",
+    "file": "assets/index-WIzy1WFw.js",
     "name": "index",
     "src": "../../packages/portal-mojo/src/account/index.ts",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ui-CJ60VOat.js",
-      "_FormView-eQg1J243.js",
-      "_NotificationPreferences-B_hKJ0Ct.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_password-Df7pMyN7.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_Tabs-C385fe7r.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_DetailView-KII3WZjA.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_field-registry-BCYupMqr.js",
+      "_ui-yoqpHd4r.js",
+      "_FormView-Ct1Fu2mJ.js",
+      "_NotificationPreferences-e5-TFM7m.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_password-CjEMFazU.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_schema-form-core-DElDX18M.js",
+      "_Tabs-BffFS_Yb.js",
+      "_FormFields-B1wGhG2X.js",
+      "_DetailView-DzIL_zFp.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/assistant/AssistantPanel.tsx": {
-    "file": "assets/AssistantPanel-CFfEuks0.js",
+    "file": "assets/AssistantPanel-BBzlrxPy.js",
     "name": "AssistantPanel",
     "src": "../../packages/portal-mojo/src/admin/assistant/AssistantPanel.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_streaming-Cih0mVn7.js",
-      "_api-BxOkiGSj.js",
-      "_models-CTTS00bM.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_streaming-Dra4c_9d.js",
+      "_api-D_nqQ9Z3.js",
+      "_models-BolucQfe.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/assistant/AssistantSetupPage.tsx": {
-    "file": "assets/AssistantSetupPage-D3z7dkSE.js",
+    "file": "assets/AssistantSetupPage-CqDFz8bN.js",
     "name": "AssistantSetupPage",
     "src": "../../packages/portal-mojo/src/admin/assistant/AssistantSetupPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
-      "_secret-dialog-BqKuXLNV.js"
+      "_Tabs-BffFS_Yb.js",
+      "_secret-dialog-B9xBqPD6.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/assistant/pages.tsx": {
-    "file": "assets/pages-DZyfkyH6.js",
+    "file": "assets/pages-CiXyeqdw.js",
     "name": "pages",
     "src": "../../packages/portal-mojo/src/admin/assistant/pages.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_Tabs-C385fe7r.js",
-      "_streaming-Cih0mVn7.js",
-      "_api-BxOkiGSj.js",
-      "_models-CTTS00bM.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_ui-yoqpHd4r.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_Tabs-BffFS_Yb.js",
+      "_streaming-Dra4c_9d.js",
+      "_api-D_nqQ9Z3.js",
+      "_models-BolucQfe.js",
+      "_UploadQueue-KktmXLMg.js"
+    ]
+  },
+  "../../packages/portal-mojo/src/admin/aws-costs/AwsCostsPage.tsx": {
+    "file": "assets/AwsCostsPage-B8HN8KBy.js",
+    "name": "AwsCostsPage",
+    "src": "../../packages/portal-mojo/src/admin/aws-costs/AwsCostsPage.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "index.html",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_Statements-BMc6L56a.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/bouncer/devices.tsx": {
-    "file": "assets/devices-C-FsJ5Y1.js",
+    "file": "assets/devices-BnFRw2q3.js",
     "name": "devices",
     "src": "../../packages/portal-mojo/src/admin/bouncer/devices.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
       "../../packages/portal-mojo/src/admin/bouncer/signals.tsx",
-      "_models-BAmM2vSL.js",
+      "_models-BGDWprHK.js",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx",
       "_countryCentroids-CiPWDXva.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_DataView-BWhOe5d2.js",
-      "_grouping-DpMiZd1w.js"
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_DataView-Dx1pQnGY.js",
+      "_grouping-DQyAI1ol.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/bouncer/signals.tsx": {
-    "file": "assets/signals-B0lSgrpM.js",
+    "file": "assets/signals-D7fGjzYX.js",
     "name": "signals",
     "src": "../../packages/portal-mojo/src/admin/bouncer/signals.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DataView-BWhOe5d2.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_DataView-Dx1pQnGY.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
+      "_safe-node-CnRddkHE.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/bouncer/signatures.tsx": {
-    "file": "assets/signatures-psOWOTpi.js",
+    "file": "assets/signatures-4J6doduL.js",
     "name": "signatures",
     "src": "../../packages/portal-mojo/src/admin/bouncer/signatures.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/cloudwatch/CloudWatchResourceDetail.tsx": {
-    "file": "assets/CloudWatchResourceDetail-CDPu2-UY.js",
+    "file": "assets/CloudWatchResourceDetail-DQOLV9QU.js",
     "name": "CloudWatchResourceDetail",
     "src": "../../packages/portal-mojo/src/admin/cloudwatch/CloudWatchResourceDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_CloudWatchDashboardPage-WeojbyRi.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_ui-CJ60VOat.js",
-      "_MetricsChart-CvLUJWhJ.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_CloudWatchDashboardPage-C2yNaO9X.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_ui-yoqpHd4r.js",
+      "_MetricsChart-DRVmcBlb.js",
       "_countryCentroids-CiPWDXva.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/credentials/AcmeConsumerKeyDialog.tsx": {
-    "file": "assets/AcmeConsumerKeyDialog-xbZIzezN.js",
+    "file": "assets/AcmeConsumerKeyDialog-BTjlIlfQ.js",
     "name": "AcmeConsumerKeyDialog",
     "src": "../../packages/portal-mojo/src/admin/credentials/AcmeConsumerKeyDialog.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_shared-validation-data-C_irDK2w.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_CollectionSelect-Bj9siVKv.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_shared-validation-data-Bk5A72oX.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/credentials/group-api-keys.tsx": {
-    "file": "assets/group-api-keys-BT_qhCKV.js",
+    "file": "assets/group-api-keys-SMPsAYgC.js",
     "name": "group-api-keys",
     "src": "../../packages/portal-mojo/src/admin/credentials/group-api-keys.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_guardrail-C13Kqskf.js",
-      "_ui-CJ60VOat.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_guardrail-BCZVBxCA.js",
+      "_ui-yoqpHd4r.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/credentials/AcmeConsumerKeyDialog.tsx"
     ]
   },
   "../../packages/portal-mojo/src/admin/credentials/webhook-subscriptions.tsx": {
-    "file": "assets/webhook-subscriptions-DHyfRUK6.js",
+    "file": "assets/webhook-subscriptions-DOf3x_eU.js",
     "name": "webhook-subscriptions",
     "src": "../../packages/portal-mojo/src/admin/credentials/webhook-subscriptions.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_guardrail-C13Kqskf.js",
-      "_ui-CJ60VOat.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_guardrail-BCZVBxCA.js",
+      "_ui-yoqpHd4r.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/dashboard/AdminDashboardPage.tsx": {
-    "file": "assets/AdminDashboardPage-DtLs04w_.js",
+    "file": "assets/AdminDashboardPage-Pca_sYKZ.js",
     "name": "AdminDashboardPage",
     "src": "../../packages/portal-mojo/src/admin/dashboard/AdminDashboardPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_MetricsChart-CvLUJWhJ.js",
+      "_MetricsChart-DRVmcBlb.js",
       "_countryCentroids-CiPWDXva.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_LoginLocationMap-U974vc3h.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_use-world-land-BRQlDErV.js"
+      "_field-registry-BCYupMqr.js",
+      "_LoginLocationMap-s_DiF2uB.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_use-world-land-D1XzZkq4.js"
     ],
     "dynamicImports": [
-      "_UserDetail-BU88XXCh.js",
+      "_UserDetail-C_oVjrnk.js",
       "../../packages/portal-mojo/src/admin/security/devices/UserDeviceDetail.tsx",
       "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx"
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/ApiDeploymentDetail.tsx": {
-    "file": "assets/ApiDeploymentDetail-iZGLkYWT.js",
+    "file": "assets/ApiDeploymentDetail-B6W8-819.js",
     "name": "ApiDeploymentDetail",
     "src": "../../packages/portal-mojo/src/admin/deployments/ApiDeploymentDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
-      "_DeploymentsPage-YxkD5XPc.js",
-      "_FleetHelp-BT_wgvGm.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
+      "_FleetHelp-6Cto98DQ.js",
       "_access-PXF--cFa.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/WebAppDeploySetup.tsx": {
-    "file": "assets/WebAppDeploySetup-B6FEVTF1.js",
+    "file": "assets/WebAppDeploySetup-CIROyRJd.js",
     "name": "WebAppDeploySetup",
     "src": "../../packages/portal-mojo/src/admin/deployments/WebAppDeploySetup.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DeploymentsPage-YxkD5XPc.js",
-      "_Tabs-C385fe7r.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/deployments/WebAppUploadPanel.tsx"
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/WebAppDeploymentDetail.tsx": {
-    "file": "assets/WebAppDeploymentDetail-dueucu3U.js",
+    "file": "assets/WebAppDeploymentDetail-DAxiZ9BO.js",
     "name": "WebAppDeploymentDetail",
     "src": "../../packages/portal-mojo/src/admin/deployments/WebAppDeploymentDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
-      "_DeploymentsPage-YxkD5XPc.js",
-      "_FleetHelp-BT_wgvGm.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
+      "_FleetHelp-6Cto98DQ.js",
       "_access-PXF--cFa.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/WebAppDetail.tsx": {
-    "file": "assets/WebAppDetail-Zmsvv7bh.js",
+    "file": "assets/WebAppDetail-BDSpw0Ns.js",
     "name": "WebAppDetail",
     "src": "../../packages/portal-mojo/src/admin/deployments/WebAppDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_Tabs-BffFS_Yb.js",
+      "_ModelTable-CdwN4QVp.js",
       "_access-PXF--cFa.js",
-      "_DeploymentsPage-YxkD5XPc.js",
-      "_FleetHelp-BT_wgvGm.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_DeploymentsPage-nIw2Eg5N.js",
+      "_FleetHelp-6Cto98DQ.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_safe-node-CnRddkHE.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/deployments/WebAppDeploySetup.tsx",
@@ -302,365 +317,365 @@
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/WebAppEditDialog.tsx": {
-    "file": "assets/WebAppEditDialog-Byx_ajvL.js",
+    "file": "assets/WebAppEditDialog-C4IVp7TF.js",
     "name": "WebAppEditDialog",
     "src": "../../packages/portal-mojo/src/admin/deployments/WebAppEditDialog.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DeploymentsPage-YxkD5XPc.js",
-      "_FleetHelp-BT_wgvGm.js",
-      "_Tabs-C385fe7r.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
+      "_FleetHelp-6Cto98DQ.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/WebAppKeyDialog.tsx": {
-    "file": "assets/WebAppKeyDialog-CUqsmPVF.js",
+    "file": "assets/WebAppKeyDialog-DeGIzqZ4.js",
     "name": "WebAppKeyDialog",
     "src": "../../packages/portal-mojo/src/admin/deployments/WebAppKeyDialog.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DeploymentsPage-YxkD5XPc.js",
-      "_Tabs-C385fe7r.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/WebAppOnboardingDialog.tsx": {
-    "file": "assets/WebAppOnboardingDialog-PzDCTdFt.js",
+    "file": "assets/WebAppOnboardingDialog-DN-beceR.js",
     "name": "WebAppOnboardingDialog",
     "src": "../../packages/portal-mojo/src/admin/deployments/WebAppOnboardingDialog.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
-      "_DeploymentsPage-YxkD5XPc.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/WebAppRollbackDialog.tsx": {
-    "file": "assets/WebAppRollbackDialog-It_lyCV6.js",
+    "file": "assets/WebAppRollbackDialog-CJ79CYQt.js",
     "name": "WebAppRollbackDialog",
     "src": "../../packages/portal-mojo/src/admin/deployments/WebAppRollbackDialog.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DeploymentsPage-YxkD5XPc.js",
-      "_Tabs-C385fe7r.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/deployments/WebAppUploadPanel.tsx": {
-    "file": "assets/WebAppUploadPanel-DNLgGhwb.js",
+    "file": "assets/WebAppUploadPanel-B1h4X-12.js",
     "name": "WebAppUploadPanel",
     "src": "../../packages/portal-mojo/src/admin/deployments/WebAppUploadPanel.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DeploymentsPage-YxkD5XPc.js",
-      "_FleetHelp-BT_wgvGm.js",
-      "_Tabs-C385fe7r.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
+      "_FleetHelp-6Cto98DQ.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/dns/CertificatesPage.tsx": {
-    "file": "assets/CertificatesPage-BD_s8Jn2.js",
+    "file": "assets/CertificatesPage-BAF67jla.js",
     "name": "CertificatesPage",
     "src": "../../packages/portal-mojo/src/admin/dns/CertificatesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_api-BIFjb0oM.js",
-      "_CertificateRequestDialog-DMEmVm-w.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_DetailView-KII3WZjA.js",
-      "_operator-destinations-C_cUyiix.js",
-      "_shared-validation-data-C_irDK2w.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_api-8IFsYB0Z.js",
+      "_CertificateRequestDialog-B5pPe7Hq.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_DetailView-DzIL_zFp.js",
+      "_operator-destinations-B6d9fuXR.js",
+      "_shared-validation-data-Bk5A72oX.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/dns/DnsRecordsPage.tsx": {
-    "file": "assets/DnsRecordsPage-DF3I6D_r.js",
+    "file": "assets/DnsRecordsPage-DiogsrTa.js",
     "name": "DnsRecordsPage",
     "src": "../../packages/portal-mojo/src/admin/dns/DnsRecordsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DnsRecordsPanel-Bep36iZo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_OperationsHelp-CzjPmDjF.js",
-      "_api-BIFjb0oM.js",
-      "_domain-authority-CoI0j489.js"
+      "_CollectionSelect-Bj9siVKv.js",
+      "_field-registry-BCYupMqr.js",
+      "_DnsRecordsPanel-p3qq4ffw.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_OperationsHelp-DF4igLgJ.js",
+      "_api-8IFsYB0Z.js",
+      "_domain-authority-uij_maTF.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/dns/DomainDetail.tsx": {
-    "file": "assets/DomainDetail-B-ByxCQf.js",
+    "file": "assets/DomainDetail-D5cGp6d2.js",
     "name": "DomainDetail",
     "src": "../../packages/portal-mojo/src/admin/dns/DomainDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_Tabs-C385fe7r.js",
-      "_DetailView-KII3WZjA.js",
-      "_OperationsHelp-CzjPmDjF.js",
-      "_api-BIFjb0oM.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DetailView-DzIL_zFp.js",
+      "_OperationsHelp-DF4igLgJ.js",
+      "_api-8IFsYB0Z.js",
       "_data-Bl3FzE6B.js",
-      "_DnsRecordsPanel-Bep36iZo.js",
-      "_CertificateRequestDialog-DMEmVm-w.js",
+      "_DnsRecordsPanel-p3qq4ffw.js",
+      "_CertificateRequestDialog-B5pPe7Hq.js",
       "_domain-navigation-DAEfrDF3.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_domain-authority-CoI0j489.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_operator-destinations-C_cUyiix.js",
-      "_shared-validation-data-C_irDK2w.js"
+      "_FleetHelp-6Cto98DQ.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_domain-authority-uij_maTF.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_operator-destinations-B6d9fuXR.js",
+      "_shared-validation-data-Bk5A72oX.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/dns/DomainPurchasesPage.tsx": {
-    "file": "assets/DomainPurchasesPage-CK3SEIFw.js",
+    "file": "assets/DomainPurchasesPage-02ywu3Bg.js",
     "name": "DomainPurchasesPage",
     "src": "../../packages/portal-mojo/src/admin/dns/DomainPurchasesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_DomainOnboardingDialog-CtWBv74o.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_api-BIFjb0oM.js",
-      "_FormWizard-CYOK8mpR.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_Tabs-C385fe7r.js",
-      "_OperationsHelp-CzjPmDjF.js",
-      "_DetailView-KII3WZjA.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_DomainOnboardingDialog-BtdhgYau.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_api-8IFsYB0Z.js",
+      "_FormWizard-B15k6cbN.js",
+      "_schema-form-core-DElDX18M.js",
+      "_Tabs-BffFS_Yb.js",
+      "_OperationsHelp-DF4igLgJ.js",
+      "_DetailView-DzIL_zFp.js",
       "_domain-navigation-DAEfrDF3.js",
       "../../packages/portal-mojo/src/admin/dns/RegistrantContactPage.tsx",
-      "_domain-authority-CoI0j489.js"
+      "_domain-authority-uij_maTF.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/dns/DomainsPage.tsx": {
-    "file": "assets/DomainsPage-Dl38JruE.js",
+    "file": "assets/DomainsPage-CM3CmpTT.js",
     "name": "DomainsPage",
     "src": "../../packages/portal-mojo/src/admin/dns/DomainsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
       "../../packages/portal-mojo/src/admin/dns/DomainDetail.tsx",
       "_data-Bl3FzE6B.js",
       "_domain-navigation-DAEfrDF3.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_Tabs-C385fe7r.js",
-      "_DetailView-KII3WZjA.js",
-      "_OperationsHelp-CzjPmDjF.js",
-      "_api-BIFjb0oM.js",
-      "_DnsRecordsPanel-Bep36iZo.js",
-      "_domain-authority-CoI0j489.js",
-      "_CertificateRequestDialog-DMEmVm-w.js",
-      "_operator-destinations-C_cUyiix.js",
-      "_shared-validation-data-C_irDK2w.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DetailView-DzIL_zFp.js",
+      "_OperationsHelp-DF4igLgJ.js",
+      "_api-8IFsYB0Z.js",
+      "_DnsRecordsPanel-p3qq4ffw.js",
+      "_domain-authority-uij_maTF.js",
+      "_CertificateRequestDialog-B5pPe7Hq.js",
+      "_operator-destinations-B6d9fuXR.js",
+      "_shared-validation-data-Bk5A72oX.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ],
     "dynamicImports": [
-      "_DomainOnboardingDialog-CtWBv74o.js",
-      "_CertificateRequestDialog-DMEmVm-w.js"
+      "_DomainOnboardingDialog-BtdhgYau.js",
+      "_CertificateRequestDialog-B5pPe7Hq.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/dns/ProviderCredentialsPage.tsx": {
-    "file": "assets/ProviderCredentialsPage-CRxFLvoq.js",
+    "file": "assets/ProviderCredentialsPage-B5911yoL.js",
     "name": "ProviderCredentialsPage",
     "src": "../../packages/portal-mojo/src/admin/dns/ProviderCredentialsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_api-BIFjb0oM.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_api-8IFsYB0Z.js",
       "_data-Bl3FzE6B.js",
-      "_domain-authority-CoI0j489.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_domain-authority-uij_maTF.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/dns/RegistrantContactPage.tsx": {
-    "file": "assets/RegistrantContactPage-D34O_7Vt.js",
+    "file": "assets/RegistrantContactPage-Ds2qmtij.js",
     "name": "RegistrantContactPage",
     "src": "../../packages/portal-mojo/src/admin/dns/RegistrantContactPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_Tabs-C385fe7r.js",
-      "_OperationsHelp-CzjPmDjF.js",
-      "_api-BIFjb0oM.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_CollectionSelect-Bj9siVKv.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_Tabs-BffFS_Yb.js",
+      "_OperationsHelp-DF4igLgJ.js",
+      "_api-8IFsYB0Z.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/edge/BlocklistPage.tsx": {
-    "file": "assets/BlocklistPage-BChFjpGI.js",
+    "file": "assets/BlocklistPage-Bplc-ZPm.js",
     "name": "BlocklistPage",
     "src": "../../packages/portal-mojo/src/admin/edge/BlocklistPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_armed-button-Cpb7n_0m.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_models-Dw8frxv7.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_armed-button-CE5GQ6kb.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_models-DlS5_dX5.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/edge/UpstreamsPage.tsx": {
-    "file": "assets/UpstreamsPage-CXCoOlTp.js",
+    "file": "assets/UpstreamsPage-B64Kzq0f.js",
     "name": "UpstreamsPage",
     "src": "../../packages/portal-mojo/src/admin/edge/UpstreamsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_armed-button-Cpb7n_0m.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_api-fT9A7zz6.js",
-      "_models-Dw8frxv7.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_armed-button-CE5GQ6kb.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_api-Dwtzzq82.js",
+      "_models-DlS5_dX5.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/edge/VhostsPage.tsx": {
-    "file": "assets/VhostsPage-Njjb_BnD.js",
+    "file": "assets/VhostsPage-DCuswS39.js",
     "name": "VhostsPage",
     "src": "../../packages/portal-mojo/src/admin/edge/VhostsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_models-Dw8frxv7.js",
-      "_Tabs-C385fe7r.js",
-      "_DetailView-KII3WZjA.js",
-      "_api-fT9A7zz6.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_models-DlS5_dX5.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DetailView-DzIL_zFp.js",
+      "_api-Dwtzzq82.js",
       "_access-PXF--cFa.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/fleet-configuration/FleetConfigurationPage.tsx": {
-    "file": "assets/FleetConfigurationPage-CScuPK8u.js",
+    "file": "assets/FleetConfigurationPage-B3k4pq3q.js",
     "name": "FleetConfigurationPage",
     "src": "../../packages/portal-mojo/src/admin/fleet-configuration/FleetConfigurationPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_field-registry-BCYupMqr.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/fleet-configuration/SharedValidationConnectionPanel.tsx"
     ]
   },
   "../../packages/portal-mojo/src/admin/fleet-configuration/SharedValidationConnectionPanel.tsx": {
-    "file": "assets/SharedValidationConnectionPanel-r1nPHPKD.js",
+    "file": "assets/SharedValidationConnectionPanel-Dn5h-BCu.js",
     "name": "SharedValidationConnectionPanel",
     "src": "../../packages/portal-mojo/src/admin/fleet-configuration/SharedValidationConnectionPanel.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_shared-validation-data-C_irDK2w.js",
-      "_operator-destinations-C_cUyiix.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_shared-validation-data-Bk5A72oX.js",
+      "_operator-destinations-B6d9fuXR.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/fleet/CapacityEditor.tsx": {
-    "file": "assets/CapacityEditor-DaC4WmLg.js",
+    "file": "assets/CapacityEditor-B7mSSYiK.js",
     "name": "CapacityEditor",
     "src": "../../packages/portal-mojo/src/admin/fleet/CapacityEditor.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
-      "_FleetWorkspace-C2UmQNcP.js",
+      "_Tabs-BffFS_Yb.js",
+      "_FleetWorkspace-CpI0_Xes.js",
       "_standalone-data-BxW4NNvp.js",
-      "_FleetHelp-BT_wgvGm.js",
+      "_FleetHelp-6Cto98DQ.js",
       "_access-PXF--cFa.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/fleet/CapacityInspector.tsx": {
-    "file": "assets/CapacityInspector-BkS28uTk.js",
+    "file": "assets/CapacityInspector-iHbeG_Vw.js",
     "name": "CapacityInspector",
     "src": "../../packages/portal-mojo/src/admin/fleet/CapacityInspector.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
-      "_FleetHelp-BT_wgvGm.js",
+      "_Tabs-BffFS_Yb.js",
+      "_FleetHelp-6Cto98DQ.js",
       "_standalone-data-BxW4NNvp.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/fleet/CapacityProgress.tsx": {
-    "file": "assets/CapacityProgress-CULknxK3.js",
+    "file": "assets/CapacityProgress-B-vwrLTl.js",
     "name": "CapacityProgress",
     "src": "../../packages/portal-mojo/src/admin/fleet/CapacityProgress.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_FleetWorkspace-C2UmQNcP.js",
-      "_Tabs-C385fe7r.js",
+      "_FleetWorkspace-CpI0_Xes.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/fleet/FleetPage.tsx": {
-    "file": "assets/FleetPage-BqDlaCFm.js",
+    "file": "assets/FleetPage-BprYAWCJ.js",
     "name": "FleetPage",
     "src": "../../packages/portal-mojo/src/admin/fleet/FleetPage.tsx",
     "isDynamicEntry": true,
@@ -669,1005 +684,1042 @@
       "_access-PXF--cFa.js"
     ],
     "dynamicImports": [
-      "_FleetWorkspace-C2UmQNcP.js"
+      "_FleetWorkspace-CpI0_Xes.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/geolocation/GeoLocationPage.tsx": {
-    "file": "assets/GeoLocationPage-Bj-obuw1.js",
+    "file": "assets/GeoLocationPage-DyaueXlp.js",
     "name": "GeoLocationPage",
     "src": "../../packages/portal-mojo/src/admin/geolocation/GeoLocationPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_shared-validation-data-C_irDK2w.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_field-registry-BCYupMqr.js",
+      "_shared-validation-data-Bk5A72oX.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/identity/groups/GroupsPage.tsx": {
-    "file": "assets/GroupsPage-CEqaGyhm.js",
+    "file": "assets/GroupsPage-D-jjj95s.js",
     "name": "GroupsPage",
     "src": "../../packages/portal-mojo/src/admin/identity/groups/GroupsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_countryCentroids-CiPWDXva.js",
-      "_UserDetail-BU88XXCh.js",
-      "_DetailView-KII3WZjA.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_models-OBNqvgvj.js",
+      "_UserDetail-C_oVjrnk.js",
+      "_DetailView-DzIL_zFp.js",
       "../../packages/portal-mojo/src/admin/credentials/group-api-keys.tsx",
       "../../packages/portal-mojo/src/admin/credentials/webhook-subscriptions.tsx",
-      "_MemberDetail-Cbzf8xQG.js",
+      "_MemberDetail-CsknuRcQ.js",
+      "_countryCentroids-CiPWDXva.js",
       "../../packages/portal-mojo/src/admin/security/tickets.tsx",
       "../../packages/portal-mojo/src/admin/security/devices/LoginLocationsPage.tsx",
-      "_models-BAmM2vSL.js",
+      "_models-BGDWprHK.js",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx",
       "../../packages/portal-mojo/src/admin/security/geoip/GeoIpCachePage.tsx",
-      "_HandlerChainBuilder-B8lO5h6x.js",
+      "_HandlerChainBuilder-BKB0oii8.js",
       "../../packages/portal-mojo/src/admin/bouncer/signatures.tsx",
-      "_models-Bih62Fi5.js",
+      "_models-Dxfu1f-1.js",
       "../../packages/portal-mojo/src/admin/network/BlockedIPsPage.tsx",
       "../../packages/portal-mojo/src/admin/network/FirewallLogPage.tsx",
-      "_IPSetEditor-2FNSUm3W.js",
-      "_BlocksTab-Pb9a0bl4.js",
-      "_Timeline-CLqLBRC4.js",
-      "_FormView-eQg1J243.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_password-Df7pMyN7.js",
-      "_NotificationPreferences-B_hKJ0Ct.js",
+      "_IPSetEditor-2v65AzI3.js",
+      "_BlocksTab-CgcyZFfh.js",
+      "_Timeline-CG8fEhYU.js",
+      "_Statements-BMc6L56a.js",
+      "_FormView-Ct1Fu2mJ.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_schema-form-core-DElDX18M.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_password-CjEMFazU.js",
+      "_NotificationPreferences-e5-TFM7m.js",
       "../../packages/portal-mojo/src/admin/security/devices/UserDeviceDetail.tsx",
-      "_KnownFieldsCard-drwBENTb.js",
+      "_KnownFieldsCard-CLHimxFo.js",
       "../../packages/portal-mojo/src/admin/bouncer/devices.tsx",
       "../../packages/portal-mojo/src/admin/bouncer/signals.tsx",
-      "_DataView-BWhOe5d2.js",
-      "_grouping-DpMiZd1w.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_use-world-land-BRQlDErV.js",
+      "_DataView-Dx1pQnGY.js",
+      "_grouping-DQyAI1ol.js",
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_use-world-land-D1XzZkq4.js",
       "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx",
-      "_LoginLocationMap-U974vc3h.js",
-      "_guardrail-C13Kqskf.js",
-      "_api-BxOkiGSj.js",
-      "_launchers-DejINADU.js",
+      "_LoginLocationMap-s_DiF2uB.js",
+      "_guardrail-BCZVBxCA.js",
+      "_api-D_nqQ9Z3.js",
+      "_launchers-CRfCmr8e.js",
       "../../packages/portal-mojo/src/admin/monitoring/LogsPage.tsx",
-      "_MetricsChart-CvLUJWhJ.js",
-      "_MetricsMiniWidget-BUvs3Vdy.js",
-      "_MiniChart-DsjZMC4x.js",
-      "_Tabs-C385fe7r.js"
+      "_MetricsChart-DRVmcBlb.js",
+      "_MetricsMiniWidget-Bx06kTV6.js",
+      "_MiniChart-CLpw6365.js",
+      "_Tabs-BffFS_Yb.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/identity/members/MembersPage.tsx": {
-    "file": "assets/MembersPage-CCEEwwca.js",
+    "file": "assets/MembersPage-i0SyNlMh.js",
     "name": "MembersPage",
     "src": "../../packages/portal-mojo/src/admin/identity/members/MembersPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_MemberDetail-Cbzf8xQG.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_guardrail-C13Kqskf.js",
-      "_DataView-BWhOe5d2.js",
-      "_FormView-eQg1J243.js",
-      "_Tabs-C385fe7r.js",
-      "_DetailView-KII3WZjA.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_MemberDetail-CsknuRcQ.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_guardrail-BCZVBxCA.js",
+      "_DataView-Dx1pQnGY.js",
+      "_FormView-Ct1Fu2mJ.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DetailView-DzIL_zFp.js",
       "_countryCentroids-CiPWDXva.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/identity/users/PersonalApiKeysPage.tsx": {
-    "file": "assets/PersonalApiKeysPage-D27g4-nQ.js",
+    "file": "assets/PersonalApiKeysPage-lVJ-DDME.js",
     "name": "PersonalApiKeysPage",
     "src": "../../packages/portal-mojo/src/admin/identity/users/PersonalApiKeysPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_armed-button-Cpb7n_0m.js",
-      "_ui-CJ60VOat.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_ui-yoqpHd4r.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
       "../../packages/portal-mojo/src/admin/credentials/group-api-keys.tsx",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_guardrail-C13Kqskf.js"
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_guardrail-BCZVBxCA.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/identity/users/UsersPage.tsx": {
-    "file": "assets/UsersPage-C2OULYNx.js",
+    "file": "assets/UsersPage-BZqRkRD0.js",
     "name": "UsersPage",
     "src": "../../packages/portal-mojo/src/admin/identity/users/UsersPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
-      "_UserDetail-BU88XXCh.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_FormView-eQg1J243.js",
-      "_Tabs-C385fe7r.js",
-      "_DetailView-KII3WZjA.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
+      "_UserDetail-C_oVjrnk.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_FormView-Ct1Fu2mJ.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DetailView-DzIL_zFp.js",
       "_countryCentroids-CiPWDXva.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_password-Df7pMyN7.js",
-      "_NotificationPreferences-B_hKJ0Ct.js",
-      "_models-BAmM2vSL.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_password-CjEMFazU.js",
+      "_NotificationPreferences-e5-TFM7m.js",
+      "_models-BGDWprHK.js",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx",
       "../../packages/portal-mojo/src/admin/security/devices/UserDeviceDetail.tsx",
-      "_Timeline-CLqLBRC4.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
+      "_Timeline-CG8fEhYU.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
       "../../packages/portal-mojo/src/admin/bouncer/devices.tsx",
       "../../packages/portal-mojo/src/admin/bouncer/signals.tsx",
-      "_DataView-BWhOe5d2.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_use-world-land-BRQlDErV.js",
+      "_DataView-Dx1pQnGY.js",
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_use-world-land-D1XzZkq4.js",
       "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx",
-      "_LoginLocationMap-U974vc3h.js",
-      "_guardrail-C13Kqskf.js"
+      "_LoginLocationMap-s_DiF2uB.js",
+      "_guardrail-BCZVBxCA.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/incidents/EventDetail.tsx": {
-    "file": "assets/EventDetail-5oDF2ZZN.js",
+    "file": "assets/EventDetail-BxgWh3IP.js",
     "name": "EventDetail",
     "src": "../../packages/portal-mojo/src/admin/incidents/EventDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_DataView-BWhOe5d2.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_forensics-oCr_zobz.js",
-      "_models-BAmM2vSL.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_ui-CJ60VOat.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_DataView-Dx1pQnGY.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_forensics-BnI3ZjAn.js",
+      "_models-BGDWprHK.js",
+      "_safe-node-CnRddkHE.js",
+      "_ui-yoqpHd4r.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx": {
-    "file": "assets/EventsPage-Bx5lPXUJ.js",
+    "file": "assets/EventsPage-C-dRXpgV.js",
     "name": "EventsPage",
     "src": "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
-      "_models-BAmM2vSL.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
+      "_models-BGDWprHK.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/incidents/IncidentDetail.tsx": {
-    "file": "assets/IncidentDetail-ChbirGfC.js",
+    "file": "assets/IncidentDetail-Dxyo4zVu.js",
     "name": "IncidentDetail",
     "src": "../../packages/portal-mojo/src/admin/incidents/IncidentDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_api-BxOkiGSj.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_DataView-BWhOe5d2.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_launchers-DejINADU.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_forensics-oCr_zobz.js",
-      "_models-BAmM2vSL.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_use-world-land-BRQlDErV.js",
+      "_launchers-CRfCmr8e.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_DataView-Dx1pQnGY.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_forensics-BnI3ZjAn.js",
+      "_models-BGDWprHK.js",
+      "_api-D_nqQ9Z3.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_FormFields-B1wGhG2X.js",
+      "_schema-form-core-DElDX18M.js",
+      "_use-world-land-D1XzZkq4.js",
       "_countryCentroids-CiPWDXva.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx": {
-    "file": "assets/IncidentsPage-DXG_Qiie.js",
+    "file": "assets/IncidentsPage-oZqiauG8.js",
     "name": "IncidentsPage",
     "src": "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_models-BAmM2vSL.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_models-BGDWprHK.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/jobs/JobDashboardPage.tsx": {
-    "file": "assets/JobDashboardPage-DlBlLSbR.js",
+    "file": "assets/JobDashboardPage-DIBDttT-.js",
     "name": "JobDashboardPage",
     "src": "../../packages/portal-mojo/src/admin/jobs/JobDashboardPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_KPITile-Hepd5EEN.js",
+      "_KPITile-DpFK0jG1.js",
       "_countryCentroids-CiPWDXva.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_queries-DbNSHruI.js",
-      "_DataView-BWhOe5d2.js",
-      "_RunnerDetail-BCbKW5dS.js",
-      "_MetricsChart-CvLUJWhJ.js",
-      "_MetricsMiniWidget-BUvs3Vdy.js",
-      "_MiniChart-DsjZMC4x.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_DetailView-KII3WZjA.js"
+      "_armed-button-CE5GQ6kb.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_queries-BjTYpFNx.js",
+      "_DataView-Dx1pQnGY.js",
+      "_RunnerDetail-Bgm8odGe.js",
+      "_MetricsChart-DRVmcBlb.js",
+      "_MetricsMiniWidget-Bx06kTV6.js",
+      "_MiniChart-CLpw6365.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_DetailView-DzIL_zFp.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/jobs/JobRunnersPage.tsx": {
-    "file": "assets/JobRunnersPage-UOz7lSkU.js",
+    "file": "assets/JobRunnersPage-BTPIHkhW.js",
     "name": "JobRunnersPage",
     "src": "../../packages/portal-mojo/src/admin/jobs/JobRunnersPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_RunnerDetail-BCbKW5dS.js",
-      "_queries-DbNSHruI.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_DataView-BWhOe5d2.js",
-      "_DetailView-KII3WZjA.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_RunnerDetail-Bgm8odGe.js",
+      "_queries-BjTYpFNx.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_DataView-Dx1pQnGY.js",
+      "_DetailView-DzIL_zFp.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/jobs/JobsTablePage.tsx": {
-    "file": "assets/JobsTablePage-DLUSBz0N.js",
+    "file": "assets/JobsTablePage-Cfdb_9hn.js",
     "name": "JobsTablePage",
     "src": "../../packages/portal-mojo/src/admin/jobs/JobsTablePage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_ui-CJ60VOat.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_Timeline-CLqLBRC4.js",
-      "_DataView-BWhOe5d2.js",
-      "_DetailView-KII3WZjA.js",
-      "_queries-DbNSHruI.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_ui-yoqpHd4r.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_Timeline-CG8fEhYU.js",
+      "_DataView-Dx1pQnGY.js",
+      "_DetailView-DzIL_zFp.js",
+      "_queries-BjTYpFNx.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/jobs/ScheduledTasksPage.tsx": {
-    "file": "assets/ScheduledTasksPage-ObOPZZ8D.js",
+    "file": "assets/ScheduledTasksPage-cRi9Y_v9.js",
     "name": "ScheduledTasksPage",
     "src": "../../packages/portal-mojo/src/admin/jobs/ScheduledTasksPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_DataView-BWhOe5d2.js",
-      "_DetailView-KII3WZjA.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_DataView-Dx1pQnGY.js",
+      "_DetailView-DzIL_zFp.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/maintenance/MaintenancePage.tsx": {
-    "file": "assets/MaintenancePage-BI-P13ZG.js",
+    "file": "assets/MaintenancePage-BjBZCgCn.js",
     "name": "MaintenancePage",
     "src": "../../packages/portal-mojo/src/admin/maintenance/MaintenancePage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/messaging/EmailDomainsPage.tsx": {
-    "file": "assets/EmailDomainsPage-BSqcAV6i.js",
+    "file": "assets/EmailDomainsPage-DtYaEm3F.js",
     "name": "EmailDomainsPage",
     "src": "../../packages/portal-mojo/src/admin/messaging/EmailDomainsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_armed-button-Cpb7n_0m.js",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_api-BVFWkjgk.js",
-      "_data-BvGEDfKI.js",
-      "_FormWizard-CYOK8mpR.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_Tabs-C385fe7r.js"
+      "_armed-button-CE5GQ6kb.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_api-CMwx9BfG.js",
+      "_data-B8xBUyh9.js",
+      "_FormWizard-B15k6cbN.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_Tabs-BffFS_Yb.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/messaging/EmailTemplatesPage.tsx": {
-    "file": "assets/EmailTemplatesPage-Cts7gl_q.js",
+    "file": "assets/EmailTemplatesPage-1FHbHGnK.js",
     "name": "EmailTemplatesPage",
     "src": "../../packages/portal-mojo/src/admin/messaging/EmailTemplatesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_Tabs-C385fe7r.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_data-BvGEDfKI.js",
-      "_SandboxedEmailPreview-DsnJ8VNc.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_field-registry-BCYupMqr.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_data-B8xBUyh9.js",
+      "_SandboxedEmailPreview-CUckOwBf.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/messaging/MailboxesPage.tsx": {
-    "file": "assets/MailboxesPage-Dyrb_Wa8.js",
+    "file": "assets/MailboxesPage-DlyaFLhm.js",
     "name": "MailboxesPage",
     "src": "../../packages/portal-mojo/src/admin/messaging/MailboxesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_api-BVFWkjgk.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_api-CMwx9BfG.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/messaging/PublicMessagesPage.tsx": {
-    "file": "assets/PublicMessagesPage-TXo4YCZx.js",
+    "file": "assets/PublicMessagesPage-Bf12fGOC.js",
     "name": "PublicMessagesPage",
     "src": "../../packages/portal-mojo/src/admin/messaging/PublicMessagesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
-      "_data-BvGEDfKI.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
+      "_data-B8xBUyh9.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/messaging/SentMessagesPage.tsx": {
-    "file": "assets/SentMessagesPage-B8YXtxEt.js",
+    "file": "assets/SentMessagesPage-Bt-bX-YY.js",
     "name": "SentMessagesPage",
     "src": "../../packages/portal-mojo/src/admin/messaging/SentMessagesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
-      "_data-BvGEDfKI.js",
-      "_SandboxedEmailPreview-DsnJ8VNc.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
+      "_data-B8xBUyh9.js",
+      "_SandboxedEmailPreview-CUckOwBf.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/messaging/push/PushPage.tsx": {
-    "file": "assets/PushPage-BLwvlMCH.js",
+    "file": "assets/PushPage-C5doc3m7.js",
     "name": "PushPage",
     "src": "../../packages/portal-mojo/src/admin/messaging/push/PushPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_MetricsChart-CvLUJWhJ.js",
-      "_KPITile-Hepd5EEN.js",
+      "_MetricsChart-DRVmcBlb.js",
+      "_KPITile-DpFK0jG1.js",
       "_countryCentroids-CiPWDXva.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_Tabs-C385fe7r.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_MiniChart-DsjZMC4x.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_MiniChart-CLpw6365.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/monitoring/LogsPage.tsx": {
-    "file": "assets/LogsPage-VhmsQRYw.js",
+    "file": "assets/LogsPage-EYCCWstp.js",
     "name": "LogsPage",
     "src": "../../packages/portal-mojo/src/admin/monitoring/LogsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_DataView-BWhOe5d2.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
-      "_DetailView-KII3WZjA.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_DataView-Dx1pQnGY.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
+      "_DetailView-DzIL_zFp.js",
+      "_safe-node-CnRddkHE.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/monitoring/MetricsExplorerPage.tsx": {
-    "file": "assets/MetricsExplorerPage-CNbg5-sy.js",
+    "file": "assets/MetricsExplorerPage-B1BQXYE4.js",
     "name": "MetricsExplorerPage",
     "src": "../../packages/portal-mojo/src/admin/monitoring/MetricsExplorerPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_MetricsChart-CvLUJWhJ.js",
-      "_KPITile-Hepd5EEN.js",
+      "_MetricsChart-DRVmcBlb.js",
+      "_KPITile-DpFK0jG1.js",
       "_countryCentroids-CiPWDXva.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_MiniChart-DsjZMC4x.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_field-registry-BCYupMqr.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_MiniChart-CLpw6365.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/monitoring/MetricsPermissionsPage.tsx": {
-    "file": "assets/MetricsPermissionsPage-DOPRVHf9.js",
+    "file": "assets/MetricsPermissionsPage-BkDqB4Up.js",
     "name": "MetricsPermissionsPage",
     "src": "../../packages/portal-mojo/src/admin/monitoring/MetricsPermissionsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_field-registry-BCYupMqr.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/network/BlockedIPsPage.tsx": {
-    "file": "assets/BlockedIPsPage-20xLZUam.js",
+    "file": "assets/BlockedIPsPage-DE3Kfhhe.js",
     "name": "BlockedIPsPage",
     "src": "../../packages/portal-mojo/src/admin/network/BlockedIPsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
       "_countryCentroids-CiPWDXva.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_models-BAmM2vSL.js",
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_models-BGDWprHK.js",
       "../../packages/portal-mojo/src/admin/security/geoip/GeoIpCachePage.tsx",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_use-world-land-BRQlDErV.js"
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_DetailView-DzIL_zFp.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_use-world-land-D1XzZkq4.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/network/FirewallLogPage.tsx": {
-    "file": "assets/FirewallLogPage-NXJ2tACn.js",
+    "file": "assets/FirewallLogPage-Dwil5V_o.js",
     "name": "FirewallLogPage",
     "src": "../../packages/portal-mojo/src/admin/network/FirewallLogPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
       "../../packages/portal-mojo/src/admin/monitoring/LogsPage.tsx",
       "_countryCentroids-CiPWDXva.js",
-      "_models-Bih62Fi5.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_DataView-BWhOe5d2.js",
-      "_DetailView-KII3WZjA.js"
+      "_models-Dxfu1f-1.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_DataView-Dx1pQnGY.js",
+      "_DetailView-DzIL_zFp.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/network/IPSetsPage.tsx": {
-    "file": "assets/IPSetsPage-C8TXE7r1.js",
+    "file": "assets/IPSetsPage-xIuodLvJ.js",
     "name": "IPSetsPage",
     "src": "../../packages/portal-mojo/src/admin/network/IPSetsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_models-Bih62Fi5.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_IPSetEditor-2FNSUm3W.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_models-Dxfu1f-1.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_DetailView-DzIL_zFp.js",
+      "_IPSetEditor-2v65AzI3.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
       "_countryCentroids-CiPWDXva.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_schema-form-core-T-e16mwN.js"
+      "_FormFields-B1wGhG2X.js",
+      "_schema-form-core-DElDX18M.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/network/geofence/GeofencingPage.tsx": {
-    "file": "assets/GeofencingPage-AY6tIscu.js",
+    "file": "assets/GeofencingPage-BciuyXxA.js",
     "name": "GeofencingPage",
     "src": "../../packages/portal-mojo/src/admin/network/geofence/GeofencingPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_models-Bih62Fi5.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_ui-CJ60VOat.js",
-      "_BlocksTab-Pb9a0bl4.js",
-      "_CollectionSelect-BKxA9Zeo.js",
+      "_models-Dxfu1f-1.js",
+      "_field-registry-BCYupMqr.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_ui-yoqpHd4r.js",
+      "_BlocksTab-CgcyZFfh.js",
+      "_CollectionSelect-Bj9siVKv.js",
       "_countryCentroids-CiPWDXva.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_models-BAmM2vSL.js",
+      "_FormFields-B1wGhG2X.js",
+      "_models-BGDWprHK.js",
       "../../packages/portal-mojo/src/admin/security/geoip/GeoIpCachePage.tsx",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_grouping-DpMiZd1w.js",
-      "_MetricsChart-CvLUJWhJ.js",
-      "_MetricsMiniWidget-BUvs3Vdy.js",
-      "_MiniChart-DsjZMC4x.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_safe-node-CnRddkHE.js",
+      "_grouping-DQyAI1ol.js",
+      "_MetricsChart-DRVmcBlb.js",
+      "_MetricsMiniWidget-Bx06kTV6.js",
+      "_MiniChart-CLpw6365.js",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx",
-      "_schema-form-core-T-e16mwN.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_DetailView-KII3WZjA.js",
-      "_use-world-land-BRQlDErV.js"
+      "_schema-form-core-DElDX18M.js",
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_DetailView-DzIL_zFp.js",
+      "_use-world-land-D1XzZkq4.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/phonehub/PhoneHubPage.tsx": {
-    "file": "assets/PhoneHubPage-B4nIWrI9.js",
+    "file": "assets/PhoneHubPage-A_ZX6AKH.js",
     "name": "PhoneHubPage",
     "src": "../../packages/portal-mojo/src/admin/phonehub/PhoneHubPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_Tabs-C385fe7r.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_Tabs-BffFS_Yb.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/rules/RuleSetsPage.tsx": {
-    "file": "assets/RuleSetsPage-BvlOPPrA.js",
+    "file": "assets/RuleSetsPage-MCT50ZNQ.js",
     "name": "RuleSetsPage",
     "src": "../../packages/portal-mojo/src/admin/rules/RuleSetsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_HandlerChainBuilder-B8lO5h6x.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_DataView-BWhOe5d2.js",
-      "_DetailView-KII3WZjA.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_schema-form-core-T-e16mwN.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_HandlerChainBuilder-BKB0oii8.js",
+      "_FormFields-B1wGhG2X.js",
+      "_DataView-Dx1pQnGY.js",
+      "_DetailView-DzIL_zFp.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_schema-form-core-DElDX18M.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx": {
-    "file": "assets/LoginEventDetail-BJCg9gVo.js",
+    "file": "assets/LoginEventDetail-CYRmMu9N.js",
     "name": "LoginEventDetail",
     "src": "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_use-world-land-BRQlDErV.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_FormFields-B1wGhG2X.js",
+      "_schema-form-core-DElDX18M.js",
+      "_use-world-land-D1XzZkq4.js",
       "_countryCentroids-CiPWDXva.js",
-      "_models-BAmM2vSL.js"
+      "_models-BGDWprHK.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/security/devices/LoginLocationsPage.tsx": {
-    "file": "assets/LoginLocationsPage-BU6fDsz2.js",
+    "file": "assets/LoginLocationsPage-CV57kd9W.js",
     "name": "LoginLocationsPage",
     "src": "../../packages/portal-mojo/src/admin/security/devices/LoginLocationsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
       "_countryCentroids-CiPWDXva.js",
-      "_LoginLocationMap-U974vc3h.js",
+      "_LoginLocationMap-s_DiF2uB.js",
       "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx",
       "../../packages/portal-mojo/src/admin/security/devices/UserDeviceDetail.tsx",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_use-world-land-BRQlDErV.js",
-      "_DetailView-KII3WZjA.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_models-BAmM2vSL.js",
-      "_Timeline-CLqLBRC4.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_use-world-land-D1XzZkq4.js",
+      "_DetailView-DzIL_zFp.js",
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_FormFields-B1wGhG2X.js",
+      "_schema-form-core-DElDX18M.js",
+      "_models-BGDWprHK.js",
+      "_Timeline-CG8fEhYU.js",
       "../../packages/portal-mojo/src/admin/bouncer/devices.tsx",
       "../../packages/portal-mojo/src/admin/bouncer/signals.tsx",
-      "_DataView-BWhOe5d2.js",
+      "_DataView-Dx1pQnGY.js",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx"
     ]
   },
   "../../packages/portal-mojo/src/admin/security/devices/UserDeviceDetail.tsx": {
-    "file": "assets/UserDeviceDetail-CJGRGsTH.js",
+    "file": "assets/UserDeviceDetail-BVlkPqsp.js",
     "name": "UserDeviceDetail",
     "src": "../../packages/portal-mojo/src/admin/security/devices/UserDeviceDetail.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Timeline-CLqLBRC4.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
+      "_Timeline-CG8fEhYU.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
       "../../packages/portal-mojo/src/admin/bouncer/devices.tsx",
-      "_GeoIpDossier-DUbzbCcn.js",
+      "_GeoIpDossier-s3YGz9mY.js",
       "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx",
-      "_models-BAmM2vSL.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_models-BGDWprHK.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_safe-node-CnRddkHE.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_ModelTable-CdwN4QVp.js",
       "../../packages/portal-mojo/src/admin/bouncer/signals.tsx",
-      "_DataView-BWhOe5d2.js",
-      "_grouping-DpMiZd1w.js",
+      "_DataView-Dx1pQnGY.js",
+      "_grouping-DQyAI1ol.js",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx",
       "_countryCentroids-CiPWDXva.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_use-world-land-BRQlDErV.js"
+      "_armed-button-CE5GQ6kb.js",
+      "_FormFields-B1wGhG2X.js",
+      "_schema-form-core-DElDX18M.js",
+      "_use-world-land-D1XzZkq4.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/security/devices/UserDevicesPage.tsx": {
-    "file": "assets/UserDevicesPage-B1q-_G96.js",
+    "file": "assets/UserDevicesPage-ehf-P56w.js",
     "name": "UserDevicesPage",
     "src": "../../packages/portal-mojo/src/admin/security/devices/UserDevicesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
       "../../packages/portal-mojo/src/admin/security/devices/UserDeviceDetail.tsx",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_Timeline-CLqLBRC4.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_ui-CJ60VOat.js",
-      "_DetailView-KII3WZjA.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_Timeline-CG8fEhYU.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_ui-yoqpHd4r.js",
+      "_DetailView-DzIL_zFp.js",
       "../../packages/portal-mojo/src/admin/bouncer/devices.tsx",
       "../../packages/portal-mojo/src/admin/bouncer/signals.tsx",
-      "_DataView-BWhOe5d2.js",
-      "_grouping-DpMiZd1w.js",
-      "_models-BAmM2vSL.js",
+      "_DataView-Dx1pQnGY.js",
+      "_grouping-DQyAI1ol.js",
+      "_models-BGDWprHK.js",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx",
       "_countryCentroids-CiPWDXva.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_use-world-land-BRQlDErV.js",
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_FormFields-B1wGhG2X.js",
+      "_schema-form-core-DElDX18M.js",
+      "_use-world-land-D1XzZkq4.js",
       "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx"
     ]
   },
   "../../packages/portal-mojo/src/admin/security/geoip/GeoIpCachePage.tsx": {
-    "file": "assets/GeoIpCachePage-CcmkmUIj.js",
+    "file": "assets/GeoIpCachePage-bItQ3Yk2.js",
     "name": "GeoIpCachePage",
     "src": "../../packages/portal-mojo/src/admin/security/geoip/GeoIpCachePage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
       "_countryCentroids-CiPWDXva.js",
-      "_GeoIpDossier-DUbzbCcn.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_DetailView-KII3WZjA.js",
-      "_use-world-land-BRQlDErV.js",
-      "_models-BAmM2vSL.js"
+      "_GeoIpDossier-s3YGz9mY.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_DetailView-DzIL_zFp.js",
+      "_use-world-land-D1XzZkq4.js",
+      "_models-BGDWprHK.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/security/tickets.tsx": {
-    "file": "assets/tickets-B4yGIXXq.js",
+    "file": "assets/tickets-DALaB1ko.js",
     "name": "tickets",
     "src": "../../packages/portal-mojo/src/admin/security/tickets.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_api-BxOkiGSj.js",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_launchers-DejINADU.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_CollectionSelect-Bj9siVKv.js",
+      "_api-D_nqQ9Z3.js",
+      "_launchers-CRfCmr8e.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/settings/SettingsPage.tsx": {
-    "file": "assets/SettingsPage-CApyBSXs.js",
+    "file": "assets/SettingsPage-DpVn1cWG.js",
     "name": "SettingsPage",
     "src": "../../packages/portal-mojo/src/admin/settings/SettingsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_DetailView-KII3WZjA.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_DetailView-DzIL_zFp.js",
       "_access-PXF--cFa.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DataView-BWhOe5d2.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DataView-Dx1pQnGY.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/shortlinks/ShortlinkHistoryPage.tsx": {
-    "file": "assets/ShortlinkHistoryPage-DdtXdhCo.js",
+    "file": "assets/ShortlinkHistoryPage-CHQnH4zC.js",
     "name": "ShortlinkHistoryPage",
     "src": "../../packages/portal-mojo/src/admin/shortlinks/ShortlinkHistoryPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/shortlinks/ShortlinksPage.tsx": {
-    "file": "assets/ShortlinksPage-q6j7v7DK.js",
+    "file": "assets/ShortlinksPage-BpeCymb8.js",
     "name": "ShortlinksPage",
     "src": "../../packages/portal-mojo/src/admin/shortlinks/ShortlinksPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_DetailView-KII3WZjA.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_DetailView-DzIL_zFp.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/signin/SigninPage.tsx": {
-    "file": "assets/SigninPage-hkieOcB4.js",
+    "file": "assets/SigninPage-D0GV6855.js",
     "name": "SigninPage",
     "src": "../../packages/portal-mojo/src/admin/signin/SigninPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ui-CJ60VOat.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_field-registry-BCYupMqr.js",
+      "_ui-yoqpHd4r.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/storage/BackendsPage.tsx": {
-    "file": "assets/BackendsPage-DK_u_nHK.js",
+    "file": "assets/BackendsPage-BntrESq3.js",
     "name": "BackendsPage",
     "src": "../../packages/portal-mojo/src/admin/storage/BackendsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_DetailView-KII3WZjA.js",
-      "_FileView-CQMKgs5B.js",
-      "_models-CTTS00bM.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_DataView-BWhOe5d2.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_file-renditions-BBuFZJ24.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_DetailView-DzIL_zFp.js",
+      "_FileView-BcCyfvOF.js",
+      "_models-BolucQfe.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_DataView-Dx1pQnGY.js",
+      "_FormFields-B1wGhG2X.js",
+      "_schema-form-core-DElDX18M.js",
+      "_file-renditions-BBuFZJ24.js",
+      "_storage-navigation-Cr2phUjK.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/storage/BucketsPage.tsx": {
-    "file": "assets/BucketsPage-gMCWvQLU.js",
+    "file": "assets/BucketsPage-Cl4gb_eV.js",
     "name": "BucketsPage",
     "src": "../../packages/portal-mojo/src/admin/storage/BucketsPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_armed-button-Cpb7n_0m.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_DetailView-KII3WZjA.js",
-      "_models-CTTS00bM.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_field-registry-BCYupMqr.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_FormFields-B1wGhG2X.js",
+      "_DetailView-DzIL_zFp.js",
+      "_models-BolucQfe.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_schema-form-core-DElDX18M.js",
+      "_safe-node-CnRddkHE.js"
+    ]
+  },
+  "../../packages/portal-mojo/src/admin/storage/FileTagsPage.tsx": {
+    "file": "assets/FileTagsPage-6ygPELUS.js",
+    "name": "FileTagsPage",
+    "src": "../../packages/portal-mojo/src/admin/storage/FileTagsPage.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "index.html",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_models-BolucQfe.js",
+      "_models-OBNqvgvj.js",
+      "_storage-navigation-Cr2phUjK.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_safe-node-CnRddkHE.js",
+      "_countryCentroids-CiPWDXva.js"
     ]
   },
   "../../packages/portal-mojo/src/admin/storage/FilesPage.tsx": {
-    "file": "assets/FilesPage-BBI9zO8Q.js",
+    "file": "assets/FilesPage-CRkxPL7z.js",
     "name": "FilesPage",
     "src": "../../packages/portal-mojo/src/admin/storage/FilesPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_UploadQueue-BzemwSRM.js",
-      "_models-CTTS00bM.js",
-      "_FileView-CQMKgs5B.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_safe-node-Itn8a5Ge.js",
-      "_DataView-BWhOe5d2.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_schema-form-core-T-e16mwN.js",
-      "_DetailView-KII3WZjA.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_UploadQueue-KktmXLMg.js",
+      "_models-BolucQfe.js",
+      "_FileView-BcCyfvOF.js",
+      "_storage-navigation-Cr2phUjK.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_safe-node-CnRddkHE.js",
+      "_DataView-Dx1pQnGY.js",
+      "_FormFields-B1wGhG2X.js",
+      "_schema-form-core-DElDX18M.js",
+      "_DetailView-DzIL_zFp.js",
       "_file-renditions-BBuFZJ24.js"
     ]
   },
+  "../../packages/portal-mojo/src/admin/storage/MediaProjectsPage.tsx": {
+    "file": "assets/MediaProjectsPage-B5eSWoaj.js",
+    "name": "MediaProjectsPage",
+    "src": "../../packages/portal-mojo/src/admin/storage/MediaProjectsPage.tsx",
+    "isDynamicEntry": true,
+    "imports": [
+      "index.html",
+      "_CollectionSelect-Bj9siVKv.js"
+    ],
+    "css": [
+      "assets/MediaProjectsPage-Dx9gDqKC.css"
+    ]
+  },
   "../../packages/portal-mojo/src/admin/storage/MediaRenderingPage.tsx": {
-    "file": "assets/MediaRenderingPage-zVwKz8zq.js",
+    "file": "assets/MediaRenderingPage-oAly4uxz.js",
     "name": "MediaRenderingPage",
     "src": "../../packages/portal-mojo/src/admin/storage/MediaRenderingPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_Tabs-C385fe7r.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_Tabs-BffFS_Yb.js",
       "_file-renditions-BBuFZJ24.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "../../packages/portal-mojo/src/charts/worldmap/world-land.ts": {
@@ -1676,86 +1728,86 @@
     "src": "../../packages/portal-mojo/src/charts/worldmap/world-land.ts",
     "isDynamicEntry": true
   },
-  "_BlocksTab-Pb9a0bl4.js": {
-    "file": "assets/BlocksTab-Pb9a0bl4.js",
+  "_BlocksTab-CgcyZFfh.js": {
+    "file": "assets/BlocksTab-CgcyZFfh.js",
     "name": "BlocksTab",
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_models-Bih62Fi5.js",
+      "_field-registry-BCYupMqr.js",
+      "_models-Dxfu1f-1.js",
       "_countryCentroids-CiPWDXva.js",
-      "_ui-CJ60VOat.js",
-      "_ModelTable-BRlPRgrF.js",
-      "_grouping-DpMiZd1w.js",
-      "_MetricsChart-CvLUJWhJ.js",
-      "_MetricsMiniWidget-BUvs3Vdy.js",
-      "_models-BAmM2vSL.js",
+      "_ui-yoqpHd4r.js",
+      "_ModelTable-CdwN4QVp.js",
+      "_grouping-DQyAI1ol.js",
+      "_MetricsChart-DRVmcBlb.js",
+      "_MetricsMiniWidget-Bx06kTV6.js",
+      "_models-BGDWprHK.js",
       "../../packages/portal-mojo/src/admin/security/geoip/GeoIpCachePage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx"
     ]
   },
-  "_CertificateRequestDialog-DMEmVm-w.js": {
-    "file": "assets/CertificateRequestDialog-DMEmVm-w.js",
+  "_CertificateRequestDialog-B5pPe7Hq.js": {
+    "file": "assets/CertificateRequestDialog-B5pPe7Hq.js",
     "name": "CertificateRequestDialog",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_api-BIFjb0oM.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_operator-destinations-C_cUyiix.js"
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_api-8IFsYB0Z.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_operator-destinations-B6d9fuXR.js"
     ]
   },
-  "_CloudWatchDashboardPage-WeojbyRi.js": {
-    "file": "assets/CloudWatchDashboardPage-WeojbyRi.js",
+  "_CloudWatchDashboardPage-C2yNaO9X.js": {
+    "file": "assets/CloudWatchDashboardPage-C2yNaO9X.js",
     "name": "CloudWatchDashboardPage",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_MetricsChart-CvLUJWhJ.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_MetricsChart-DRVmcBlb.js",
       "_countryCentroids-CiPWDXva.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/cloudwatch/CloudWatchResourceDetail.tsx"
     ]
   },
-  "_CollectionSelect-BKxA9Zeo.js": {
-    "file": "assets/CollectionSelect-BKxA9Zeo.js",
+  "_CollectionSelect-Bj9siVKv.js": {
+    "file": "assets/CollectionSelect-Bj9siVKv.js",
     "name": "CollectionSelect",
     "imports": [
       "index.html"
     ]
   },
-  "_DataView-BWhOe5d2.js": {
-    "file": "assets/DataView-BWhOe5d2.js",
+  "_DataView-Dx1pQnGY.js": {
+    "file": "assets/DataView-Dx1pQnGY.js",
     "name": "DataView",
     "imports": [
       "index.html",
-      "_safe-node-Itn8a5Ge.js",
-      "_ui-CJ60VOat.js"
+      "_safe-node-CnRddkHE.js",
+      "_ui-yoqpHd4r.js"
     ]
   },
-  "_DateRangePicker-C1qKU0gW.js": {
-    "file": "assets/DateRangePicker-C1qKU0gW.js",
+  "_DateRangePicker-KRtXTeCC.js": {
+    "file": "assets/DateRangePicker-KRtXTeCC.js",
     "name": "DateRangePicker",
     "imports": [
       "index.html"
     ]
   },
-  "_DeploymentsPage-YxkD5XPc.js": {
-    "file": "assets/DeploymentsPage-YxkD5XPc.js",
+  "_DeploymentsPage-nIw2Eg5N.js": {
+    "file": "assets/DeploymentsPage-nIw2Eg5N.js",
     "name": "DeploymentsPage",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/deployments/WebAppOnboardingDialog.tsx",
@@ -1763,80 +1815,81 @@
       "../../packages/portal-mojo/src/admin/deployments/WebAppDetail.tsx"
     ]
   },
-  "_DetailView-KII3WZjA.js": {
-    "file": "assets/DetailView-KII3WZjA.js",
+  "_DetailView-DzIL_zFp.js": {
+    "file": "assets/DetailView-DzIL_zFp.js",
     "name": "DetailView",
     "imports": [
       "index.html",
-      "_safe-node-Itn8a5Ge.js"
+      "_safe-node-CnRddkHE.js"
     ]
   },
-  "_DnsRecordsPanel-Bep36iZo.js": {
-    "file": "assets/DnsRecordsPanel-Bep36iZo.js",
+  "_DnsRecordsPanel-p3qq4ffw.js": {
+    "file": "assets/DnsRecordsPanel-p3qq4ffw.js",
     "name": "DnsRecordsPanel",
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_OperationsHelp-CzjPmDjF.js",
-      "_api-BIFjb0oM.js",
-      "_domain-authority-CoI0j489.js"
+      "_field-registry-BCYupMqr.js",
+      "_OperationsHelp-DF4igLgJ.js",
+      "_api-8IFsYB0Z.js",
+      "_domain-authority-uij_maTF.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/dns/ProviderCredentialsPage.tsx"
     ]
   },
-  "_DomainOnboardingDialog-CtWBv74o.js": {
-    "file": "assets/DomainOnboardingDialog-CtWBv74o.js",
+  "_DomainOnboardingDialog-BtdhgYau.js": {
+    "file": "assets/DomainOnboardingDialog-BtdhgYau.js",
     "name": "DomainOnboardingDialog",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_api-BIFjb0oM.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_ui-CJ60VOat.js",
-      "_FormWizard-CYOK8mpR.js",
-      "_OperationsHelp-CzjPmDjF.js",
-      "_DetailView-KII3WZjA.js",
+      "_field-registry-BCYupMqr.js",
+      "_api-8IFsYB0Z.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_ui-yoqpHd4r.js",
+      "_FormWizard-B15k6cbN.js",
+      "_OperationsHelp-DF4igLgJ.js",
+      "_DetailView-DzIL_zFp.js",
       "_domain-navigation-DAEfrDF3.js",
       "../../packages/portal-mojo/src/admin/dns/RegistrantContactPage.tsx",
-      "_domain-authority-CoI0j489.js"
+      "_domain-authority-uij_maTF.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/dns/DomainDetail.tsx",
       "../../packages/portal-mojo/src/admin/dns/ProviderCredentialsPage.tsx"
     ]
   },
-  "_FileView-CQMKgs5B.js": {
-    "file": "assets/FileView-CQMKgs5B.js",
+  "_FileView-BcCyfvOF.js": {
+    "file": "assets/FileView-BcCyfvOF.js",
     "name": "FileView",
     "imports": [
       "index.html",
-      "_DataView-BWhOe5d2.js",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_models-CTTS00bM.js",
-      "_file-renditions-BBuFZJ24.js"
+      "_DataView-Dx1pQnGY.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_models-BolucQfe.js",
+      "_file-renditions-BBuFZJ24.js",
+      "_storage-navigation-Cr2phUjK.js"
     ]
   },
-  "_FleetHelp-BT_wgvGm.js": {
-    "file": "assets/FleetHelp-BT_wgvGm.js",
+  "_FleetHelp-6Cto98DQ.js": {
+    "file": "assets/FleetHelp-6Cto98DQ.js",
     "name": "FleetHelp",
     "imports": [
       "index.html"
     ]
   },
-  "_FleetWorkspace-C2UmQNcP.js": {
-    "file": "assets/FleetWorkspace-C2UmQNcP.js",
+  "_FleetWorkspace-CpI0_Xes.js": {
+    "file": "assets/FleetWorkspace-CpI0_Xes.js",
     "name": "FleetWorkspace",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_Tabs-C385fe7r.js",
+      "_Tabs-BffFS_Yb.js",
       "_access-PXF--cFa.js",
-      "_FleetHelp-BT_wgvGm.js"
+      "_FleetHelp-6Cto98DQ.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/fleet/CapacityEditor.tsx",
@@ -1844,282 +1897,290 @@
       "../../packages/portal-mojo/src/admin/fleet/CapacityProgress.tsx"
     ]
   },
-  "_FormFields-D2Yp3fOw.js": {
-    "file": "assets/FormFields-D2Yp3fOw.js",
+  "_FormFields-B1wGhG2X.js": {
+    "file": "assets/FormFields-B1wGhG2X.js",
     "name": "FormFields",
     "imports": [
       "index.html",
-      "_schema-form-core-T-e16mwN.js"
+      "_schema-form-core-DElDX18M.js"
     ]
   },
-  "_FormView-eQg1J243.js": {
-    "file": "assets/FormView-eQg1J243.js",
+  "_FormView-Ct1Fu2mJ.js": {
+    "file": "assets/FormView-Ct1Fu2mJ.js",
     "name": "FormView",
     "imports": [
       "index.html",
-      "_schema-form-core-T-e16mwN.js",
-      "_Tabs-C385fe7r.js",
-      "_field-registry-CQ1uF9vQ.js"
+      "_schema-form-core-DElDX18M.js",
+      "_Tabs-BffFS_Yb.js",
+      "_field-registry-BCYupMqr.js"
     ]
   },
-  "_FormWizard-CYOK8mpR.js": {
-    "file": "assets/FormWizard-CYOK8mpR.js",
+  "_FormWizard-B15k6cbN.js": {
+    "file": "assets/FormWizard-B15k6cbN.js",
     "name": "FormWizard",
     "imports": [
       "index.html",
-      "_schema-form-core-T-e16mwN.js",
-      "_Tabs-C385fe7r.js"
+      "_schema-form-core-DElDX18M.js",
+      "_Tabs-BffFS_Yb.js"
     ]
   },
-  "_GeoIpDossier-DUbzbCcn.js": {
-    "file": "assets/GeoIpDossier-DUbzbCcn.js",
+  "_GeoIpDossier-s3YGz9mY.js": {
+    "file": "assets/GeoIpDossier-s3YGz9mY.js",
     "name": "GeoIpDossier",
     "imports": [
       "index.html",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_use-world-land-BRQlDErV.js",
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_use-world-land-D1XzZkq4.js",
       "_countryCentroids-CiPWDXva.js",
-      "_models-BAmM2vSL.js"
+      "_models-BGDWprHK.js"
     ]
   },
-  "_HandlerChainBuilder-B8lO5h6x.js": {
-    "file": "assets/HandlerChainBuilder-B8lO5h6x.js",
+  "_HandlerChainBuilder-BKB0oii8.js": {
+    "file": "assets/HandlerChainBuilder-BKB0oii8.js",
     "name": "HandlerChainBuilder",
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js"
+      "_field-registry-BCYupMqr.js"
     ]
   },
-  "_IPSetEditor-2FNSUm3W.js": {
-    "file": "assets/IPSetEditor-2FNSUm3W.js",
+  "_IPSetEditor-2v65AzI3.js": {
+    "file": "assets/IPSetEditor-2v65AzI3.js",
     "name": "IPSetEditor",
     "imports": [
       "index.html",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
       "_countryCentroids-CiPWDXva.js",
-      "_models-Bih62Fi5.js"
+      "_models-Dxfu1f-1.js"
     ]
   },
-  "_KPITile-Hepd5EEN.js": {
-    "file": "assets/KPITile-Hepd5EEN.js",
+  "_KPITile-DpFK0jG1.js": {
+    "file": "assets/KPITile-DpFK0jG1.js",
     "name": "KPITile",
     "imports": [
       "index.html",
-      "_MiniChart-DsjZMC4x.js",
-      "_MetricsChart-CvLUJWhJ.js"
+      "_MiniChart-CLpw6365.js",
+      "_MetricsChart-DRVmcBlb.js"
     ]
   },
-  "_KnownFieldsCard-drwBENTb.js": {
-    "file": "assets/KnownFieldsCard-drwBENTb.js",
+  "_KnownFieldsCard-CLHimxFo.js": {
+    "file": "assets/KnownFieldsCard-CLHimxFo.js",
     "name": "KnownFieldsCard",
     "imports": [
       "index.html",
-      "_safe-node-Itn8a5Ge.js"
+      "_safe-node-CnRddkHE.js"
     ]
   },
-  "_LoginLocationMap-U974vc3h.js": {
-    "file": "assets/LoginLocationMap-U974vc3h.js",
+  "_LoginLocationMap-s_DiF2uB.js": {
+    "file": "assets/LoginLocationMap-s_DiF2uB.js",
     "name": "LoginLocationMap",
     "imports": [
       "index.html",
-      "_use-world-land-BRQlDErV.js",
+      "_use-world-land-D1XzZkq4.js",
       "_countryCentroids-CiPWDXva.js",
-      "_field-registry-CQ1uF9vQ.js"
+      "_field-registry-BCYupMqr.js"
     ]
   },
-  "_MemberDetail-Cbzf8xQG.js": {
-    "file": "assets/MemberDetail-Cbzf8xQG.js",
+  "_MemberDetail-CsknuRcQ.js": {
+    "file": "assets/MemberDetail-CsknuRcQ.js",
     "name": "MemberDetail",
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_guardrail-C13Kqskf.js",
-      "_DataView-BWhOe5d2.js",
-      "_ui-CJ60VOat.js",
-      "_FormView-eQg1J243.js",
-      "_DetailView-KII3WZjA.js",
-      "_ModelTable-BRlPRgrF.js",
+      "_field-registry-BCYupMqr.js",
+      "_FormFields-B1wGhG2X.js",
+      "_guardrail-BCZVBxCA.js",
+      "_DataView-Dx1pQnGY.js",
+      "_ui-yoqpHd4r.js",
+      "_FormView-Ct1Fu2mJ.js",
+      "_DetailView-DzIL_zFp.js",
+      "_ModelTable-CdwN4QVp.js",
       "_countryCentroids-CiPWDXva.js"
     ]
   },
-  "_MetricsChart-CvLUJWhJ.js": {
-    "file": "assets/MetricsChart-CvLUJWhJ.js",
+  "_MetricsChart-DRVmcBlb.js": {
+    "file": "assets/MetricsChart-DRVmcBlb.js",
     "name": "MetricsChart",
     "imports": [
       "index.html",
-      "_DateRangePicker-C1qKU0gW.js"
+      "_DateRangePicker-KRtXTeCC.js"
     ]
   },
-  "_MetricsMiniWidget-BUvs3Vdy.js": {
-    "file": "assets/MetricsMiniWidget-BUvs3Vdy.js",
+  "_MetricsMiniWidget-Bx06kTV6.js": {
+    "file": "assets/MetricsMiniWidget-Bx06kTV6.js",
     "name": "MetricsMiniWidget",
     "imports": [
       "index.html",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_MetricsChart-CvLUJWhJ.js",
-      "_MiniChart-DsjZMC4x.js"
+      "_DateRangePicker-KRtXTeCC.js",
+      "_CollectionSelect-Bj9siVKv.js",
+      "_MetricsChart-DRVmcBlb.js",
+      "_MiniChart-CLpw6365.js"
     ]
   },
-  "_MiniChart-DsjZMC4x.js": {
-    "file": "assets/MiniChart-DsjZMC4x.js",
+  "_MiniChart-CLpw6365.js": {
+    "file": "assets/MiniChart-CLpw6365.js",
     "name": "MiniChart",
     "imports": [
       "index.html",
-      "_MetricsChart-CvLUJWhJ.js"
+      "_MetricsChart-DRVmcBlb.js"
     ]
   },
-  "_ModelTable-BRlPRgrF.js": {
-    "file": "assets/ModelTable-BRlPRgrF.js",
+  "_ModelTable-CdwN4QVp.js": {
+    "file": "assets/ModelTable-CdwN4QVp.js",
     "name": "ModelTable",
     "imports": [
       "index.html",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_safe-node-Itn8a5Ge.js"
+      "_DateRangePicker-KRtXTeCC.js",
+      "_safe-node-CnRddkHE.js"
     ]
   },
-  "_NotificationPreferences-B_hKJ0Ct.js": {
-    "file": "assets/NotificationPreferences-B_hKJ0Ct.js",
+  "_NotificationPreferences-e5-TFM7m.js": {
+    "file": "assets/NotificationPreferences-e5-TFM7m.js",
     "name": "NotificationPreferences",
     "imports": [
       "index.html",
-      "_ui-CJ60VOat.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_DetailView-KII3WZjA.js"
+      "_ui-yoqpHd4r.js",
+      "_FormFields-B1wGhG2X.js",
+      "_field-registry-BCYupMqr.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_DetailView-DzIL_zFp.js"
     ]
   },
-  "_OperationsHelp-CzjPmDjF.js": {
-    "file": "assets/OperationsHelp-CzjPmDjF.js",
+  "_OperationsHelp-DF4igLgJ.js": {
+    "file": "assets/OperationsHelp-DF4igLgJ.js",
     "name": "OperationsHelp",
     "imports": [
       "index.html"
     ]
   },
-  "_RunnerDetail-BCbKW5dS.js": {
-    "file": "assets/RunnerDetail-BCbKW5dS.js",
+  "_RunnerDetail-Bgm8odGe.js": {
+    "file": "assets/RunnerDetail-Bgm8odGe.js",
     "name": "RunnerDetail",
     "imports": [
       "index.html",
-      "_armed-button-Cpb7n_0m.js",
-      "_StatusPanel-BRwMPPnQ.js",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_DataView-BWhOe5d2.js",
-      "_ui-CJ60VOat.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js",
-      "_queries-DbNSHruI.js"
+      "_armed-button-CE5GQ6kb.js",
+      "_StatusPanel-KBCL8ref.js",
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_DataView-Dx1pQnGY.js",
+      "_ui-yoqpHd4r.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js",
+      "_queries-BjTYpFNx.js"
     ]
   },
-  "_SandboxedEmailPreview-DsnJ8VNc.js": {
-    "file": "assets/SandboxedEmailPreview-DsnJ8VNc.js",
+  "_SandboxedEmailPreview-CUckOwBf.js": {
+    "file": "assets/SandboxedEmailPreview-CUckOwBf.js",
     "name": "SandboxedEmailPreview",
     "imports": [
       "index.html"
     ]
   },
-  "_StatusPanel-BRwMPPnQ.js": {
-    "file": "assets/StatusPanel-BRwMPPnQ.js",
+  "_Statements-BMc6L56a.js": {
+    "file": "assets/Statements-BMc6L56a.js",
+    "name": "Statements",
+    "imports": [
+      "index.html",
+      "_field-registry-BCYupMqr.js"
+    ]
+  },
+  "_StatusPanel-KBCL8ref.js": {
+    "file": "assets/StatusPanel-KBCL8ref.js",
     "name": "StatusPanel",
     "imports": [
       "index.html"
     ]
   },
-  "_Tabs-C385fe7r.js": {
-    "file": "assets/Tabs-C385fe7r.js",
+  "_Tabs-BffFS_Yb.js": {
+    "file": "assets/Tabs-BffFS_Yb.js",
     "name": "Tabs",
     "imports": [
       "index.html"
     ]
   },
-  "_Timeline-CLqLBRC4.js": {
-    "file": "assets/Timeline-CLqLBRC4.js",
+  "_Timeline-CG8fEhYU.js": {
+    "file": "assets/Timeline-CG8fEhYU.js",
     "name": "Timeline",
     "imports": [
       "index.html",
-      "_StatusPanel-BRwMPPnQ.js"
+      "_StatusPanel-KBCL8ref.js"
     ]
   },
-  "_UploadQueue-BzemwSRM.js": {
-    "file": "assets/UploadQueue-BzemwSRM.js",
+  "_UploadQueue-KktmXLMg.js": {
+    "file": "assets/UploadQueue-KktmXLMg.js",
     "name": "UploadQueue",
     "imports": [
       "index.html"
     ]
   },
-  "_UserDetail-BU88XXCh.js": {
-    "file": "assets/UserDetail-BU88XXCh.js",
+  "_UserDetail-C_oVjrnk.js": {
+    "file": "assets/UserDetail-C_oVjrnk.js",
     "name": "UserDetail",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js",
-      "_FormView-eQg1J243.js",
-      "_DetailView-KII3WZjA.js",
+      "_field-registry-BCYupMqr.js",
+      "_FormView-Ct1Fu2mJ.js",
+      "_DetailView-DzIL_zFp.js",
       "_countryCentroids-CiPWDXva.js",
-      "_secret-dialog-BqKuXLNV.js",
-      "_password-Df7pMyN7.js",
-      "_FormFields-D2Yp3fOw.js",
-      "_NotificationPreferences-B_hKJ0Ct.js",
-      "_ui-CJ60VOat.js",
-      "_models-BAmM2vSL.js",
+      "_secret-dialog-B9xBqPD6.js",
+      "_password-CjEMFazU.js",
+      "_FormFields-B1wGhG2X.js",
+      "_NotificationPreferences-e5-TFM7m.js",
+      "_ui-yoqpHd4r.js",
+      "_models-BGDWprHK.js",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventsPage.tsx",
       "../../packages/portal-mojo/src/admin/security/devices/UserDeviceDetail.tsx",
-      "_LoginLocationMap-U974vc3h.js",
+      "_LoginLocationMap-s_DiF2uB.js",
       "../../packages/portal-mojo/src/admin/security/devices/LoginEventDetail.tsx",
-      "_DataView-BWhOe5d2.js",
-      "_guardrail-C13Kqskf.js",
-      "_Timeline-CLqLBRC4.js",
-      "_armed-button-Cpb7n_0m.js"
+      "_DataView-Dx1pQnGY.js",
+      "_guardrail-BCZVBxCA.js",
+      "_Timeline-CG8fEhYU.js",
+      "_armed-button-CE5GQ6kb.js"
     ]
   },
   "_access-PXF--cFa.js": {
     "file": "assets/access-PXF--cFa.js",
     "name": "access"
   },
-  "_api-BIFjb0oM.js": {
-    "file": "assets/api-BIFjb0oM.js",
+  "_api-8IFsYB0Z.js": {
+    "file": "assets/api-8IFsYB0Z.js",
     "name": "api",
     "isDynamicEntry": true,
     "imports": [
       "index.html"
     ]
   },
-  "_api-BVFWkjgk.js": {
-    "file": "assets/api-BVFWkjgk.js",
+  "_api-CMwx9BfG.js": {
+    "file": "assets/api-CMwx9BfG.js",
     "name": "api",
     "imports": [
       "index.html"
     ]
   },
-  "_api-BxOkiGSj.js": {
-    "file": "assets/api-BxOkiGSj.js",
+  "_api-D_nqQ9Z3.js": {
+    "file": "assets/api-D_nqQ9Z3.js",
     "name": "api",
     "imports": [
       "index.html",
-      "_UploadQueue-BzemwSRM.js"
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
-  "_api-fT9A7zz6.js": {
-    "file": "assets/api-fT9A7zz6.js",
+  "_api-Dwtzzq82.js": {
+    "file": "assets/api-Dwtzzq82.js",
     "name": "api",
     "imports": [
       "index.html",
-      "_models-Dw8frxv7.js"
+      "_models-DlS5_dX5.js"
     ]
   },
-  "_armed-button-Cpb7n_0m.js": {
-    "file": "assets/armed-button-Cpb7n_0m.js",
+  "_armed-button-CE5GQ6kb.js": {
+    "file": "assets/armed-button-CE5GQ6kb.js",
     "name": "armed-button",
     "imports": [
       "index.html"
@@ -2129,19 +2190,19 @@
     "file": "assets/countryCentroids-CiPWDXva.js",
     "name": "countryCentroids"
   },
-  "_data-Bl3FzE6B.js": {
-    "file": "assets/data-Bl3FzE6B.js",
-    "name": "data"
-  },
-  "_data-BvGEDfKI.js": {
-    "file": "assets/data-BvGEDfKI.js",
+  "_data-B8xBUyh9.js": {
+    "file": "assets/data-B8xBUyh9.js",
     "name": "data",
     "imports": [
       "index.html"
     ]
   },
-  "_domain-authority-CoI0j489.js": {
-    "file": "assets/domain-authority-CoI0j489.js",
+  "_data-Bl3FzE6B.js": {
+    "file": "assets/data-Bl3FzE6B.js",
+    "name": "data"
+  },
+  "_domain-authority-uij_maTF.js": {
+    "file": "assets/domain-authority-uij_maTF.js",
     "name": "domain-authority",
     "imports": [
       "index.html"
@@ -2151,136 +2212,145 @@
     "file": "assets/domain-navigation-DAEfrDF3.js",
     "name": "domain-navigation"
   },
-  "_field-registry-CQ1uF9vQ.js": {
-    "file": "assets/field-registry-CQ1uF9vQ.js",
+  "_field-registry-BCYupMqr.js": {
+    "file": "assets/field-registry-BCYupMqr.js",
     "name": "field-registry",
     "imports": [
       "index.html",
-      "_CollectionSelect-BKxA9Zeo.js",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_UploadQueue-BzemwSRM.js"
+      "_CollectionSelect-Bj9siVKv.js",
+      "_DateRangePicker-KRtXTeCC.js",
+      "_UploadQueue-KktmXLMg.js"
     ]
   },
   "_file-renditions-BBuFZJ24.js": {
     "file": "assets/file-renditions-BBuFZJ24.js",
     "name": "file-renditions"
   },
-  "_forensics-oCr_zobz.js": {
-    "file": "assets/forensics-oCr_zobz.js",
+  "_forensics-BnI3ZjAn.js": {
+    "file": "assets/forensics-BnI3ZjAn.js",
     "name": "forensics",
     "imports": [
       "index.html",
-      "_KnownFieldsCard-drwBENTb.js",
-      "_field-registry-CQ1uF9vQ.js",
-      "_DetailView-KII3WZjA.js"
+      "_KnownFieldsCard-CLHimxFo.js",
+      "_field-registry-BCYupMqr.js",
+      "_DetailView-DzIL_zFp.js"
     ]
   },
-  "_grouping-DpMiZd1w.js": {
-    "file": "assets/grouping-DpMiZd1w.js",
+  "_grouping-DQyAI1ol.js": {
+    "file": "assets/grouping-DQyAI1ol.js",
     "name": "grouping",
     "imports": [
       "index.html"
     ]
   },
-  "_guardrail-C13Kqskf.js": {
-    "file": "assets/guardrail-C13Kqskf.js",
+  "_guardrail-BCZVBxCA.js": {
+    "file": "assets/guardrail-BCZVBxCA.js",
     "name": "guardrail",
     "imports": [
       "index.html"
     ]
   },
-  "_launchers-DejINADU.js": {
-    "file": "assets/launchers-DejINADU.js",
+  "_launchers-CRfCmr8e.js": {
+    "file": "assets/launchers-CRfCmr8e.js",
     "name": "launchers",
     "imports": [
       "index.html",
-      "_api-BxOkiGSj.js"
+      "_api-D_nqQ9Z3.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/assistant/AssistantPanel.tsx"
     ]
   },
-  "_models-BAmM2vSL.js": {
-    "file": "assets/models-BAmM2vSL.js",
+  "_models-BGDWprHK.js": {
+    "file": "assets/models-BGDWprHK.js",
     "name": "models",
     "imports": [
       "index.html",
-      "_field-registry-CQ1uF9vQ.js"
+      "_field-registry-BCYupMqr.js"
     ],
     "dynamicImports": [
       "../../packages/portal-mojo/src/admin/incidents/IncidentDetail.tsx",
       "../../packages/portal-mojo/src/admin/incidents/EventDetail.tsx"
     ]
   },
-  "_models-Bih62Fi5.js": {
-    "file": "assets/models-Bih62Fi5.js",
+  "_models-BolucQfe.js": {
+    "file": "assets/models-BolucQfe.js",
+    "name": "models",
+    "imports": [
+      "index.html"
+    ]
+  },
+  "_models-DlS5_dX5.js": {
+    "file": "assets/models-DlS5_dX5.js",
+    "name": "models",
+    "imports": [
+      "index.html"
+    ]
+  },
+  "_models-Dxfu1f-1.js": {
+    "file": "assets/models-Dxfu1f-1.js",
     "name": "models",
     "imports": [
       "index.html",
       "_countryCentroids-CiPWDXva.js"
     ]
   },
-  "_models-CTTS00bM.js": {
-    "file": "assets/models-CTTS00bM.js",
+  "_models-OBNqvgvj.js": {
+    "file": "assets/models-OBNqvgvj.js",
     "name": "models",
     "imports": [
-      "index.html"
+      "index.html",
+      "_field-registry-BCYupMqr.js",
+      "_countryCentroids-CiPWDXva.js"
     ]
   },
-  "_models-Dw8frxv7.js": {
-    "file": "assets/models-Dw8frxv7.js",
-    "name": "models",
-    "imports": [
-      "index.html"
-    ]
-  },
-  "_operator-destinations-C_cUyiix.js": {
-    "file": "assets/operator-destinations-C_cUyiix.js",
+  "_operator-destinations-B6d9fuXR.js": {
+    "file": "assets/operator-destinations-B6d9fuXR.js",
     "name": "operator-destinations",
     "imports": [
       "index.html",
-      "_shared-validation-data-C_irDK2w.js"
+      "_shared-validation-data-Bk5A72oX.js"
     ]
   },
-  "_password-Df7pMyN7.js": {
-    "file": "assets/password-Df7pMyN7.js",
+  "_password-CjEMFazU.js": {
+    "file": "assets/password-CjEMFazU.js",
     "name": "password",
     "imports": [
       "index.html"
     ]
   },
-  "_queries-DbNSHruI.js": {
-    "file": "assets/queries-DbNSHruI.js",
+  "_queries-BjTYpFNx.js": {
+    "file": "assets/queries-BjTYpFNx.js",
     "name": "queries",
     "imports": [
       "index.html"
     ]
   },
-  "_safe-node-Itn8a5Ge.js": {
-    "file": "assets/safe-node-Itn8a5Ge.js",
+  "_safe-node-CnRddkHE.js": {
+    "file": "assets/safe-node-CnRddkHE.js",
     "name": "safe-node",
     "imports": [
       "index.html"
     ]
   },
-  "_schema-form-core-T-e16mwN.js": {
-    "file": "assets/schema-form-core-T-e16mwN.js",
+  "_schema-form-core-DElDX18M.js": {
+    "file": "assets/schema-form-core-DElDX18M.js",
     "name": "schema-form-core",
     "imports": [
       "index.html",
-      "_DateRangePicker-C1qKU0gW.js",
-      "_field-registry-CQ1uF9vQ.js"
+      "_DateRangePicker-KRtXTeCC.js",
+      "_field-registry-BCYupMqr.js"
     ]
   },
-  "_secret-dialog-BqKuXLNV.js": {
-    "file": "assets/secret-dialog-BqKuXLNV.js",
+  "_secret-dialog-B9xBqPD6.js": {
+    "file": "assets/secret-dialog-B9xBqPD6.js",
     "name": "secret-dialog",
     "imports": [
       "index.html"
     ]
   },
-  "_shared-validation-data-C_irDK2w.js": {
-    "file": "assets/shared-validation-data-C_irDK2w.js",
+  "_shared-validation-data-Bk5A72oX.js": {
+    "file": "assets/shared-validation-data-Bk5A72oX.js",
     "name": "shared-validation-data",
     "imports": [
       "index.html"
@@ -2290,24 +2360,28 @@
     "file": "assets/standalone-data-BxW4NNvp.js",
     "name": "standalone-data"
   },
-  "_streaming-Cih0mVn7.js": {
-    "file": "assets/streaming-Cih0mVn7.js",
+  "_storage-navigation-Cr2phUjK.js": {
+    "file": "assets/storage-navigation-Cr2phUjK.js",
+    "name": "storage-navigation"
+  },
+  "_streaming-Dra4c_9d.js": {
+    "file": "assets/streaming-Dra4c_9d.js",
     "name": "streaming",
     "imports": [
       "index.html",
-      "_api-BxOkiGSj.js",
-      "_models-CTTS00bM.js"
+      "_api-D_nqQ9Z3.js",
+      "_models-BolucQfe.js"
     ]
   },
-  "_ui-CJ60VOat.js": {
-    "file": "assets/ui-CJ60VOat.js",
+  "_ui-yoqpHd4r.js": {
+    "file": "assets/ui-yoqpHd4r.js",
     "name": "ui",
     "imports": [
       "index.html"
     ]
   },
-  "_use-world-land-BRQlDErV.js": {
-    "file": "assets/use-world-land-BRQlDErV.js",
+  "_use-world-land-D1XzZkq4.js": {
+    "file": "assets/use-world-land-D1XzZkq4.js",
     "name": "use-world-land",
     "imports": [
       "index.html",
@@ -2318,17 +2392,18 @@
     ]
   },
   "index.html": {
-    "file": "assets/index-CneonEJk.js",
+    "file": "assets/index-CC7_C96M.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
     "dynamicImports": [
-      "_api-BIFjb0oM.js",
+      "_api-8IFsYB0Z.js",
       "../../packages/portal-mojo/src/admin/dashboard/AdminDashboardPage.tsx",
       "../../packages/portal-mojo/src/admin/monitoring/LogsPage.tsx",
       "../../packages/portal-mojo/src/admin/monitoring/MetricsExplorerPage.tsx",
       "../../packages/portal-mojo/src/admin/monitoring/MetricsPermissionsPage.tsx",
-      "_CloudWatchDashboardPage-WeojbyRi.js",
+      "_CloudWatchDashboardPage-C2yNaO9X.js",
+      "../../packages/portal-mojo/src/admin/aws-costs/AwsCostsPage.tsx",
       "../../packages/portal-mojo/src/admin/identity/users/UsersPage.tsx",
       "../../packages/portal-mojo/src/admin/identity/members/MembersPage.tsx",
       "../../packages/portal-mojo/src/admin/credentials/group-api-keys.tsx",
@@ -2342,7 +2417,7 @@
       "../../packages/portal-mojo/src/admin/jobs/JobRunnersPage.tsx",
       "../../packages/portal-mojo/src/admin/jobs/JobsTablePage.tsx",
       "../../packages/portal-mojo/src/admin/jobs/ScheduledTasksPage.tsx",
-      "_DeploymentsPage-YxkD5XPc.js",
+      "_DeploymentsPage-nIw2Eg5N.js",
       "../../packages/portal-mojo/src/admin/maintenance/MaintenancePage.tsx",
       "../../packages/portal-mojo/src/admin/geolocation/GeoLocationPage.tsx",
       "../../packages/portal-mojo/src/admin/incidents/IncidentsPage.tsx",
@@ -2369,6 +2444,8 @@
       "../../packages/portal-mojo/src/admin/storage/BucketsPage.tsx",
       "../../packages/portal-mojo/src/admin/storage/BackendsPage.tsx",
       "../../packages/portal-mojo/src/admin/storage/FilesPage.tsx",
+      "../../packages/portal-mojo/src/admin/storage/MediaProjectsPage.tsx",
+      "../../packages/portal-mojo/src/admin/storage/FileTagsPage.tsx",
       "../../packages/portal-mojo/src/admin/storage/MediaRenderingPage.tsx",
       "../../packages/portal-mojo/src/admin/edge/VhostsPage.tsx",
       "../../packages/portal-mojo/src/admin/edge/UpstreamsPage.tsx",
@@ -2395,7 +2472,7 @@
       "src/pages/auth/MagicPage.tsx"
     ],
     "css": [
-      "assets/index-C3eeyTKd.css"
+      "assets/index-CfZGyqWb.css"
     ],
     "assets": [
       "assets/bootstrap-icons-mSm7cUeB.woff2",
@@ -2403,7 +2480,7 @@
     ]
   },
   "src/pages/auth/ForgotPage.tsx": {
-    "file": "assets/ForgotPage-BD1RcjUy.js",
+    "file": "assets/ForgotPage-C1us6wTy.js",
     "name": "ForgotPage",
     "src": "src/pages/auth/ForgotPage.tsx",
     "isDynamicEntry": true,
@@ -2412,7 +2489,7 @@
     ]
   },
   "src/pages/auth/FreshAuthDialog.tsx": {
-    "file": "assets/FreshAuthDialog-C29TJ4kk.js",
+    "file": "assets/FreshAuthDialog-DjECv_hT.js",
     "name": "FreshAuthDialog",
     "src": "src/pages/auth/FreshAuthDialog.tsx",
     "isDynamicEntry": true,
@@ -2424,7 +2501,7 @@
     ]
   },
   "src/pages/auth/LoginPage.tsx": {
-    "file": "assets/LoginPage-DNP2ki3X.js",
+    "file": "assets/LoginPage-CYu6C7vJ.js",
     "name": "LoginPage",
     "src": "src/pages/auth/LoginPage.tsx",
     "isDynamicEntry": true,
@@ -2434,7 +2511,7 @@
     ]
   },
   "src/pages/auth/MagicPage.tsx": {
-    "file": "assets/MagicPage-BvSvxpTq.js",
+    "file": "assets/MagicPage-BC7cj8X4.js",
     "name": "MagicPage",
     "src": "src/pages/auth/MagicPage.tsx",
     "isDynamicEntry": true,
@@ -2443,7 +2520,7 @@
     ]
   },
   "src/pages/auth/MfaPanel.tsx": {
-    "file": "assets/MfaPanel-CaGQu0z9.js",
+    "file": "assets/MfaPanel-C8TtBne9.js",
     "name": "MfaPanel",
     "src": "src/pages/auth/MfaPanel.tsx",
     "isDynamicEntry": true,
@@ -2452,13 +2529,13 @@
     ]
   },
   "src/pages/auth/ResetPage.tsx": {
-    "file": "assets/ResetPage-BaM4uLqB.js",
+    "file": "assets/ResetPage-DcfV2F59.js",
     "name": "ResetPage",
     "src": "src/pages/auth/ResetPage.tsx",
     "isDynamicEntry": true,
     "imports": [
       "index.html",
-      "_password-Df7pMyN7.js"
+      "_password-CjEMFazU.js"
     ]
   }
 }

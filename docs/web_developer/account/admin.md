@@ -1,12 +1,12 @@
 # Packaged Admin Security client
 
-The packaged Portal is **portal-mojo 0.2.28**, source revision
-`048bcb4c0fcd23b12fac30b6a39d94e10fc3d360` (tag `v0.2.28`). It is a clean canonical
+The packaged Portal is **portal-mojo 0.2.35**, source revision
+`7845589d3ce082f611fb028e7e48f2069c148a80` (tag `v0.2.35`). It is a clean canonical
 macOS arm64 build with Node **24.21.0** and npm **11.19.0**.
 
-- Manifest SHA-256: `accac872f377e101b14a7cc43c193c7ac18f52fc81291862241a315c3a7e78ff`
-- Lockfile SHA-256: `3070ebeb9fd688f0e9a3441de7000d54ae97689c5957cac3bfcd45976659fe94`
-- Inventory: 161 files
+- Manifest SHA-256: `5e604513ed55b70439f2cd489600fb65092b8f28ada6d89475196c3f5cf62d7a`
+- Lockfile SHA-256: `59af1740740fdf467a4e71063d8873d014d3ee7be511d7baf3ca65751a9f1c86`
+- Inventory: 168 files
 
 See [the packaging guide](../../django_developer/account/admin.md) for the
 platform-bound reproducibility proof and offline replacement procedure.

@@ -1,0 +1,1 @@
+import{g as t,aW as n,cn as o,bi as r,e3 as h}from"./index-CC7_C96M.js";const a=()=>`${t().uid}:${n()}`;async function S(e,i=!1){if(a()!==e||!t().authenticated)throw new Error("Session changed. Reopen this task.");const s=await o("/api/user","me");if(a()!==e||!r(s,h,null)||i&&s.is_superuser!==!0)throw new Error("DNS authority changed. Reopen this task.")}export{a as d,S as r};

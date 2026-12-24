@@ -13,7 +13,7 @@ origin. Django ships the exact compiled artifact and needs no frontend build.
 For the pinned manifest hash, ownership, offline recovery and archive proof,
 see [the backend packaging guide](../../django_developer/account/admin.md).
 
-The bundled release is **portal-mojo 0.2.28**. A request that returns HTTP 440
+The bundled release is **portal-mojo 0.2.35**. A request that returns HTTP 440
 `reauth_required` opens an in-place **Confirm it's you** modal that offers only
 the account's own methods (passkey, password, active sign-in providers). Provider
 and sign-in-page confirmation run the hosted `/auth?force_reauth=1` page in a

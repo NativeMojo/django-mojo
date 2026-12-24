@@ -16,19 +16,18 @@ Compiled assets use a relative base; Portal API requests always use same-origin
 
 ## Pinned identity and offline replacement
 
-The current artifact is portal-mojo **0.2.28**, source revision
-`048bcb4c0fcd23b12fac30b6a39d94e10fc3d360` (tag `v0.2.28`),
+The current artifact is portal-mojo **0.2.35**, source revision
+`7845589d3ce082f611fb028e7e48f2069c148a80` (tag `v0.2.35`),
 built clean with Node **24.21.0** / npm **11.19.0** and lockfile SHA-256
-`3070ebeb9fd688f0e9a3441de7000d54ae97689c5957cac3bfcd45976659fe94`.
-Its 161-file inventory includes the Vite manifest and lazy chunks.
+`59af1740740fdf467a4e71063d8873d014d3ee7be511d7baf3ca65751a9f1c86`.
+Its 168-file inventory includes the Vite manifest and lazy chunks.
 The identity is the SHA-256 of the exact `admin-artifact.json` bytes:
 
-`accac872f377e101b14a7cc43c193c7ac18f52fc81291862241a315c3a7e78ff`
+`5e604513ed55b70439f2cd489600fb65092b8f28ada6d89475196c3f5cf62d7a`
 
 This is the canonical `npm run build:admin -- --canonical` output of tag
-`v0.2.28`, built locally on macOS arm64. Two fresh clean builds produced
-byte-identical manifest identities and inventories, and the vendor tool checked
-the copy against that digest. The runtime pin is
+`v0.2.35`, built locally on macOS arm64. The vendor tool checked the copy
+against that digest. The runtime pin is
 `services/admin_artifact.PINNED_MANIFEST_SHA256`.
 portal-mojo promises identical bytes on one platform only, so another platform's
 build of the same revision may carry a different hash.
@@ -40,7 +39,7 @@ Stop processes serving/importing the checkout before replacing the artifact:
 ```bash
 uv run python scripts/vendor_admin_portal.py \
   --source /absolute/path/to/verified/dist/admin \
-  --expected-manifest-sha256 accac872f377e101b14a7cc43c193c7ac18f52fc81291862241a315c3a7e78ff
+  --expected-manifest-sha256 5e604513ed55b70439f2cd489600fb65092b8f28ada6d89475196c3f5cf62d7a
 uv run python scripts/vendor_admin_portal.py --check
 ```
 
@@ -66,6 +65,21 @@ startup and delivers only its validated allowlist. Provenance and
 `.vite/manifest.json` ship in the package but return HTTP 404.
 
 ## Included Portal behavior
+
+Portal 0.2.29–0.2.35, included in this build:
+
+- add **AWS costs** under Observability, for a global `manage_aws` holder: this
+  month, the projection, last month, each service and a printable statement for
+  every finished month. It shows what the server saved and stays empty until
+  [the daily read](../aws/costs.md) is on;
+- show, edit, filter and manage file tags in **Storage**;
+- add **Media projects** under Storage;
+- read dates and times sent as ISO text or as epoch numbers, and say when one is
+  missing.
+
+This build has no billing pages. portal-mojo exports them
+(`portal-mojo/admin/billing`, `portal-mojo/billing`) for projects that build
+their own portal.
 
 Portal 0.2.28 confirms a sensitive action **in place**. When an endpoint
 returns HTTP 440 `reauth_required`, a **Confirm it's you** modal opens over the
