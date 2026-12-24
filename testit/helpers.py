@@ -295,8 +295,10 @@ def _run_unit(func, name, *args, **kwargs):
 _ACTIVE_TESTS = {}
 _ACTIVE_LOCK = threading.Lock()
 
-# When a test or setup last started, or a file last ended, on any thread.
-_last_progress = time.monotonic()
+# When a test or setup last started, or a file last ended, on any thread. None
+# until this process runs its first file: a project may run every file in worker
+# processes of its own, and then this one cannot see them move.
+_last_progress = None
 
 
 def note_progress():
@@ -305,7 +307,8 @@ def note_progress():
 
 
 def seconds_since_progress():
-    return time.monotonic() - _last_progress
+    """None while no test file has run in this process."""
+    return None if _last_progress is None else time.monotonic() - _last_progress
 
 
 def _set_active_test(key):

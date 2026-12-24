@@ -591,7 +591,6 @@ class _RunWatchdog(threading.Thread):
         self._dumped = set()
 
     def run(self):
-        helpers.note_progress()
         while not self._finished.wait(self.poll):
             try:
                 for key, age in helpers.active_test_ages():
@@ -601,12 +600,18 @@ class _RunWatchdog(threading.Thread):
             except Exception:
                 pass
             idle = helpers.seconds_since_progress()
-            if self.stall_limit and idle >= self.stall_limit and not self._finished.is_set():
+            if (self.stall_limit and idle is not None and idle >= self.stall_limit
+                    and not self._finished.is_set()):
                 self.on_stall(idle)
                 return
 
     def stop(self):
         self._finished.set()
+
+
+# The name before 1.45.0. Projects that run tests in worker processes of their
+# own start one in each worker.
+_SlowTestWatchdog = _RunWatchdog
 
 
 def _print_budget_violations(opts, violations):

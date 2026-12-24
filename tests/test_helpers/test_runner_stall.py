@@ -61,13 +61,28 @@ runner.claim_run(argv)
 runner.main(runner.setup_parser(argv))
 '''
 
+# Maestro runs its test files in worker processes of its own: it replaces
+# `_run_module_in_thread`, and this process only waits. The wait here outlasts
+# the limit, and no test file has started in this process by then.
+OWN_WORKERS = LAUNCHER.replace("argv = [", '''
+import time
+run_here = runner._run_module_in_thread
+def dispatch(opts, record, tracker):
+    watch = runner._SlowTestWatchdog(runner._slow_dump_threshold())
+    watch.start()
+    time.sleep(4)
+    watch.stop()
+    return run_here(opts, record, tracker)
+runner._run_module_in_thread = dispatch
+argv = [''', 1)
+
 
 def _repo_root():
     import testit
     return os.path.dirname(os.path.dirname(os.path.abspath(testit.__file__)))
 
 
-def _run_project(root, packages, **env):
+def _run_project(root, packages, script=LAUNCHER, **env):
     """Run the runner over `packages` ({name: test source}) in a temp project.
     Returns (completed process, report, var root)."""
     for name in ("mojo", "testit"):
@@ -82,7 +97,7 @@ def _run_project(root, packages, **env):
             fh.write(source)
     launcher = os.path.join(root, "launch.py")
     with open(launcher, "w") as fh:
-        fh.write(LAUNCHER)
+        fh.write(script)
     child_env = {key: value for key, value in os.environ.items()
                  if key != "DJANGO_SETTINGS_MODULE"}
     child_env.update(env)
@@ -137,3 +152,15 @@ def test_finished_worker_is_not_slow(opts):
             log = fh.read()
         assert "SLOW TEST" in log and "in test_takes_a_while" in log, \
             f"testit.log must hold the slow test's stacks, got {log[-1000:]}"
+
+
+@th.unit_test("a run whose tests run in a project's own worker processes is not stuck")
+def test_own_workers_are_not_a_stall(opts):
+    with tempfile.TemporaryDirectory() as root:
+        proc, report, _var_root = _run_project(
+            root, {"test_one": QUICK, "test_two": QUICK}, script=OWN_WORKERS,
+            TESTIT_STALL_SECS="2", TESTIT_SLOW_DUMP_SECS="30")
+        output = proc.stdout + proc.stderr
+        assert proc.returncode == 0 and report["status"] == "passed", \
+            f"the run must pass, got rc={proc.returncode} {report.get('reasons')}: {output[-2000:]}"
+        assert report["passed"] == 2, f"both tests must run, got {report['passed']}"

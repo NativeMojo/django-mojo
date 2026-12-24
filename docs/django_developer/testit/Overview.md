@@ -228,6 +228,7 @@ A run in which no test or setup function starts or finishes, on any worker, for 
 - The limit is for the whole run, not one test: a slow test is fine while any other worker still moves. A single test or setup that can take longer than 10 minutes on its own needs a higher `TESTIT_STALL_SECS`. `0` turns the check off.
 - The process exits without cleanup, because its threads may be blocked for good. A `th.server_settings()` override that was active stays in `var/django.conf`; `conf_drift` in the report names its keys.
 - `-s` and `-v` turn the check off, so a debugger session is never cut short.
+- The clock starts with the first test file this process runs itself. A project that runs every file in worker processes of its own is therefore never stopped by it.
 
 #### Consumer launchers: `claim_run`
 
