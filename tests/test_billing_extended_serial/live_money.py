@@ -95,3 +95,43 @@ def test_what_waits(opts):
     assert bt.refusal(subscriptions.undo_cancel, bt.fresh(plan)) is None, "set up, it can go on"
     recurring.run_account(due.pk)
     assert Invoice.objects.filter(account=due).exists(), "and the run bills it"
+
+
+@th.django_unit_test("live money: switched off, nothing starts and nothing is closed for it")
+def test_switched_off(opts):
+    from mojo.apps.billing.models import BillingProvider, IssuerProfile, PaymentAttempt
+    from mojo.apps.billing.services import funds, invoices, live, taxes
+    w = bt.World(opts, "live-off", bank_transfer_min_amount=0)
+    sandbox, account, group = w.provider(), w.account(mode="test"), w.group()
+    bill = w.issued(account, 5000)
+    attempt = w.start(bill, transfer=True)
+    sandbox.fund(attempt.customer.provider_ref, 3000)
+    taxed = w.new_issuer(tax_provider="stripe", default_tax_category="txcd_99999999")
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(return_origins=["https://shop.example.com"])
+    mine, caller = w.issued(w.account(group)), w.signed_in(w.member(group, "view_account_billing"))
+    made = [BillingProvider(issuer=issuer, kind="stripe", mode="live") for issuer in (w.issuer, taxed)]
+    try:
+        for row in made:
+            row.set_secret("api_key", "sk_live_stand_in")
+            row.save()
+
+        def button():
+            return caller.get(f"my/invoice/{mine.uuid}").json["data"]["can_pay_online"]
+        assert button() is True, "live keys are enough"
+        with th.server_settings(BILLING_LIVE_ENABLED=False):
+            assert button() is False, "a copy of this database offers no payment"
+        with mock.patch.object(live, "is_on", return_value=False):
+            assert bt.refusal(w.start, mine) == "not_supported", "no payment starts"
+            draft = taxes.prepare(w.draft(w.account(issuer=taxed, billing_address={
+                "line1": "1100 Congress Ave", "city": "Austin", "region": "TX", "postal_code": "78701",
+                "country": "US"}), 10000))
+            assert (draft.tax_status, draft.tax_problem) == ("waiting", "not_set_up"), \
+                f"no tax is asked for: {draft.tax_status} {draft.tax_problem}"
+            assert bt.refusal(invoices.issue, draft) == "tax_unavailable", "and the bill waits"
+            BillingProvider.objects.filter(pk=made[0].pk).delete()
+            BillingProvider.objects.filter(pk=sandbox.row.pk).update(kind="stripe", mode="live")
+            assert bt.refusal(funds.use_transfer, bill, key=bt.new_key()) == "not_supported", "it says so first"
+        assert bt.fresh(attempt).status == "action_required", "the customer's transfer still waits"
+        assert PaymentAttempt.objects.filter(invoice=bill).count() == 1, "and no new payment is in its way"
+    finally:
+        BillingProvider.objects.filter(pk__in=[row.pk for row in made]).delete()

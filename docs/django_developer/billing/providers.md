@@ -1,6 +1,6 @@
 # Billing providers and online payment
 
-> Everything here is built. It has been tried in test mode only, never with live money. See [README.md](README.md).
+> Everything here is built, also for live money. It has been tried in test mode only, so make one small live payment yourself first and refund it. See [README.md](README.md).
 
 A provider is the company that takes a card or bank payment. Billing talks to it through one interface, so nothing else in the app knows which one it is. There are two:
 
@@ -96,19 +96,19 @@ Make refunds in billing, not on the provider's site, except for [money no paymen
 
 1. List the billing path in `MOJO_SENSITIVE_BODY_PATHS`. Adding a provider or its keys is refused with `not_supported` until it is there.
 2. Set the issuer's `return_origins`, the web addresses a customer may come back to. Until it is set, nobody can save a method, or pay online except from a [pay link](calls.md#pay-links-and-printed-bills).
-3. [Add the provider and its keys](#add-the-row-and-its-keys). A `live` one takes keys after both permission settings [name what they should](access.md#who-can-grant-them).
+3. [Add the provider and its keys](#add-the-row-and-its-keys). A `live` one takes keys after both permission settings [name what they should](access.md#who-can-grant-them). From then on it takes real money. There is nothing else to turn on.
 4. [Send its webhooks to billing](#webhooks).
-5. For live money, set `BILLING_LIVE_ENABLED`.
-6. Give the customers `view_account_billing` and `pay_account_billing`. A group API key can hold them too.
+5. Give the customers `view_account_billing` and `pay_account_billing`. A group API key can hold them too.
+6. On every copy of a live database, such as staging or a developer's own, set `BILLING_LIVE_ENABLED = False`. The copy holds the live keys, so without it autopay there charges real customers.
 7. Make sure jobs and scheduled tasks run. Webhooks, events, the sweep and the [daily check](#the-daily-check) need them.
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `BILLING_LIVE_ENABLED` | `False` | Allow new live payments. When off, a `live` provider starts nothing: no customer, page, charge, saved method or refund. What was started before can still be read and canceled, and webhooks still work. Also covers [tax](calls.md#tax): when off, no tax is asked for or reported with a `live` key. So a copy of a live database never adds a sale to a real tax report. |
+| `BILLING_LIVE_ENABLED` | `True` | Set it to `False` to switch live money off. A value that cannot be read counts as off. When off, a `live` provider starts nothing: no customer, page, charge, saved method or refund. What was started before can still be read and canceled, and webhooks still work. Also covers [tax](calls.md#tax): when off, no tax is asked for or reported with a `live` key. So a copy of a live database never adds a sale to a real tax report. |
 | `BILLING_ALLOW_FAKE_PROVIDER` | `False` | Allow the `fake` provider, always with test money only. Also allows the [fake accounting connector](accounting.md#a-connection) and the fake [tax service](calls.md#tax), with test documents and test invoices only. |
 | `MOJO_SENSITIVE_BODY_PATHS` | `[]` | Must cover the billing path, such as `["/api/billing"]`. Keeps keys and webhook bodies out of logs and incidents. |
 
-All three are read from the settings file only. A database setting cannot turn them on.
+All three are read from the settings file only. A database setting changes none of them, so a copy of a database cannot bring its own.
 
 `return_origins` is a list of up to 20 addresses, such as `https://app.example.com`. The scheme, host and port must match exactly. An address with a path also allows the pages below it. There are no wildcards.
 

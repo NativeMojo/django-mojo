@@ -108,6 +108,19 @@ def test_connect(opts):
     assert bt.refusal(providers.connect, row) == "invalid_field", "an unknown provider"
 
 
+@th.django_unit_test("providers: live keys are all it takes, and the switch stops what starts something")
+def test_connect_live(opts):
+    from mojo.apps.billing.models import BillingProvider
+    from mojo.apps.billing.services import providers
+    w = bt.World(opts, "live-connect")
+    row = BillingProvider(issuer=w.issuer, kind="stripe", mode="live")
+    row.set_secret("api_key", "sk_live_stand_in")
+    assert bt.refusal(providers.connect(row).check, "start_payment") is None, "nothing else to turn on"
+    off = providers.connect(row, live_enabled=False)
+    assert bt.refusal(off.check, "start_payment") == "not_supported", "switched off"
+    assert bt.refusal(off.check, "get_payment") is None, "what is open can still be read"
+
+
 @th.django_unit_test("providers: no provider's name in a field, choice, graph or error code")
 def test_no_provider_name(opts):
     from django.apps import apps

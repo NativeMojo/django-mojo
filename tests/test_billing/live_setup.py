@@ -30,6 +30,17 @@ def test_missing(opts):
         assert live.missing(*maps) == expected, f"{why}: {live.missing(*maps)}"
 
 
+@th.django_unit_test("live money: it is on, unless the settings file says no")
+def test_off_switch(opts):
+    from mojo.apps.billing.services import live
+    from mojo.helpers.settings.helper import SettingsHelper
+    assert live.is_on(SettingsHelper({})) is True, "a project does nothing to turn it on"
+    for value, expected in ((True, True), ("true", True), ("1", True), (1, True), (False, False), ("false", False),
+                            ("off", False), ("0", False), (0, False), ("", False), (None, False), ("Flase", False)):
+        found = live.is_on(SettingsHelper({"BILLING_LIVE_ENABLED": value}))
+        assert found is expected, f"{value!r} is {found}: what cannot be read as yes must not charge anyone"
+
+
 @th.django_unit_test("live money: every staff permission of a customer's records is one of them")
 def test_names(opts):
     from django.apps import apps

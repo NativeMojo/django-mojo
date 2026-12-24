@@ -521,7 +521,7 @@ Or wrap all of it in [`attempts.run`](#an-open-online-payment). With `fixed` rat
 | Empty | The business adds no tax | |
 | `needed` | Nobody has asked yet | `prepare` or `issue` asks |
 | `ready` | Worked out, for the day it was asked | It can be issued that day. After a new registration at the tax service, `calculate_tax` asks again for a draft with a `tax_warning`. |
-| `waiting` | `tax_problem` is `no_answer`, or `not_set_up`: no key, a key that is refused, no head office at the service, or live money while `BILLING_LIVE_ENABLED` is off | A job asks again every 5 minutes. Then the [billing run](#the-billing-run) issues its own drafts, and staff the others. |
+| `waiting` | `tax_problem` is `no_answer`, or `not_set_up`: no key, a key that is refused, no head office at the service, or live money that is [switched off](providers.md#turn-it-on) | A job asks again every 5 minutes. Then the [billing run](#the-billing-run) issues its own drafts, and staff the others. |
 | `held` | Someone must correct what `tax_problem` names | Once that is done, the next billing run asks again for a draft that it is about to issue. For any other `issue` does, or the action `calculate_tax`. |
 
 | `tax_problem` of a `held` draft | What to correct |
@@ -830,7 +830,7 @@ Later: `subscription.changed` and `subscription.change_scheduled` (#14835), and 
 
 ## Settings
 
-`BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Both are off by default, and both also cover [tax](#tax). [Pay links](#pay-links-and-printed-bills) need `BASE_URL`, a setting of the whole project.
+`BILLING_LIVE_ENABLED` and `BILLING_ALLOW_FAKE_PROVIDER` are described with [providers](providers.md#turn-it-on). Live money is on by default and the fake provider is off. Both also cover [tax](#tax). [Pay links](#pay-links-and-printed-bills) need `BASE_URL`, a setting of the whole project.
 
 | Setting | Default | Purpose |
 |---|---|---|

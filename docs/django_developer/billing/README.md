@@ -4,7 +4,7 @@ One shared billing app for any django-mojo project. `mojo.apps.billing` holds ac
 
 **Built now:** issuers, accounts, monthly and yearly plans with prices that can change on a future day, subscriptions, an hourly [billing run](calls.md#the-billing-run) that makes their invoices, sign-ups that start when the first invoice is paid, [autopay](calls.md#autopay) with the customer's consent, a project's own usage lines, draft and issued invoices, discounts, charges for the next invoice, shipping options, [tax](calls.md#tax) with rates of your own or by Stripe Tax, tax exemptions, credit notes, payments recorded by staff or an integration, account credit, goodwill, returned payments, write-offs, a second person for large amounts, customer pages where people see and pay their bills, use autopay and end a plan, online payment by card, bank debit and [bank transfer](providers.md#bank-transfers) and saved methods through a [provider](providers.md), on the provider's page or in [a form in the project's own](providers.md#a-payment-form-in-the-projects-page), with limits for each way to pay, disputes, returned payments and [refunds](providers.md#refunds), a [daily check](providers.md#the-daily-check) of the provider's records and what it paid out, [pay links](calls.md#pay-links-and-printed-bills) with invoices and receipts to print, [emails to customers](calls.md#customer-emails), a [spreadsheet for accounting](accounting.md#the-spreadsheet) of every bill, credit, payment and payout, a queue that sends the same to an accounting system once, and events sent to the project's own code.
 
-Online payment and Stripe Tax have been tried in test mode only. Do not use them with live money yet: see [the providers](providers.md). The only accounting system is a fake one.
+Online payment and Stripe Tax work with live money, but have been tried in test mode only. Make one small live payment yourself first and refund it: see [the providers](providers.md). The only accounting system is a fake one.
 
 **Not built yet:** everything else on these pages, such as changing a plan or its quantity, reminders and QuickBooks. Those parts are a design contract. Each page marks what exists. A build task that needs a different rule changes the contract first.
 
@@ -47,7 +47,7 @@ Billing adds no tax until the issuer has a `tax_provider`. It does not say where
 2. Add a [provider](providers.md#add-the-row-and-its-keys) of the kind `stripe` with its key. It also works for a business that is paid another way: switch the row off, and it is used for tax only.
 3. Set `default_tax_category` to one of [Stripe's tax codes](https://docs.stripe.com/tax/tax-codes). Give a plan, a shipping option or a line its own `tax_category` where it is something else.
 4. Set `ships_from` when goods leave from another place than the head office.
-5. Set `tax_provider` to `stripe`. For live money, `BILLING_LIVE_ENABLED` must be on too.
+5. Set `tax_provider` to `stripe`.
 
 Stripe charges for recorded sales, and an invoice can be two of them. Look at its prices first.
 

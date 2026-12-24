@@ -4,6 +4,7 @@ from django.utils.module_loading import import_string
 from mojo.helpers.settings import settings
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import BillingProvider
+from mojo.apps.billing.services import live
 from .base import TaxUnavailable
 
 TAX_PROVIDERS = {
@@ -27,13 +28,13 @@ def _find_row(issuer, mode, kind):
 
 
 def _is_on(row, live_enabled, fake_allowed):
-    # Only the settings file counts. A database setting cannot turn these on.
+    # Only the settings file counts, not a database setting.
     if row.kind == "fake":
         if fake_allowed is None:
             fake_allowed = settings.get_static("BILLING_ALLOW_FAKE_PROVIDER", False, kind="bool")
         return row.mode == "test" and fake_allowed
     if live_enabled is None:
-        live_enabled = settings.get_static("BILLING_LIVE_ENABLED", False, kind="bool")
+        live_enabled = live.is_on()
     return row.mode == "test" or live_enabled
 
 

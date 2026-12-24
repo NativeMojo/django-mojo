@@ -328,14 +328,13 @@ def test_connect_row(opts):
     assert tax.connect(issuer, "live").row is None, "rates of its own need no keys"
 
 
-@th.django_unit_test("tax: live needs the live switch, and the fake one its own and test money")
+@th.django_unit_test("tax: live works until it is switched off, and the fake one needs its own switch and test money")
 def test_connect_switches(opts):
     from mojo.apps.billing.services import tax
     w = bt.World(opts, "tax-switch")
     w.issuer.tax_provider, w.issuer.tax_rates = "stripe", []
     live = _row(w.issuer, mode="live")
-    for switch, expected in ((None, ("TaxUnavailable", "not_set_up")), (False, ("TaxUnavailable", "not_set_up")),
-                             (True, None)):
+    for switch, expected in ((None, None), (True, None), (False, ("TaxUnavailable", "not_set_up"))):
         for row in (None, live):
             found = _problem(w.issuer, "live", row=row, live_enabled=switch)
             assert found == expected, f"live with the switch {switch}: {found}"
@@ -645,11 +644,12 @@ def test_refused_key_is_not_set_up(opts):
     assert found == ("TaxUnavailable", "not_set_up"), f"{found}"
 
 
-@th.django_unit_test("tax: while the live switch is off, live bills wait and are not issued without tax")
-def test_live_switch_off_is_not_set_up(opts):
+@th.django_unit_test("tax: without live keys, live bills wait and are not issued without tax")
+def test_no_live_keys_is_not_set_up(opts):
     from mojo.apps.billing.services import invoices, taxes
     w = bt.World(opts, "tax-live", tax_provider="stripe", default_tax_category=st.GOODS)
-    _row(w.issuer, mode="live")
+    _row(w.issuer)
+    _row(w.issuer, mode="live", key=None)
     draft = taxes.prepare(invoices.create_invoice(w.account(billing_address=AUSTIN), [STAND]))
     assert _tax_of(draft) == ("waiting", "not_set_up", 0, 10000), f"{_tax_of(draft)}"
     assert bt.refusal(invoices.issue, draft) == "tax_unavailable", "it cannot be issued"

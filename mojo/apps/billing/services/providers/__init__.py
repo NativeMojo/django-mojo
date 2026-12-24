@@ -4,6 +4,7 @@ from django.utils.module_loading import import_string
 from mojo.helpers.settings import settings
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import BillingProvider
+from mojo.apps.billing.services import live
 
 PROVIDERS = {
     "fake": "mojo.apps.billing.services.providers.fake.FakeProvider",
@@ -17,22 +18,18 @@ def find_class(kind):
     return import_string(PROVIDERS[kind])
 
 
-def _on(name, value):
-    # Only the settings file counts. A database setting cannot turn these on.
-    return settings.get_static(name, False, kind="bool") if value is None else value
-
-
 def connect(row, api_key=None, live_enabled=None, fake_allowed=None):
     """The only way to reach a provider. `api_key` tries a key before it is saved."""
     cls = find_class(row.kind)
+    if fake_allowed is None:        # only the settings file counts, not a database setting
+        fake_allowed = settings.get_static("BILLING_ALLOW_FAKE_PROVIDER", False, kind="bool")
     api_key = api_key or row.get_secret("api_key")
     if not api_key:
         raise BillingError("not_supported", "This provider has no keys yet")
-    if row.kind == "fake" and (row.mode != "test"
-                               or not _on("BILLING_ALLOW_FAKE_PROVIDER", fake_allowed)):
+    if row.kind == "fake" and (row.mode != "test" or not fake_allowed):
         raise BillingError("not_supported", "The fake provider is only for tests")
     return cls(mode=row.mode, api_key=api_key, webhook_secret=row.get_secret("webhook_secret"),
-               live_enabled=_on("BILLING_LIVE_ENABLED", live_enabled), account_ref=row.account_ref)
+               live_enabled=live.is_on() if live_enabled is None else live_enabled, account_ref=row.account_ref)
 
 
 def find_active(account):

@@ -11,7 +11,7 @@ Billing accounts, plans and subscriptions, invoices, discounts, shipping, tax, c
 | Whoever has a pay link | [`pay`, `guest/invoice`, `guest/pay`, `guest/payment`](#pay-by-link) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
 
-Everything marked **Later** is a design contract and does not exist yet. Online payment has been tried in test mode only.
+Everything marked **Later** is a design contract and does not exist yet. Online payment works with live money too, but has been tried in test mode only.
 
 ## Basics
 

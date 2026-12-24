@@ -199,6 +199,26 @@ def test_return_url(opts):
     assert got.status_code == 200 and bt.fresh(w.issuer).return_origins == new, f"a good list is stored: {got.json}"
 
 
+@th.django_unit_test("customer pays: a live bill has its pay button once the business has live keys")
+def test_live_button(opts):
+    from mojo.apps.billing.models import BillingProvider, IssuerProfile
+    w = bt.World(opts, "pay-live")
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(return_origins=["https://shop.example.com"])
+    group = w.group()
+    bill, caller = w.issued(w.account(group)), w.signed_in(w.member(group, SEE, PAY))
+
+    def button():
+        return caller.get(f"my/invoice/{bill.uuid}").json["data"]["can_pay_online"]
+    row = BillingProvider.objects.create(issuer=w.issuer, kind="stripe", mode="live")
+    try:
+        assert button() is False, "no keys yet"
+        row.set_secret("api_key", "sk_live_stand_in")       # showing the button asks the provider nothing
+        row.save()
+        assert button() is True, "with keys, and no other setting"
+    finally:
+        row.delete()
+
+
 @th.django_unit_test("customer pays: refusals have a code the page can use")
 def test_refusals(opts):
     w = bt.World(opts, "pay-refuse")
