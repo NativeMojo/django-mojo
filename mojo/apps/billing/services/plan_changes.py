@@ -624,9 +624,10 @@ def totals(account, items):
         pk__in=[item.subscription_id for item in items]).select_related("plan").prefetch_related("plan__prices"))
     changes.load(others)
     for row in others:
+        waits = next((item for item in row.kept_changes() if item.state == "waiting"), None)
         for day, found in ((today, before), (last, after)):
-            if row.ends_on is None or row.ends_on > day:
-                terms = row.terms_on(day)
+            if row.starts_on <= day and (row.ends_on is None or row.ends_on > day):
+                terms = waits if waits and waits.starts_on <= day else row
                 found[terms.plan.interval] += terms.quantity * (
                     plans.unit_price(terms, account.currency, day) or 0)
     return before, after

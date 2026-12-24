@@ -338,6 +338,19 @@ def test_taken_back(opts):
     mail = _mail(account)
     assert mail.subject == "Your Acme Ltd bill is open again", f"it was paid once: {mail.subject}"
     assert "not received" not in mail.body_text and "Your bank" not in mail.body_text, f"{mail.body_text}"
+    account = w.account(mode="test")
+    bill = _bill(w, account, -40)
+    attempt = w.start(bill, amount=40)
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempts.sync(attempt)
+    ref = sandbox.dispute(attempt.provider_ref)
+    attempts.sync(attempt)
+    sandbox.settle_dispute(ref, "won")
+    attempts.sync(attempt)
+    assert bt.fresh(bill).balance_amount == 60, "won, so that part is paid again"
+    type(bill).objects.filter(pk=bill.pk).update(remind_on=today)
+    mail = _mail(account)
+    assert mail.subject.endswith("bill is overdue"), f"nothing was taken back in the end: {mail.subject}"
 
 
 @th.django_unit_test("reminder: a bank transfer that arrived a little short is asked for the rest")
@@ -352,7 +365,9 @@ def test_short(opts):
     attempts.sync(attempt)
     mail = _mail(account)
     assert mail.subject == "A part of your payment to Acme Ltd is missing", f"{mail.subject}"
-    _says(mail, "We have received $49,975.00 of your bank transfer. The rest is still missing.", "$25.00 to pay")
+    _says(mail, "We have received $49,975.00 of your bank transfer. The rest is still missing.", "$25.00 to pay",
+          "See the invoice")
+    assert "See and pay" not in mail.body_text, f"that would ask for all of it: {mail.body_text}"
     assert "not received" not in mail.body_text and "$50,000.00" not in mail.body_text, f"{mail.body_text}"
     other = _bill(w, account, -7, 300)
     type(bill).objects.filter(pk__in=[bill.pk, other.pk]).update(remind_on=account.issuer.local_day())

@@ -215,6 +215,23 @@ def test_change_totals(opts):
     mail = ask(account, [bt.fresh(row)], plan=basic.slug)
     _says(mail, "$300.00", "$150.00", "Before discounts")
     _not(mail, "Ten off")
+    account = w.account()
+    row = w.subscribe(account, pro, today.isoformat(), quantity=25)
+    discounts.add_discount(account, name="Ten off", percent_bps=1000, reason="x", subscription=row.pk)
+    w.run(account, today.isoformat())
+    _says(ask(account, [bt.fresh(row)], plan=basic.slug), "$300.00", "$150.00", "Before discounts")
+
+    account = w.account()
+    first, second = (w.subscribe(account, pro, today.isoformat(), quantity=5) for _ in range(2))
+    w.run(account, today.isoformat())
+    plan_changes.start(account, [{"subscription": first.pk, "quantity": 10}], key=bt.new_key())
+    mail = ask(account, [bt.fresh(second)], quantity=3)
+    _says(mail, "$180.00", "$156.00")       # 10 and 5 seats now, 10 and 3 then
+    account = w.account()
+    row = w.subscribe(account, pro, today.isoformat(), quantity=5)
+    w.run(account, today.isoformat())
+    w.subscribe(account, pro, (today + datetime.timedelta(days=400)).isoformat(), quantity=50)
+    _says(ask(account, [bt.fresh(row)], quantity=3), "$60.00", "$36.00")
 
 
 @th.django_unit_test("email text: a credit note, goodwill and an amount that was let go are not money that was paid")

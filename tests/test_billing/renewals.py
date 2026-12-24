@@ -234,6 +234,7 @@ def test_autopay(opts):
     type(made).objects.filter(pk=made.pk).update(by_customer=True, created="2038-02-20T12:00Z")
     assert _announce(account, "2038-02-21") is None, "they saw the price of their own change"
     plans.add_price(plan, "USD", 18000, "2038-03-01")
+    plan.prices.filter(unit_amount=18000).update(created="2038-02-21T12:00Z")
     event = _announce(account, "2038-02-22")
     assert event and event.data["amounts"] == {str(row.pk): 108000}, "but not one that went up after it"
     type(event).objects.filter(pk=event.pk).update(sent_at="2038-03-10T12:00Z")
@@ -247,6 +248,41 @@ def test_autopay(opts):
     from mojo.apps.billing.models import BillingEvent
     BillingEvent.objects.filter(account=account, kind=KIND).update(sent_at="2037-03-17T12:00Z")
     assert _bill(w, account, "2037-04-15")[1] is None, "and is not too much then, though it is 50 times the usual"
+
+
+@th.django_unit_test("renewal: what the customer changed last, at a price that was known, is not held")
+def test_own_changes(opts):
+    from mojo.apps.billing.services import plan_changes, plans
+    w = _shop(opts, "ren-own")
+    sandbox = w.provider()
+
+    def seats(row, quantity, on):
+        """A change by the customer. As theirs it would wait to be paid, so staff start it."""
+        made = plan_changes.start(row.account, [{"subscription": row.pk, "quantity": quantity}], today=day(on),
+                                  key=bt.new_key())
+        type(made).objects.filter(pk=made.pk).update(by_customer=True, created=f"{on}T12:00Z")
+    for name, price, changed, named in (
+            ("seats added twice in one year", None, ("2037-06-10", "2038-03-03"), 72000),
+            ("a higher price they knew of", 13000, ("2038-03-03",), 65000)):
+        account = w.account(mode="test")
+        w.save_method(sandbox, account)
+        w.agree(account)
+        plan = _yearly(w)
+        row, = _runs(w, account, (plan, {"quantity": 5}))
+        if price:
+            plans.add_price(plan, "USD", price, "2038-01-01")
+            plan.prices.filter(unit_amount=price).update(created="2037-12-01T12:00Z")
+        *earlier, last = changed
+        for number, on in enumerate(earlier, 6):
+            seats(row, number, on)
+        event = _announce(account, "2038-02-13")
+        assert event.data["amounts"] == {str(row.pk): named}, f"{name}: {event.data['amounts']}"
+        seats(row, 6 + len(earlier), last)
+        assert _announce(account, last) is None, f"{name}: there is nothing they do not know"
+        bill, why = _bill(w, account)
+        assert why is None, f"{name}: they saw this price when they changed it, so it is charged: {why}"
+        expected = (6 + len(earlier)) * (price or 12000)
+        assert bill.lines.filter(period_start=RENEWS).get().net_amount == expected, f"{name}: {expected}"
 
 
 @th.django_unit_test("renewal: the notice names the day of the charge, which is when the bill is due")

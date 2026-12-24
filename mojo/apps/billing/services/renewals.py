@@ -45,17 +45,16 @@ def _is_renewal(row, start, day):
     if row.terms_on(start).plan.interval != "year":
         return False
     issuer, chosen = row.account.issuer, row.created if start == row.starts_on else None
-    for item in row.kept_changes():
-        if item.bills_from == start and item.change.by_customer:
-            chosen = item.change.created
-            if _price(row, start) > item.quantity * item.unit_amount:
-                return True                 # it went up after they chose it
+    mine = [item for item in row.kept_changes() if item.bills_from == start and item.change.by_customer]
+    if mine:
+        chosen = mine[-1].change.created
+        if _price(row, row.terms_on(start), start) > _price(row, mine[-1], start, known=chosen):
+            return True                     # it went up after they chose it
     return chosen is None or issuer.local_day(chosen) < day - DAY * issuer.renewal_notice_days
 
 
-def _price(row, start):
-    terms = row.terms_on(start)
-    return terms.quantity * (plans.unit_price(terms, row.account.currency, start) or 0)
+def _price(row, terms, start, known=None):
+    return terms.quantity * (plans.unit_price(terms, row.account.currency, start, known) or 0)
 
 
 def _is_first(row):

@@ -227,7 +227,7 @@ def _returns(event, invoices):
         last = earlier.filter(data__invoices__contains=row.pk).order_by("-pk").first()
         back = BillingEvent.objects.filter(
             account=event.account_id, kind="payment.returned", payment__allocations__invoice=row,
-            pk__gt=last.pk if last else 0).exclude(
+            payment__returned_amount__gt=0, pk__gt=last.pk if last else 0).exclude(
             data__has_key="attempt", data__dispute_kind="return").order_by("-pk").first()
         if back:
             found[row.pk] = back.payment
@@ -270,8 +270,8 @@ def _remind(account, business, invoices, day, returned, last=frozenset(), is_by_
               "is_late": is_late, "is_today": bool(one) and one.due_on == day,
               "credit_amount": account.credit_amount, "method": "", "is_by_bank": is_by_bank,
               "received_amount": arrived.get(one.pk, 0) if one else 0,
-              "can_pay": bool(one) and one.payable_online(own_page=True),
-              "payment_instructions": one.payment_instructions if one else ""}
+              "can_pay": bool(one) and not arrived and one.payable_online(own_page=True),
+              "payment_instructions": one.payment_instructions if one and not arrived else ""}
     if one is None:
         about, subject = "several", f"You have {len(invoices)} {business} bills to pay"
     elif one.pk in returned:
@@ -337,7 +337,9 @@ def _change(event, account, business):
     days = sorted({datetime.date.fromisoformat(row["starts_on"]) for row in groups})
     is_end = all(row["ends"] for row in groups)
     before, after = plan_changes.totals(account, items)
-    less = "Before discounts" if discounts.in_force(account, account.issuer.local_day()) else ""
+    today = account.issuer.local_day()
+    less = "Before discounts" if (
+        discounts.in_force(account, today) or discounts.percentages(account, today)) else ""
     totals = []
     for interval in ("month", "year"):
         if before[interval] or after[interval]:
