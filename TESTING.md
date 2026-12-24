@@ -4,7 +4,7 @@ Django-MOJO is a framework, not a project. To run the test suite a host Django p
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.11+
 - PostgreSQL (with a running server)
 - Redis (running locally)
 - uv: `pip install uv`

@@ -8,6 +8,7 @@ poppler (pdftotext, pdftoppm) and return early without it.
 import io
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,25 @@ def _png(width, height):
     buf = io.BytesIO()
     Image.new("RGBA", (width, height), (10, 120, 200, 128)).save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _lossless_jpeg(width, height, components):
+    """A valid lossless (SOF3) JPEG of one flat grey; Pillow cannot write one.
+
+    Every pixel equals the predictor's starting value, so each difference is
+    zero and is stored as the single bit 0.
+    """
+    def segment(marker, body):
+        return b"\xff" + bytes([marker]) + struct.pack(">H", len(body) + 2) + body
+
+    ids = {1: b"\x01", 3: b"RGB"}[components]
+    huffman = segment(0xC4, bytes([0, 1] + [0] * 15 + [0]))
+    frame = segment(0xC3, struct.pack(">BHHB", 8, height, width, components)
+                    + b"".join(bytes([i, 0x11, 0]) for i in ids))
+    scan = segment(0xDA, bytes([components]) + b"".join(bytes([i, 0]) for i in ids)
+                   + bytes([1, 0, 0]))
+    pixels = bytes((width * height * components + 7) // 8)
+    return b"\xff\xd8" + huffman + frame + scan + pixels + b"\xff\xd9"
 
 
 def _make_file(opts, filename, content_type, category, data, status=None):
@@ -386,6 +406,57 @@ def test_image(opts):
 
     junk = _make_file(opts, "junk.png", "image/png", "image", b"not an image at all")
     assert_eq(ex.extract(junk).reason, "type", "an image Pillow will not open is `type`")
+
+
+@th.django_unit_test("a lossless JPEG is refused, and never crashes the process that shrinks it")
+def test_lossless_jpeg(opts):
+    """Pillow before 13 writes past its buffer here (CVE-2026-112403, maestro #5141)."""
+    from mojo.apps.fileman.renderer.image import ImageRenderer
+    from mojo.apps.fileman.services import extract as ex
+    from PIL import Image
+
+    grey = _make_file(opts, "grey.jpg", "image/jpeg", "image", _lossless_jpeg(4000, 3400, 1))
+    colour = _make_file(opts, "colour.jpg", "image/jpeg", "image", _lossless_jpeg(4000, 3400, 3))
+    paths = [os.path.join(opts.tmpdir, f.storage_file_path.lstrip("/")) for f in (grey, colour)]
+
+    # A child goes first: an unsafe Pillow must fail this test, not kill the runner.
+    # At this size Pillow 12.3 crashed 20 times out of 20; at 1200x1100, about half.
+    script = ("import sys\nfrom PIL import Image\n"
+              "for path in sys.argv[1:]:\n"
+              "    with Image.open(path, formats=['JPEG']) as img:\n"
+              "        assert img.size == (4000, 3400), img.size\n"
+              "        try:\n"
+              "            img.thumbnail((150, 150))\n"
+              "        except OSError:\n"
+              "            pass\n")
+    child = subprocess.run([sys.executable, "-I", "-c", script, *paths],
+                           capture_output=True, text=True, timeout=60)
+    assert_eq(child.returncode, 0,
+              "shrinking a lossless JPEG crashed Pillow: %s" % child.stderr[-300:])
+
+    log = _Log()
+    assert_eq(ex.extract(grey, log=log).reason, "error", "the file reader refuses the picture")
+    assert_eq(log.lines, ["fileman extract failed for file %s: OSError" % grey.pk],
+              "the refusal is logged once, without the file's name")
+    try:
+        ImageRenderer(colour)._process_image(paths[1], 150, 150)
+        refused = False
+    except OSError:
+        refused = True
+    assert_true(refused, "the preview maker refuses the picture")
+
+    # An ordinary JPEG still shrinks on both paths.
+    buf = io.BytesIO()
+    Image.new("RGB", (1200, 1100), (200, 40, 40)).save(buf, format="JPEG")
+    plain = _make_file(opts, "plain.jpg", "image/jpeg", "image", buf.getvalue())
+    assert_eq(ex.extract(plain).kind, "images", "an ordinary JPEG is still read")
+    path = os.path.join(opts.tmpdir, plain.storage_file_path.lstrip("/"))
+    preview = ImageRenderer(plain)._process_image(path, 150, 150)[0]
+    with Image.open(preview) as img:
+        assert_eq(img.size, (150, 138), "an ordinary JPEG still gets its preview")
+        red, green, blue = img.convert("RGB").getpixel((75, 69))
+    assert_true(abs(red - 200) < 6 and abs(green - 40) < 6 and abs(blue - 40) < 6,
+                "the preview keeps the colour, got %r" % ((red, green, blue),))
 
 
 @th.django_unit_test("upload state: pending is not_ready, failed is error")

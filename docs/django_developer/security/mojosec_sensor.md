@@ -79,8 +79,9 @@ proxy environment variables and refuses redirects.
 Observe mode's privileged launcher requires `/usr/bin/python3` 3.11+ and uses
 `-E -P` from root-owned `/`. This ignores Python environment injection and the current
 directory without dropping AL2023's root-owned `/usr/local` site-packages.
-AL2 nodes must provision Python 3.11+ before enrollment; legacy Python 3.10
-nodes remain able to converge off during an ordinary framework upgrade.
+AL2 nodes must provision Python 3.11+ before enrollment. django-mojo itself now
+needs Python 3.11 or newer, so a node still on 3.10 cannot install a new release
+until its Python is upgraded.
 `check_node` verifies the version, safe-path flags, package origin, and effective systemd working
 directory/environment. `-I` and `-s` are not compatible with the AL2023
 root-pip layout.

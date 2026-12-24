@@ -39,7 +39,7 @@ result = extract(file, max_chars=4000)    # may only lower the setting
 | `convert_failed` | An office file older than two hours whose PDF copy failed |
 | `tool_missing` | `pdftotext` or `pdftoppm` is not installed. Logged once per process; it never fails an upload |
 | `timeout` | A tool ran past `FILEMAN_EXTRACT_TIMEOUT` |
-| `error` | Anything else: a damaged or password-protected PDF, a storage error, a failed or expired upload |
+| `error` | Anything else: a damaged or password-protected PDF, a large lossless JPEG (Pillow refuses to shrink one), a storage error, a failed or expired upload |
 
 `not_ready` is the only reason that means "ask again later". Whether to retry
 a transient `error` is the caller's call.

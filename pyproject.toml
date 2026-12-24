@@ -8,7 +8,7 @@ license = "MIT"
 # Named, not globbed: the default packs every root file matching LICENSE*,
 # NOTICE*, COPYING* or AUTHORS*, tracked or not (maestro #6348).
 license-files = ["LICENSE", "NOTICE"]
-requires-python = ">=3.10,<4.0"
+requires-python = ">=3.11,<4.0"
 dependencies = [
     "django>=5.2.14,<6.0.0",
     "requests>=2.33.0,<3.0.0",
@@ -27,7 +27,10 @@ dependencies = [
     "twilio>=9.8.4,<10.0.0",
     "phonenumberslite>=9.0.17,<10.0.0",
     "qrcode[pil]>=7.4.2,<8.0.0",
-    "Pillow>=12.2.0,<13.0.0",
+    # Security floor: before 13.0.0 a crafted JPEG upload could write past a
+    # buffer while its preview was made (CVE-2026-112403, maestro #5141).
+    # Pillow 13 is also why requires-python starts at 3.11.
+    "Pillow>=13.0.0,<14.0.0",
     "cryptography>=50.0.0,<51.0.0",
     # Security-floor pins for runtime-transitive deps (pulled via requests /
     # boto3 / pyfcm / twilio / httpx) so `pip install django-mojo --upgrade`
