@@ -131,3 +131,14 @@ def approval_amount(invoice):
     added = sum(max(0, now - then) for now, then in zip(
         drafts.by_hand(invoice), drafts.by_hand(first)))
     return max(first.total_amount - invoice.total_amount, added) + getattr(invoice, "_waived", 0)
+
+
+def lower_amount(invoice):
+    """The part of `approval_amount` that lets the customer pay less: all but the charges that
+    were added by hand."""
+    off = drafts.by_hand(invoice)[0]
+    if not invoice.replaces_id:
+        return off
+    first = Invoice.objects.get(pk=invoice.replaces_id)
+    return max(0, first.total_amount - invoice.total_amount, off - drafts.by_hand(first)[0]) + \
+        getattr(invoice, "_waived", 0)

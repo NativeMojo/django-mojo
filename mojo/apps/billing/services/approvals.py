@@ -35,10 +35,12 @@ CALLS = {
 }
 
 
-# A credit with its refund counts as each of them, or asking in turns would get round the limit.
-# So does a credit note with a lower plan, which credits the days that are left.
-SHARED = (("credit_note.issued", "credit_refund.asked", "subscription.change_scheduled"),
-          ("refund.started", "credit_refund.asked"))
+# Events of calls that let a customer pay less. They count together, whichever way it is done.
+# An issued invoice counts with its `lower_amount` only.
+LOWERS = ("credit_note.issued", "credit_refund.asked", "subscription.change_scheduled",
+          "credit.granted", "discount.created", "invoice.issued")
+# So do those that send money back: a refund, and a credit with its refund.
+SENDS_BACK = ("refund.started", "credit_refund.asked")
 
 
 class _Undo(Exception):
@@ -51,14 +53,27 @@ def _note(event, **found):
     event.save(update_fields=["data", "modified"])
 
 
-def _recent(event):
-    """What went through without a second person in the last 24 hours, of the
-    same kind as this event."""
-    groups = [kinds for kinds in SHARED if event.kind in kinds] or [(event.kind,)]
-    return max(sum(BillingEvent.objects.filter(
-        account=event.account_id, kind__in=kinds, created__gte=dates.utcnow() - WINDOW,
-        data__has_key="limit_amount").values_list("data__limit_amount", flat=True))
-        for kinds in groups)
+def _lowers(kind, amount, lower_amount):
+    """How much less a customer pays after such an event."""
+    if kind == "invoice.issued":
+        return lower_amount or 0
+    return amount if kind in LOWERS else 0
+
+
+def _with_recent(event, amount, lower_amount):
+    """This amount with what went through without a second person in the last 24 hours, of the
+    same kind or of one that counts together with it."""
+    own = (event.kind, amount, lower_amount)
+    rows = [own, *BillingEvent.objects.filter(
+        account=event.account_id, created__gte=dates.utcnow() - WINDOW,
+        data__has_key="limit_amount").values_list(
+        "kind", "data__limit_amount", "data__lower_amount")]
+    sums = [sum(row[1] for row in rows if row[0] == event.kind)]
+    if event.kind in SENDS_BACK:
+        sums.append(sum(row[1] for row in rows if row[0] in SENDS_BACK))
+    if _lowers(*own):
+        sums.append(sum(_lowers(*row) for row in rows))
+    return max(sums)
 
 
 def _refund_of(result):
@@ -127,8 +142,11 @@ def run_or_ask(request, kind, target, key, expected_revision=None, **values):
                     if amount == 0:
                         return result
                     event = BillingEvent.objects.get(account=account, request_key=key)
-                    if amount is not None and amount + _recent(event) < limit:
-                        _note(event, limit_amount=amount)
+                    lower = {"lower_amount": replacements.lower_amount(result)} \
+                        if kind == "invoice_issue" else {}
+                    if amount is not None and _with_recent(
+                            event, amount, lower.get("lower_amount")) < limit:
+                        _note(event, limit_amount=amount, **lower)
                         return result
                     raise _Undo
             except _Undo:

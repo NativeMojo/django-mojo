@@ -396,3 +396,63 @@ def test_approval(opts):
     assert waiting and waiting.amount == 1000, \
         f"or that takes the place of a charge: {waiting and waiting.amount}"
     bt.assert_books(account)
+
+
+@th.django_unit_test("updated bill: with every other way to let a customer pay less it counts as one amount a day")
+def test_one_limit(opts):
+    from mojo.apps.billing.services import drafts, taxes
+    w = bt.World(opts, "rp-limit", tax="fixed", second_approval_amount=1000)
+    maker = w.staff("manage_billing", "record_payments")
+
+    def bill(account, amount=20000):
+        return _bill(account, amount, ship_to=NORTH)
+
+    def issue(draft, **values):
+        draft = taxes.prepare(draft)
+        why = {"reason": WHY} if draft.replaces_id else {}
+        return f"invoice/{draft.pk}", {"issue": bt.action(draft, **why, **values)}
+
+    def updated(account):
+        return issue(drafts.add_discount(_start(bill(account)), "Sorry", name="Less", fixed_amount=800))
+
+    def waived(account):
+        first = bill(account, 50000)
+        w.pay(account, first.total_amount, first)
+        return issue(_start(first, ship_to=SOUTH), waive=True)
+
+    def noted(account):
+        first = bill(account)
+        return f"invoice/{first.pk}", {"credit": bt.action(
+            first, reason=WHY, lines=[{"line": first.lines.get().pk, "amount": 800}])}
+
+    def goodwill(account):
+        return "payment", bt.payment_body(account, 800, method_kind="goodwill", reason=WHY)
+
+    def typed(account):
+        return issue(drafts.add_discount(w.draft(account, 5000), "Sorry", name="Less", fixed_amount=800))
+
+    def standing(account):
+        return "discount", {"account": account.pk, "idempotency_key": bt.new_key(), "name": "Less",
+                            "fixed_amount": 800, "reason": WHY}
+
+    def charged(account):
+        return issue(drafts.add_line(w.draft(account, 5000), "Fee", description="Fee", quantity=1, unit_amount=800))
+
+    def charged_later(account):
+        return issue(drafts.add_line(_start(bill(account)), "Fee", description="Fee", quantity=1, unit_amount=100))
+
+    def money(account):
+        return "payment", bt.payment_body(account, 800)
+    less = [updated, waived, noted, goodwill, typed, standing]
+    for first, second in [*zip(less, less[1:] + less[:1]), *zip(less, less[-1:] + less[:-1]), (typed, noted)]:
+        account, why = w.account(billing_address=NORTH), f"{first.__name__}, then {second.__name__}"
+        assert _waiting(maker.post(*first(account))) is None, f"{why}: the first is below the limit"
+        waiting = _waiting(maker.post(*second(account)))
+        assert waiting and 800 <= waiting.amount < 900, f"{why}: together they are not: {waiting and waiting.amount}"
+        bt.assert_books(account)
+    account = w.account(billing_address=NORTH)
+    for call in (charged, charged_later, money, noted):
+        assert _waiting(maker.post(*call(account))) is None, f"{call.__name__}: a fee or a check lets nobody pay less"
+    account = w.account(billing_address=NORTH)
+    for call in (goodwill, charged, money):
+        assert _waiting(maker.post(*call(account))) is None, f"{call.__name__}: nor do they add to what did"

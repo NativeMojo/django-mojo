@@ -393,7 +393,7 @@ The money is off the payment in every status but `failed`.
 - It is the audit trail: what happened, when, why, and who did it. `user` is the person. `actor` also names the API key and the kind of sign-in. A plain group key has no `user`.
 - `data` holds amounts, record ids, or the names of the fields that were edited. A change to a draft also keeps `values`, what was asked for: the line, the discount, or the shipping choice with its `ship_to`. Nothing else in it holds a name, an address or a note.
 - Staff also get `actor_name`: the name of `user`, or `API key <id>`. It is empty when billing itself acted, and for a person who was erased. An approval request has `requested_by_name` and `decided_by_name` in the same way.
-- When the issuer has an approval limit, `data.limit_amount` is what this call adds to the day's total. After an approval, `data.approval` is the id of the request, and `user` is whoever approved it.
+- When the issuer has an approval limit, `data.limit_amount` is what this call adds to the [day's total](access.md#second-approval). An issued invoice also has `data.lower_amount`, the part of it that lets the customer pay less. After an approval, `data.approval` is the id of the request, and `user` is whoever approved it.
 - It is also the receipt for a retry. `request_key` is the caller's request ID, unique per account, and `fingerprint` is a hash of what was asked. Neither is ever returned or searchable.
 - What a provider reports is written by `system`, without a `user`.
 - `sent_at` is when every handler finished: the project's own, and billing's [email](calls.md#customer-emails) when it is on. It is set at once when nobody listens for that kind.

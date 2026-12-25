@@ -190,7 +190,9 @@ This is a rule for the REST endpoints. A project's own Python calls, and its own
 | `limit_change` | Raising or removing the limit always waits. Setting the first one, or lowering it, does not. |
 
 - The limit is one plain number, compared in the smallest unit of each account's own currency. An amount of zero never waits.
-- The amount is added to what already went through on that account in the last 24 hours without a second person, for the same kind only. A `credit_refund` counts as a credit and as a refund. So splitting does not avoid the limit. Waiting requests, what a second person approved, and a project's own Python calls do not count.
+- The amount is added to what already went through on that account in the last 24 hours without a second person, so splitting does not avoid the limit. Waiting requests, what a second person approved, and a project's own Python calls do not count. It is added to calls of the same kind, and these count together:
+  - **All that lets a customer pay less:** `credit_note`, `credit_refund`, `goodwill`, a fixed `discount`, `subscription_change`, and the part of an `invoice_issue` that is not `charge` lines. That is what the discounts entered on it take off, or how much lower an updated bill is, and what `waive` takes off.
+  - **What is sent back:** `refund` and `credit_refund`.
 - The call is tried first and undone. So something that cannot work is refused at once, and nobody is asked to approve it.
 - Whoever asked can never approve, even a superuser. For an issue, neither can anyone who created or changed that draft. They get `own_request`. Someone who only decided an earlier request for it can approve.
 - **Only a person asks, and only a person approves:** signed in, with their personal API key, or with a group API key that [acts as them](../account/api_keys.md#acting-as-a-member-user--override_user) (`override_user`).
@@ -402,7 +404,7 @@ The review above covers the earlier version of those parts.
 | A `Discount` for an account, a subscription or an invoice | A row only for an account's own discount. One for a single invoice lives on that draft. |
 | `grant_credit`, an account action | `POST payment` with `method_kind` `goodwill` |
 | `change_approval_limit`, an issuer action | An ordinary edit of the issuer, which waits |
-| Waiting requests count towards the 24-hour total | Only what went through without a second person counts, per kind |
+| Waiting requests count towards the 24-hour total | Only what went through without a second person counts |
 | Void reverses what is left after credit notes | An invoice with a credit note cannot be voided |
 | An hourly run ends old approval requests | Checked when a request is read and when it is decided |
 

@@ -169,8 +169,9 @@ def test_splitting(opts):
     assert _waiting(_pay(asker, other, 600)) is None, "another account counts by itself"
     assert _waiting(_pay(asker, account, 999, method_kind="goodwill", reason="x")) is None, "and another kind"
     third, new = w.account(w.group(), mode="test"), {"reason": "x", "idempotency_key": bt.new_key()}
+    fourth = w.account(w.group())
     for kind, first, second in (
-            ("discount", *(("discount", {**new, "account": third.pk, "name": "Off", "fixed_amount": amount,
+            ("discount", *(("discount", {**new, "account": fourth.pk, "name": "Off", "fixed_amount": amount,
                                          "idempotency_key": bt.new_key()}) for amount in (600, 400))),
             ("pending_item", *(("pending_item", {**new, "account": third.pk, "description": "x", "quantity": 1,
                                                  "unit_amount": amount, "idempotency_key": bt.new_key()})
