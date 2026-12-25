@@ -332,25 +332,28 @@ def _give_back_one(item, lines, rules, notes):
     row, period = item.subscription, item._period
     before = _in_period(row, period)
     waits = [each for each in reversed(before) if each.bills_on]
+    # What was taken off a difference before its bill was made is on no line. It still counts,
+    # because what took it off is in `earlier`.
+    taken = [(each, changes.given_back(each)) for each in before if not each.bills_on]
     billed = [line for line in lines if not line.is_void and line.invoice.state == "issued"]
     charges = [line for line in billed if line.change_item_id]
     periods = [line for line in billed if not line.change_item_id]
-    there = {line.change_item_id for line in charges} | {each.pk for each in waits}
-    if not periods or any(each.net_amount and each.pk not in there
-                          and changes.given_back(each) < each.net_amount for each in before):
+    there = {line.change_item_id for line in charges} | {each.pk for each in waits} | {
+        each.pk for each, gone in taken if gone == each.net_amount}
+    if not periods or any(each.net_amount and each.pk not in there for each in before):
         raise _Refused(_why_not(lines))
     unused = [{"net": each.net_amount, "tax": 0, "start": each.charge_start,
                "credited_net": changes.given_back(each), "item": each.pk} for each in waits]
     kept = {each.pk: each for each in row.kept_changes()}
     for line in [*charges, *periods]:
-        # What was taken off a difference before it was billed counts as given back.
-        gone = changes.given_back(kept[line.change_item_id]) if line.change_item_id else 0
         by_changes = sum(credit["net"] for each in kept.values() for credit in each.credits
                          if credit.get("line") == line.pk)
-        unused.append({"net": line.net_amount + gone, "tax": line.tax_amount,
-                       "start": line.period_start, "credited_net": line.credited_net + gone,
+        unused.append({"net": line.net_amount, "tax": line.tax_amount,
+                       "start": line.period_start, "credited_net": line.credited_net,
                        "credited_tax": line.credited_tax, "line": line,
                        "lowered_net": line.credited_net - by_changes})
+    unused += [{"net": gone, "tax": 0, "start": each.charge_start, "credited_net": gone}
+               for each, gone in taken if gone]
     earlier = [{"net": sum(credit["net"] for credit in each.credits), "start": each.starts_on}
                for each in before if each.credits]
     percent = min(pricing.ALL_BPS, sum(

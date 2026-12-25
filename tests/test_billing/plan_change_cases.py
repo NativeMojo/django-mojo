@@ -252,3 +252,44 @@ def test_many(opts):
     skips = [list(copy.get("skips", {})) for copy in _bills(account)[1].discounts]
     assert skips == [[str(row.pk)] for row in rows[:2]], f"each says only when its own subscription moved: {skips}"
     bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: what was taken off a dearer plan before its bill counts right in a later early lower plan")
+def test_taken_back(opts):
+    from mojo.apps.billing.models import CreditNote
+    from mojo.apps.billing.services import pricing
+    w = _world(opts, "px-back", tax="fixed")
+    small, large, middle, top = (w.plan(price, name=name, interval="year") for price, name in (
+        (99000, "Small"), (149000, "Large"), (174000, "Middle"), (199000, "Top")))
+    costs = {small: 99000, large: 149000, middle: 174000, top: 199000}
+    first, march, july, end = day("2037-01-15"), day("2037-03-01"), day("2037-07-01"), day("2038-01-15")
+    # What staff do on March 1, where None is the run, and the lower plan of July 1.
+    ways = {
+        "nothing before": ((), small), "at once": ((top, large), small),
+        "in two steps": ((top, middle, large), small), "in part": ((top, middle), small),
+        "in part, and less later": ((top, middle), large), "twice": ((top, large, top, large), small),
+        "after its bill": ((top, None, large), small), "one of two billed": ((middle, None, top, middle), small)}
+    for why, (steps, lower) in ways.items():
+        account = w.account(billing_address={"country": "XB"})
+        row, now = w.subscribe(account, large, first.isoformat()), large
+        w.run(account, first.isoformat())
+        for plan in steps:
+            if plan is None:
+                w.run(account, march.isoformat())
+                continue
+            _change(account, march.isoformat(), {"subscription": row.pk, "plan": plan.slug}, when="now", reason="x")
+            now = plan
+        w.run(account, march.isoformat())
+        asked, notes = {"subscription": row.pk, "plan": lower.slug}, CreditNote.objects.filter(account=account)
+        before = set(notes.values_list("pk", flat=True))
+        shown = _preview(account, july.isoformat(), asked, when="now")["credit_amount"]
+        down = _change(account, july.isoformat(), asked, when="now", reason="x").credit_amount
+        net = pricing.prorate(costs[now] - costs[lower], july, first, end)
+        given = sum(note.total_amount for note in notes.exclude(pk__in=before))
+        assert abs(down - net * 12 // 10) <= 3, f"{why}: what is left of the difference, with its tax: {down} {net}"
+        assert shown == down == given, f"{why}: the preview, the change and the credit note agree: {shown} {down} {given}"
+        paid = sum(bill.subtotal_amount - bill.discount_amount for bill in _bills(account)) - sum(
+            line.net_amount for note in notes for line in note.lines.all())
+        right = costs[large] + pricing.prorate(costs[now] - costs[large], march, first, end) - net
+        assert abs(paid - right) <= 3, f"{why}: each day at the price of its plan: {paid} {right}"
+        bt.assert_books(account)
