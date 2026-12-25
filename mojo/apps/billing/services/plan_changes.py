@@ -297,17 +297,16 @@ def _new_price(item, period, today, currency):
 
 
 def _still_paid(before, today):
-    """Those of these changes before which it had something that is still paid. A lower plan that
-    it had earlier gives back what came after that, unless it is corrected the same day. What the
-    period was billed for stays."""
-    found = []
-    for each in before:
-        there = [at for at, one in enumerate(found) if one.old_plan_id == each.plan_id]
-        found.append(each)
-        if there and each.plan_id != each.old_plan_id and each.starts_on < today and (
-                each.quantity * each.unit_amount < each.old_quantity * each.old_unit_amount):
-            after = there[-1] + 1
-            found[after:] = [one for one in found[after:] if one.old_plan_id == before[0].old_plan_id]
+    """Those of these changes before which it had something that is still paid. When it costs less
+    after that, the rest was given back. A mistake that is corrected the same day does not count,
+    and the plan that the period was billed for always does."""
+    ends, found = [*(each.starts_on for each in before[1:]), today], []
+    for at, was in enumerate(before):
+        began, is_billed = before[at - 1].starts_on if at else None, was.old_plan_id == before[0].old_plan_id
+        lower = [(each.starts_on, end) for each, end in zip(before[at:], ends[at:])
+                 if each.quantity * each.unit_amount < was.old_quantity * was.old_unit_amount]
+        if not any(start == began or start < end and not is_billed for start, end in lower):
+            found.append(was)
     return found
 
 

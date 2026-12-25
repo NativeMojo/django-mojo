@@ -55,7 +55,7 @@ def test_yearly(opts):
     from mojo.apps.billing.services import plans
     w = _world(opts, "pp-year")
     small, large = w.plan(149000, name="Small", interval="year"), w.plan(199000, name="Large", interval="year")
-    for then in (190000, 150000):           # 113.92 too much and 103.06 too little at the price of that day
+    for then in (190000, 150000):
         for undone, billed in (("2037-07-01", ""), ("2037-07-01", "2037-03-01"), ("2037-07-01", "2037-07-01"),
                                ("2037-09-01", "2037-07-01")):
             why = f"{then}, undone {undone}, billed until {billed or 'nothing'}"
@@ -199,6 +199,73 @@ def test_lower(opts):
             assert _is(_cost(account, "2037-05-01"), right, 4), \
                 f"{then}, {lower.name} by mistake: {_cost(account, '2037-05-01')} {right}"
             bt.assert_books(account)
+
+
+@th.django_unit_test("back to a plan: what is still paid after several changes, day by day")
+def test_day_by_day(opts):
+    from mojo.apps.billing.services import plans
+    w = _world(opts, "pp-days")
+
+    def april(first, *steps):
+        """The price of one after the last step, and what April costs."""
+        found = {name: _calendar(w, price, name=name) for name, price in (
+            ("Small", 4900), ("Basic", 9900), ("Middle", 12900), ("Pro", 14900), ("Top", 19900))}
+        account, row = _april(w, found[first])
+        for on, name, *more in steps:
+            on = f"2037-04-{on:02}"
+            if name == "price":
+                plans.add_price(found[more[0]], "USD", more[1], on)
+                continue
+            asked = dict(more[0]) if more else {}
+            shown, _ = _both(account, on, _to(row, found[name], **{"quantity": 1, **asked}), **NOW)
+        w.run(account, "2037-05-01")
+        bt.assert_books(account)
+        return shown["groups"][0]["to"]["unit_amount"], _cost(account, "2037-05-01")
+
+    def is_right(why, found, unit, *spans):
+        """`spans` has what a month costs with each plan, and for how many days it had that."""
+        assert sum(days for _, days in spans) == 30, f"{why}: the days of April"
+        right = sum(price * days for price, days in spans) / 30
+        assert found[0] == unit and _is(found[1], right, 5), f"{why}: {found} and not {unit}, {right}"
+
+    for new in (13900, 11900):
+        # The difference was given back, so to go there again is a new upgrade.
+        is_right("back in two steps", april(
+            "Basic", (5, "Middle"), (8, "Small"), (8, "Basic"), (9, "price", "Middle", new), (16, "Middle")),
+            new, (9900, 4), (12900, 3), (9900, 8), (new, 15))
+        is_right("back with more seats first", april(
+            "Basic", (5, "Middle"), (8, "Basic", {"quantity": 2}), (9, "price", "Middle", new), (10, "Basic"), (16, "Middle")),
+            new, (9900, 4), (12900, 3), (19800, 2), (9900, 6), (new, 15))
+        is_right("lower than all before", april(
+            "Basic", (5, "Middle"), (8, "price", "Middle", new), (11, "Small"), (16, "Middle")),
+            new, (9900, 4), (12900, 6), (4900, 5), (new, 15))
+        is_right("a plan in between", april(
+            "Basic", (5, "Top"), (11, "Middle"), (13, "price", "Top", new + 6000), (16, "Top")),
+            new + 6000, (9900, 4), (19900, 6), (12900, 5), (new + 6000, 15))
+        # A lower plan that was corrected the same day gave nothing back.
+        is_right("a mistake on the way up", april(
+            "Basic", (5, "Middle"), (9, "price", "Middle", new), (11, "Basic"), (11, "Pro"), (16, "Middle")),
+            12900, (9900, 4), (12900, 6), (14900, 5), (12900, 15))
+        is_right("a mistake in between", april(
+            "Basic", (5, "Middle"), (8, "Top"), (10, "price", "Middle", new), (11, "Basic"), (11, "Top"), (16, "Middle")),
+            12900, (9900, 4), (12900, 3), (19900, 8), (12900, 15))
+        # An upgrade that is taken back goes to what it had before, also when that was a lower plan.
+        is_right("lowered on purpose, then a wrong upgrade", april(
+            "Pro", (5, "Middle"), (8, "Pro"), (10, "price", "Middle", new), (16, "Middle")),
+            12900, (14900, 4), (12900, 3), (14900, 8), (12900, 15))
+        # What the period was billed for counts in any case.
+        is_right("the plan of the period", april(
+            "Pro", (5, "Basic"), (8, "Pro"), (10, "price", "Pro", new + 3000), (11, "Basic"), (16, "Pro")),
+            14900, (14900, 4), (9900, 3), (14900, 3), (9900, 5), (14900, 15))
+    is_right("the plan of the period, at a price agreed since", april(
+        "Pro", (5, "Middle"), (8, "Pro", {"custom_unit_amount": 14000}), (11, "Middle"), (16, "Pro")),
+        14000, (14900, 4), (12900, 3), (14000, 3), (12900, 5), (14000, 15))
+    # A wrong price that is corrected the same day: taken back, and done again.
+    is_right("a wrong price", april(
+        "Basic", (10, "price", "Middle", 19900), (11, "Middle"), (11, "price", "Middle", 12900), (11, "Basic"), (11, "Middle")),
+        12900, (9900, 10), (12900, 20))
+    is_right("a wrong agreed price", april(
+        "Basic", (11, "Middle", {"custom_unit_amount": 10900}), (11, "Basic"), (11, "Middle")), 12900, (9900, 10), (12900, 20))
 
 
 @th.django_unit_test("back to an upgrade that was charged: with seats, discounts and credits it costs what it did without the mistake")
