@@ -77,7 +77,7 @@ Plans are billed ahead, a whole month or year at a time. A period is shorter whe
 - A plan with `calendar_month` has periods from the 1st to the 1st. A start on another day gives a part of that month first.
 - Any other plan has periods that run from the start date, so only an end can cut one. A start on the 29th to 31st uses the last day of shorter months, then returns to the original day. From January 31: to February 28, March 31, April 30.
 - Part charge = `(amount * days * 2 + length) // (length * 2)`, for the whole line and not per seat. `length` is the whole month or year that the part belongs to.
-- The price is the one in force on the first day of the period: the subscription's agreed price (`custom_unit_amount`), or else the plan's. A new price never changes a period that has started. An agreed price is shared out over a part month in the same way.
+- The price is the one in force on the first day of the period: the subscription's agreed price (`custom_unit_amount`), or else the plan's. A new price never changes a period that is on a bill, or one in which a [change of plan](#plan-changes) was charged or credited. When that bill is voided, see [Billing a period again](calls.md#billing-a-period-again). An agreed price is shared out over a part month in the same way.
 - The line says so: `Kiosk plan: K-1042 (22 of 31 days)`. A whole period has only `Kiosk plan: K-1042`, the plan's name and the subscription's `reference`.
 - Ending a subscription gives nothing back for days that were billed. Staff can [credit](records.md#credit-notes) them.
 
@@ -96,7 +96,7 @@ How to make one is in [calls.md](calls.md#change-a-plan).
 | Staff lower a plan early (`when="now"`) | Now | A credit note, never a negative line |
 
 - What counts is the price per period before discounts, seats included.
-- The old price is what the period costs now: the price on its first day, or that of the last change in it. An agreed price counts too. More seats alone cost what the others do in this period, also when the plan's price rose since.
+- The old price is what the period costs now: what it was billed at, or the price of the last change in it. When it is not billed yet, that is the price on its first day. An agreed price counts too. A price that the plan gets after the bill does not count, also when it is for the same day. A lower one for that day does once a credit note on the line gave the difference back: that is how a wrong price on a paid bill is corrected. More seats alone cost what the others do in this period, also when the plan's price rose since.
 - A change of seats keeps an agreed price. A change of plan drops it, unless staff send a new one.
 - The day of the change belongs to the new plan.
 - The difference is a share of the whole month or year: `difference * days left / days in the month or year`. When only a part of the month was billed, the days left are those of that part.

@@ -392,3 +392,31 @@ def test_no_answer(opts):
         w.run(account, end.isoformat())
         assert len(_bills(account)) == bills, "once"
         bt.assert_books(account)
+
+
+@th.django_unit_test("offer: it counts from the billed price, and unbilled days keep the price it counted from")
+def test_price_changed(opts):
+    from mojo.apps.billing.services import plans
+    (w, sandbox), prices = _world(opts, "po-price"), (("Basic", 9900), ("Pro", 14900))
+    for then in (12900, 7900):
+        basic, pro = (w.plan(price, name=name, customer_can_choose=True) for name, price in prices)
+        account, row = _started(w, basic)
+        plans.add_price(basic, "USD", then, row.starts_on.isoformat())
+        asked = {"subscription": row.uuid, "plan": pro.slug}
+        shown, bill = _preview(account, asked), _ask(account, asked).invoice
+        assert (shown["bills"][0]["total_amount"], bill.total_amount) == (_part(row, 5000),) * 2, \
+            f"9900 was billed, and not {then}: {shown['bills'][0]} {bill.total_amount}"
+        _pay(w, sandbox, bill)
+        assert _plan_of(row)[0] == "Pro", "paid"
+        bt.assert_books(account)
+
+        basic, pro = (w.plan(price, name=name, customer_can_choose=True, calendar_month=True) for name, price in prices)
+        account = w.account(mode="test")
+        row = w.subscribe(account, basic, account.issuer.local_day().replace(day=1).isoformat())
+        offer = _ask(account, {"subscription": row.uuid, "plan": pro.slug})
+        _pay(w, sandbox, offer.invoice)
+        plans.add_price(basic, "USD", then, "2020-01-01")
+        w.run(account, offer.items.get().charge_end.isoformat())
+        found = {line.unit_amount for bill in _bills(account) for line in bill.lines.all() if line.title == "Basic"}
+        assert found == {9900}, f"the days before the next period, not at {then}: {found}"
+        bt.assert_books(account)

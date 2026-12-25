@@ -293,3 +293,154 @@ def test_taken_back(opts):
         right = costs[large] + pricing.prorate(costs[now] - costs[large], march, first, end) - net
         assert abs(paid - right) <= 3, f"{why}: each day at the price of its plan: {paid} {right}"
         bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: the old price is the one that was billed, also when the plan got another for that day")
+def test_billed_price(opts):
+    from mojo.apps.billing.services import plans, pricing
+    w = _world(opts, "px-billed", tax="fixed")
+    pro, middle = _calendar(w, 14900, name="Pro"), _calendar(w, 11000, name="Middle")
+
+    def left(amount, days=20):
+        return pricing.ratio(amount, days, 30)
+    for first, then, is_billed in ((9900, 12900, True), (12900, 9900, True), (9900, 12900, False), (12900, 9900, False)):
+        basic, account = _calendar(w, first, name="Basic"), w.account(billing_address={"country": "XB"})
+        up, seats, agreed, near, back = rows = [w.subscribe(account, basic, "2037-04-01", **fields) for fields in (
+            {}, {"quantity": 2}, {"custom_unit_amount": 8000}, {}, {})]
+        steps = [lambda: w.run(account, "2037-04-01"), lambda: plans.add_price(basic, "USD", then, "2037-04-01")]
+        for step in steps if is_billed else reversed(steps):
+            step()
+        paid, why = first if is_billed else then, f"{first} to {then}, {'after' if is_billed else 'before'} the bill"
+        assert [line.unit_amount for line in _bills(account)[0].lines.all()] == [paid, paid, 8000, paid, paid], why
+        asked = [{"subscription": up.pk, "plan": pro.slug}, {"subscription": seats.pk, "quantity": 3},
+                 {"subscription": agreed.pk, "plan": pro.slug}, {"subscription": near.pk, "plan": middle.slug}]
+        for some in (asked[:1], asked):         # one, and many at once
+            shown = _preview(account, "2037-04-11", *some)
+            assert {group["from"]["unit_amount"] for group in shown["groups"]} == ({paid, 8000} if some[1:] else {paid}), \
+                f"{why}: {shown['groups']}"
+        change = _change(account, "2037-04-11", *asked, version=shown["version"])
+        assert [(item.old_unit_amount, item.net_amount) for item in change.items.order_by("pk")] == [
+            (paid, left(14900 - paid)), (paid, left(paid)), (8000, left(6900)), (paid, left(max(0, 11000 - paid)))], \
+            f"{why}: {[(item.old_unit_amount, item.net_amount) for item in change.items.order_by('pk')]}"
+        assert shown["before"]["month"] == 5 * paid + 8000, f"{why}: what is paid now: {shown['before']}"
+        rest = paid if paid < 11000 else then           # a cheaper one has all of it start on May 1
+        assert shown["after"]["month"] == 2 * 14900 + 11000 + 4 * rest, f"{why}: and then: {shown['after']}"
+        _change(account, "2037-04-11", {"subscription": back.pk, "plan": pro.slug})
+        lower = {"subscription": back.pk, "plan": middle.slug}
+        shown = _preview(account, "2037-04-16", lower, when="now")
+        lowered = _change(account, "2037-04-16", lower, when="now", reason="x", version=shown["version"])
+        net = {"line" in credit: credit["net"] for credit in lowered.items.get().credits}
+        assert sum(net.values()) == left(14900 - 11000, 15), f"{why}: the days left of Pro, less those of Middle: {net}"
+        assert net[False] == min(1950, left(14900 - paid)), f"{why}: first from the difference that waits: {net}"
+        assert lowered.credit_amount == 1950 + pricing.ratio(net.get(True, 0), 20, 100) == shown["credit_amount"], \
+            f"{why}: with the 20% tax of what is on the bill: {lowered.credit_amount} {shown['credit_amount']} {net}"
+        w.run(account, "2037-05-01")
+        found = {row.pk: 0 for row in rows}
+        for line in [line for bill in _bills(account) for line in bill.lines.all() if line.period_start < day("2037-05-01")]:
+            found[line.subscription_id or line.change_item.subscription_id] += line.net_amount - sum(
+                credit.net_amount for credit in line.credits.all())
+        right = [left(paid, 10) + left(14900), 2 * paid + left(paid), left(8000, 10) + left(14900),
+                 left(paid, 10) + left(max(paid, 11000)), left(paid, 10) + left(14900, 5) + left(11000, 15)]
+        assert all(abs(got - value) <= 2 for got, value in zip(found.values(), right)), \
+            f"{why}: each day of April once, at the price of its plan: {list(found.values())} {right}"
+        bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: a price that was corrected with a credit note counts, and a credit for something else does not")
+def test_corrected_price(opts):
+    from mojo.apps.billing.services import credits, plans, pricing
+    w = _world(opts, "px-corrected")
+    pro = _calendar(w, 14900, name="Pro")
+    for then, given, price in ((9900, 3000, 9900), (9900, 500, 12900), (12900, 3000, 12900), (13900, 3000, 12900),
+                               (9900, 0, 12900)):
+        basic, account = _calendar(w, 12900, name="Basic"), w.account()
+        seat, up, lower = [w.subscribe(account, basic, "2037-04-01", quantity=count) for count in (1, 1, 2)]
+        w.run(account, "2037-04-01")
+        plans.add_price(basic, "USD", then, "2037-04-01")
+        bill, = _bills(account)
+        if given:
+            credits.credit(bill, "Wrong price", lines=[
+                {"line": line.pk, "amount": given * int(line.quantity)} for line in bill.lines.all()])
+        change = _change(account, "2037-04-11", {"subscription": seat.pk, "quantity": 2},
+                         {"subscription": up.pk, "plan": pro.slug})
+        found = [item.net_amount for item in change.items.order_by("pk")]
+        assert found == [pricing.ratio(more, 20, 30) for more in (price, 14900 - price)], \
+            f"from 12900 to {then} with {given} back, one costs {price}: {found}"
+        back = _change(account, "2037-04-11", {"subscription": lower.pk, "quantity": 1}, when="now", reason="x").credit_amount
+        right = pricing.ratio(2 * (12900 - given), 20, 30) - pricing.ratio(price, 20, 30)
+        assert abs(back - right) <= 1, f"{then} {given}: one seat less gives back {back}, and not {right}"
+        bt.assert_books(account)
+
+
+@th.django_unit_test("plan change: the account's total has the price of that day for one that starts later or is not paid")
+def test_total_of_others(opts):
+    from mojo.apps.billing.services import plans
+    w = _world(opts, "px-others")
+    basic, middle, pro = (_calendar(w, price, name=name) for name, price in (("Basic", 9900), ("Middle", 11000), ("Pro", 14900)))
+    account, row = _april(w, pro)
+    later = w.subscribe(account, basic, "2037-04-25", today=day("2037-04-20"))
+    plans.add_price(basic, "USD", 12900, "2037-05-01")
+    shown = _preview(account, "2037-04-20", {"subscription": row.pk, "plan": middle.slug})
+    assert (later.state, shown["before"]["month"], shown["after"]["month"]) == ("pending", 14900, 11000 + 12900), \
+        f"from May 1, the other one at its price of May: {shown['before']} {shown['after']}"
+    account, row = _april(w, pro)
+    unpaid = w.subscribe(account, middle, "2037-04-01", pay_first=True)
+    plans.add_price(middle, "USD", 13900, "2037-04-01")
+    shown = _preview(account, "2037-04-01", {"subscription": row.pk, "quantity": 2})
+    assert (unpaid.state, shown["before"]["month"]) == ("pending", 14900 + 11000), f"as its bill says: {shown['before']}"
+
+
+@th.django_unit_test("plan change: the account's total has each at the price that its own period is billed at")
+def test_total_by_period(opts):
+    from mojo.apps.billing.services import plan_changes, plans
+    w = _world(opts, "px-periods")
+
+    def check(account, before, after, *asked):
+        shown = _preview(account, "2037-04-11", *asked)
+        assert (shown["before"], shown["after"]) == (before, after), f"{shown['before']} {shown['after']}"
+        change = _change(account, "2037-04-11", *asked)
+        waits = [item for item in change.items.select_related("plan", "old_plan", "subscription") if item.state == "waiting"]
+        if len(waits) == len(asked):
+            assert plan_changes.totals(account, waits, day("2037-04-11")) == (before, after), "the email says the same"
+    basic, year = w.plan(9900, name="Basic"), w.plan(99000, interval="year", name="Yearly")
+    plans.add_price(year, "USD", 109000, "2037-05-01")
+    account = w.account()
+    rows = [w.subscribe(account, basic, start) for start in ("2037-03-20", "2037-03-05")]
+    for each in ("2037-03-05", "2037-03-20", "2037-04-05"):
+        w.run(account, each)
+    check(account, {"month": 2 * 9900, "year": 0}, {"month": 0, "year": 99000 + 109000},      # April 20 and May 5
+          *[{"subscription": row.pk, "plan": year.slug} for row in rows])
+    small, pro = _calendar(w, name="Small"), _calendar(w, 14900, name="Pro")
+    account = w.account()
+    stays, lower = [w.subscribe(account, pro, "2037-04-01") for _ in range(2)]
+    w.run(account, "2037-04-01")
+    _change(account, "2037-04-10", {"subscription": stays.pk, "plan": small.slug})
+    plans.add_price(pro, "USD", 15900, "2037-05-01")
+    check(account, {"month": 2 * 14900, "year": 0}, {"month": 15900 + 9900, "year": 0},
+          {"subscription": stays.pk, "plan": pro.slug}, {"subscription": lower.pk, "plan": small.slug})
+    account = w.account()
+    later = w.subscribe(account, pro, "2037-06-01", today=day("2037-04-01"))
+    _change(account, "2037-04-10", {"subscription": later.pk, "plan": small.slug})
+    check(account, {"month": 15900, "year": 0}, {"month": 15900, "year": 0}, {"subscription": later.pk, "plan": pro.slug})
+
+
+@th.django_unit_test("plan change: a period keeps the price that a difference in it was counted from")
+def test_price_kept(opts):
+    from mojo.apps.billing.services import invoices, plans, recurring
+    w = _world(opts, "px-kept")
+    for then in (12900, 7900):
+        basic, pro = _calendar(w, name="Basic"), _calendar(w, 14900, name="Pro")
+        account = w.account()
+        row, _ = [w.subscribe(account, basic, "2037-04-01") for _ in range(2)]
+        w.run(account, "2037-04-01")
+        _change(account, "2037-04-11", {"subscription": row.pk, "plan": pro.slug})
+        plans.add_price(basic, "USD", then, "2037-04-01")
+        found = []
+        for bill in _bills(account):
+            invoices.void(bill, "x")
+            found += _lines(recurring.rebill(bt.fresh(bill)))
+        assert found == [("Basic", 9900, 0, 9900), ("Basic", then, 0, then)], \
+            f"billed again, only the other one has the corrected price: {found}"
+        w.run(account, "2037-05-01")
+        assert ("Change from Basic to Pro (20 of 30 days)", 3333, 0, 3333) in _lines(_bills(account)[-1]), \
+            f"{_lines(_bills(account)[-1])}"

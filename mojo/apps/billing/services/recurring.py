@@ -235,8 +235,8 @@ def _close(row, today):
 def rebill(invoice, key=None, expected_revision=None, request=None):
     """Bill the periods of a void invoice again, on a new draft that a person issues.
 
-    It has the same billing date, and each period the price in force on its first day. What a
-    change of plan cost comes again as it was.
+    It has the same billing date, and each period the price in force on its first day, or the
+    one that a change inside it was counted from. What that change cost comes again as it was.
     What the void put back comes along. Lines typed by hand do not."""
     account, event, fingerprint = ledger.begin(
         invoice.account_id, "invoice.created", key, {"rebill_of": invoice.pk})

@@ -714,7 +714,7 @@ A day is a day in the issuer's time zone. An account's run does this, in order:
 
 When an invoice from the run is voided, its periods stay unbilled. If that was a mistake in the invoice, staff call `rebill`, or use the action of the same name. It makes a new draft for the same billing date and periods.
 
-- Each period gets the price in force on its first day, so a price that was corrected counts.
+- Each period gets the price in force on its first day, so a price that was corrected counts. A period in which a change of plan was charged or credited keeps the price that this was counted from.
 - Waiting charges and one-time discounts that the void set free come along. Lines typed in by hand do not.
 - When the subscription now ends sooner, the period is cut at that day.
 - It is refused with `wrong_state` when one of the periods has been billed on another invoice that is not void, or when nothing is left to bill.

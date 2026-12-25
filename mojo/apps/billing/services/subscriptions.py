@@ -52,12 +52,17 @@ def search(rows, plan=None, text=None):
 
 def make_line(row, start, until=None):
     """The line, not saved, for the period whose first day is `start`, on the terms of that
-    day. It ends by `until`, when that is given."""
+    day. It ends by `until`, when that is given. When a change inside it was counted from a
+    price, that one stays."""
     terms = row.terms_on(start)
     plan, (last, following) = terms.plan, whole_period(terms, start)
     end = min(following, row.ends_on or following, terms.until or following, until or following)
     used, full = pricing.days(start, end), pricing.days(last, following)
-    unit_amount = plans.unit_price(terms, row.account.currency, start)
+    change = next((each for each in row.kept_changes() if each.bills_from > start), None)
+    if change and start <= change.starts_on < end:
+        unit_amount = change.old_unit_amount
+    else:
+        unit_amount = plans.unit_price(terms, row.account.currency, start)
     return InvoiceLine(
         subscription=row, plan=plan, title=plan.name, kind="subscription",
         period_start=start, period_end=end,

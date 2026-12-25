@@ -9,7 +9,7 @@ import hashlib
 import json
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
 from objict import objict
 
 from mojo.helpers import dates
@@ -151,6 +151,7 @@ def _find(account, asked, by_customer):
                   for item in SubscriptionChangeItem.objects.filter(
                       subscription__in=rows, state__in=("unpaid", "waiting")).select_related(
                       "change__invoice", "change__account", "plan", "old_plan")}
+    _read_billed(rows)
     for row in rows:
         row._kept = [item for item in row.kept_changes() if item.state == "started"]
     return [(row, asked[getattr(row, name)], open_items.get((row.pk, "waiting")),
@@ -159,11 +160,18 @@ def _find(account, asked, by_customer):
 
 # ---- one subscription ----
 
+def _read_billed(rows):
+    """Read the line of the last billed period of each, for `_price_now`."""
+    lines = {line.subscription_id: line for line in InvoiceLine.objects.filter(
+        subscription__in=rows, period_start=F("subscription__period_start"), is_void=False
+    ).annotate(credited_net=Sum("credits__net_amount", default=0))}
+    for row in rows:
+        row._billed = lines.get(row.pk)
+
+
 def _period(row, today):
     """The period that today is in: `start` and `end`, whether it `is_billed`, and the whole
-    month or year it is a part of, `first` up to `following`. None before the first one."""
-    if row.state == "pending":
-        return None
+    month or year it is a part of, `first` up to `following`."""
     end = row.unbilled_from()
     if end > today:
         start, is_billed = row.period_start, True
@@ -184,14 +192,21 @@ def _price(terms, currency, day):
 
 
 def _price_now(row, period, currency):
-    """What one costs now: as the last change in this period said, or else the price on its
-    first day."""
+    """What one costs now: as the last change in this period said, or else what the period was
+    billed at. One that is not on a bill has the price on its first day. So has one that was
+    corrected: the plan got a lower price for that day, and a credit note gave the rest back."""
     if period is None:
         return _price(row, currency, row.starts_on)
     before = _in_period(row, period)
     if before:
         return before[-1].unit_amount
-    return _price(row.terms_on(period.start), currency, period.start)
+    price, line = _price(row.terms_on(period.start), currency, period.start), row._billed
+    if not period.is_billed or line is None:
+        return price
+    more = line.unit_amount - price
+    is_corrected = more > 0 and line.credited_net and (
+        line.credited_net + 1 >= pricing.ratio(line.net_amount, more, line.unit_amount))     # rounded
+    return price if is_corrected else line.unit_amount
 
 
 def _item(row, values, waiting, offer, rules):
@@ -209,7 +224,7 @@ def _item(row, values, waiting, offer, rules):
     planned_end = row.ends_on
     if was_ending:                      # this takes its place
         row.ends_on = waiting.old_ends_on
-    period = _period(row, today)
+    period = None if row.state == "pending" else _period(row, today)
     old_unit = _price_now(row, period, currency)
     item = SubscriptionChangeItem(
         subscription=row, old_ends_on=row.ends_on, old_unit_amount=old_unit, unit_amount=old_unit,
@@ -273,7 +288,8 @@ def _set_days(item, period, rules, currency):
 
 def _in_period(row, period):
     """The changes that started in this period and are billed as such from the next one."""
-    return [each for each in row.kept_changes() if each.bills_from == period.end]
+    return [each for each in row.kept_changes()
+            if each.state == "started" and each.bills_from == period.end]
 
 
 def _percentages(row, rules):
@@ -593,7 +609,7 @@ def _trial(account, asked, rules):
             starts = [item.starts_on for item in items]
             changes.apply(account, change, items, rules.today)
             found.groups = changes.groups(items)
-            found.before, found.after = totals(account, items)
+            found.before, found.after = totals(account, items, rules.today)
             found.estimates = list(_estimates(account, items))
             for item, day in zip(items, starts):        # as `start` has it, for the version
                 item.starts_on = day if found.offer else item.starts_on
@@ -613,26 +629,29 @@ def _estimates(account, items):
             yield day, bill[0].total_amount
 
 
-def totals(account, items):
+def totals(account, items, today=None):
     """What the account pays for a month and for a year, before discounts and tax: now, and when
-    all of these changes have started. Others that start or end by then count too."""
+    all of these changes, which are saved, have started. Others that start or end by then count
+    too. Each has the price of the period that it is in on that day."""
     before, after = {"month": 0, "year": 0}, {"month": 0, "year": 0}
+    today = today or account.issuer.local_day()
+    last = max(today, *(each.starts_on for item in items for each in (item, item.subscription)))
     for item in items:
         before[item.old_plan.interval] += item.old_quantity * item.old_unit_amount
-        if not item.ends:
-            after[item.plan.interval] += item.quantity * item.unit_amount
-    today = account.issuer.local_day()
-    last = max([today, *(item.starts_on for item in items if item.starts_on)])
-    others = list(Subscription.objects.filter(account=account).exclude(state="ended").exclude(
-        pk__in=[item.subscription_id for item in items]).select_related("plan").prefetch_related("plan__prices"))
-    changes.load(others)
-    for row in others:
-        waits = next((item for item in row.kept_changes() if item.state == "waiting"), None)
+    changed = {item.subscription_id for item in items}
+    rows = list(Subscription.objects.filter(account=account).exclude(state="ended").select_related(
+        "plan", "account").prefetch_related("plan__prices"))
+    changes.load(rows)
+    _read_billed(rows)
+    for row in rows:
         for day, found in ((today, before), (last, after)):
-            if row.starts_on <= day and (row.ends_on is None or row.ends_on > day):
-                terms = waits if waits and waits.starts_on <= day else row
-                found[terms.plan.interval] += terms.quantity * (
-                    plans.unit_price(terms, account.currency, day) or 0)
+            if row.starts_on > day or row.ends_on and row.ends_on <= day or (
+                    found is before and row.pk in changed):
+                continue
+            period = _period(row, day)
+            started = _in_period(row, period)
+            terms = started[-1] if started else row.terms_on(period.start)
+            found[terms.plan.interval] += terms.quantity * _price_now(row, period, account.currency)
     return before, after
 
 
