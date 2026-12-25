@@ -298,10 +298,14 @@ def _new_price(item, period, today, currency):
 
 
 def _still_paid(before):
-    """Those of these changes before which it had something that is still paid. Once it costs less,
-    the rest was given back. Only the plan that the period was billed for always counts."""
-    return [was for at, was in enumerate(before) if was.old_plan_id == before[0].old_plan_id or not any(
-        each.quantity * each.unit_amount < was.old_quantity * was.old_unit_amount for each in before[at:])]
+    """Those of these changes before which it had something that is still paid. That is over once
+    it moved to something cheaper, for one and in total: the rest was given back. The plan that
+    the period was billed for always counts."""
+    def is_over(at, was):
+        return any(each.unit_amount < was.old_unit_amount and
+                   each.quantity * each.unit_amount < was.old_quantity * was.old_unit_amount for each in before[at:])
+    return [was for at, was in enumerate(before)
+            if was.old_plan_id == before[0].old_plan_id or not is_over(at, was)]
 
 
 def _set_days(item, period, rules, currency):

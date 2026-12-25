@@ -248,10 +248,16 @@ def test_day_by_day(opts):
         is_right("a plan in between", april(
             "Basic", (5, "Top"), (11, "Middle"), (13, "price", "Top", new + 7000), (16, "Top")),
             new + 7000, (9900, 4), (19900, 6), (12900, 5), (new + 7000, 15))
+        # Fewer seats, or more seats of a cheaper plan, do not take the upgrade back.
         is_right("fewer seats of a dearer plan", april(
             "Basic", (5, "Middle", {"quantity": 2}), (8, "Pro"), (9, "price", "Middle", new), (16, "Middle", {"quantity": 2})),
-            new, (9900, 4), (25800, 3), (14900, 8), (2 * new, 15))
-        # More seats of a cheaper plan give nothing back.
+            12900, (9900, 4), (25800, 3), (14900, 8), (25800, 15))
+        is_right("a wrong upgrade, and then fewer seats", april(
+            "Basic", (5, "Middle", {"quantity": 3}), (9, "price", "Middle", new), (11, "Pro", {"quantity": 3}), (11, "Pro"), (16, "Middle")),
+            12900, (9900, 4), (38700, 6), (14900, 5), (12900, 15))
+        is_right("fewer seats, and then a wrong upgrade", april(
+            "Basic", (5, "Middle", {"quantity": 3}), (9, "price", "Middle", new), (10, "Middle"), (11, "Pro"), (16, "Middle", {"quantity": 2})),
+            12900, (9900, 4), (38700, 5), (12900, 1), (14900, 5), (25800, 15))
         is_right("more seats of a cheaper plan", april(
             "Basic", (5, "Middle"), (8, "Basic", {"quantity": 2}), (9, "price", "Middle", new), (11, "Middle")),
             12900, (9900, 4), (12900, 3), (19800, 3), (12900, 20))
