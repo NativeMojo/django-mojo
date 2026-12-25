@@ -694,7 +694,7 @@ Once an hour, at minute 5, every account with something to do gets a job of its 
 
 A day is a day in the issuer's time zone. An account's run does this, in order:
 
-1. **Start and end.** A subscription whose first day has come becomes `active`. One whose `ends_on` has come becomes `ended`. A [change of plan](#change-a-plan) whose day has come starts, and an offer that was not paid in time ends.
+1. **Start and end.** A subscription whose first day has come becomes `active`. One whose `ends_on` has come becomes `ended`. A [change of plan](#change-a-plan) whose day has come starts, and an offer that was not paid in time ends. While the provider cannot say whether it was paid, [its subscriptions wait](pricing.md#upgrades-that-wait-for-payment) with all of this and are billed later.
 2. **Bill.** Each billing date that has come gets one draft, oldest first, with a line for every period not billed yet, on the plan and price of its first day. The draft also takes the differences of plan changes, the waiting charges, the discounts in force on the billing date, and the project's [own lines](#your-own-lines). After an outage each missed date gets its own invoice.
 3. **Tax.** Outside any transaction, the [tax](#tax) of the new drafts and of those about to be issued is worked out.
 4. **Issue** the drafts that are `auto_issue_days` old. The days count from when the draft was made. When the field is empty, staff issue them.

@@ -331,3 +331,64 @@ def test_not_billed(opts):
     assert {title for start, title in found if start < following} == {"Basic"} and found[-1] == (following, "Pro"), \
         f"the difference is not billed a second time: {found}"
     bt.assert_books(account)
+
+
+@th.django_unit_test("offer: while its payment has no result, what comes next for its subscriptions waits")
+def test_no_answer(opts):
+    from mojo.apps.billing.models import InvoiceLine
+    w, sandbox = _world(opts, "po-silent")
+    basic, pro, small = _plan(w, "Basic", 9900), _plan(w, "Pro", 14900), _plan(w, "Small", 4900)
+    # Each subscription: what waits before the offer, what the offer says, and what comes of it when
+    # it was paid and when it was not. The last one is not in the offer.
+    cases = {
+        "dearer": (None, {"plan": pro}, ("active", 14900), ("active", 9900)),
+        "ends no more": ({"ends": True}, {"plan": pro}, ("active", 14900), ("ended", None)),
+        "cheaper no more": ({"plan": small}, {"plan": pro}, ("active", 14900), ("active", 4900)),
+        "cheaper": (None, {"plan": small}, ("active", 4900), ("active", 9900)),
+        "ends": (None, {"ends": True}, ("ended", None), ("active", 9900)),
+        "starts that day": (None, {"plan": pro}, ("active", 14900), ("active", 9900)),
+        "another": (None, None, ("active", 9900), ("active", 9900))}
+
+    def ask(account, rows, which):
+        return _ask(account, *({"subscription": rows[name].uuid, **{
+            key: getattr(value, "slug", value) for key, value in case[which].items()}}
+            for name, case in cases.items() if case[which]))
+
+    def now(rows, end):
+        found = {}
+        for name, row in rows.items():
+            lines = list(InvoiceLine.objects.filter(subscription=row, period_start=end).values_list("net_amount", flat=True))
+            assert len(lines) < 2, f"{name} is billed twice: {lines}"
+            found[name] = (bt.fresh(row).state, *(lines or [None]))
+        return found
+    for result in ("paid", "not paid", "held"):
+        account, rows = w.account(mode="test"), {}
+        for name in cases:
+            if name != "starts that day":
+                _, rows[name] = _started(w, basic, account)
+        end = rows["dearer"].period_end
+        rows["starts that day"] = w.subscribe(account, basic, end.isoformat(), today=account.issuer.local_day())
+        ask(account, rows, 0)
+        offer = ask(account, rows, 1)
+        attempt = w.start(offer.invoice)
+        if result != "not paid":
+            sandbox.complete(attempt.provider_ref, "succeeded")
+        if result == "held":        # not what the provider has, so a person looks at it
+            sandbox.change(attempt.provider_ref, amount=1)
+            w.run(account, end.isoformat())
+            found, right = now(rows, end), {name: case[3] for name, case in cases.items()}
+            assert (bt.fresh(attempt).status, found) == ("held", right), f"nothing waits for that person: {found}"
+            continue
+        sandbox.fail_next("get_payment", "timeout_before")
+        assert bt.refusal(w.run, account, end.isoformat()) == "provider_unavailable", "nobody can tell yet"
+        found = now(rows, end)
+        assert bt.fresh(offer).state == "unpaid" and found.pop("another") == ("active", 9900), \
+            f"one that is not in the offer is billed as ever: {found}"
+        assert set(found.values()) == {("active", None)}, f"the others go on, and are billed later: {found}"
+        w.run(account, end.isoformat())
+        found, right = now(rows, end), {name: case[2 if result == "paid" else 3] for name, case in cases.items()}
+        assert found == right, f"{result}: then each has what was agreed: {found}"
+        bills = len(_bills(account))
+        w.run(account, end.isoformat())
+        assert len(_bills(account)) == bills, "once"
+        bt.assert_books(account)

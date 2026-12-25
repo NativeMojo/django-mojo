@@ -52,6 +52,16 @@ def _over(issuer, today):
         dates.utcnow(), issuer.end_of_day(today - DAY)))
 
 
+def _unsettled(account_id, issuer, today):
+    """The ids of subscriptions in an offer that is over while its payment has no result yet.
+    That decides what comes next for them, so it waits. A payment that is held does not make
+    them wait, because a person has to look at it first."""
+    paying = PaymentAttempt.objects.filter(
+        invoice=OuterRef("invoice"), status__in=OPEN).exclude(status="held")
+    return list(SubscriptionChangeItem.objects.filter(change__in=_over(issuer, today).filter(
+        Exists(paying), account=account_id)).values_list("subscription", flat=True))
+
+
 def _issuable(issuer, today):
     """Drafts of the run that are old enough. One that anybody touched, or that was
     billed again, waits for a person."""
@@ -126,8 +136,9 @@ def run_account(account_id, today=None):
             failed.append(err)
     for change in _over(issuer, today).filter(account=account_id):
         step(_end_offer, change)
-    _start_and_end(account_id, today)
-    made = [step(_bill, account_id, day) for day in _dates(account_id, today)]
+    but = _unsettled(account_id, issuer, today)
+    _start_and_end(account_id, today, but)
+    made = [step(_bill, account_id, day, but) for day in _dates(account_id, today)]
     drafted = list(_issuable(issuer, today).filter(account=account_id).order_by("recurring_on", "pk"))
     for invoice in {row.pk: row for row in [*made, *drafted] if row}.values():
         if issuer.tax_provider or invoice.tax_status:
@@ -146,12 +157,12 @@ def run_account(account_id, today=None):
 
 
 @transaction.atomic
-def _start_and_end(account_id, today):
+def _start_and_end(account_id, today, but):
     account = ledger.lock_account(account_id)
-    changes.start_due(account, today)
+    changes.start_due(account, today, but)
     for row in _starting(today).filter(account=account).select_related("plan", "account"):
         ledger.start_subscription(row)
-    for row in _ending(today).filter(account=account).select_related("plan"):
+    for row in _ending(today).filter(account=account).exclude(pk__in=but).select_related("plan"):
         row.state = "ended"
         ledger.recount_subscription(row)
         ledger.finish(account, "subscription.ended", "", None, None, **row.end_data())
@@ -185,9 +196,10 @@ def _billed_on(account, day):
 
 
 @transaction.atomic
-def _bill(account_id, day):
+def _bill(account_id, day, but):
     account = ledger.lock_account(account_id)
     rows, charges = _billed_on(account, day)
+    rows = [row for row in rows if row.pk not in but]
     if rows or charges:
         return subscriptions.bill(account, rows, day, include_pending=True, charges=charges)
 

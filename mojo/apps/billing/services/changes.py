@@ -46,10 +46,11 @@ def apply(account, change, items, today, request=None):
     recount(change, request)
 
 
-def start_due(account, today):
-    """Start the rows whose day has come."""
+def start_due(account, today, but):
+    """Start the rows whose day has come, `but` those of these subscriptions."""
     items = list(_with_all(SubscriptionChangeItem.objects.filter(
-        subscription__account=account, state="waiting", starts_on__lte=today)))
+        subscription__account=account, state="waiting", starts_on__lte=today).exclude(
+        subscription__in=but)))
     for item in items:
         item.state = "started"
     SubscriptionChangeItem.objects.bulk_update(items, ["state"])

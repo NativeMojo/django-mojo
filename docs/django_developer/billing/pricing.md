@@ -114,6 +114,7 @@ When a customer chooses a dearer plan and the issuer's `upgrade_when` is `paid`,
 
 - Only a card can pay it, in one payment for the full amount, so that nobody pays for days spent waiting. Someone who pays by bank asks staff.
 - It ends after 24 hours, or before the first of its subscriptions gets another period, starts or ends. Its payment must be started at least 30 minutes before that. Then its bill is voided. So it is when the offer is undone, or another change takes its place. The bill is due on the day the offer ends, so it is never overdue.
+- When the provider does not answer at that moment, nobody knows whether it was paid. Then the next period of its subscriptions, and an end or a change that waits for that day, stay open until an hourly [billing run](calls.md#the-billing-run) gets the answer. Service goes on, and the account's other subscriptions are billed as usual. A payment that is held for a person to look at does not make them wait.
 - When no card can pay it, because the amount is above the issuer's `card_max_amount` or below what the provider takes, it starts with the next period and there is no bill.
 - What waited before, such as an end or a cheaper plan, stays until the offer is paid.
 - When staff void or credit the bill, the offer is over.
