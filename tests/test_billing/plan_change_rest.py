@@ -71,6 +71,42 @@ def test_customer(opts):
     bt.assert_books(account)
 
 
+@th.django_unit_test("customer change: while it waits for payment, every page and list has it, and until when")
+def test_unpaid(opts):
+    from mojo.apps.billing.models import Subscription
+    from mojo.helpers import dates
+    # It ends with the business's day, so take one whose day is not nearly over.
+    zone = "America/New_York" if dates.utcnow().hour in (13, 14, 15) else "Asia/Tokyo"
+    w, _ = _world(opts, "pr-unpaid", timezone=zone)
+    basic, pro = _plan(w, "Basic", 9900), _plan(w, "Pro", 14900)
+    group = w.group()
+    account, row = _started(w, basic, w.account(group, mode="test"))
+    today = account.issuer.local_day()
+    tomorrow = today + datetime.timedelta(days=1)
+    Subscription.objects.filter(pk=row.pk).update(period_end=tomorrow, bills_on=tomorrow)
+    caller, staff = w.signed_in(w.member(group, SEE, PAY, CHANGE)), w.staff()
+    asked = {"subscription": row.uuid, "plan": pro.slug}
+    shown = caller.post("my/change_preview", {"account": account.uuid, "changes": [asked]}).json["data"]
+    change = caller.post("my/change", _body(account, asked, version=shown["version"])).json["data"]
+    until = caller.get(f"my/invoice/{change['pay_invoice']}").json["data"]["pay_by"]
+    assert until == int(account.issuer.end_of_day(today).timestamp()), f"until its next period: {until}"
+    assert [(type(row["expires_at"]), row["expires_at"]) for row in (shown, change)] == [(int, until)] * 2, \
+        f"in seconds, as every time: {shown['expires_at']} {change['expires_at']} {until}"
+    pk = staff.get("subscription_change", account=account.pk).json["data"][0]["id"]
+    for who, path, find in (
+            (caller, "my/changes", lambda data: data[0]),
+            (caller, "my/subscriptions", lambda data: data[0]["changes"][0]),
+            (staff, "subscription_change", lambda data: data[0]),
+            (staff, f"subscription_change/{pk}", lambda data: data),
+            (staff, f"subscription/{row.pk}", lambda data: data["changes"][0])):
+        got = who.get(path, account=account.uuid if who is caller else account.pk)
+        assert got.status_code == 200, f"{path}: {got.status_code} {got.json}"
+        found = find(got.json["data"])
+        assert (found["state"], found["expires_at"]) == ("unpaid", until), f"{path}: {found}"
+    assert caller.get("my/subscriptions", open=1).json["data"][0]["changes"][0]["pay_invoice"] == change["pay_invoice"], \
+        "and what to pay"
+
+
 @th.django_unit_test("customer change: who may, what the business allows, and only their own")
 def test_who(opts):
     from mojo.apps.billing.models import IssuerProfile

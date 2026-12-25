@@ -74,8 +74,9 @@ class SubscriptionChange(Revisioned, MojoModel):
         return rows if is_loaded else rows.prefetch_related("plan", "old_plan")
 
     def expires_at(self):
-        """Until when an offer can be paid."""
-        return self.invoice and self.invoice.pay_by
+        """Until when an offer can be paid, in seconds as the invoice's `pay_by` is sent."""
+        until = self.invoice and self.invoice.pay_by
+        return until and int(until.timestamp())
 
     def pay_invoice(self):
         """The uuid of what the customer must pay to start it."""

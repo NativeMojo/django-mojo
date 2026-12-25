@@ -560,7 +560,7 @@ def preview(account, changes=None, when=None, by_customer=False, today=None):
         "currency": account.currency, "bills": bills, "groups": found.groups,
         "before": found.before, "after": found.after, "credit_amount": rules.credit_amount,
         "ended_discounts": found.discounts, "replaces": found.replaced, "refused": found.refused,
-        "card_only": bool(due), "expires_at": due and due.pay_by,
+        "card_only": bool(due), "expires_at": due and int(due.pay_by.timestamp()),
         "over_limit": bool(consent and consent.max_amount is not None and any(
             amount > consent.max_amount for _, amount in found.estimates)),
         "version": None if found.refused else _version(
