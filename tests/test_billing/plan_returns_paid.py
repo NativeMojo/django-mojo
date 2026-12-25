@@ -194,9 +194,13 @@ def test_lower(opts):
                 shown = _preview(account, "2037-04-11", _to(row, middle, **agreed))
                 assert shown["groups"][0]["to"]["unit_amount"] == unit, f"{then}, {lower.name}, {agreed}: {shown['groups']}"
             _both(account, "2037-04-11", _to(row, middle, custom_unit_amount=12900))      # by mistake: nothing changes
-            _change(account, "2037-04-16", _to(row, pro))
-            _both(account, "2037-04-16", _to(row, middle), **NOW)
+            if lower == basic:
+                _change(account, "2037-04-16", _to(row, pro))
+                _both(account, "2037-04-16", _to(row, middle), **NOW)
+            else:           # it stays agreed until it ends, here with the next bill
+                _both(account, "2037-04-11", _to(row, custom_unit_amount=None), when="next_period")
             w.run(account, "2037-05-01")
+            assert _first_price(account) == then, f"{then}, {lower.name}: the plan's price from May: {_first_price(account)}"
             right = _right([("2037-04-01", 9900), ("2037-04-05", 12900)])
             assert _is(_cost(account, "2037-05-01"), right, 4), \
                 f"{then}, {lower.name} by mistake: {_cost(account, '2037-05-01')} {right}"
@@ -268,9 +272,9 @@ def test_day_by_day(opts):
     is_right("the plan of the period, at a price agreed since", april(
         "Pro", (5, "Middle"), (8, "Pro", {"custom_unit_amount": 14000}), (11, "Middle"), (16, "Pro")),
         14000, (14900, 4), (12900, 3), (14000, 3), (12900, 5), (14000, 15))
-    is_right("the plan of the period, at a price agreed by mistake", april(
-        "Pro", (5, "Basic"), (11, "Pro", {"custom_unit_amount": 20000}), (11, "Basic"), (11, "Pro")),
-        14900, (14900, 4), (9900, 6), (14900, 20))
+    is_right("the plan of the period, at a price agreed on the day of a wrong lower plan", april(
+        "Basic", (11, "Basic", {"custom_unit_amount": 8000}), (11, "Small"), (11, "Basic")),
+        8000, (9900, 10), (8000, 20))
     is_right("an agreed price that gave the rest back", april(
         "Basic", (5, "Middle"), (8, "price", "Middle", 13900), (11, "Middle", {"custom_unit_amount": 11000}),
         (16, "Middle", {"custom_unit_amount": None})), 13900, (9900, 4), (12900, 6), (11000, 5), (13900, 15))
@@ -283,6 +287,33 @@ def test_day_by_day(opts):
         12900, (9900, 10), (12900, 20))
     is_right("a wrong agreed price", april(
         "Basic", (11, "Middle", {"custom_unit_amount": 10900}), (11, "Basic"), (11, "Middle")), 12900, (9900, 10), (12900, 20))
+
+
+@th.django_unit_test("back to a plan: neither the discount of an upgrade that was taken back nor the correction of another plan's bill counts")
+def test_not_its_own(opts):
+    from mojo.apps.billing.services import credits, discounts, plans
+    w = _world(opts, "pp-own")
+    basic, middle, pro = _calendar(w, name="Basic"), _calendar(w, 12900, name="Middle"), _calendar(w, 14900, name="Pro")
+    account, row = _april(w, basic)
+    discounts.add_discount(account, name="Three days", percent_bps=5000, starts_on="2037-04-05", ends_on="2037-04-07", reason="x")
+    for on, plan in (("2037-04-05", middle), ("2037-04-08", basic), ("2037-04-11", pro), ("2037-04-16", middle)):
+        _both(account, on, _to(row, plan), **NOW)
+    w.run(account, "2037-05-01")
+    # Half of the 30.00 more for the first 3 days only: 123.83, and not 116.33.
+    right = (9900 * 7 + 3 * (9900 + 1500) + 5 * 14900 + 15 * 12900) / 30
+    assert _is(_cost(account, "2037-05-01"), right, 4), f"{_cost(account, '2037-05-01')} and not {right}"
+    bt.assert_books(account)
+
+    basic, twin = _calendar(w, name="Basic"), _calendar(w, name="Twin")
+    account, row = _april(w, basic)
+    _both(account, "2037-04-05", _to(row, twin), **NOW)
+    plans.add_price(basic, "USD", 8900, "2037-04-01")
+    bill = _bills(account)[0]
+    credits.credit(bill, "Wrong price", lines=[{"line": bill.lines.get().pk, "amount": 1000}])
+    _both(account, "2037-04-11", _to(row, pro), **NOW)
+    for plan, unit in ((twin, 9900), (basic, 8900)):
+        shown = _preview(account, "2037-04-11", _to(row, plan), when="now")
+        assert shown["groups"][0]["to"]["unit_amount"] == unit, f"{plan.name}: {shown['groups']}"
 
 
 @th.django_unit_test("up, back and up again: what the preview shows is charged, and only prices and days count")

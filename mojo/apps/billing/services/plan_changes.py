@@ -299,16 +299,9 @@ def _new_price(item, period, today, currency):
 
 def _still_paid(before):
     """Those of these changes before which it had something that is still paid. Once it costs less,
-    the rest was given back. The plan that the period was billed for still counts then, but not
-    what it was moved to and back from on one day."""
-    found = []
-    for at, was in enumerate(before):
-        began = before[at - 1].starts_on if at else None
-        lower = [each.starts_on for each in before[at:]
-                 if each.quantity * each.unit_amount < was.old_quantity * was.old_unit_amount]
-        if not lower or was.old_plan_id == before[0].old_plan_id and began not in lower:
-            found.append(was)
-    return found
+    the rest was given back. Only the plan that the period was billed for always counts."""
+    return [was for at, was in enumerate(before) if was.old_plan_id == before[0].old_plan_id or not any(
+        each.quantity * each.unit_amount < was.old_quantity * was.old_unit_amount for each in before[at:])]
 
 
 def _set_days(item, period, rules, currency):

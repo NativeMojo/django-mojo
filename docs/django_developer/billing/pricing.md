@@ -101,8 +101,8 @@ How to make one is in [calls.md](calls.md#change-a-plan).
   - **An upgrade that started counts** at its price, also when the difference is not billed yet or that bill is not paid yet. The customer owes it either way.
   - **An [offer](#upgrades-that-wait-for-payment) that never started does not count,** because nobody paid it. That plan costs what it does on the day it is chosen.
   - **An upgrade that was taken back does not count any more.** The rest of it was given back, so to choose that plan again is a new upgrade, at the price of that day. That is so once the subscription cost less in total than with the upgrade, seats and agreed prices included, whatever plan it was on then.
-  - **The plan that this period was billed for always counts,** also after a lower plan.
-  - To correct the wrong price of an upgrade, correct the plan's price, take the upgrade back and do it again. After a lower plan by mistake, send the old price as `custom_unit_amount` if the plan's price has changed since the upgrade.
+  - **The plan that this period was billed for always counts,** at what one last cost there, also after a lower plan.
+  - To correct the wrong price of an upgrade, correct the plan's price, take the upgrade back and do it again. After a lower plan by mistake, send the old price as `custom_unit_amount` if the plan's price has changed since the upgrade. That is an agreed price, so it stays after this period. To have the plan's price from the next bill, send `custom_unit_amount` as `None` after that, with `when="next_period"`.
   - It is the same for an agreed price. That is over with the change of plan, so the next period has the plan's price unless staff send the agreed one again.
   - When staff changed or ended an agreed price before the wrong upgrade, it costs what it did after that.
   - Any other plan, and an agreed price that it did not have in this period, cost what they do today. So does the plan's own price when staff end an agreed price, unless it had the plan's own price there before and that is still paid.
