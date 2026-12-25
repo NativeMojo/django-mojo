@@ -63,16 +63,19 @@ def test_some_days(opts):
     w = _world(opts, "pr-days", tax="fixed")
     pro = _calendar(w, 14900, name="Pro")
     for then in (12900, 15900, 6900):           # the table in pricing.md
-        basic, account = _calendar(w, name="Basic"), w.account(billing_address={"country": "XB"})
-        row = w.subscribe(account, basic, "2037-04-01")
-        w.run(account, "2037-04-01")
-        plans.add_price(basic, "USD", then, "2037-04-05")
-        _change(account, "2037-04-11", _to(row, pro))
-        _, back = _both(account, "2037-04-17", _to(row, basic), **NOW)
-        w.run(account, "2037-05-01")
-        assert back.credit_amount == 2333 and _cost(account, "2037-05-01") == 9900 + 1000, \
-            f"{then}: 6 of 30 days of 50.00: {back.credit_amount} {_cost(account, '2037-05-01')}"
-        bt.assert_books(account)
+        for undone, given, left in (("2037-04-11", 3333, 0), ("2037-04-17", 2333, 1000)):
+            basic, account = _calendar(w, name="Basic"), w.account(billing_address={"country": "XB"})
+            row = w.subscribe(account, basic, "2037-04-01")
+            w.run(account, "2037-04-01")
+            plans.add_price(basic, "USD", then, "2037-04-05")
+            _change(account, "2037-04-11", _to(row, pro))
+            _, back = _both(account, undone, _to(row, basic), **NOW)
+            w.run(account, "2037-05-01")
+            may = _bills(account)[-1]
+            assert (back.credit_amount, _cost(account, "2037-05-01")) == (given, 9900 + left), \
+                f"{then}, {undone}: 50.00 for the days it had: {back.credit_amount} {_cost(account, '2037-05-01')}"
+            assert may.subtotal_amount - may.discount_amount == then + left, f"{then}, {undone}: {_lines(may)}"
+            bt.assert_books(account)
 
 
 @th.django_unit_test("back in the same period: yearly plans, before and after the difference is billed")
@@ -251,3 +254,40 @@ def test_offers(opts):
     offer = po._ask(account, {"subscription": row.uuid, "plan": pro.slug})
     assert all(abs(amount - po._part(row, 14900 - 6900)) <= 1 for amount in (offer.invoice.total_amount, lower.credit_amount)), \
         f"up again costs what was given back: {offer.invoice.total_amount} {lower.credit_amount}"
+
+
+@th.django_unit_test("back in the same period: what was changed on purpose before the mistake stays")
+def test_on_purpose(opts):
+    from mojo.apps.billing.services import credits, discounts, plans
+    w = _world(opts, "pr-purpose")
+    pro = _calendar(w, 14900, name="Pro")
+
+    def april(first, *steps, custom=None, off=None, goodwill=0):
+        basic, account = _calendar(w, name="Basic"), w.account()
+        if off:
+            discounts.add_discount(account, name="Off", reason="x", **{"starts_on": "2020-01-01", **off})
+        row = w.subscribe(account, basic, "2037-04-01", custom_unit_amount=custom)
+        w.run(account, "2037-04-01")
+        if goodwill:
+            credits.credit(_bills(account)[0], "Sorry", lines=[{"line": _bills(account)[0].lines.get().pk, "amount": goodwill}])
+        plans.add_price(basic, "USD", 12900, "2037-04-03")
+        _change(account, "2037-04-05", _to(row, **first), when="now", reason="x")
+        plans.add_price(basic, "USD", 13900, "2037-04-08")
+        for step in steps:
+            _both(account, "2037-04-11", _to(row, {"basic": basic, "pro": pro}[step]), **NOW)
+        w.run(account, "2037-05-01")
+        bt.assert_books(account)
+        return _cost(account, "2037-05-01"), _bills(account)[-1].lines.first().unit_amount
+    ended, agreed, seat = {"custom_unit_amount": None}, {"custom_unit_amount": 7000}, {"quantity": 2}
+    for why, first, fields in (
+            ("an agreed price that ended, to a higher one", ended, {"custom": 8000}),
+            ("an agreed price that ended, to a lower one", ended, {"custom": 14500}),
+            ("a seat", seat, {}), ("a seat, with a fixed discount", seat, {"off": {"fixed_amount": 1000}}),
+            ("a seat, with a discount that ended", seat, {"off": {"percent_bps": 1000, "ends_on": "2037-04-08"}}),
+            ("a seat, after goodwill", seat, {"goodwill": 500})):
+        right = april(first, **fields)
+        for steps in (("pro", "basic"), ("pro", "basic", "pro", "basic")):
+            assert april(first, *steps, **fields) == right, f"{why}: {april(first, *steps, **fields)} and not {right}"
+    right, back = april(agreed), april(agreed, "pro", "basic")
+    assert (back[0], right[1], back[1]) == (right[0], 7000, 13900), \
+        f"a new agreed price counts until the next bill, and then it is over: {right} {back}"

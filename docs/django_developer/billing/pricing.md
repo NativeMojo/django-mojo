@@ -97,9 +97,10 @@ How to make one is in [calls.md](calls.md#change-a-plan).
 
 - What counts is the price per period before discounts, seats included.
 - The old price is what the period costs now: what it was billed at, or the price of the last change in it. When it is not billed yet, that is the price on its first day. An agreed price counts too. A price that the plan gets after the bill does not count, also when it is for the same day. A lower one for that day does once a credit note on the line gave the difference back: that is how a wrong price on a paid bill is corrected. More seats alone cost what the others do in this period, also when the plan's price rose since.
-- **Going back costs what was billed.** When a change goes back to the plan that this period was billed for, one costs what it was billed at until the next period, whether the plan's price rose or fell since. The next bill has the new price. So taking back a wrong upgrade the same day with `when="now"` costs the customer nothing, and after some days only the difference for those days. See [the example](#going-back-in-the-same-period).
-  - It is the same for an agreed price on that bill. The agreed price itself is over with the change of plan, so the next bill has the plan's price unless staff send the agreed one again.
-  - Any other plan, and another agreed price, cost what they do today. So does the plan's own price, when staff end an agreed price that the period was billed at.
+- **Going back costs what was paid.** When a change goes back to the plan that this period was billed for, one costs what it last cost there until the next period. That is what it was billed at, whether the plan's price rose or fell since. The next period has the new price. So taking back a wrong upgrade the same day with `when="now"` costs the customer nothing, and after some days only the difference for those days. See [the example](#going-back-in-the-same-period).
+  - It is the same for an agreed price. That is over with the change of plan, so the next period has the plan's price unless staff send the agreed one again.
+  - When staff changed or ended an agreed price before the wrong upgrade, it costs what it did after that.
+  - Any other plan, and an agreed price that it did not have in this period, cost what they do today. So does the plan's own price when staff end an agreed price that the period was billed at.
   - It needs a bill. In a part of a month that is not billed yet, each part has the price of its first day.
 - A change of seats keeps an agreed price. A change of plan drops it, unless staff send a new one.
 - The day of the change belongs to the new plan.
@@ -131,7 +132,7 @@ These rules are for staff who lower a plan before its period ends. Any other cre
 
 - **Every** line that covers the days left counts: the period's own line, the differences that were billed, and those that wait for the next bill. What was given back before for the same days counts against them. A credit that staff gave on such a line for another reason lowers what was paid for all its days. An offer that was not paid counts for nothing.
 - `credit = unused net on those lines - earlier credits for those days - new net for those days`, never below zero. All figures are after percent discounts.
-- **Back to all that the period's own line has**, the same plan, seats and price, only what came on top is given back: `credit = unused net of the differences - earlier credits for those days`. The line keeps its discounts, a fixed one too, and what staff credited on it for another reason.
+- **Back to the billed plan, with the seats and the price it had there before,** only what came after that is given back: `credit = unused net of the differences since then - earlier credits for those days`. What was paid until then stays, with its discounts, a fixed one too, and with what staff credited for another reason.
 - A difference that waits is reduced first. It keeps its amount, and the change that reduced it keeps by how much. Then come the billed differences, the newest first, and then the period's own line.
 - A line gives back no more than is left of it.
 - The tax that goes with it is given back as for every [credit](#tax).
@@ -142,13 +143,13 @@ These rules are for staff who lower a plan before its period ends. Any other cre
 
 A plan is billed at 99.00 on April 1. On April 5 its price changes. On April 11 staff move the subscription to a plan of 149.00 by mistake, which costs 33.33 for the 20 days left.
 
-| The new price | Taken back on April 11 | April costs | Taken back on April 17 | April costs | The bill of May 1 |
+| The new price | Taken back on April 11 | April costs | Taken back on April 17 | April costs | May costs |
 |---|---|---|---|---|---|
 | 129.00 | 33.33 back | 99.00 | 23.33 back | 109.00 | 129.00 |
 | 159.00 | 33.33 back | 99.00 | 23.33 back | 109.00 | 159.00 |
 | 69.00 | 33.33 back | 99.00 | 23.33 back | 109.00 | 69.00 |
 
-The lower price gives nothing back for April, as for everybody else who was billed 99.00.
+A lower price gives nothing back for April, as for everybody else who was billed 99.00. What April costs more than 99.00 is on the bill of May 1.
 
 ## Worked examples
 

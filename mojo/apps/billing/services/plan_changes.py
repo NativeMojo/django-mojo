@@ -161,7 +161,7 @@ def _find(account, asked, by_customer):
 # ---- one subscription ----
 
 def _read_billed(rows):
-    """Read the line of the last billed period of each, for `_billed_price`."""
+    """Read the line of the last billed period of each, for `_price_now`."""
     lines = {line.subscription_id: line for line in InvoiceLine.objects.filter(
         subscription__in=rows, period_start=F("subscription__period_start"), is_void=False
     ).annotate(credited_net=Sum("credits__net_amount", default=0))}
@@ -195,30 +195,20 @@ def _price(terms, currency, day):
 
 def _price_now(row, period, currency):
     """What one costs now: as the last change in this period said, or else what the period was
-    billed at."""
+    billed at. One that is not on a bill has the price on its first day. So has one that was
+    corrected: the plan got a lower price for that day, and a credit note gave the rest back."""
     if period is None:
         return _price(row, currency, row.starts_on)
     before = _in_period(row, period)
-    return before[-1].unit_amount if before else _billed_price(row, period, currency)
-
-
-def _billed_price(row, period, currency):
-    """What one was billed at for this period. One that is not on a bill has the price on its
-    first day. So has one that was corrected: the plan got a lower price for that day, and a
-    credit note gave the rest back."""
+    if before:
+        return before[-1].unit_amount
     price, line = _price(row.terms_on(period.start), currency, period.start), period.line
     if line is None:
         return price
-    more, credited = line.unit_amount - price, line.credited_net - _given_back_of(row, line)
-    is_corrected = more > 0 and credited and (
-        credited + 1 >= pricing.ratio(line.net_amount, more, line.unit_amount))     # rounded
+    more = line.unit_amount - price
+    is_corrected = more > 0 and line.credited_net and (
+        line.credited_net + 1 >= pricing.ratio(line.net_amount, more, line.unit_amount))     # rounded
     return price if is_corrected else line.unit_amount
-
-
-def _given_back_of(row, line):
-    """What lower plans gave back of this line."""
-    return sum(credit["net"] for each in row.kept_changes() for credit in each.credits
-               if credit.get("line") == line.pk)
 
 
 def _item(row, values, waiting, offer, rules):
@@ -274,16 +264,21 @@ def _set_terms(item, values, rules):
 
 def _new_price(item, period, today, currency):
     """What one costs until the next period. More seats alone cost what the others do. Back on
-    what this period was billed for, it is what was billed, also when that was an agreed price
-    that the plan lost on the way. Anything else has the price of today."""
-    row, line, agreed = item.subscription, period.line, item.custom_unit_amount
-    is_other_plan = item.plan_id != item.old_plan_id
+    the plan that this period was billed for, it is what one last cost there, also at an agreed
+    price that ended with the change of plan. Anything else has the price of today."""
+    agreed, is_other_plan = item.custom_unit_amount, item.plan_id != item.old_plan_id
     if not is_other_plan and agreed == item.old_custom_unit_amount:
         return item.old_unit_amount
-    if line and line.plan_id == item.plan_id and (
-            agreed is None and is_other_plan or agreed == row.terms_on(period.start).custom_unit_amount):
-        return _billed_price(row, period, currency)
+    if _is_billed_plan(item, period):
+        for each in reversed(_in_period(item.subscription, period)):
+            if each.old_plan_id == item.plan_id and (
+                    agreed is None and is_other_plan or agreed == each.old_custom_unit_amount):
+                return each.old_unit_amount
     return _price(item, currency, today)
+
+
+def _is_billed_plan(item, period):
+    return period.line is not None and period.line.plan_id == item.plan_id
 
 
 def _set_days(item, period, rules, currency):
@@ -381,22 +376,24 @@ def _give_back_one(item, lines, rules, notes):
         each.pk for each, gone in taken if gone == each.net_amount}
     if not periods or any(each.net_amount and each.pk not in there for each in before):
         raise _Refused(_why_not(lines))
-    unused = [{"net": each.net_amount, "tax": 0, "start": each.charge_start,
+    unused = [{"net": each.net_amount, "tax": 0, "start": each.charge_start, "change": each.pk,
                "credited_net": changes.given_back(each), "item": each.pk} for each in waits]
+    kept = {each.pk: each for each in row.kept_changes()}
     for line in [*charges, *periods]:
+        by_changes = sum(credit["net"] for each in kept.values() for credit in each.credits
+                         if credit.get("line") == line.pk)
         unused.append({"net": line.net_amount, "tax": line.tax_amount,
-                       "start": line.period_start, "credited_net": line.credited_net,
-                       "credited_tax": line.credited_tax, "line": line,
-                       "lowered_net": line.credited_net - _given_back_of(row, line)})
-    unused += [{"net": gone, "tax": 0, "start": each.charge_start, "credited_net": gone}
-               for each, gone in taken if gone]
+                       "start": line.period_start, "change": line.change_item_id,
+                       "credited_net": line.credited_net, "credited_tax": line.credited_tax, "line": line,
+                       "lowered_net": line.credited_net - by_changes})
+    unused += [{"net": gone, "tax": 0, "start": each.charge_start, "change": each.pk,
+                "credited_net": gone} for each, gone in taken if gone]
+    new, undone = item.quantity * item.unit_amount, _undone(item, period, before)
+    if undone:          # what it had until then stays as it was paid, with its discounts
+        before, new = undone, 0
+        unused = [each for each in unused if each["change"] in {change.pk for change in undone}]
     earlier = [{"net": sum(credit["net"] for credit in each.credits), "start": each.starts_on}
                for each in before if each.credits]
-    new, own = item.quantity * item.unit_amount, period.line
-    if own and (item.plan_id, item.quantity, item.unit_amount) == (
-            own.plan_id, own.quantity, _billed_price(row, period, row.account.currency)):
-        # Back to all that the period's own line has. It stays as it is, with its discounts.
-        unused, new = [each for each in unused if each.get("line") not in periods], 0
     percent = min(pricing.ALL_BPS, sum(
         each.percent_bps for each in _percentages(row, rules)
         if each.subscription_id in (None, row.pk) and (not each.covers or "subscription" in each.covers)))
@@ -410,6 +407,17 @@ def _give_back_one(item, lines, rules, notes):
             item.credits.append({"line": line.pk, "net": net})
             notes.setdefault(line.invoice, {})[line.pk] = net
         rules.credit_amount += net + tax
+
+
+def _undone(item, period, before):
+    """The changes of this period that it takes back, when it had the same plan, seats and price
+    before them. Only for the plan that the period was billed for."""
+    if _is_billed_plan(item, period):
+        for at in reversed(range(len(before))):
+            if (before[at].old_plan_id, before[at].old_quantity, before[at].old_unit_amount) == (
+                    item.plan_id, item.quantity, item.unit_amount):
+                return before[at:]
+    return []
 
 
 def _why_not(lines):
