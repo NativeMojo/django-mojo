@@ -207,7 +207,30 @@ def test_other_ways(opts):
         assert _cost(account, "2037-05-01") == 14900 and _bills(account)[-1].lines.first().net_amount == then, \
             f"{then}: April as it was billed, and May at the new price: {_cost(account, '2037-05-01')}"
         bt.assert_books(account)
-    pro = _calendar(w, 14900, name="Pro")
+    basic, pro = _calendar(w, 9900, name="Basic"), _calendar(w, 14900, name="Pro")
+    account, row = _april(w, pro)
+    _both(account, "2037-04-11", _to(row, basic), **NOW)
+    plans.add_price(pro, "USD", 11900, "2037-04-01")
+    credits.credit(_bills(account)[0], "Wrong price", lines=[
+        {"line": _bills(account)[0].lines.get().pk, "amount": 3000}])
+    _both(account, "2037-04-11", _to(row, pro))
+    assert _cost(account, "2037-04-30") == 14900 - 3333 - 3000, "the lower plan and the correction"
+    w.run(account, "2037-05-01")
+    assert _cost(account, "2037-05-01") == 11900, \
+        f"corrected between a lower plan by mistake and up again: {_cost(account, '2037-05-01')}"
+    pro, account = _calendar(w, 14900, name="Pro"), w.account()
+    middle, small = _calendar(w, 12900, name="Middle"), _calendar(w, 4900, name="Small")
+    row = w.subscribe(account, middle, "2037-04-01")
+    w.run(account, "2037-04-01")
+    _change(account, "2037-04-11", _to(row, pro))
+    plans.add_price(middle, "USD", 9900, "2037-04-01")
+    credits.credit(_bills(account)[0], "Wrong price", lines=[
+        {"line": _bills(account)[0].lines.get().pk, "amount": 3000}])
+    _both(account, "2037-04-11", _to(row, small), **NOW)
+    _both(account, "2037-04-11", _to(row, middle))
+    w.run(account, "2037-05-01")
+    assert _cost(account, "2037-05-01") == 9900, \
+        f"corrected before a lower plan by mistake and up again: {_cost(account, '2037-05-01')}"
     for is_late, is_last, off in ((False, False, 0), (True, False, 0), (False, True, 0), (True, True, 0),
                                   (False, True, 1000), (True, True, 1000)):
         basic, account = _calendar(w, 12900, name="Basic"), w.account()

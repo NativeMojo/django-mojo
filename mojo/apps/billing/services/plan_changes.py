@@ -222,9 +222,12 @@ def _given_back_of(row, line):
 
 
 def _price_before(change, row, period, currency):
-    """What one cost before a change of this period, also when the bill was corrected since."""
-    was = change.old_unit_amount
-    return _billed_price(row, period, currency) if was == period.line.unit_amount else was
+    """What one cost before a change of this period, also when the bill was corrected since. A
+    lower plan that gave back a part of the bill did so from the price that it had then."""
+    has_given = any(credit.get("line") == period.line.pk for credit in change.credits)
+    if change.old_unit_amount == period.line.unit_amount and not has_given:
+        return _billed_price(row, period, currency)
+    return change.old_unit_amount
 
 
 def _item(row, values, waiting, offer, rules):
