@@ -21,10 +21,11 @@ def _both(account, today, *asked, **fields):
 
 
 def _cost(account, until, row=None):
-    """What the periods before this day cost in the end, before tax: billed, less credit notes."""
+    """What the periods before this day cost in the end, before tax: billed, less credit notes.
+    The bill of an offer that nobody paid is void."""
     return sum(
         line.net_amount - sum(credit.net_amount for credit in line.credits.all())
-        for bill in _bills(account) for line in bill.lines.all()
+        for bill in _bills(account) if bill.state != "void" for line in bill.lines.all()
         if line.period_start < day(until) and row in (None, line.subscription or line.change_item.subscription))
 
 

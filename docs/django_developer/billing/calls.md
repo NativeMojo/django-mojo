@@ -378,7 +378,7 @@ if not shown["refused"]:
 ```
 
 - **When each one starts and what it costs** is in [pricing.md](pricing.md#plan-changes). `when="next_period"` lets all of it wait. `when="now"` also lowers a plan now, and gives back what is left with a credit note. It ends a subscription today, without giving anything back.
-- **To take back a wrong upgrade that has started,** send the old plan and seats with `when="now"`. When the period was billed for that plan, it [costs what was paid](pricing.md#going-back-in-the-same-period), not the price of today. An agreed price has to be sent again, or it is over with the next period. A plan that is switched off has to be switched on for it. `undo` only takes back what has not started.
+- **To take back a wrong upgrade that has started,** send the old plan and seats with `when="now"`. That plan [costs what was paid for it](pricing.md#going-back-in-the-same-period) in this period, not the price of today. An agreed price has to be sent again, or it is over with the next period. A plan that is switched off has to be switched on for it. `undo` only takes back what has not started.
 - Each row has a `subscription` and what will be different: `plan` (a slug), `quantity`, `custom_unit_amount` (`None` is the plan's own price), or only `"ends": True`. Whatever you leave out stays.
 - **To end one package and start another on the 1st, at an agreed price,** change the plan: `{"subscription": 41, "plan": "new", "custom_unit_amount": 2500}` with `when="next_period"`. It stays one subscription, so no day is billed twice.
 - A row with today's terms takes a subscription out of what waits.
