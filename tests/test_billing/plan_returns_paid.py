@@ -5,7 +5,7 @@ The amounts that are right are worked out here from days and prices, and never w
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
 from tests.test_billing import plan_offers as po
-from tests.test_billing.plan_changes import _april, _bills, _calendar, _change, _world, day
+from tests.test_billing.plan_changes import _april, _bills, _calendar, _change, _preview, _world, day
 from tests.test_billing.plan_returns import NOW, _both, _cost, _to
 
 
@@ -32,7 +32,7 @@ def test_monthly(opts):
     basic, pro = _calendar(w, name="Basic"), _calendar(w, 14900, name="Pro")
     for then in (13900, 16900, 11900, 8900):
         for since, undone in (("2037-04-05", "2037-04-11"), ("2037-04-08", "2037-04-11"), ("2037-04-11", "2037-04-11"),
-                              ("2037-04-08", "2037-04-17")):
+                              ("2037-04-08", "2037-04-14")):
             why, middle = f"{then} from {since}, undone {undone}", _calendar(w, 12900, name="Middle")
             account, row = _april(w, basic)
             up = _change(account, "2037-04-05", _to(row, middle)).items.get()
@@ -41,7 +41,7 @@ def test_monthly(opts):
             wrong = _change(account, "2037-04-11", _to(row, pro)).items.get()
             shown, back = _both(account, undone, _to(row, middle), **NOW)
             assert shown["groups"][0]["to"]["unit_amount"] == 12900, f"{why}: {shown['groups']}"
-            given = {"2037-04-11": 1333, "2037-04-17": 933}[undone]         # the second table in pricing.md
+            given = {"2037-04-11": 1333, "2037-04-14": 1133}[undone]         # the second table in pricing.md
             assert (wrong.net_amount, back.credit_amount) == (1333, given), f"{why}: {wrong.net_amount} {back.credit_amount}"
             w.run(account, "2037-05-01")
             right = _right([("2037-04-01", 9900), ("2037-04-05", 12900), ("2037-04-11", 14900), (undone, 12900)])
@@ -167,7 +167,7 @@ def test_taken_back(opts):
         bt.assert_books(account)
 
 
-@th.django_unit_test("back to a plan: a lower one that staff gave early counts like an upgrade, and so does a lower one by mistake")
+@th.django_unit_test("back to a plan: a lower one that staff gave early counts like an upgrade, and up again is a new upgrade")
 def test_lower(opts):
     from mojo.apps.billing.services import plans
     w = _world(opts, "pp-low")
@@ -190,8 +190,10 @@ def test_lower(opts):
             _change(account, "2037-04-05", _to(row, middle))
             plans.add_price(middle, "USD", then, "2037-04-08")
             _both(account, "2037-04-11", _to(row, lower), **NOW)
-            shown, _ = _both(account, "2037-04-11", _to(row, middle))
-            assert shown["groups"][0]["to"]["unit_amount"] == 12900, f"{then}, {lower.name}: {shown['groups']}"
+            for agreed, unit in (({}, then), ({"custom_unit_amount": 12900}, 12900)):
+                shown = _preview(account, "2037-04-11", _to(row, middle, **agreed))
+                assert shown["groups"][0]["to"]["unit_amount"] == unit, f"{then}, {lower.name}, {agreed}: {shown['groups']}"
+            _both(account, "2037-04-11", _to(row, middle, custom_unit_amount=12900))      # by mistake: nothing changes
             _change(account, "2037-04-16", _to(row, pro))
             _both(account, "2037-04-16", _to(row, middle), **NOW)
             w.run(account, "2037-05-01")
@@ -240,32 +242,142 @@ def test_day_by_day(opts):
             "Basic", (5, "Middle"), (8, "price", "Middle", new), (11, "Small"), (16, "Middle")),
             new, (9900, 4), (12900, 6), (4900, 5), (new, 15))
         is_right("a plan in between", april(
-            "Basic", (5, "Top"), (11, "Middle"), (13, "price", "Top", new + 6000), (16, "Top")),
-            new + 6000, (9900, 4), (19900, 6), (12900, 5), (new + 6000, 15))
-        # A lower plan that was corrected the same day gave nothing back.
-        is_right("a mistake on the way up", april(
+            "Basic", (5, "Top"), (11, "Middle"), (13, "price", "Top", new + 7000), (16, "Top")),
+            new + 7000, (9900, 4), (19900, 6), (12900, 5), (new + 7000, 15))
+        is_right("fewer seats of a dearer plan", april(
+            "Basic", (5, "Middle", {"quantity": 2}), (8, "Pro"), (9, "price", "Middle", new), (16, "Middle", {"quantity": 2})),
+            new, (9900, 4), (25800, 3), (14900, 8), (2 * new, 15))
+        # More seats of a cheaper plan give nothing back.
+        is_right("more seats of a cheaper plan", april(
+            "Basic", (5, "Middle"), (8, "Basic", {"quantity": 2}), (9, "price", "Middle", new), (11, "Middle")),
+            12900, (9900, 4), (12900, 3), (19800, 3), (12900, 20))
+        is_right("back and up again on one day", april(
+            "Basic", (5, "Middle"), (9, "price", "Middle", new), (11, "Basic"), (11, "Middle")),
+            new, (9900, 4), (12900, 6), (new, 20))
+        is_right("back and up to another one on one day", april(
             "Basic", (5, "Middle"), (9, "price", "Middle", new), (11, "Basic"), (11, "Pro"), (16, "Middle")),
-            12900, (9900, 4), (12900, 6), (14900, 5), (12900, 15))
-        is_right("a mistake in between", april(
-            "Basic", (5, "Middle"), (8, "Top"), (10, "price", "Middle", new), (11, "Basic"), (11, "Top"), (16, "Middle")),
-            12900, (9900, 4), (12900, 3), (19900, 8), (12900, 15))
+            new, (9900, 4), (12900, 6), (14900, 5), (new, 15))
         # An upgrade that is taken back goes to what it had before, also when that was a lower plan.
         is_right("lowered on purpose, then a wrong upgrade", april(
             "Pro", (5, "Middle"), (8, "Pro"), (10, "price", "Middle", new), (16, "Middle")),
             12900, (14900, 4), (12900, 3), (14900, 8), (12900, 15))
         # What the period was billed for counts in any case.
         is_right("the plan of the period", april(
-            "Pro", (5, "Basic"), (8, "Pro"), (10, "price", "Pro", new + 3000), (11, "Basic"), (16, "Pro")),
+            "Pro", (5, "Basic"), (8, "Pro"), (10, "price", "Pro", new + 2000), (11, "Basic"), (16, "Pro")),
             14900, (14900, 4), (9900, 3), (14900, 3), (9900, 5), (14900, 15))
     is_right("the plan of the period, at a price agreed since", april(
         "Pro", (5, "Middle"), (8, "Pro", {"custom_unit_amount": 14000}), (11, "Middle"), (16, "Pro")),
         14000, (14900, 4), (12900, 3), (14000, 3), (12900, 5), (14000, 15))
-    # A wrong price that is corrected the same day: taken back, and done again.
+    is_right("the plan of the period, at a price agreed by mistake", april(
+        "Pro", (5, "Basic"), (11, "Pro", {"custom_unit_amount": 20000}), (11, "Basic"), (11, "Pro")),
+        14900, (14900, 4), (9900, 6), (14900, 20))
+    is_right("an agreed price that gave the rest back", april(
+        "Basic", (5, "Middle"), (8, "price", "Middle", 13900), (11, "Middle", {"custom_unit_amount": 11000}),
+        (16, "Middle", {"custom_unit_amount": None})), 13900, (9900, 4), (12900, 6), (11000, 5), (13900, 15))
+    # A wrong price is corrected, and the upgrade taken back and done again.
+    is_right("a wrong price, some days later", april(
+        "Basic", (4, "price", "Middle", 19900), (5, "Middle"), (8, "price", "Middle", 12900), (8, "Basic"), (8, "Middle")),
+        12900, (9900, 4), (19900, 3), (12900, 23))
     is_right("a wrong price", april(
         "Basic", (10, "price", "Middle", 19900), (11, "Middle"), (11, "price", "Middle", 12900), (11, "Basic"), (11, "Middle")),
         12900, (9900, 10), (12900, 20))
     is_right("a wrong agreed price", april(
         "Basic", (11, "Middle", {"custom_unit_amount": 10900}), (11, "Basic"), (11, "Middle")), 12900, (9900, 10), (12900, 20))
+
+
+@th.django_unit_test("up, back and up again: what the preview shows is charged, and only prices and days count")
+def test_again(opts):
+    from mojo.apps.billing.models import CreditNoteLine
+    from mojo.apps.billing.services import discounts, plans
+    w = _world(opts, "pp-again", tax="fixed")
+
+    def play(interval, steps, percent=0, is_billed=True, has_tax=False):
+        """Each step is the day and the plan, or a new price of Middle. Returns what the period costs."""
+        first, end, scale = ("2037-04-01", "2037-05-01", 1) if interval == "month" else ("2037-01-15", "2038-01-15", 10)
+        names, account = {}, w.account(billing_address={"country": "XB" if has_tax else "XA"})
+        for name, price in (("Basic", 9900), ("Middle", 12900)):
+            names[name] = w.plan(price * scale, name=name, interval=interval, calendar_month=interval == "month")
+        if percent:
+            discounts.add_discount(account, name="Off", percent_bps=percent, starts_on="2020-01-01", reason="x")
+        row = w.subscribe(account, names["Basic"], first)
+        w.run(account, first)
+        paid, shown = _bills(account)[0].total_amount, None
+        for on, name in steps:
+            why = f"{interval}, {steps}, {percent}, {is_billed}: {name} on {on}"
+            if name not in names:
+                plans.add_price(names["Middle"], "USD", name * scale, on)
+                continue
+            shown, change = _both(account, on, _to(row, names[name]), **NOW)
+            item = change.items.get()
+            assert shown["groups"][0]["to"]["unit_amount"] == item.unit_amount, f"{why}: {shown['groups']}"
+            if name == "Middle":
+                up = item
+            elif item.starts_on == up.starts_on:
+                gave = sum(line.net_amount for line in CreditNoteLine.objects.filter(invoice_line__change_item=up))
+                waited = sum(credit["net"] for credit in item.credits if credit.get("item") == up.pk)
+                assert gave + waited == up.net_amount, f"{why}: all that this upgrade cost goes back: {gave} {waited} {up.net_amount}"
+                if interval == "year" and is_billed:
+                    assert change.credit_amount == bill.total_amount, f"{why}: with its tax: {change.credit_amount} {bill.total_amount}"
+            if interval == "year" and is_billed and item.net_amount:
+                w.run(account, on)
+                bill = _bills(account)[-1]
+                assert (shown["bills"][0]["date"], shown["bills"][0]["total_amount"]) == (
+                    on, bill.subtotal_amount - bill.discount_amount), f"{why}: {shown['bills']} {bill.total_amount}"
+        w.run(account, end)
+        bill = _bills(account)[-1]
+        if interval == "month" or is_billed:
+            assert (shown["bills"][-1]["date"], shown["bills"][-1]["total_amount"]) == (
+                end, bill.subtotal_amount - bill.discount_amount), f"{why}: {shown['bills']} {bill.subtotal_amount}"
+        bt.assert_books(account)
+        return _cost(account, end), paid
+
+    for interval, up, back, again in (("month", "2037-04-05", "2037-04-08", "2037-04-16"),
+                                      ("year", "2037-03-01", "2037-05-01", "2037-09-01")):
+        first, end, scale = ("2037-04-01", "2037-05-01", 1) if interval == "month" else ("2037-01-15", "2038-01-15", 10)
+        for percent, is_billed, has_tax, prices in (
+                (0, True, True, (13900, 11900)), (3333, False, False, (13900,)), (1000, True, False, (11900,))):
+            keep, options = (10000 - percent) / 10000, {"percent": percent, "is_billed": is_billed, "has_tax": has_tax}
+            for new in prices:
+                why = f"{interval}, {new}, {options}"
+                # The same day: as if only the last step had happened, to the cent.
+                never = play(interval, [(up, "Middle"), (up, "Basic")], **options)[0]
+                assert never == round(9900 * scale * keep), f"{why}: up and back costs nothing: {never}"
+                once = play(interval, [(up, new), (up, "Middle")], **options)[0]
+                turns = [(up, "Middle"), (up, "Basic"), (up, new), (up, "Middle"), (up, "Basic"), (up, "Middle")]
+                assert play(interval, turns, **options)[0] == once, f"{why}: many times, {once}"
+                # On other days: each day costs what it had, and up again has the price of that day.
+                found = play(interval, [(up, "Middle"), (back, "Basic"), (back, new), (again, "Middle")], **options)[0]
+                right = _right([(first, 9900 * scale), (up, 12900 * scale), (back, 9900 * scale), (again, new * scale)], end) * keep
+                assert _is(found, right, 3), f"{why}: {found} and not {right}"
+
+
+@th.django_unit_test("up, back and up again: a customer who pays each time pays what was shown, and gets all of it back")
+def test_again_paid(opts):
+    from mojo.apps.billing.services import attempts, plan_changes, plans
+    w, sandbox = po._world(opts, "pp-twice")
+    basic, middle = po._plan(w, "Basic", 9900), po._plan(w, "Middle", 12900)
+    account, row = po._started(w, basic)
+    today, end = account.issuer.local_day().isoformat(), row.period_end.isoformat()
+    for price in (12900, 13900, 11900):
+        plans.add_price(middle, "USD", price, today)
+        asked = {"subscription": row.uuid, "plan": middle.slug}
+        shown = po._preview(account, asked)
+        offer = po._ask(account, asked, version=shown["version"])
+        assert shown["bills"][0]["total_amount"] == offer.invoice.total_amount == po._part(row, price - 9900), \
+            f"{price}: up at the price of today: {shown['bills']} {offer.invoice.total_amount}"
+        po._pay(w, sandbox, offer.invoice)
+        assert _cost(account, end) == 9900 + offer.invoice.total_amount, f"{price}: {_cost(account, end)}"
+        if price == 11900:
+            break
+        back = [{"subscription": row.pk, "plan": basic.slug}]
+        shown = plan_changes.preview(account, back, when="now")
+        change = attempts.run(lambda: plan_changes.start(account, back, version=shown["version"], key=bt.new_key(), **NOW))
+        assert shown["credit_amount"] == change.credit_amount == offer.invoice.total_amount, \
+            f"{price}: all of it goes back: {shown['credit_amount']} {change.credit_amount} {offer.invoice.total_amount}"
+        assert _cost(account, end) == 9900, f"{price}: {_cost(account, end)}"
+    w.run(account, end)
+    assert _first_price(account) == 11900, f"{_first_price(account)}"
+    bt.assert_books(account)
 
 
 @th.django_unit_test("back to an upgrade that was charged: with seats, discounts and credits it costs what it did without the mistake")
@@ -313,8 +425,10 @@ def test_offers(opts):
         asked = [{"subscription": row.pk, "plan": plan.slug}]
         shown = plan_changes.preview(account, asked, when="now")
         change = attempts.run(lambda: plan_changes.start(account, asked, version=shown["version"], key=bt.new_key(), **NOW))
+        assert shown["credit_amount"] == change.credit_amount, f"{shown['credit_amount']} {change.credit_amount}"
+        following.append(shown["bills"][-1]["total_amount"])
         return shown["groups"][0]["to"]["unit_amount"], change
-    basic, pro = po._plan(w, "Basic", 9900), po._plan(w, "Pro", 14900)
+    basic, pro, following = po._plan(w, "Basic", 9900), po._plan(w, "Pro", 14900), []
     for then in (13900, 11900):
         for what in ("paid", "not started", "waiting", "failed", "too late"):
             why = f"{then}, {what}"
@@ -344,6 +458,7 @@ def test_offers(opts):
             w.run(account, end)
             assert _is(_cost(account, end), right), f"{why}: {_cost(account, end)} and not {right}"
             assert _first_price(account) == then, f"{why}: {_first_price(account)}"
+            assert _bills(account)[-1].total_amount == following[-1], f"{why}: as the preview said: {following[-1]}"
             bt.assert_books(account)
 
     # It started at once, and its payment failed: they owe that price, so it counts.

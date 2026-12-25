@@ -284,28 +284,29 @@ def _set_terms(item, values, rules):
 
 def _new_price(item, period, today, currency):
     """What one costs until the next period. More seats alone cost what the others do. Back on
-    a plan that it had in this period, it is what one last cost there, also at an agreed price
-    that ended with the change of plan. Anything else has the price of today."""
+    a plan that it had in this period and that is still paid, it is what one last cost there,
+    also at an agreed price that ended with the change of plan. Anything else has the price of
+    today."""
     agreed, is_other_plan = item.custom_unit_amount, item.plan_id != item.old_plan_id
     if not is_other_plan and agreed == item.old_custom_unit_amount:
         return item.old_unit_amount
-    for each in reversed(_still_paid(_in_period(item.subscription, period), today)):
+    for each in reversed(_still_paid(_in_period(item.subscription, period))):
         if each.old_plan_id == item.plan_id and (
                 agreed is None and is_other_plan or agreed == each.old_custom_unit_amount):
             return _price_before(each, item.subscription, period, currency)
     return _price(item, currency, today)
 
 
-def _still_paid(before, today):
-    """Those of these changes before which it had something that is still paid. When it costs less
-    after that, the rest was given back. A mistake that is corrected the same day does not count,
-    and the plan that the period was billed for always does."""
-    ends, found = [*(each.starts_on for each in before[1:]), today], []
+def _still_paid(before):
+    """Those of these changes before which it had something that is still paid. Once it costs less,
+    the rest was given back. The plan that the period was billed for still counts then, but not
+    what it was moved to and back from on one day."""
+    found = []
     for at, was in enumerate(before):
-        began, is_billed = before[at - 1].starts_on if at else None, was.old_plan_id == before[0].old_plan_id
-        lower = [(each.starts_on, end) for each, end in zip(before[at:], ends[at:])
+        began = before[at - 1].starts_on if at else None
+        lower = [each.starts_on for each in before[at:]
                  if each.quantity * each.unit_amount < was.old_quantity * was.old_unit_amount]
-        if not any(start == began or start < end and not is_billed for start, end in lower):
+        if not lower or was.old_plan_id == before[0].old_plan_id and began not in lower:
             found.append(was)
     return found
 
@@ -414,7 +415,7 @@ def _give_back_one(item, lines, rules, notes):
                        "lowered_net": line.credited_net - _given_back_of(row, line)})
     unused += [{"net": gone, "tax": 0, "start": each.charge_start, "change": each.pk,
                 "credited_net": gone} for each, gone in taken if gone]
-    new, undone = item.quantity * item.unit_amount, _undone(item, period, before, rules.today)
+    new, undone = item.quantity * item.unit_amount, _undone(item, period, before)
     if undone:          # what it had until then stays as it was paid, with its discounts
         before, new = undone, 0
         unused = [each for each in unused if each["change"] in {change.pk for change in undone}]
@@ -435,11 +436,11 @@ def _give_back_one(item, lines, rules, notes):
         rules.credit_amount += net + tax
 
 
-def _undone(item, period, before, today):
+def _undone(item, period, before):
     """The changes of this period that it takes back, when it had the same plan, seats and price
     before them."""
     row = item.subscription
-    for was in reversed(_still_paid(before, today)):
+    for was in reversed(_still_paid(before)):
         if (was.old_plan_id, was.old_quantity) == (item.plan_id, item.quantity) and item.unit_amount in (
                 was.old_unit_amount, _price_before(was, row, period, row.account.currency)):
             return before[before.index(was):]
