@@ -258,6 +258,10 @@ def test_day_by_day(opts):
         is_right("fewer seats, and then a wrong upgrade", april(
             "Basic", (5, "Middle", {"quantity": 3}), (9, "price", "Middle", new), (10, "Middle"), (11, "Pro"), (16, "Middle", {"quantity": 2})),
             12900, (9900, 4), (38700, 5), (12900, 1), (14900, 5), (25800, 15))
+        is_right("fewer seats after a second upgrade", april(
+            "Basic", (5, "Middle"), (6, "Basic"), (7, "price", "Middle", 13500), (7, "Middle", {"quantity": 3}), (9, "price", "Middle", new),
+            (10, "Middle"), (11, "Pro"), (16, "Middle")),
+            13500, (9900, 4), (12900, 1), (9900, 1), (40500, 3), (13500, 1), (14900, 5), (13500, 15))
         is_right("more seats of a cheaper plan", april(
             "Basic", (5, "Middle"), (8, "Basic", {"quantity": 2}), (9, "price", "Middle", new), (11, "Middle")),
             12900, (9900, 4), (12900, 3), (19800, 3), (12900, 20))
@@ -307,6 +311,9 @@ def test_day_by_day(opts):
     is_right("an agreed price that gave the rest back", april(
         "Basic", (5, "Middle"), (8, "price", "Middle", 13900), (11, "Middle", {"custom_unit_amount": 11000}),
         (16, "Middle", {"custom_unit_amount": None})), 13900, (9900, 4), (12900, 6), (11000, 5), (13900, 15))
+    is_right("a wrong agreed price that was corrected before", april(
+        "Basic", (5, "Top", {"custom_unit_amount": 11000}), (5, "Top", {"custom_unit_amount": 18000}), (11, "Middle"), (16, "Top")),
+        19900, (9900, 4), (18000, 6), (12900, 5), (19900, 15))
     # A wrong price is corrected, and the upgrade taken back and done again.
     is_right("a wrong price, some days later", april(
         "Basic", (4, "price", "Middle", 19900), (5, "Middle"), (8, "price", "Middle", 12900), (8, "Basic"), (8, "Middle")),

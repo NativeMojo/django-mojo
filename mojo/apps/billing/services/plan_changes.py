@@ -306,9 +306,9 @@ def _still_paid(before):
         had = {each.old_plan_id for each in before[:at]} - {was.old_plan_id}
         for each in before[at:]:
             if each.old_plan_id == was.old_plan_id:
-                last = each.old_quantity * each.old_unit_amount
-            if each.quantity * each.unit_amount < last and (
-                    each.unit_amount < was.old_unit_amount or each.plan_id in had):
+                last = each
+            if each.quantity * each.unit_amount < last.old_quantity * last.old_unit_amount and (
+                    each.unit_amount < last.old_unit_amount or each.plan_id in had):
                 return True
         return False
     return [was for at, was in enumerate(before)
