@@ -298,12 +298,19 @@ def _new_price(item, period, today, currency):
 
 
 def _still_paid(before):
-    """Those of these changes before which it had something that is still paid. That is over once
-    it moved to something cheaper, for one and in total: the rest was given back. The plan that
-    the period was billed for always counts."""
+    """Those of these changes before which it had something that is still paid. An upgrade is over
+    once it moved to less than that plan last cost: to a lower price for one, or back to a plan
+    that it had before. The rest was given back then. The plan that the period was billed for
+    always counts."""
     def is_over(at, was):
-        return any(each.unit_amount < was.old_unit_amount and
-                   each.quantity * each.unit_amount < was.old_quantity * was.old_unit_amount for each in before[at:])
+        had = {each.old_plan_id for each in before[:at]} - {was.old_plan_id}
+        for each in before[at:]:
+            if each.old_plan_id == was.old_plan_id:
+                last = each.old_quantity * each.old_unit_amount
+            if each.quantity * each.unit_amount < last and (
+                    each.unit_amount < was.old_unit_amount or each.plan_id in had):
+                return True
+        return False
     return [was for at, was in enumerate(before)
             if was.old_plan_id == before[0].old_plan_id or not is_over(at, was)]
 
