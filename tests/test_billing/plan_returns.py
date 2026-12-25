@@ -193,7 +193,7 @@ def test_discounts(opts):
 
 @th.django_unit_test("back in the same period: up again after a lower plan by mistake, and a price that was corrected")
 def test_other_ways(opts):
-    from mojo.apps.billing.services import credits, plans
+    from mojo.apps.billing.services import credits, discounts, plans
     w = _world(opts, "pr-ways")
     basic = _calendar(w, name="Basic")
     for then, since in ((17900, "2037-04-05"), (11900, "2037-04-05"), (11900, "2037-04-01")):
@@ -208,9 +208,13 @@ def test_other_ways(opts):
             f"{then}: April as it was billed, and May at the new price: {_cost(account, '2037-05-01')}"
         bt.assert_books(account)
     pro = _calendar(w, 14900, name="Pro")
-    for is_late in (False, True):
-        basic = _calendar(w, 12900, name="Basic")
-        account, row = _april(w, basic)
+    for is_late, is_last, off in ((False, False, 0), (True, False, 0), (False, True, 0), (True, True, 0),
+                                  (False, True, 1000), (True, True, 1000)):
+        basic, account = _calendar(w, 12900, name="Basic"), w.account()
+        if off:
+            discounts.add_discount(account, name="Off", fixed_amount=off, starts_on="2020-01-01", reason="x")
+        row = w.subscribe(account, basic, "2037-04-01")
+        w.run(account, "2037-04-01")
 
         def correct():
             plans.add_price(basic, "USD", 9900, "2037-04-01")
@@ -220,8 +224,13 @@ def test_other_ways(opts):
         for step in reversed(steps) if is_late else steps:
             step()
         _both(account, "2037-04-11", _to(row, basic), **NOW)
+        why = f"corrected {'after' if is_late else 'before'} the wrong upgrade"
+        if is_last:
+            _change(account, "2037-04-16", _to(row, pro))
         w.run(account, "2037-05-01")
-        assert _cost(account, "2037-05-01") == 9900, f"corrected {'after' if is_late else 'before'}: {_cost(account, '2037-05-01')}"
+        right = 9900 - (1000 if off else 0) + (2500 if is_last else 0)
+        assert _cost(account, "2037-05-01") == right, \
+            f"{why}{', and up on purpose' if is_last else ''}, {off}: {_cost(account, '2037-05-01')} and not {right}"
 
 
 @th.django_unit_test("back in the same period: an offer that a customer paid, and one to go up again")

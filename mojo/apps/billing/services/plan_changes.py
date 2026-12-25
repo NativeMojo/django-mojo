@@ -195,20 +195,36 @@ def _price(terms, currency, day):
 
 def _price_now(row, period, currency):
     """What one costs now: as the last change in this period said, or else what the period was
-    billed at. One that is not on a bill has the price on its first day. So has one that was
-    corrected: the plan got a lower price for that day, and a credit note gave the rest back."""
+    billed at."""
     if period is None:
         return _price(row, currency, row.starts_on)
     before = _in_period(row, period)
-    if before:
-        return before[-1].unit_amount
+    return before[-1].unit_amount if before else _billed_price(row, period, currency)
+
+
+def _billed_price(row, period, currency):
+    """What the period was billed at. One that is not on a bill has the price on its first day.
+    So has one that was corrected: the plan got a lower price for that day, and a credit note
+    gave the rest back."""
     price, line = _price(row.terms_on(period.start), currency, period.start), period.line
     if line is None:
         return price
-    more = line.unit_amount - price
-    is_corrected = more > 0 and line.credited_net and (
-        line.credited_net + 1 >= pricing.ratio(line.net_amount, more, line.unit_amount))     # rounded
+    more, credited = line.unit_amount - price, line.credited_net - _given_back_of(row, line)
+    is_corrected = more > 0 and credited and (
+        credited + 1 >= pricing.ratio(line.net_amount, more, line.unit_amount))     # rounded
     return price if is_corrected else line.unit_amount
+
+
+def _given_back_of(row, line):
+    """What lower plans gave back of this line."""
+    return sum(credit["net"] for each in row.kept_changes() for credit in each.credits
+               if credit.get("line") == line.pk)
+
+
+def _price_before(change, row, period, currency):
+    """What one cost before a change of this period, also when the bill was corrected since."""
+    was = change.old_unit_amount
+    return _billed_price(row, period, currency) if was == period.line.unit_amount else was
 
 
 def _item(row, values, waiting, offer, rules):
@@ -273,7 +289,7 @@ def _new_price(item, period, today, currency):
         for each in reversed(_in_period(item.subscription, period)):
             if each.old_plan_id == item.plan_id and (
                     agreed is None and is_other_plan or agreed == each.old_custom_unit_amount):
-                return each.old_unit_amount
+                return _price_before(each, item.subscription, period, currency)
     return _price(item, currency, today)
 
 
@@ -378,14 +394,11 @@ def _give_back_one(item, lines, rules, notes):
         raise _Refused(_why_not(lines))
     unused = [{"net": each.net_amount, "tax": 0, "start": each.charge_start, "change": each.pk,
                "credited_net": changes.given_back(each), "item": each.pk} for each in waits]
-    kept = {each.pk: each for each in row.kept_changes()}
     for line in [*charges, *periods]:
-        by_changes = sum(credit["net"] for each in kept.values() for credit in each.credits
-                         if credit.get("line") == line.pk)
         unused.append({"net": line.net_amount, "tax": line.tax_amount,
                        "start": line.period_start, "change": line.change_item_id,
                        "credited_net": line.credited_net, "credited_tax": line.credited_tax, "line": line,
-                       "lowered_net": line.credited_net - by_changes})
+                       "lowered_net": line.credited_net - _given_back_of(row, line)})
     unused += [{"net": gone, "tax": 0, "start": each.charge_start, "change": each.pk,
                 "credited_net": gone} for each, gone in taken if gone]
     new, undone = item.quantity * item.unit_amount, _undone(item, period, before)
@@ -414,8 +427,9 @@ def _undone(item, period, before):
     before them. Only for the plan that the period was billed for."""
     if _is_billed_plan(item, period):
         for at in reversed(range(len(before))):
-            if (before[at].old_plan_id, before[at].old_quantity, before[at].old_unit_amount) == (
-                    item.plan_id, item.quantity, item.unit_amount):
+            was, row = before[at], item.subscription
+            if (was.old_plan_id, was.old_quantity) == (item.plan_id, item.quantity) and item.unit_amount in (
+                    was.old_unit_amount, _price_before(was, row, period, row.account.currency)):
                 return before[at:]
     return []
 
