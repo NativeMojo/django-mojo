@@ -1,4 +1,5 @@
 import sys
+import threading
 import traceback
 from mojo.helpers.settings import settings
 from mojo.helpers import modules as jm
@@ -29,12 +30,15 @@ ABSOLUTE_URLPATTERNS = []
 # Asked once per registered route, and every read is a Redis trip. Routes are
 # built once per process, so the first answer holds for the whole process.
 _append_slash = None
+_append_slash_lock = threading.Lock()
 
 
 def _mojo_append_slash():
     global _append_slash
     if _append_slash is None:
-        _append_slash = bool(settings.get("MOJO_APPEND_SLASH", False))
+        with _append_slash_lock:
+            if _append_slash is None:  # another thread may have just read it
+                _append_slash = bool(settings.get("MOJO_APPEND_SLASH", False))
     return _append_slash
 
 

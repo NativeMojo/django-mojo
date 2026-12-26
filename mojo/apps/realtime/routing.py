@@ -17,8 +17,8 @@ Example usage:
     })
 """
 
+import asyncio
 import re
-import threading
 
 
 class ProtocolTypeRouter:
@@ -165,35 +165,48 @@ def path(route, application):
 def _load_routes():
     from django import urls
     from django.db import connections
-    from mojo.helpers import logit
 
     try:
         resolver = urls.get_resolver()
         resolver.url_patterns  # imports the URLconf and every route module
         resolver.reverse_dict  # builds the lookup tables
-    except Exception as err:
-        # The first request retries the load and reports the error as usual; a
-        # broken route must not turn into a worker that never starts.
-        logit.error(f"Could not load routes at startup: {err!r}")
     finally:
         connections.close_all()
 
 
-def _warm_routes():
+async def _warm_routes():
     """Load every route now, so the worker's first request does not have to.
 
-    Runs in its own thread because uvicorn imports the application on its
-    running event loop, where Django refuses database queries. A setting read
-    while routes load would then silently miss its database value.
+    Runs in a thread because Django refuses database queries on an event loop.
+    A setting read while routes load would then silently miss its database value.
     """
     # Not at the top: _asgi.py imports this module before Django is set up.
+    from mojo.helpers import logit
     from mojo.helpers.settings import settings
 
-    if not settings.get_static("MOJO_WARM_ROUTES", True, kind="bool"):
-        return
-    thread = threading.Thread(target=_load_routes, name="mojo-warm-routes", daemon=True)
-    thread.start()
-    thread.join()
+    try:
+        if settings.get_static("MOJO_WARM_ROUTES", True, kind="bool"):
+            await asyncio.to_thread(_load_routes)
+    except Exception as err:
+        # The first request retries the load and reports the error as usual; a
+        # broken route must not turn into a worker that never starts.
+        logit.error(f"Could not load routes at startup: {err!r}")
+
+
+async def _lifespan(scope, receive, send):
+    """Load the routes when the server starts, before it accepts requests.
+
+    Not in create_application(): the module calling it is still importing then,
+    and a URLconf that imports that module would wait on it forever.
+    """
+    while True:
+        message = await receive()
+        if message["type"] == "lifespan.startup":
+            await _warm_routes()
+            await send({"type": "lifespan.startup.complete"})
+        elif message["type"] == "lifespan.shutdown":
+            await send({"type": "lifespan.shutdown.complete"})
+            return
 
 
 def create_application(websocket_routes=None):
@@ -216,9 +229,8 @@ def create_application(websocket_routes=None):
             (r"^/ws/realtime/?$", get_realtime_asgi()),
         ]
 
-    application = ProtocolTypeRouter({
+    return ProtocolTypeRouter({
         "http": get_asgi_application(),
         "websocket": WebSocketRouter(websocket_routes),
+        "lifespan": _lifespan,
     })
-    _warm_routes()
-    return application
