@@ -2792,6 +2792,9 @@ class MojoModel:
             if _group_scoped and not created:
                 self._rest_check_group_move(
                     request, _from_group_id, _caller_group, _caller_graph)
+            elif (created and _caller_group is not None
+                    and type(self)._is_group_scoped()):
+                self._rest_check_group_create(request, _caller_group, _caller_graph)
             self.on_rest_pre_save(self.__changed_fields__, created)
             if "files" in data_dict:
                 self.on_rest_save_files(data_dict["files"])
@@ -2883,6 +2886,53 @@ class MojoModel:
                    "save permission on that group",
             model_name=self.__class__.__name__,
             branch="group_move",
+        )
+
+    def _rest_check_group_create(self, request, caller_group, caller_graph):
+        """A REST create that lands in a group other than the request's needs
+        create permission in that group (#11429).
+
+        The create was authorized in request.group; the body can then name
+        another group (`group_id`, the GROUP_FIELD, or the parent a related
+        GROUP_FIELD path runs through) after only a VIEW check, which any
+        member passes. Re-run the model's create check with the landing group
+        as request.group. No instance is passed: the row was just stamped with
+        its creator, so an "owner" entry would approve every create. A landing
+        group of None falls through to the platform-wide permission. Refused:
+        a `group_create_denied` incident, then 403, before anything is written.
+        """
+        landing_group_id = self._rest_owning_group_id()
+        if landing_group_id == caller_group.pk:
+            return
+        try:
+            request.group = type(self)._instance_group(self)
+            allowed = type(self).rest_check_permission(
+                request, ["CREATE_PERMS", "SAVE_PERMS", "VIEW_PERMS"])
+        finally:
+            request.group = caller_group
+            _restore_request_graph(request, caller_graph)
+        if allowed:
+            return
+        try:
+            type(self).class_report_incident_for_user(
+                details=f"Group create denied: {self.__class__.__name__} requested in "
+                        f"group {caller_group.pk} would land in group {landing_group_id}",
+                event_type="group_create_denied",
+                level=4,
+                request=request,
+                model_name=self.__class__.__name__,
+                requested_group_id=caller_group.pk,
+                landing_group_id=landing_group_id,
+                request_path=getattr(request, "path", None),
+            )
+        except Exception:
+            # Audit reporting must never turn a refusal into an allowed save.
+            pass
+        raise me.PermissionDeniedException(
+            reason=f"creating {self.__class__.__name__} in another group needs "
+                   "create permission on that group",
+            model_name=self.__class__.__name__,
+            branch="group_create",
         )
 
     def on_rest_save_field(self, key, value, request):

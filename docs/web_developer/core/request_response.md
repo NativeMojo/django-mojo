@@ -22,8 +22,15 @@ change nothing. So a request that only runs an action (for example
 runs the action without the generic REST save re-saving the record. This
 covers only that REST save: naming a group (`group` or `group_uuid`) can still
 update that group's last-activity time, which writes the group row at most
-once per activity interval. Sending a different `group` id still moves the
-record, as before.
+once per activity interval. Sending a different `group` id moves the record,
+and needs save permission in the group it moves to. Without it the request
+returns `403` and nothing is saved.
+
+On a create, the same applies to where the record ends up. If the body puts it
+in a different group from the one the request names (for example `?group=5` with
+`{"group_id": 7}`, or a parent record that belongs to group 7), you need create
+permission in that group too. Without it the request returns `403` and nothing
+is saved.
 
 ```bash
 # GET with query params

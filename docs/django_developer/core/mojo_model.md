@@ -689,6 +689,7 @@ The REST dispatcher in `mojo/decorators/http.py` is the **single emission site**
 | `fk_attach_denied` | n/a | FK save silently skipped — field unchanged, no HTTP error |
 | `batch_row_denied` | n/a | Batch row dropped by per-row instance permission check — no HTTP error (see [Batch Operations](#batch-operations)) |
 | `group_move_denied` | 403 | An update would move the row to another group without save permission there; nothing is saved (see [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)) |
+| `group_create_denied` | 403 | A create would land in a group other than the request's without create permission there; nothing is saved (see [REST permissions](../rest/permissions.md#creating-a-row-in-another-group)) |
 
 **Recovery paths emit no events.** When a list endpoint returns HTTP 200 with a scoped or empty result (Group list fallback, owner/group-filtered list, `MOJO_REST_LIST_PERM_DENY=False`), no denial event is recorded — the request succeeded.
 
@@ -917,6 +918,10 @@ to whatever request it is given: `_evaluate_permission` rebinds `request.group`
 to a row's owning tenant on every FK attach, and `on_rest_save` reads that value
 back to stamp the group on a newly created row. A request object reused across
 two unrelated saves therefore carries the first one's tenant into the second.
+
+Because the system user holds every permission, the
+[landing-group check on creates](../rest/permissions.md#creating-a-row-in-another-group)
+always passes for it.
 
 ```python
 from mojo.models.rest import system_request

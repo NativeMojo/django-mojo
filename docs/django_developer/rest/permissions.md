@@ -306,6 +306,34 @@ must also be allowed to give each protected one in the new group: see
 [`MEMBER_PERMS_PROTECTION`](../helpers/settings_reference.md#member). That
 refusal is a 403 too, filed as `user_permission_denied`.
 
+### Creating a row in another group
+
+A create is authorized in the **request's** group (`?group=`, or `group` in the
+body). The body can still land the row in a different one: `group_id`, the FK a
+`GROUP_FIELD` names, or the parent record a related `GROUP_FIELD` path runs
+through. When the landing group differs, the framework re-runs the model's
+`["CREATE_PERMS", "SAVE_PERMS", "VIEW_PERMS"]` check in the **landing** group,
+with the same nearest-membership resolution (#11429). A row that would land in
+no group needs the platform-wide permission.
+
+Without it the create is refused with **403**, nothing is saved, and a
+`group_create_denied` incident is filed (`model_name`, `requested_group_id`,
+`landing_group_id`). In a batch, a refused row follows the existing
+[batch rules](#batch-save-permissions).
+
+The check passes no instance, on purpose: the new row was just stamped with its
+creator, so an `"owner"` entry in `SAVE_PERMS` would approve every create.
+
+Unchanged:
+
+- A request that names no group has nothing to compare, so it is not re-checked.
+- A group the caller cannot view is still skipped (`fk_attach_denied`), and the
+  row lands in the request's group.
+- Models any signed-in user may create (`CREATE_PERMS = ["authenticated"]`)
+  still accept another group.
+- `system_request()` holds every permission, and server code that saves the
+  model directly is not checked.
+
 ### `GROUP_FIELD` — naming a non-`group` or indirect owning FK
 
 `GROUP_FIELD` defaults to `"group"`. Set it when the owning-group FK has a

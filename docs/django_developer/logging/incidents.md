@@ -1035,6 +1035,7 @@ Every permission denial issued by `MojoModel`'s permission system is automatical
 | `fk_attach_denied` | n/a | FK field silently skipped during save — no HTTP error, parent save still returns 200 |
 | `batch_row_denied` | n/a | Batch row dropped by the per-row instance permission check — no HTTP error, batch response still returns 200 |
 | `group_move_denied` | 403 | An update would move the row to another group without save permission there (#12924). Reported directly (inline, level 4) before the 403; the dispatcher also files its usual `user_permission_denied` row with branch `group_move` |
+| `group_create_denied` | 403 | A create would land in a group other than the request's without create permission there (#11429). Reported directly (inline, level 4) before the 403; the dispatcher also files its usual `user_permission_denied` row with branch `group_create` |
 
 **Recovery paths emit no events.** When a list endpoint returns HTTP 200 with a scoped or empty result (Group list fallback, owner/group-filtered list, `MOJO_REST_LIST_PERM_DENY=False` branch), no denial event is recorded.
 
@@ -1042,11 +1043,13 @@ Every permission denial issued by `MojoModel`'s permission system is automatical
 
 **`group_move_denied` metadata fields:** `model_name`, `model_id`, `from_group_id`, `to_group_id` (`None` for a move to no group), `request_path`. See [Moving a row to another group](../rest/permissions.md#moving-a-row-to-another-group).
 
+**`group_create_denied` metadata fields:** `model_name`, `requested_group_id`, `landing_group_id` (`None` for a row that would land in no group), `request_path`. See [Creating a row in another group](../rest/permissions.md#creating-a-row-in-another-group).
+
 **`batch_row_denied` metadata fields:** `branch` (`batch_update`/`batch_create`), `index`, `instance_id`, `model_name`, `request_path`. Emitted per dropped row from `on_rest_handle_batch` — see [Batch Save Permissions](../rest/permissions.md#batch-save-permissions).
 
 **`feature_disabled` batch metadata fields:** same shape as `batch_row_denied` — `branch` (`batch_can_update_false`/`batch_can_create_false`), `index`, `instance_id`, `model_name`, `request_path`. Emitted per row dropped from `on_rest_handle_batch` because `CAN_UPDATE`/`CAN_CREATE` is `False`, distinct from the whole-request `feature_disabled` raised for `CAN_BATCH=False` itself (which carries the standard `PermissionDeniedException` metadata instead).
 
-No extra code required — the dispatcher handles this automatically for all framework 401/403 paths. The 401/403 rows the dispatcher files are written by a job a moment after the response — see [Deferred reporting](#deferred-reporting--defertrue-routine-4xx); `fk_attach_denied`, `group_move_denied`, `batch_row_denied` and per-row `feature_disabled` are reported directly and stay inline.
+No extra code required — the dispatcher handles this automatically for all framework 401/403 paths. The 401/403 rows the dispatcher files are written by a job a moment after the response — see [Deferred reporting](#deferred-reporting--defertrue-routine-4xx); `fk_attach_denied`, `group_move_denied`, `group_create_denied`, `batch_row_denied` and per-row `feature_disabled` are reported directly and stay inline.
 
 ### Browser reports — `POST /api/incident/event/client`
 
