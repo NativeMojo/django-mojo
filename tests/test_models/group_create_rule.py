@@ -165,8 +165,8 @@ def test_group_field_create_refused(opts):
 
 @th.django_unit_test("#11429 R4: a parent record cannot carry a new row into another group")
 def test_related_path_create_refused(opts):
-    """docit Page has GROUP_FIELD = "book__group" and "owner" in SAVE_PERMS. The
-    creator is stamped as owner, so an instance check would let this through."""
+    """docit Page has GROUP_FIELD = "book__group": the book's group owns the page,
+    and the body names no group at all."""
     from mojo.apps.docit.models import Book, Page
     w = _World(opts)
     try:
@@ -183,6 +183,34 @@ def test_related_path_create_refused(opts):
         assert status == 403, f"expected 403, got {status} {body}"
         assert len(_events(actor)) == 1, "expected one group_create_denied incident"
     finally:
+        w.cleanup()
+
+
+@th.django_unit_test("#11429 R7: being stamped as the new row's owner grants nothing in the other group")
+def test_owner_stamp_does_not_allow_create(opts):
+    """ShortLink has "owner" in SAVE_PERMS and its `user` is stamped with the
+    creator before the check, so a check given the instance would pass."""
+    from mojo.apps.shortlink.models import ShortLink
+    w = _World(opts)
+    code = f"g{w.tag}"
+    try:
+        actor, a, b = w.reported({"manage_shortlinks": True})
+        status, body = w.post(
+            f"/api/shortlink/link?group={a.pk}",
+            {"code": code, "url": "https://example.com/gcr", "group_id": b.pk})
+        assert not ShortLink.objects.filter(code=code).exists(), \
+            "the creator's owner stamp let a row into another group"
+        assert status == 403, f"expected 403, got {status} {body}"
+        assert len(_events(actor)) == 1, "expected one group_create_denied incident"
+        status, body = w.post(
+            f"/api/shortlink/link?group={a.pk}",
+            {"code": code, "url": "https://example.com/gcr"})
+        assert status == 200, f"the same create in the caller's own group failed: {status} {body}"
+        link = ShortLink.objects.get(code=code)
+        assert (link.group_id, link.user_id) == (a.pk, actor.pk), \
+            f"expected the creator stamped as owner in A, got {link.user_id} in {link.group_id}"
+    finally:
+        ShortLink.objects.filter(code=code).delete()
         w.cleanup()
 
 
