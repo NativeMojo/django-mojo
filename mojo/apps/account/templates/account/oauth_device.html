@@ -112,13 +112,15 @@
     var denyBtn = document.getElementById("btn-device-deny");
     var currentCode = "";
 
-    function toLogin(code) {
+    function toLogin(code, reauth) {
         var back = PAGE_RETURN;
         if (code) {
             back = back.split("?")[0] + "?user_code=" + encodeURIComponent(code);
         }
         var sep = AUTH_URL.indexOf("?") === -1 ? "?" : "&";
-        window.location.assign(AUTH_URL + sep + "redirect=" + encodeURIComponent(back));
+        var url = AUTH_URL + sep + "redirect=" + encodeURIComponent(back);
+        if (reauth) { url += "&force_reauth=1"; }
+        window.location.assign(url);
     }
 
     // Only an interactive session may look up or approve a code. Anything else
@@ -157,8 +159,14 @@
 
     function failed(result, btn) {
         m.setLoading(btn, false);
-        if (result.status === 440 || result.status === 401) {
-            // A stale or missing login: sign in again and come back to this code.
+        if (result.status === 440) {
+            // A stale login needs the sign-in form itself: refreshing the stored
+            // session keeps its old auth_time and would loop into another 440.
+            toLogin(currentCode, true);
+            return;
+        }
+        if (result.status === 401) {
+            // A missing login: sign in and come back to this code.
             toLogin(currentCode);
             return;
         }
