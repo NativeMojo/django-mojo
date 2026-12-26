@@ -102,6 +102,10 @@ class Book(models.Model, MojoModel):
 > (`CREATED_BY_OWNER_FIELD = None`) and re-stamp in `on_rest_pre_save`.
 > Assuming `NO_SAVE_FIELDS` alone protects a tenant field is how a real
 > cross-tenant write happened (mverify WalletSession, maestro item 2956).
+>
+> The body wins over the group stamp, but it can name another group only where
+> the caller could create the row directly: see
+> [Creating a row in another group](../rest/permissions.md#creating-a-row-in-another-group).
 | `GROUP_FIELD` | str | `"group"` | Field name (or related path, e.g. `"agent__project"`) for group scoping — governs detail, list, and `?group=` permission checks |
 | `LIST_REQUIRES_GROUP` | bool | `False` | Non-platform list callers must name a group: with none resolved, list, count, `_stats` and download answer 400 `"group required"`. Group-scoped models only. The `REST_LIST_REQUIRES_GROUP` setting applies it to models you don't own — see [REST → Permissions](../rest/permissions.md#requiring-a-group-on-lists-list_requires_group) |
 | `CREATED_BY_OWNER_FIELD` | str or None | `"user"` | Auto-stamped with `request.user` on create **only when the body omits it**, and only when there is a real user to attribute to. `None` disables. See [REST Permissions — Create-time owner stamping](../rest/permissions.md#create-time-owner-stamping). |
@@ -689,6 +693,7 @@ The REST dispatcher in `mojo/decorators/http.py` is the **single emission site**
 | `fk_attach_denied` | n/a | FK save silently skipped — field unchanged, no HTTP error |
 | `batch_row_denied` | n/a | Batch row dropped by per-row instance permission check — no HTTP error (see [Batch Operations](#batch-operations)) |
 | `group_move_denied` | 403 | An update would move the row to another group without save permission there; nothing is saved (see [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)) |
+| `group_create_denied` | 403 | A create would land in a group other than the request's without create permission there; nothing is saved (see [REST permissions](../rest/permissions.md#creating-a-row-in-another-group)) |
 
 **Recovery paths emit no events.** When a list endpoint returns HTTP 200 with a scoped or empty result (Group list fallback, owner/group-filtered list, `MOJO_REST_LIST_PERM_DENY=False`), no denial event is recorded — the request succeeded.
 
@@ -917,6 +922,10 @@ to whatever request it is given: `_evaluate_permission` rebinds `request.group`
 to a row's owning tenant on every FK attach, and `on_rest_save` reads that value
 back to stamp the group on a newly created row. A request object reused across
 two unrelated saves therefore carries the first one's tenant into the second.
+
+Because the system user holds every permission, the
+[landing-group check on creates](../rest/permissions.md#creating-a-row-in-another-group)
+always passes for it.
 
 ```python
 from mojo.models.rest import system_request
