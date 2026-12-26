@@ -26,8 +26,22 @@ URLPATTERN_METHODS = {}
 ABSOLUTE_URLPATTERNS = []
 
 
+# Asked once per registered route, and every read is a Redis trip. Routes are
+# built once per process, so the first answer holds for the whole process.
+_append_slash = None
+
+
 def _mojo_append_slash():
-    return settings.get("MOJO_APPEND_SLASH", False)
+    global _append_slash
+    if _append_slash is None:
+        _append_slash = bool(settings.get("MOJO_APPEND_SLASH", False))
+    return _append_slash
+
+
+def _reset_append_slash_cache():
+    """Tests only: forget the answer so the next route reads the setting again."""
+    global _append_slash
+    _append_slash = None
 
 
 def _api_metrics_enabled():
@@ -401,7 +415,7 @@ def _register_route(method="ALL"):
                 pattern_used = pattern_used.lstrip("/")
 
             if _mojo_append_slash():
-                pattern_used = pattern if pattern_used.endswith("/") else f"{pattern_used}/"
+                pattern_used = pattern_used if pattern_used.endswith("/") else f"{pattern_used}/"
 
             # Register view in URL mapping
             app_name = module.__name__.split(".")[-1]

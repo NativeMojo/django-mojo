@@ -37,7 +37,12 @@ These are read while URL/module bootstrap happens, so changes require a process 
   Ignored when the application
   explicitly declares `DATABASES["reader"]`.
 - `MOJO_API_MODULE`
-- `MOJO_APPEND_SLASH`
+- `MOJO_APPEND_SLASH` — adds a trailing slash to every registered route. Read
+  once per process, when the first route is registered.
+- `MOJO_WARM_ROUTES` — **file-only**, default `True`. `create_application()`
+  loads every route while the worker starts, so its first request does not pay
+  for it. `False` leaves the load to the first request. A route module that
+  fails to import is logged and never stops the worker from starting.
 - `MOJO_PREFIX`
 - `REST_AUTO_PREFIX`
 
