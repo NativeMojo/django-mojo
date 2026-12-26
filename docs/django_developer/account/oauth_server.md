@@ -748,6 +748,9 @@ group tokens are refused, and `_require_session` additionally demands an ordinar
 interactive session (`bearer == "bearer"`, a real `auth_time`). **`approve` also
 carries `requires_fresh_auth(600)`** — a login within the last ten minutes, else
 440 — because the request was started by a machine this person may never have seen.
+On that 440 the page opens `/auth` with `force_reauth=1` and a `redirect` back to the
+same code: a silent refresh keeps the old `auth_time`, so without the flag approving
+would loop.
 `lookup` and `deny` take no freshness window.
 
 ### The approver chooses the lifetime

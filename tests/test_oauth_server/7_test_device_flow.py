@@ -17,8 +17,13 @@ The properties that carry the security weight, each asserted directly:
   * failed lookups are capped per person.
 """
 import datetime
+import json
 import re
+import shutil
+import subprocess
 import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from testit import helpers as th
 from testit.helpers import assert_eq, assert_true
@@ -633,6 +638,123 @@ def test_device_page(opts):
 
     assert_eq(_get({}, _cfg(enabled=False)).status_code, 404,
               "with the flow off the page must not be available")
+
+
+def _drive_page(signed_in=True, lookup=200, approve=200):
+    """Run the rendered page's own script in node: continue, then approve."""
+    from django.test import RequestFactory
+    from objict import objict
+    from mojo.apps.account.services.oauth_server import device
+
+    params = {"user_code": "BCDF-GHJK"}
+    request = RequestFactory().get("/api/account/oauth/device", params)
+    request.DATA = objict.fromdict(params)
+    request.ip = IPS[9]
+    request.user_agent = "testit"
+    request.bearer = None
+    html = device.handle_page(
+        request, ORIGIN, registry=_registry(), cfg=_cfg()).content.decode("utf-8")
+    scripts = [body for body in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+               if "APPROVE_URL" in body]
+    assert_eq(len(scripts), 1, f"the page must carry one device script, got {len(scripts)}")
+
+    node = shutil.which("node")
+    assert_true(node, "Node.js is required for the device page regression")
+    result = subprocess.run(
+        [node, str(Path(__file__).with_suffix(".js"))],
+        input=json.dumps(dict(script=scripts[0], signedIn=signed_in,
+                              lookup=lookup, approve=approve)),
+        capture_output=True, text=True, timeout=20)
+    assert_eq(result.returncode, 0, f"the page script failed: {result.stderr}")
+    return json.loads(result.stdout)
+
+
+def _sign_in_url(out):
+    assert_eq(len(out["visited"]), 1, f"the page must navigate exactly once, got {out}")
+    url = urlsplit(out["visited"][0])
+    return url.path, parse_qs(url.query)
+
+
+@th.django_unit_test("#11060: a stale sign-in on approve opens a real sign-in form and keeps the code")
+def test_stale_approve_forces_sign_in(opts):
+    from django.test import RequestFactory
+    from mojo.apps.account.rest.bouncer.views import _auth_context
+
+    out = _drive_page(approve=440)
+    assert_eq([path.rsplit("/", 1)[1] for path in out["posted"]], ["lookup", "approve"],
+              f"the page must look up, then approve once, got {out['posted']}")
+    path, query = _sign_in_url(out)
+    back = "/api/account/oauth/device?user_code=BCDF-GHJK"
+    assert_eq(path, "/auth", f"a stale sign-in must go to the sign-in page, got {out}")
+    assert_eq(query.get("redirect"), [back],
+              f"sign-in must return to this same device code, got {query}")
+    assert_eq(query.get("force_reauth"), ["1"],
+              "without force_reauth the stored session is refreshed with its old "
+              f"auth_time and approving loops on 440, got {query}")
+
+    # The sign-in page given that very URL shows its form and keeps the way back.
+    request = RequestFactory().get(out["visited"][0])
+    request.DATA = request.GET
+    context = _auth_context(request)
+    assert_true(context["skip_session_check"] is True,
+                "the sign-in page must show the form, not reuse the stored session")
+    forwarded = parse_qs(urlsplit(context["register_url"]).query)
+    assert_eq(forwarded.get("redirect"), [back],
+              f"the sign-in page must keep the device code, got {forwarded}")
+
+
+@th.django_unit_test("#11060: a missing login still goes to the ordinary sign-in page")
+def test_missing_login_is_not_step_up(opts):
+    for kwargs, why in ((dict(approve=401), "a 401 on approve"),
+                        (dict(lookup=401), "a 401 on lookup"),
+                        (dict(signed_in=False), "no stored session")):
+        _path, query = _sign_in_url(_drive_page(**kwargs))
+        assert_true("force_reauth" not in query,
+                    f"{why} is a missing login, not a stale one, got {query}")
+        assert_true(query["redirect"][0].endswith("?user_code=BCDF-GHJK"),
+                    f"{why} must still keep the device code, got {query}")
+
+    out = _drive_page()
+    assert_eq((out["visited"], out["messages"]), ([], []),
+              f"a normal approval must stay on the page without an error, got {out}")
+
+
+@th.django_unit_test("#11060: a refreshed old sign-in gets 440; a fresh one approves the same code")
+def test_stale_session_then_fresh_approves(opts):
+    from mojo.apps.account.models import OAuthGrant
+    from mojo.apps.account.utils.jwtoken import JWToken
+
+    ip = IPS[11]
+    user = _user()
+    OAuthGrant.objects.filter(user=user).delete()
+    started = _start(ip)
+
+    # What the browser holds after a silent refresh: a new access token that
+    # still carries the original sign-in time.
+    refresh = JWToken(user.get_auth_key()).create_refresh_token(
+        uid=user.pk, auth_time=int(time.time()) - 660)
+    resp = opts.client.post("/api/auth/token/refresh", {"refresh_token": refresh})
+    assert_eq(resp.status_code, 200, f"the refresh must succeed, got {resp.status_code}: {resp.json}")
+    opts.client.access_token = resp.json["data"]["access_token"]
+    opts.client.is_authenticated = True
+    opts.client.bearer = "bearer"
+    try:
+        resp = opts.client.post("/api/account/oauth/device/approve",
+                                {"user_code": started["user_code"]})
+    finally:
+        opts.client.logout()
+    assert_eq(resp.status_code, 440,
+              f"a refreshed but old sign-in must get 440, got {resp.status_code}: {resp.json}")
+    assert_eq(_row(started["device_code"]).status, "pending",
+              "a refused approval must leave the code waiting")
+    assert_eq(OAuthGrant.objects.filter(user=user).count(), 0,
+              "a refused approval must issue no grant")
+
+    _approve(started["user_code"], ip)
+    _rewind_poll(started["device_code"])
+    _poll(started["device_code"], ip)
+    assert_eq(OAuthGrant.objects.filter(user=user).count(), 1,
+              "approving the same code after a fresh sign-in must issue exactly one grant")
 
 
 @th.tier("core")
