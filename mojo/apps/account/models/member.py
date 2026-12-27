@@ -286,29 +286,35 @@ class GroupMember(models.Model, MojoModel):
             request, ["DELETE_PERMS", "SAVE_PERMS", "VIEW_PERMS"], instance)
         return instance.on_rest_delete(request)
 
-    def _close_invite(self, accepted):
-        """Settle a pending invite once. False when it is no longer pending."""
+    def _settle_invite(self, was, now, kind):
+        """Move an invite from status `was` to `now` once; "" makes the person a
+        member. False when the row is no longer `was`."""
+        # Only these columns: this copy may be older than the row.
+        fields = ["is_active", "invite_status", "modified"]
         with transaction.atomic():
             row = (GroupMember.objects.select_for_update()
-                   .filter(pk=self.pk, invite_status=INVITE_PENDING).first())
+                   .filter(pk=self.pk, invite_status=was).first())
             if row is None:
                 return False
-            self.is_active = accepted
-            self.invite_status = "" if accepted else INVITE_DECLINED
-            # Only these columns: this copy may be older than the row.
-            self.save(update_fields=["is_active", "invite_status", "modified"])
+            self.is_active = now == ""
+            self.invite_status = now
+            if was == INVITE_DECLINED:
+                # They refused that offer, and what it granted with it.
+                self.permissions = {}
+                fields.append("permissions")
+            self.save(update_fields=fields)
             self.log(json.dumps({
                 "member_id": self.pk, "user_id": self.user_id, "group_id": self.group_id,
-            }, indent=4), kind="member:invite_accepted" if accepted else "member:invite_declined")
+            }, indent=4), kind=kind)
         return True
 
     def accept_invite(self):
         """The person agreed: the pending row becomes a membership."""
-        return self._close_invite(True)
+        return self._settle_invite(INVITE_PENDING, "", "member:invite_accepted")
 
     def decline_invite(self):
         """The person refused: the row stays inactive, and hidden from managers."""
-        return self._close_invite(False)
+        return self._settle_invite(INVITE_PENDING, INVITE_DECLINED, "member:invite_declined")
 
     @classmethod
     def accept_pending_for_new_account(cls, user):
@@ -323,10 +329,13 @@ class GroupMember(models.Model, MojoModel):
     @classmethod
     def join(cls, user, group):
         """A person joins `group` by their own action. Accepts a pending invite
-        to it; an inactive row that is no invite stays inactive."""
+        to it. After a decline they join without the permissions they refused.
+        An inactive row that is no invite stays inactive."""
         member, created = cls.objects.get_or_create(user=user, group=group)
         if member.invite_status == INVITE_PENDING:
             member.accept_invite()
+        elif member.invite_status == INVITE_DECLINED:
+            member._settle_invite(INVITE_DECLINED, "", "member:joined_after_decline")
         return member
 
     def on_rest_save(self, request, data_dict):
@@ -617,7 +626,10 @@ class GroupMember(models.Model, MojoModel):
             metrics.record(f"member_activity:{self.pk}", category="member", min_granularity="minutes")
 
     def on_action_resend_invite(self, value):
-        # Implement resend invite logic here
+        # Only someone who can still act on the email: a pending invite, or an
+        # account that was never set up.
+        if self.invite_status != INVITE_PENDING and self.user.last_login is not None:
+            raise merrors.ValueException("There is no pending invite to resend")
         self.send_invite()
         return {'status': True }
 

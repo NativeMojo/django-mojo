@@ -256,6 +256,8 @@ def test_declined_person_stays_hidden(opts):
     _login(opts, person.email)
     resp = opts.client.post("/api/group/member/invite/decline", {"group": opts.group_id})
     assert resp.status_code == 200, f"declining must work, got {resp.status_code}: {_body(opts)}"
+    resp = opts.client.post("/api/group/member/invite/accept", {"group": opts.group_id})
+    assert resp.status_code == 403, f"a declined invite cannot be accepted, got {resp.status_code}: {_body(opts)}"
     _login(opts, MANAGER)
     path = f"/api/group/member/{row.pk}"
     resp = opts.client.post(path, {"is_active": True})
@@ -324,18 +326,20 @@ def test_setup_accept_accepts_new_account_invite(opts):
                 f"{path}, signed in before={signed_in}: got {row.is_active}/{row.invite_status!r}"
 
 
-@th.django_unit_test("R9: joining the group yourself accepts its pending invite, with one row")
-def test_self_join_accepts_pending(opts):
-    from mojo.apps.account.models import Group, GroupMember
-    from mojo.apps.account.services import phone_register
-    from mojo.decorators.limits import clear_rate_limits
+def _open_group(tag):
+    from mojo.apps.account.models import Group
     group = Group.objects.create(
-        name=f"{PREFIX}open_{_uuid.uuid4().hex[:8]}", is_active=True)
+        name=f"{PREFIX}{tag}_{_uuid.uuid4().hex[:8]}", is_active=True)
     group.get_uuid()
-    person = _person("r9")
-    group.invite(person.email)
-    clear_rate_limits(ip="127.0.0.1")
+    return group
+
+
+def _register_into(opts, person, group, capture_id):
+    """The person registers into the group with their own, verified phone."""
+    from mojo.decorators.limits import clear_rate_limits
     from tests.test_register.password_method_gate import _phone_token
+    opts.client.logout()
+    clear_rate_limits(ip="127.0.0.1")
     token = _phone_token(opts, person.phone_number)
     fields = [{"name": "first_name", "required": True}, {"name": "last_name", "required": True},
               {"name": "phone", "required": True, "verify": "sms"}]
@@ -344,11 +348,80 @@ def test_self_join_accepts_pending(opts):
         "first_name": "Gic", "last_name": "Join", "phone": person.phone_number,
         "verified_phone_token": token, "group_uuid": group.uuid},
         headers={"X-Mojo-Test-Allow-User-Registration": "1",
-                 "X-Mojo-Test-Register-Fields": json.dumps(fields)})
-    assert resp.status_code == 200, f"joining must work, got {resp.status_code}: {_body(opts)}"
-    rows = list(GroupMember.objects.filter(user=person, group=group))
-    assert len(rows) == 1 and rows[0].is_active and rows[0].invite_status == "", \
-        f"the one row must be an active member, got {[(r.is_active, r.invite_status) for r in rows]}"
+                 "X-Mojo-Test-Register-Fields": json.dumps(fields),
+                 "X-Mojo-Test-Capture-Id": capture_id,
+                 "X-Mojo-Test-User-Registered-Handler":
+                     "tests.test_register._capture.capture_register"})
+    assert resp.status_code == 200, f"registering must work, got {resp.status_code}: {_body(opts)}"
+
+
+@th.django_unit_test("R9: joining yourself accepts a pending or declined invite; a removed member stays out")
+def test_self_join_accepts_invite(opts):
+    from mojo.apps.account.models import GroupMember
+    from tests.test_register import _capture
+    # case -> (active, invite_status, permissions, register handler calls)
+    cases = {
+        "pending": (True, "", {"view_members": True}, 1),
+        "declined": (True, "", {}, 1),
+        "removed": (False, "", {"view_members": True}, 0),
+    }
+    for case, expected in cases.items():
+        group = _open_group(f"r9{case}")
+        person = _person(f"r9{case}")
+        row = group.invite(person.email)
+        row.add_permission("view_members")
+        if case == "declined":
+            assert row.decline_invite(), "the setup decline must work"
+        elif case == "removed":
+            GroupMember.objects.filter(pk=row.pk).update(invite_status="")
+        capture_id = _capture.new_capture_id()
+        try:
+            _register_into(opts, person, group, capture_id)
+            calls = len(_capture.read_capture(capture_id).get("register", []))
+        finally:
+            _capture.clear_capture(capture_id)
+        rows = list(GroupMember.objects.filter(user=person, group=group))
+        assert len(rows) == 1, f"{case}: there must be one row, got {len(rows)}"
+        got = (rows[0].is_active, rows[0].invite_status, rows[0].permissions, calls)
+        assert got == expected, f"{case}: expected {expected}, got {got}"
+
+
+@th.django_unit_test("R10: resend emails only someone who can still answer, else 400")
+def test_resend_only_when_answerable(opts):
+    from mojo.apps.account.models import Group, GroupMember, User
+    from mojo import errors as merrors
+    group = Group.objects.get(pk=opts.group_id)
+    # case -> (invite_status, active, has signed in, may resend)
+    cases = {
+        "pending": ("pending", False, True, True),
+        "declined": ("declined", False, True, False),
+        "active": ("", True, True, False),
+        "never signed in": ("", True, False, True),
+    }
+    for case, (status, active, signed_in, allowed) in cases.items():
+        person = _person("r10")
+        if not signed_in:
+            User.objects.filter(pk=person.pk).update(last_login=None)
+        row = GroupMember.objects.create(
+            user_id=person.pk, group=group, is_active=active, invite_status=status)
+        row = GroupMember.objects.get(pk=row.pk)
+        # Stand-ins on this one loaded user, so nothing shared is patched.
+        emails = []
+        row.user.send_invite = lambda *args, **kwargs: emails.append("setup")
+        row.user.send_template_email = lambda *args, **kwargs: emails.append("invite")
+        try:
+            row.on_action_resend_invite(True)
+            refused = False
+        except merrors.ValueException:
+            refused = True
+        sent = bool(emails)
+        assert (sent, refused) == (allowed, not allowed), \
+            f"{case}: expected sent={allowed}, got sent={sent}, refused={refused}"
+
+    person, row = _invited(opts, "r10d")
+    row.decline_invite()
+    resp = opts.client.post(f"/api/group/member/{row.pk}", {"resend_invite": True})
+    assert resp.status_code == 400, f"the API must answer 400, got {resp.status_code}: {_body(opts)}"
 
 
 @th.django_unit_test("G1: inviting an active member changes only the posted permissions")

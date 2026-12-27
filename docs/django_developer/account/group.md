@@ -475,7 +475,7 @@ creates an active row, and leaves an existing inactive or pending row as it is.
 | `invite_status` | `"pending"`, `"declined"`, or `""` for any other row. REST saves cannot write it |
 | `accept_invite()` | Makes a pending row an active membership; logs `member:invite_accepted`. `False` if it was no longer pending |
 | `decline_invite()` | Marks a pending row `"declined"` and leaves it inactive; logs `member:invite_declined`. `False` if it was no longer pending |
-| `GroupMember.join(user, group)` | A person joining by their own action: get or create the row, and accept a pending invite. Registration into a group uses it |
+| `GroupMember.join(user, group)` | A person joining by their own action: get or create the row, and accept a pending invite. After a decline they join without the refused invite's permissions; logs `member:joined_after_decline`. Any other inactive row stays inactive. Registration into a group uses it |
 | `GroupMember.accept_pending_for_new_account(user)` | Accepts every pending invite of an account that has never signed in. Emailed account setup calls it before the sign-in is recorded |
 
 Over REST, a viewer without the platform account view (`view_users`,

@@ -250,7 +250,10 @@ Until then, and after they decline (`invite_status` is `"declined"`), a caller w
 
 Keep the `id` from the reply. With it a manager can send the email again
 (`{"resend_invite": true}`), change the `permissions` the person will get, or
-revoke the invite with `DELETE /api/group/member/<id>`. Setting `is_active` on
+revoke the invite with `DELETE /api/group/member/<id>`. Resending works while
+the invite is pending, or for someone who has never signed in; otherwise it
+returns `400` and sends nothing. After a decline, invite the person again to ask
+again. Setting `is_active` on
 an invite nobody accepted returns `403` for everyone. Inviting someone again whose
 membership was switched off starts from no permissions.
 
@@ -292,7 +295,8 @@ Two things accept an invite without this call:
   in (`POST /api/auth/password/reset/token` with the `iv:` token, or
   `POST /api/auth/invite/accept`). It accepts every invite waiting for that
   account.
-- **Joining the group yourself**, by registering into it.
+- **Joining the group yourself**, by registering into it. This also works after
+  a decline, without the permissions the declined invite offered.
 
 ### Update Member Permissions
 
