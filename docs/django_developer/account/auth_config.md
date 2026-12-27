@@ -21,6 +21,7 @@ Resolution order (deep-merged, last wins):
 Code defaults (DEFAULT_AUTH_CONFIG)
   <- AUTH_CONFIG setting (deployment-wide JSON)
   <- group.metadata["auth_config"], walked root → group down the parent chain
+  <- AUTH_CONFIG_RESOLVED_HOOK (file-only), when the deployment sets one
 ```
 
 Deep-merge semantics: dicts merge key-by-key, lists and scalars replace
@@ -47,14 +48,14 @@ rather than appending to it.
 | `hero_image_position` | string | `"center"` | Image crop: `center`, `top`, `bottom`, `left`, or `right` |
 | `back_to_website_url` | string | `""` | Back link in hero or compact header (overridable via `?back=`); must be relative or absolute HTTP(S) |
 | `back_to_website_label` | string | `"Back to website"` | Destination-aware back-link label |
-| `terms_url` | string | `""` | Terms & Conditions link on register page |
+| `terms_url` | string | `""` | Terms & Conditions link on register page; must be relative or absolute HTTP(S). A stored value of any other kind renders as `#` |
 | `layout` | string | `"minimal"` | `minimal`, `compact`, `branded-panel`, or `editorial`; legacy `card` and `fullscreen` map to `compact` and `branded-panel` |
 | `appearance` | string | `"system"` | `light`, `dark`, or `system` (`prefers-color-scheme`); the bouncer challenge follows it too |
 | `accent_color` | string | `"#6384ff"` | Six-digit hex accent shared by auth controls and the bouncer challenge |
-| `api_base` | string | `""` | API host (empty = same origin) |
+| `api_base` | string | `""` | API host (empty = same origin). An `https://host[:port]` origin only, and **set by platform staff only**: see [Who may set the sign-in sources](#who-may-set-the-sign-in-sources) |
 | `success_redirect` | string | `"/"` | Redirect target after login. Must resolve to `http`/`https` (a relative path is fine) — the auth page scheme-guards this value on its way to the browser, so a custom app scheme such as `myapp://home` is refused and sign-in dead-ends on **every** attempt. Point it at an `https` universal/app link instead. Not validated on write (`validate_auth_config` does not check it), so the failure surfaces at login, not at save |
 | `custom_css` | string | `""` | Inline CSS block injected after the theme stylesheet (also on the bouncer challenge) |
-| `custom_css_url` | string | `""` | `https://` URL to an external CSS file (also on the bouncer challenge) |
+| `custom_css_url` | string | `""` | `https://` URL to an external CSS file (also on the bouncer challenge). **Set by platform staff only** |
 
 ### `registration`
 
@@ -151,11 +152,87 @@ time. Validated constraints:
 - `theme.custom_css` must not contain `<` (XSS break-out) or `@import` or
   external URLs (`://`, `url(//)`)
 - `theme.custom_css_url` must start with `https://`
+- `theme.api_base` must be an `https://` origin: a host and an optional port,
+  with no path, query, fragment or user name
+- `theme.terms_url` must be a relative or absolute HTTP(S) URL
 - `login.methods` must be a non-empty list of valid tokens
 - `registration.methods` must be a list of valid tokens
 - `registration.passkey_prompt` must be `"off"`, `"optional"`, or `"required"`
 - `registration.fields` is validated via `register_schema.validate_fields_config` — a schema that omits `password` is accepted only when it also includes a `phone` field with `verify: "sms"` (see Passwordless Registration below)
 - `registration.extra_fields` is validated via `register_schema.validate_extra_fields_config` — each entry must have a non-empty `name` string; `label` and `help_text` (if present) must be strings; `required` and `capture_only` (if present) must be booleans; a capture-only field cannot also be required; canonical/identity, tenancy/navigation/display, credential/device, and OAuth/passkey request-control names are reserved (complete list below)
+
+An `api_base` or `terms_url` that is already stored and is sent back or left
+as it is is **not** checked again, so a value saved before these two checks
+existed does not fail every later save of something else. The hosted pages
+check the shape again when they are drawn. An unusable `api_base` falls back to
+the page's own origin, an unusable `custom_css_url` is not linked, and an
+unusable `terms_url` renders as `#`; each is logged once per process to
+`bouncer.log`. The stored value is left alone.
+
+### Who may set the sign-in sources
+
+Three settings decide what the hosted sign-in page loads and which host name a
+group answers for: `theme.api_base`, `theme.custom_css_url` and the group's
+`auth_domain` column. **A cross-origin `api_base` runs script with full access
+to the sign-in page's origin, including stored sessions and typed passwords**,
+and that page is shared by every tenant and by the platform's own staff.
+
+So over REST, only a signed-in person holding **global** `manage_groups` or
+`groups`, or a superuser, can set or change one. A member-level grant, a group
+API key and a group token get a `403`. This is the rule `webapp_base_url`
+follows ([group.md](group.md#keys-that-need-a-global-permission)), with one
+difference: whoever can save the group may **clear** one, because an unset
+value is always the safe default. Every other theme, login and registration
+key stays with the group's managers. Each allowed change or clear writes one
+`group:signin_source_changed` log row with the old and new values.
+
+Values stored before this rule keep working. After upgrading, list them and
+look at any you did not set yourself:
+
+```python
+from django.db.models import Q
+from mojo.apps.account.models import Group
+
+theme = "metadata__auth_config__theme"
+for group in Group.objects.filter(
+        Q(auth_domain__isnull=False)
+        | Q(**{f"{theme}__has_any_keys": ["api_base", "custom_css_url"]})):
+    stored = ((group.metadata or {}).get("auth_config") or {}).get("theme") or {}
+    print(group.pk, group.name, group.auth_domain,
+          stored.get("api_base"), stored.get("custom_css_url"))
+```
+
+---
+
+## Pinning Values — `AUTH_CONFIG_RESOLVED_HOOK`
+
+A deployment can have the last word on any resolved value, whatever a group
+has stored:
+
+```python
+# settings.py — file-only, never read from the Setting store
+AUTH_CONFIG_RESOLVED_HOOK = "myproject.auth_pins.pin_sources"
+
+# myproject/auth_pins.py
+def pin_sources(*, config, group, request):
+    """Always load the sign-in script from our own origin."""
+    return {"theme": {"api_base": "", "custom_css_url": ""}}
+```
+
+- `config` is a copy of the fully resolved config, as a dict. `group` and
+  `request` may be `None`.
+- Return a partial config to merge on top, or `None` for no change. Editing
+  `config` in place does nothing.
+- It runs at the end of `resolve_auth_config`, so every reader sees the pinned
+  values: the hosted pages, the bouncer challenge, `GET /api/auth/config`, the
+  register schema and OAuth. Do not call `resolve_auth_config` from the hook.
+- It runs on each resolve, so keep it cheap.
+- **A broken hook is safe.** When the path cannot be loaded, the hook raises or
+  it returns anything but a dict or `None`, the error is logged once per
+  process, and `api_base`, `custom_css_url` and `terms_url` go back to the
+  deployment's own values (`AUTH_CONFIG`, then the code defaults). No group's
+  value for those three is used. The rest of the config is as resolved, and
+  sign-in keeps working.
 
 ---
 
@@ -181,6 +258,8 @@ auth_config.assert_login_method("sms", group)  # no-op if group is None
 
 # Validate a raw dict before saving
 auth_config.validate_auth_config(raw_dict)   # raises ValueException on bad config
+# With the config it replaces, an unchanged legacy api_base/terms_url passes
+auth_config.validate_auth_config(raw_dict, stored=current_dict)
 ```
 
 `public_auth_config()` preserves `registration.extra_fields` in its configured

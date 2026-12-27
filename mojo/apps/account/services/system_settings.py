@@ -374,7 +374,7 @@ def set_auth_safe_fields(actor, patch):
             raise merrors.ValueException(f"Stored AUTH_CONFIG.{section} is not an object")
         bucket[name] = value
     from mojo.apps.account.services import auth_config
-    auth_config.validate_auth_config(candidate)
+    auth_config.validate_auth_config(candidate, stored=current)
     login = candidate.get("login") or {}
     login_methods = login.get(
         "methods", auth_config.DEFAULT_AUTH_CONFIG["login"]["methods"])

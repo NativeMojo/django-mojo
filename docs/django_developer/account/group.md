@@ -36,6 +36,12 @@ group.auth_domain = 'auth.clientbrand.com'
 group.save()
 ```
 
+Over REST only platform staff (global `manage_groups` / `groups`, or a
+superuser) can set or change `auth_domain`: the host lookup wins over
+`?group_uuid=`, so a group that claims a host name brands the sign-in page for
+every visitor to it. A group manager may clear it. See
+[Keys that need a global permission](#keys-that-need-a-global-permission).
+
 The mapping is cached in Redis (`auth_domain:<hostname>` key, 24h TTL). The
 cache is automatically invalidated when the group's own `auth_domain` or
 `is_active` changes. It is keyed to the raw own-flag row, so it does **not**
@@ -182,6 +188,17 @@ another key, or resending the whole metadata as it is, still gets `200`.
 A per-user API key is the person's own session and passes when that person
 holds the global permission. `geofence_strict` has its own global gate
 (`manage_geofence` / `security`).
+
+Three more settings decide what the hosted sign-in page loads and which host a
+group answers for: `metadata.auth_config.theme.api_base`,
+`metadata.auth_config.theme.custom_css_url` and `auth_domain` (#11281). Setting
+or changing one needs the same global permission, on an update and on a create.
+**Clearing** one (`null` or `""`) does not. Each allowed change or clear writes
+one `group:signin_source_changed` log row. These three are not taken from the
+stored row as the link settings below are: a manager's save that was loaded
+before platform staff changed one is refused with a `403`, and passes when it
+is sent again on fresh data. See
+[auth_config.md](auth_config.md#who-may-set-the-sign-in-sources).
 
 **A save does not write back a link setting it did not change.** A `Group`
 instance remembers the two keys and the parent it was loaded with. `save()`

@@ -15,6 +15,7 @@ Resolution order (deep-merged, last wins):
     DEFAULT_AUTH_CONFIG (code)
       <- AUTH_CONFIG setting (deployment-wide default)
       <- group.metadata["auth_config"], walked root -> group down the chain
+      <- AUTH_CONFIG_RESOLVED_HOOK (file-only), when the deployment sets one
 
 Deep-merge semantics: dicts merge key-by-key, lists and scalars replace
 wholesale. So a group setting `login.methods` replaces the inherited list
@@ -32,6 +33,7 @@ from urllib.parse import urlsplit
 from objict import objict
 
 from mojo import errors as merrors
+from mojo.helpers import logit, modules
 from mojo.helpers import test_mode as _tm
 from mojo.helpers.settings import settings
 
@@ -107,6 +109,16 @@ DEFAULT_AUTH_CONFIG = {
 }
 
 
+# What the hosted page loads or links from a config value. When the
+# deployment's hook fails, no group's value for these is kept.
+_SOURCE_THEME_KEYS = ("api_base", "custom_css_url", "terms_url")
+
+# AUTH_CONFIG_RESOLVED_HOOK path -> callable, or None when it cannot be loaded
+_HOOK_CACHE = {}
+# Paths whose failure was already logged: a broken hook fails on every request.
+_HOOK_FAILURES_LOGGED = set()
+
+
 def _deep_merge(base, override):
     """Deep-merge `override` into a copy of `base`.
 
@@ -153,14 +165,68 @@ def _global_config():
     return raw if isinstance(raw, dict) else {}
 
 
+def _hook_failed(path, why, cfg, deployment):
+    """Log a hook failure once per path, and return `cfg` with the source
+    settings put back to the deployment's own values."""
+    if path not in _HOOK_FAILURES_LOGGED:
+        _HOOK_FAILURES_LOGGED.add(path)
+        logit.error(
+            "account.auth_config",
+            f"AUTH_CONFIG_RESOLVED_HOOK {path!r} {why} — using the deployment's "
+            f"own {', '.join(_SOURCE_THEME_KEYS)}")
+    own = deployment.get("theme")
+    if not isinstance(own, dict):
+        own = {}
+    return _deep_merge(cfg, {"theme": {
+        key: own.get(key, DEFAULT_AUTH_CONFIG["theme"][key]) for key in _SOURCE_THEME_KEYS}})
+
+
+def _apply_resolved_hook(cfg, deployment, group, request):
+    """Let the deployment's AUTH_CONFIG_RESOLVED_HOOK pin values in `cfg`.
+
+    The path is file-only (`get_static`): a dotted path in the database would
+    let whoever edits settings load any code. A hook that cannot be loaded,
+    raises or answers with something unusable never stops a sign-in page, and
+    never leaves a group's script, stylesheet or terms address live.
+    """
+    path = settings.get_static("AUTH_CONFIG_RESOLVED_HOOK", "")
+    if not path:
+        return cfg
+    path = str(path)
+    if path not in _HOOK_CACHE:
+        try:
+            _HOOK_CACHE[path] = modules.load_function(path)
+        except Exception as exc:
+            _HOOK_CACHE[path] = None
+            return _hook_failed(path, f"could not be loaded: {exc}", cfg, deployment)
+    hook = _HOOK_CACHE[path]
+    if hook is None:
+        return _hook_failed(path, "could not be loaded", cfg, deployment)
+    try:
+        pinned = hook(config=copy.deepcopy(cfg), group=group, request=request)
+    except Exception as exc:
+        return _hook_failed(path, f"raised {type(exc).__name__}: {exc}", cfg, deployment)
+    if pinned is None:
+        return cfg
+    if not isinstance(pinned, dict):
+        return _hook_failed(
+            path, f"returned {type(pinned).__name__}, not a dict or None", cfg, deployment)
+    for section in DEFAULT_AUTH_CONFIG:
+        if section in pinned and not isinstance(pinned[section], dict):
+            return _hook_failed(
+                path, f"returned a {section!r} that is not a dict", cfg, deployment)
+    return _deep_merge(cfg, pinned)
+
+
 def resolve_auth_config(group=None, request=None):
     """Resolve the auth config for `group`, returned as an objict.
 
     `request` enables the `X-Mojo-Test-Auth-Config` header override (JSON
-    object), honored only when the test-mode gate passes.
+    object), honored only when the test-mode gate passes. The deployment's
+    AUTH_CONFIG_RESOLVED_HOOK runs last, so its values win for every reader.
     """
-    cfg = copy.deepcopy(DEFAULT_AUTH_CONFIG)
-    cfg = _deep_merge(cfg, _global_config())
+    deployment = _deep_merge(DEFAULT_AUTH_CONFIG, _global_config())
+    cfg = deployment
 
     if group is not None:
         for ancestor in _group_chain(group):
@@ -177,6 +243,7 @@ def resolve_auth_config(group=None, request=None):
         if isinstance(override, dict):
             cfg = _deep_merge(cfg, override)
 
+    cfg = _apply_resolved_hook(cfg, deployment, group, request)
     return objict.from_dict(cfg)
 
 
@@ -242,6 +309,58 @@ def normalize_navigation_url(value):
     return value
 
 
+def _split_https(value):
+    """`value` stripped and split when it is an absolute https URL with no
+    backslash, whitespace or control character, else None."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if "\\" in value or any(ch.isspace() or not ch.isprintable() for ch in value):
+        return None
+    try:
+        parts = urlsplit(value)
+        if parts.scheme.lower() != "https" or not parts.hostname:
+            return None
+    except ValueError:
+        return None
+    return value, parts
+
+
+def normalize_api_base(value):
+    """Return `value` as a canonical `https://host[:port]` origin, else empty.
+
+    Empty means the page's own origin. The hosted page runs the script this
+    origin serves, so anything beyond an origin (a path, a query, a user name)
+    is refused rather than trimmed.
+    """
+    split = _split_https(value)
+    if split is None:
+        return ""
+    value, parts = split
+    # A bare "?" or "#" leaves query and fragment empty, so look for the
+    # characters themselves.
+    if parts.path not in ("", "/") or any(ch in value for ch in "?#@"):
+        return ""
+    # A host name or an IPv6 literal. The origin is also written into the CSP
+    # header, where ";", "," or a quote would start something new.
+    host = parts.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    elif not re.fullmatch(r"[\w.-]+", host):
+        return ""
+    try:
+        port = parts.port
+    except ValueError:
+        return ""
+    return f"https://{host}" if port is None else f"https://{host}:{port}"
+
+
+def normalize_stylesheet_url(value):
+    """Return an absolute https:// stylesheet URL, else empty."""
+    split = _split_https(value)
+    return "" if split is None else split[0]
+
+
 # ---------------------------------------------------------------------------
 # Validation — run on Group save so a bad metadata.auth_config is rejected at
 # write time, not discovered at render time.
@@ -290,10 +409,19 @@ def validate_custom_css(css):
             "(data: URIs are allowed)")
 
 
-def validate_auth_config(cfg):
-    """Validate an auth config object. Raises ValueException on bad config."""
+def validate_auth_config(cfg, stored=None):
+    """Validate an auth config object. Raises ValueException on bad config.
+
+    `stored` is the config being replaced. An `api_base` or `terms_url` it
+    already holds is not checked again: one saved before those checks existed
+    must not fail every later save of something else. The hosted pages ignore
+    it when it is unusable.
+    """
     if not isinstance(cfg, dict):
         raise merrors.ValueException("auth config must be an object")
+    stored_theme = stored.get("theme") if isinstance(stored, dict) else None
+    if not isinstance(stored_theme, dict):
+        stored_theme = {}
 
     theme = cfg.get("theme")
     if theme is not None:
@@ -324,6 +452,17 @@ def validate_auth_config(cfg):
                 theme["back_to_website_url"]):
             raise merrors.ValueException(
                 "auth_config.theme.back_to_website_url must be a relative or http(s) URL")
+        api_base = theme.get("api_base")
+        if api_base and api_base != stored_theme.get("api_base") \
+                and not normalize_api_base(api_base):
+            raise merrors.ValueException(
+                "auth_config.theme.api_base must be an https:// origin with no "
+                "path, query, fragment or user-info")
+        terms_url = theme.get("terms_url")
+        if terms_url and terms_url != stored_theme.get("terms_url") \
+                and not normalize_navigation_url(terms_url):
+            raise merrors.ValueException(
+                "auth_config.theme.terms_url must be a relative or http(s) URL")
         if "auth_provider_name" in theme:
             _validate_text(theme["auth_provider_name"],
                            "auth_config.theme.auth_provider_name")

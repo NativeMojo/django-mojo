@@ -102,6 +102,16 @@ resubmits the whole `metadata` keeps working. If an operator changes the
 address while your save is on its way, your save keeps the operator's value and
 still stores your other edits.
 
+Note: `auth_domain`, `metadata.auth_config.theme.api_base` and
+`metadata.auth_config.theme.custom_css_url` (the host name the group answers
+for, and where its hosted sign-in page loads script and styles from) can be set
+or changed only by a signed-in user holding the **global** `manage_groups` or
+`groups` permission, on create and on update. Anyone else receives a `403` and
+nothing is stored. Clearing one with `null` or `""` needs no more than the write
+grant, and sending the stored value back unchanged is fine. If platform staff
+change one while your save is on its way, you receive a `403`: load the group
+again and resend.
+
 Note: `metadata.protected.*` requires `admin_compliance` or `admin_verify` — a
 write grant alone is not enough. Any update that would touch it (a merge
 carrying `"protected"`, a `"__replace": true` payload, or a non-dict `metadata`

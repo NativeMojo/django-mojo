@@ -25,6 +25,42 @@ WEBAPP_URL_KEYS = ("webapp_base_url", "webapp_auth_path")
 WEBAPP_URL_PERMS = ["manage_groups", "groups"]
 _ABSENT = object()
 
+# Where the hosted sign-in page loads its script and its stylesheet from
+# (#11281). That page runs on a host every tenant and the platform's own staff
+# share, and the script gets the page's nonce whatever its origin. Writing one
+# of these, or the host name a group answers for (`auth_domain`), therefore
+# needs the same global permission as the link settings above. Clearing one
+# does not: an unset value is always the safe default.
+SIGNIN_SOURCE_THEME_KEYS = ("api_base", "custom_css_url")
+
+
+def _signin_sources(metadata, auth_domain):
+    """The sign-in source settings in `metadata`, plus `auth_domain`, by the
+    name they are reported under. A key that is not there is _ABSENT."""
+    theme = metadata if isinstance(metadata, dict) else {}
+    for level in ("auth_config", "theme"):
+        theme = theme.get(level)
+        if not isinstance(theme, dict):
+            theme = {}
+    sources = {
+        f"metadata.auth_config.theme.{key}": theme.get(key, _ABSENT)
+        for key in SIGNIN_SOURCE_THEME_KEYS}
+    sources["auth_domain"] = auth_domain
+    return sources
+
+
+def _is_unset(value):
+    return value is _ABSENT or value is None or value == ""
+
+
+def _shown_changes(changes):
+    """`{key: (old, new)}` as one line of text for a log row."""
+    return "; ".join(
+        f"{key}: {'(not set)' if old is _ABSENT else repr(old)} -> "
+        f"{'(not set)' if new is _ABSENT else repr(new)}"
+        for key, (old, new) in changes.items())
+
+
 # A parent that carries this key, set to true, under metadata["protected"] lets
 # a person who manages it as a member create groups directly under it, with no
 # global permission (#9107). Only a system admin's allow_member_subgroups
@@ -294,16 +330,20 @@ class Group(MojoSecrets, MojoModel):
         # read here is remembered: an edit of the other one is still pending.
         self._remember_link_settings(
             metadata=fields is None or "metadata" in fields,
-            parent=fields is None or bool({"parent", "parent_id"}.intersection(fields)))
+            parent=fields is None or bool({"parent", "parent_id"}.intersection(fields)),
+            auth_domain=fields is None or "auth_domain" in fields)
 
-    def _remember_link_settings(self, metadata=True, parent=True):
+    def _remember_link_settings(self, metadata=True, parent=True, auth_domain=True):
         """Note what this instance last saw stored for the settings that decide
         where token links land (WEBAPP_URL_KEYS and the parent), so a save can
         tell a value this instance changed from one it only carried.
 
-        `metadata` and `parent` say which of the two was just read from the
-        row or written to it; the other keeps what it had. One that is not
-        loaded has nothing to compare and is left out.
+        `metadata`, `parent` and `auth_domain` say which of them was just read
+        from the row or written to it; the others keep what they had. One that
+        is not loaded has nothing to compare and is left out.
+
+        The sign-in sources are noted too ("signin"), only so the REST guard
+        can tell a cleared value from one that was set after this row was read.
         """
         seen = dict(self.__dict__.get("_link_settings_seen") or {})
         if metadata:
@@ -313,6 +353,19 @@ class Group(MojoSecrets, MojoModel):
                 # only the keys that are present: an absent key is not a stored null
                 seen["metadata"] = {
                     key: copy.deepcopy(current[key]) for key in WEBAPP_URL_KEYS if key in current}
+        if metadata or auth_domain:
+            signin = dict(seen.get("signin") or {})
+            current = _signin_sources(self.__dict__.get("metadata"), self.__dict__.get("auth_domain"))
+            for key, value in current.items():
+                read, field = ((auth_domain, "auth_domain") if key == "auth_domain"
+                               else (metadata, "metadata"))
+                if not read:
+                    continue
+                signin.pop(key, None)
+                if field in self.__dict__:
+                    # _ABSENT is compared by identity: never copied
+                    signin[key] = value if value is _ABSENT else copy.deepcopy(value)
+            seen["signin"] = signin
         if parent:
             seen.pop("parent", None)
             if "parent_id" in self.__dict__:
@@ -369,7 +422,8 @@ class Group(MojoSecrets, MojoModel):
         writes_metadata = update_fields is None or "metadata" in update_fields
         writes_parent = update_fields is None or bool(
             {"parent", "parent_id"}.intersection(update_fields))
-        if not writes_parent and not writes_metadata:
+        writes_auth_domain = update_fields is None or "auth_domain" in update_fields
+        if not writes_parent and not writes_metadata and not writes_auth_domain:
             return super().save(*args, **kwargs)
         from mojo.apps.account.services import group_hierarchy
         # An existing row is locked from here to the write, so what is
@@ -378,15 +432,15 @@ class Group(MojoSecrets, MojoModel):
         # (group_hierarchy.lock_rows): it excludes other writers of this row,
         # not the inserts of rows that reference it (#9734).
         with transaction.atomic():
-            row, old_parent_id, stored_metadata = None, None, {}
+            row, old_parent_id, stored_metadata, stored_auth_domain = None, None, {}, None
             if self.pk is not None:
                 row = group_hierarchy.lock_rows(type(self).objects.filter(pk=self.pk)).values_list(
-                    "metadata", "parent_id").first()
+                    "metadata", "parent_id", "auth_domain").first()
             # A REST save: its permission was judged before this lock, on
             # rows that may have changed since. It is judged again below.
             judged = self.__dict__.pop("_link_guard_pending", False)
             if row is not None:
-                stored_metadata, old_parent_id = row
+                stored_metadata, old_parent_id, stored_auth_domain = row
                 if not isinstance(stored_metadata, dict):
                     stored_metadata = {}
                 self._keep_unchanged_link_settings(stored_metadata, old_parent_id)
@@ -401,13 +455,15 @@ class Group(MojoSecrets, MojoModel):
                 # After the locks, so no parent involved can move between
                 # this decision and the write (#6364).
                 if row is not None:
-                    self._guard_webapp_url_and_tree(False, stored=(stored_metadata, old_parent_id))
+                    self._guard_webapp_url_and_tree(
+                        False, stored=(stored_metadata, old_parent_id, stored_auth_domain))
                 else:
                     self._guard_parent_change(True, None, locked=True)
             result = super().save(*args, **kwargs)
         # Only what this save wrote is now known to be stored. An edit it
         # left out is still an edit, for the save that does write it.
-        self._remember_link_settings(metadata=writes_metadata, parent=writes_parent)
+        self._remember_link_settings(
+            metadata=writes_metadata, parent=writes_parent, auth_domain=writes_auth_domain)
         return result
 
     def delete(self, using=None, keep_parents=False):
@@ -1040,23 +1096,25 @@ class Group(MojoSecrets, MojoModel):
         return request.user.has_permission(list(perms))
 
     def _guard_webapp_url_and_tree(self, created, stored=None):
-        """Refuse a change of where this tenant's token links land.
+        """Refuse a change of where this tenant's token links land, or of
+        where its hosted sign-in page loads code from.
 
         Two ways to change it: write `webapp_base_url` or `webapp_auth_path`
         in metadata, or move the group to a different tree, since the resolver
         trusts a group by the top of its tree. Both are compared against the
-        stored row: a JSON merge does not show in changed_fields.
+        stored row: a JSON merge does not show in changed_fields. The sign-in
+        sources are judged by _guard_signin_sources, which this calls.
 
         Runs twice for a REST save of an existing group: in on_rest_pre_save,
         to refuse before anything else happens, and in save() with `stored`
         read under the row lock, which is the decision that counts.
         """
-        stored_metadata, stored_parent_id = stored or ({}, None)
+        stored_metadata, stored_parent_id, stored_auth_domain = stored or ({}, None, None)
         if stored is None and not created and self.pk:
             row = type(self).objects.filter(pk=self.pk).values_list(
-                "metadata", "parent_id").first()
+                "metadata", "parent_id", "auth_domain").first()
             if row is not None:
-                stored_metadata, stored_parent_id = row
+                stored_metadata, stored_parent_id, stored_auth_domain = row
                 if not isinstance(stored_metadata, dict):
                     stored_metadata = {}
                 self._keep_unchanged_link_settings(stored_metadata, stored_parent_id)
@@ -1076,6 +1134,7 @@ class Group(MojoSecrets, MojoModel):
                 raise merrors.PermissionDeniedException(
                     f"Changing metadata.{key} requires the global "
                     "manage_groups (or groups) permission")
+        source_changes = self._guard_signin_sources(stored_metadata, stored_auth_domain)
         if not created and self.pk and stored_parent_id != self.parent_id:
             old_top = self.pk
             if stored_parent_id is not None:
@@ -1089,6 +1148,31 @@ class Group(MojoSecrets, MojoModel):
         self._guard_parent_change(created, stored_parent_id, locked=stored is not None)
         # logged after the save lands
         self._webapp_url_change = changes or None
+        self._signin_source_change = source_changes or None
+
+    def _guard_signin_sources(self, stored_metadata, stored_auth_domain):
+        """Refuse a new sign-in script address, stylesheet address or host
+        name from anyone but platform staff (#11281). Returns the changes.
+
+        Clearing one is allowed: what is left is the page's own origin, no
+        stylesheet, or no host. A value set after this instance was read is
+        not something it cleared, though. Writing "nothing" over it would undo
+        a change the caller never saw, so that is refused like a new value.
+        """
+        old = _signin_sources(stored_metadata, stored_auth_domain)
+        new = _signin_sources(self.metadata, self.auth_domain)
+        seen = (self.__dict__.get("_link_settings_seen") or {}).get("signin") or {}
+        changes = {}
+        for key, value in new.items():
+            if value == old[key] or (_is_unset(value) and _is_unset(old[key])):
+                continue
+            changes[key] = (old[key], value)
+            cleared = _is_unset(value) and not (key in seen and _is_unset(seen[key]))
+            if not cleared and not self._has_global_permission(WEBAPP_URL_PERMS):
+                raise merrors.PermissionDeniedException(
+                    f"Changing {key} requires the global "
+                    "manage_groups (or groups) permission")
+        return changes
 
     def _parent_as_stored(self, locked):
         """The new parent. Under the lock it is read again by primary key:
@@ -1229,6 +1313,14 @@ class Group(MojoSecrets, MojoModel):
 
     def on_rest_pre_save(self, changed_fields, created):
         self._guard_webapp_url_and_tree(created)
+        # What is stored now. REST JSONField merges don't register in
+        # changed_fields, so the checks below compare against the row.
+        stored_metadata = {}
+        if not created and self.pk:
+            stored_metadata = type(self).objects.filter(
+                pk=self.pk).values_list("metadata", flat=True).first()
+            if not isinstance(stored_metadata, dict):
+                stored_metadata = {}
         if created or "parent" in changed_fields or "parent_id" in changed_fields:
             from mojo.apps.account.services import group_hierarchy
             group_hierarchy.validate_parent(self, self.parent)
@@ -1237,7 +1329,7 @@ class Group(MojoSecrets, MojoModel):
         auth_cfg = self._metadata_dict().get("auth_config")
         if auth_cfg is not None:
             from mojo.apps.account.services.auth_config import validate_auth_config
-            validate_auth_config(auth_cfg)
+            validate_auth_config(auth_cfg, stored=stored_metadata.get("auth_config"))
         # Same for geofence rules — a typo'd rule must 400 here, not surface
         # as a request-time rule_invalid deny. Validation runs on the merged
         # metadata, so partial REST updates are checked post-merge.
@@ -1261,13 +1353,8 @@ class Group(MojoSecrets, MojoModel):
         # Changing the override is a compliance-posture change: it requires the
         # same GLOBAL trust level as the global switch (a tenant admin who can
         # merely edit the group must not opt their group out of a
-        # platform-mandated strict posture). Detected by DB comparison — REST
-        # JSONField merges don't register in changed_fields.
-        old_strict = None
-        if not created and self.pk:
-            old_md = type(self).objects.filter(
-                pk=self.pk).values_list("metadata", flat=True).first()
-            old_strict = (old_md if isinstance(old_md, dict) else {}).get("geofence_strict")
+        # platform-mandated strict posture). Detected by DB comparison.
+        old_strict = stored_metadata.get("geofence_strict")
         if gf_strict != old_strict:
             from mojo import errors as merrors
             # A group API key's own list (which a group manager fills in) or
@@ -1297,11 +1384,12 @@ class Group(MojoSecrets, MojoModel):
         url_change = getattr(self, "_webapp_url_change", None)
         if url_change:
             self._webapp_url_change = None
-            shown = "; ".join(
-                f"{key}: {'(not set)' if old is _ABSENT else repr(old)} -> "
-                f"{'(not set)' if new is _ABSENT else repr(new)}"
-                for key, (old, new) in url_change.items())
-            self.log(shown, kind="group:webapp_url_changed")
+            self.log(_shown_changes(url_change), kind="group:webapp_url_changed")
+        # The same for what the hosted sign-in page loads, and for the host.
+        source_change = getattr(self, "_signin_source_change", None)
+        if source_change:
+            self._signin_source_change = None
+            self.log(_shown_changes(source_change), kind="group:signin_source_changed")
         # A strict-posture flip is compliance evidence (change detected and
         # stashed in on_rest_pre_save).
         change = getattr(self, "_geofence_strict_change", None)

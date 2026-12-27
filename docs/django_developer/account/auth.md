@@ -1484,6 +1484,13 @@ instance did not change is taken from the stored row, and a value it did
 change is judged against what is stored at that moment. See
 [group.md](group.md#keys-that-need-a-global-permission).
 
+The same guard and the same global permission cover where the hosted sign-in
+page loads its script and stylesheet from (`auth_config.theme.api_base`,
+`auth_config.theme.custom_css_url`) and the group's `auth_domain`. A manager
+may clear those three, and each change writes one
+`group:signin_source_changed` log row. See
+[auth_config.md](auth_config.md#who-may-set-the-sign-in-sources).
+
 List an operator frontend (file-only, so a database row cannot widen it):
 
 ```python

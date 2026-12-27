@@ -478,3 +478,161 @@ def test_auth_pages_leak_no_template_comments(opts):
                     )
     finally:
         _reset_metadata(opts.group)
+
+
+# ---------------------------------------------------------------------------
+# Addresses the hosted pages load or link to (#11281)
+# ---------------------------------------------------------------------------
+
+BAD_API_BASES = (
+    "http://x.example", "//x.example", "https://u:p@x.example", "https://x.example/path",
+    "https://x.example?q=1", "https://x.example?", "https://x.example#f", "https://x.example#",
+    "https:\\\\x.example", "https://x.example\\", "javascript:alert(1)", "https://",
+    "https://x.example:99999", "https://x.example:port", "https://x.exa mple",
+    "https://x.exa\tmple", "https://x.example;script-src", "https://x.example'", "x.example",
+    "/api", ["https://x.example"], {"a": 1}, 7, True,
+)
+GOOD_API_BASES = (
+    ("https://api.example.com", "https://api.example.com"),
+    ("https://api.example.com:8443", "https://api.example.com:8443"),
+    ("https://API.example.com/", "https://api.example.com"),
+    ("HTTPS://api.example.com", "https://api.example.com"),
+    (" https://api.example.com ", "https://api.example.com"),
+    ("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443"),
+)
+BAD_TERMS_URLS = ("javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\nscript:alert(1)",
+                  "\x01javascript:alert(1)", "data:text/html,boom", "https:\\evil.test",
+                  "mailto:legal@example.com", 7)
+
+
+def _theme_is_refused(theme, stored=None):
+    from mojo import errors as merrors
+    from mojo.apps.account.services import auth_config as ac
+    try:
+        ac.validate_auth_config({"theme": theme}, stored=stored)
+    except merrors.ValueException:
+        return True
+    return False
+
+
+def _store_theme(group, **theme):
+    """Straight into the table, as a value saved before the checks existed."""
+    from mojo.apps.account.models import Group
+    Group.objects.filter(pk=group.pk).update(metadata={"auth_config": {"theme": theme}})
+    group.refresh_from_db()
+
+
+@th.django_unit_test("theme.api_base: only an https origin is accepted")
+def test_api_base_shapes(opts):
+    from mojo.apps.account.services import auth_config as ac
+    for bad in BAD_API_BASES:
+        assert_eq(ac.normalize_api_base(bad), "", f"{bad!r} must normalize to empty")
+        assert_true(_theme_is_refused({"api_base": bad}), f"the validator must refuse api_base {bad!r}")
+    for value, expected in GOOD_API_BASES:
+        assert_eq(ac.normalize_api_base(value), expected, f"{value!r} must normalize to {expected!r}")
+        assert_true(not _theme_is_refused({"api_base": value}), f"the validator must accept api_base {value!r}")
+    for unset in ("", None):
+        assert_eq(ac.normalize_api_base(unset), "", f"{unset!r} means the page's own origin")
+        assert_true(not _theme_is_refused({"api_base": unset}), f"clearing api_base with {unset!r} must pass")
+
+
+@th.django_unit_test("theme.terms_url: only a web or relative link is accepted")
+def test_terms_url_shapes(opts):
+    from mojo.apps.account.services import auth_config as ac
+    for bad in BAD_TERMS_URLS:
+        assert_eq(ac.normalize_navigation_url(bad), "", f"{bad!r} must normalize to empty")
+        assert_true(_theme_is_refused({"terms_url": bad}), f"the validator must refuse terms_url {bad!r}")
+    for good in ("https://example.com/terms", "http://example.com/terms", "/terms", "", None):
+        assert_true(not _theme_is_refused({"terms_url": good}), f"the validator must accept terms_url {good!r}")
+
+
+@th.django_unit_test("theme.custom_css_url: the page uses only an absolute https address")
+def test_stylesheet_url_shapes(opts):
+    from mojo.apps.account.services import auth_config as ac
+    for bad in ("http://x.example/a.css", "//x.example/a.css", "/a.css", "https://", "javascript:1",
+                "https://x.example/a b.css", "https://x.example\\a.css", None, 7):
+        assert_eq(ac.normalize_stylesheet_url(bad), "", f"{bad!r} must normalize to empty")
+    good = "https://cdn.example.com/Brand.css?v=2"
+    assert_eq(ac.normalize_stylesheet_url(good), good, "a clean https stylesheet must be unchanged")
+
+
+@th.django_unit_test("a stored unusable value does not block saving something else")
+def test_stored_values_are_grandfathered(opts):
+    url = f'/api/group/{opts.group.pk}'
+    legacy = {"terms_url": "mailto:legal@example.com", "api_base": "https://x.example/prefix"}
+    try:
+        _store_theme(opts.group, **legacy)
+        resp = opts.client.post(url, {"metadata": {"auth_config": {"theme": {"app_title": "Edited"}}}})
+        assert_eq(resp.status_code, 200,
+                  f"an unrelated edit beside a legacy value must save: {opts.client.last_response.body}")
+        opts.group.refresh_from_db()
+        assert_eq(opts.group.metadata["auth_config"]["theme"], {**legacy, "app_title": "Edited"},
+                  "the edit must land and the stored values must be left alone")
+        for key, value in (("terms_url", "javascript:alert(1)"), ("api_base", "https://x.example/other")):
+            resp = opts.client.post(url, {"metadata": {"auth_config": {"theme": {key: value}}}})
+            assert_eq(resp.status_code, 400,
+                      f"changing {key} to {value!r} must be refused: {opts.client.last_response.body}")
+    finally:
+        _reset_metadata(opts.group)
+
+
+@th.django_unit_test("a stored javascript: terms link renders as '#'")
+def test_unsafe_terms_url_is_not_rendered(opts):
+    try:
+        for register in ("javascript:alert(1)", "JAVASCRIPT:alert(1)"):
+            _store_theme(opts.group, terms_url=register)
+            html = _render_auth_page('account/register.html', group=opts.group)
+            assert_true(register not in html, f"SECURITY: the register page links to {register!r}")
+            assert_true('I agree to the <a href="#"' in html, "the terms link must fall back to '#'")
+        _store_theme(opts.group, terms_url="https://example.com/terms")
+        html = _render_auth_page('account/register.html', group=opts.group)
+        assert_true('<a href="https://example.com/terms"' in html, "a clean terms link must still render")
+    finally:
+        _reset_metadata(opts.group)
+
+
+@th.django_unit_test("a stored api_base with an unusable shape falls back to the page's own origin")
+def test_unusable_api_base_is_not_rendered(opts):
+    try:
+        for value in ("//evil.example", "http://evil.example", "https://evil.example/x"):
+            _store_theme(opts.group, api_base=value)
+            for template_name in HOSTED_TEMPLATES + ('account/bouncer_decoy.html',):
+                html = _render_auth_page(template_name, group=opts.group)
+                assert_true('evil.example' not in html,
+                            f"SECURITY: {template_name} still uses the stored api_base {value!r}")
+            html = _render_auth_page('account/login.html', group=opts.group)
+            assert_true('src="/api/account/static/mojo-auth.js' in html,
+                        "the page must load its script from its own origin")
+        _store_theme(opts.group, api_base="https://api.example.com")
+        html = _render_auth_page('account/login.html', group=opts.group)
+        assert_true('src="https://api.example.com/api/account/static/mojo-auth.js' in html,
+                    "a clean api_base must keep working")
+    finally:
+        _reset_metadata(opts.group)
+
+
+@th.django_unit_test("a stored http stylesheet is not linked on the sign-in page or the bot check")
+def test_unusable_stylesheet_is_not_rendered(opts):
+    from django.test import RequestFactory
+    from objict import objict
+    from mojo.apps.account.rest.bouncer.views import _serve_challenge
+
+    def challenge():
+        request = RequestFactory().get('/auth')
+        request.DATA = objict()
+        request.ip = '127.0.0.1'
+        return _serve_challenge(request, group=opts.group, hosted_config={
+            'reference': 'test', 'next_action': 'challenge'}).content.decode('utf-8')
+
+    try:
+        _store_theme(opts.group, custom_css_url="http://evil.example/x.css")
+        for page, html in (("sign-in", _render_auth_page('account/login.html', group=opts.group)),
+                           ("bot check", challenge())):
+            assert_true('evil.example' not in html, f"SECURITY: the {page} page links the http stylesheet")
+        _store_theme(opts.group, custom_css_url="https://cdn.example.com/x.css")
+        for page, html in (("sign-in", _render_auth_page('account/login.html', group=opts.group)),
+                           ("bot check", challenge())):
+            assert_true('href="https://cdn.example.com/x.css"' in html,
+                        f"the {page} page must still link a clean stylesheet")
+    finally:
+        _reset_metadata(opts.group)

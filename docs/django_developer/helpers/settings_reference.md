@@ -326,6 +326,13 @@ group-scoped rows. See [Admin Settings catalog](../account/admin_portal/settings
   in punycode; IP-literal and single-label entries are refused in every
   encoding. A defective entry, or two entries normalizing to one host with
   different groups, refuses every handoff while gating enforces.
+- `AUTH_CONFIG_RESOLVED_HOOK` — **file-only** (`settings.get_static`). Dotted
+  path to `fn(*, config, group, request) -> dict | None`, default `""`. Runs at
+  the end of every auth config resolve; the dict it returns is merged on top, so
+  a deployment can pin values no group can override. A broken hook is logged and
+  puts `api_base`, `custom_css_url` and `terms_url` back to the deployment's own
+  values. See
+  [auth_config.md](../account/auth_config.md#pinning-values--auth_config_resolved_hook).
 - `AUTH_HANDOFF_GROUP_TOKEN_RESOLVER` — **file-only** (`settings.get_static`).
   Dotted path to `fn(url, request=None) -> Group | uuid | int pk | None`,
   default `""`. **When set it decides** and the host map is not consulted.

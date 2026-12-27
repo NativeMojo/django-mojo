@@ -79,6 +79,16 @@ methods.
 }
 ```
 
+**Saving these values.** A group's config is stored with
+[Update Group](group.md#update-group), under `metadata.auth_config`. Setting or
+changing `theme.api_base` or `theme.custom_css_url` needs the **global**
+`manage_groups` or `groups` permission, held by the signed-in user. A group
+manager without it, a group API key and a group token receive a `403` and
+nothing is stored. Sending the stored value back unchanged, or clearing it with
+`""` or `null`, is fine. `theme.api_base` must be an `https://host[:port]`
+origin and `theme.terms_url` a relative or http(s) link; anything else is a
+`400`.
+
 Use `theme` for branding and `login.methods` for sign-in options (password,
 SMS, passkey, magic link and the supported OAuth providers). When
 `registration.enabled` is true, use these rules for the sign-up UI.

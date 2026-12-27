@@ -70,6 +70,29 @@ def _challenge_copy(group):
     )
 
 
+# Unusable theme URLs already logged, so a stored one warns once, not per view.
+_DROPPED_URLS_LOGGED = set()
+_DROPPED_URLS_LOGGED_MAX = 1000
+
+
+def _theme_url(key, theme, normalize):
+    """`theme[key]` in the form the page may use, or '' when it is unusable.
+
+    Writes are validated, but a value stored before that, or written by server
+    code, can still have a shape the page must not load or link to (#11281).
+    """
+    value = theme.get(key)
+    if not value:
+        return ''
+    usable = normalize(value)
+    if not usable:
+        seen = (key, repr(value)[:200])
+        if seen not in _DROPPED_URLS_LOGGED and len(_DROPPED_URLS_LOGGED) < _DROPPED_URLS_LOGGED_MAX:
+            _DROPPED_URLS_LOGGED.add(seen)
+            logger.warning(f"auth_config.theme.{key} is not usable; ignoring {seen[1]}")
+    return usable
+
+
 def _resolve_group(request):
     """Detect the operator group from the request for white-label branding.
 
@@ -317,7 +340,7 @@ def _auth_context(request, group=None, include_registration_extras=False):
         # account/auth_base.html carries it; _render_with_csp puts the same
         # value in the header. See mojo.apps.account.services.csp.
         'csp_nonce': secrets.token_hex(16),
-        'api_base': theme.api_base or '',
+        'api_base': _theme_url('api_base', theme, auth_config.normalize_api_base),
         'success_redirect': theme.success_redirect or '/',
         'logo_url': theme.logo_url or '',
         'favicon_url': theme.favicon_url or '',
@@ -356,8 +379,9 @@ def _auth_context(request, group=None, include_registration_extras=False):
         'auth_layout': auth_layout,
         'auth_appearance': auth_appearance,
         'accent_color': auth_config.normalize_accent_color(theme.accent_color),
-        'terms_url': theme.terms_url or '',
-        'custom_css_url': theme.custom_css_url or '',
+        'terms_url': _theme_url('terms_url', theme, auth_config.normalize_navigation_url),
+        'custom_css_url': _theme_url(
+            'custom_css_url', theme, auth_config.normalize_stylesheet_url),
         'custom_css': theme.custom_css or '',
         'group_uuid': group_uuid,
         'register_fields': register_fields,
@@ -543,7 +567,8 @@ def _serve_challenge(request, challenge_tier=1, page_type='login', group=None, h
         'accent_color': auth_config.normalize_accent_color(theme.accent_color),
         'auth_appearance': auth_appearance,
         # The tenant's own admin-set stylesheet, loaded as auth_base.html does.
-        'custom_css_url': theme.custom_css_url or '',
+        'custom_css_url': _theme_url(
+            'custom_css_url', theme, auth_config.normalize_stylesheet_url),
         'custom_css': theme.custom_css or '',
         'group_uuid': group_uuid,
     }

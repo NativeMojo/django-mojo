@@ -193,7 +193,10 @@ Two things deliberately do **not** get a nonce:
 The external `<script src="{{ api_base }}/api/account/static/mojo-auth.js">` tag
 **does** get the nonce. A nonce match authorizes an external load regardless of
 origin, which is why a cross-origin `api_base` needs no host source in
-`script-src`.
+`script-src`. It also means the policy does not limit where that script comes
+from: whoever sets `api_base` decides it. Only platform staff can, over REST
+(see [auth_config.md](../account/auth_config.md#who-may-set-the-sign-in-sources)),
+and only as a plain `https://` origin.
 
 > Unrelated name collision: `render_ctx.css_nonce` in the bouncer challenge's
 > context is an anti-automation class-name randomizer (the shipped
