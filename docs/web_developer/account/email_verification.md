@@ -263,6 +263,10 @@ The response is identical to the email verify response — a full JWT on success
 }
 ```
 
+If the account has never signed in, this also accepts the group invites waiting
+for it. Someone who already has an account gets no token: they sign in and
+[answer the invite](group.md#answer-an-invite).
+
 Invite tokens expire after 7 days by default (configurable via `INVITE_TOKEN_TTL`).
 
 If the invited user has not yet set a password, they will be logged in but passwordless. After accepting the invite, prompt them to set a password using the standard password reset flow — they are already authenticated, so the reset can be performed directly from the authenticated session.

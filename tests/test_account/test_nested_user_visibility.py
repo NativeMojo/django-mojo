@@ -207,7 +207,7 @@ def test_global_view_users_full(opts):
     _assert_full(users[opts.target_id], "superuser")
 
 
-@th.django_unit_test("case 5: a manage_group holder gets others stripped on the list and on invite")
+@th.django_unit_test("case 5: a manage_group holder gets others stripped on the list, and no user at all on invite")
 def test_manage_group_list_and_invite(opts):
     from mojo.apps.account.models import User
     _login(opts, MANAGER)
@@ -219,7 +219,8 @@ def test_manage_group_list_and_invite(opts):
                             {"email": INVITEE, "group": opts.group_id})
     assert resp.status_code == 200, \
         f"invite must succeed for a manage_group holder, got {resp.status_code}: {opts.client.last_response.body}"
-    _assert_stripped(resp.response.data["user"], "manage_group viewer, invite response")
+    assert set(resp.response.data.keys()) == {"id", "status"}, \
+        f"the invite reply must show nothing about the person (#8764), got {resp.response.data!r}"
 
 
 @th.django_unit_test("case 6: member-level view_users does not give the full view")

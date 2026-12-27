@@ -1,7 +1,9 @@
 from mojo import decorators as md
 from mojo import errors as merrors
 from mojo.apps.account.models import Group, GroupMember
-from mojo.helpers.request import identity_allows_group, is_override_user_session
+from mojo.apps.account.models.member import INVITE_PENDING
+from mojo.helpers.request import (
+    identity_allows_group, is_key_backed_session, is_override_user_session, is_request_user)
 
 
 @md.URL('group')
@@ -69,7 +71,68 @@ def on_group_invite_member(request):
         # on_rest_update_jsonfield write bypassed it (active_request resolves to
         # this request via the ACTIVE_REQUEST context var; set_permissions saves).
         ms.set_permissions(request.DATA.permissions)
-    return ms.on_rest_get(request)
+    # The same reply for every email that is not already a member here: nothing
+    # about the person, or whether they had an account (#8764).
+    return {"status": True, "data": {
+        "id": ms.pk, "status": "member" if ms.is_active else INVITE_PENDING}}
+
+
+def _reject_invite_answer():
+    # One answer for no invite, someone else's invite, an unknown group and a
+    # caller that is not a person: it never says whether an invite exists.
+    raise merrors.PermissionDeniedException(
+        reason="permission denied: GroupMember",
+        model_name="GroupMember",
+        branch="group_invite_none",
+        event_type="user_permission_denied",
+    )
+
+
+def _is_person(request):
+    return is_request_user(request) and not is_key_backed_session(request)
+
+
+def _own_pending_invite(request):
+    """The signed-in person's pending invite to request.group, or a 403."""
+    if not _is_person(request) or request.group is None:
+        _reject_invite_answer()
+    ms = GroupMember.objects.filter(
+        user=request.user, group=request.group, invite_status=INVITE_PENDING).last()
+    if ms is None:
+        _reject_invite_answer()
+    return ms
+
+
+@md.GET('group/member/invites')
+@md.requires_auth()
+def on_group_member_invites(request):
+    """The signed-in person's own pending invites."""
+    if not _is_person(request):
+        _reject_invite_answer()
+    rows = GroupMember.objects.filter(
+        user=request.user, invite_status=INVITE_PENDING).select_related("group").order_by("id")
+    # An invite to a disabled group cannot be answered, so it is not offered.
+    return {"status": True, "data": [
+        {"id": ms.pk, "group": ms.group.to_dict("basic")}
+        for ms in rows if ms.group.is_effectively_active()]}
+
+
+@md.POST('group/member/invite/accept')
+@md.requires_auth()
+def on_group_invite_accept(request):
+    ms = _own_pending_invite(request)
+    if not ms.accept_invite():
+        _reject_invite_answer()
+    return {"status": True, "data": {"id": ms.pk, "status": "member"}}
+
+
+@md.POST('group/member/invite/decline')
+@md.requires_auth()
+def on_group_invite_decline(request):
+    ms = _own_pending_invite(request)
+    if not ms.decline_invite():
+        _reject_invite_answer()
+    return {"status": True, "data": {"id": ms.pk, "status": "declined"}}
 
 
 @md.POST('group/webhook_secret')

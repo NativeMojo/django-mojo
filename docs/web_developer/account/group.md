@@ -14,6 +14,10 @@
 | POST | `/api/group/member` | Add member |
 | GET | `/api/group/member/<id>` | Get membership |
 | POST | `/api/group/member/invite` | Invite user by email |
+| GET | `/api/group/member/invites` | List my own pending invites |
+| POST | `/api/group/member/invite/accept` | Accept my invite to a group |
+| POST | `/api/group/member/invite/decline` | Decline my invite to a group |
+| DELETE | `/api/group/member/<id>` | Revoke a pending invite (pending rows only) |
 | GET | `/api/group/<id>/member` | Get current user's membership in group |
 
 ## Group Context
@@ -159,8 +163,8 @@ GET /api/group?kind=organization&sort=name
 
 ### What a Member Row Shows About Its User
 
-Every member row (`/api/group/member` list and single row, the invite
-response) nests its `user`. Who sees how much of it (#8648):
+Every member row (`/api/group/member` list and single row) nests its `user`,
+except a [pending invite](#invite-a-user). Who sees how much of it (#8648):
 
 - **Your own row, and every row for a global `view_users`, `manage_users` or
   `users` holder or a superuser:** the full user, as before.
@@ -226,7 +230,69 @@ Requires authentication: an unauthenticated request receives a clean `403` (`{"e
 }
 ```
 
+The reply is the same for every email that is not already an active member. It
+shows nothing about the person, or whether they had an account:
+
+```json
+{"status": true, "data": {"id": 31, "status": "pending"}}
+```
+
+For an active member, `status` is `"member"`, and any `permissions` you sent
+are applied to them.
+
+**An invite is not a membership.** The person has no access until they accept.
+Until then, a caller without the global `view_users`, `manage_users` or
+`users` permission:
+
+- does not get the invite in the member list, its count, search or export
+- gets only `id`, `created`, `is_active`, `invite_status` and `group` from
+  `GET /api/group/member/<id>`, never `user`
+
+Keep the `id` from the reply. With it a manager can send the email again
+(`{"resend_invite": true}`), change the `permissions` the person will get, or
+revoke the invite with `DELETE /api/group/member/<id>`. Setting `is_active` on
+a pending invite returns `403` for everyone. Inviting someone again whose
+membership was switched off starts from no permissions.
+
+> **Changed (#8764):** an invite used to add the person at once and return the
+> full member row with their details. Your app now needs a place where people
+> see and answer their invites.
+
 Use [category permissions](admin_portal.md#category-permissions-use-these-in-your-ui) (`users`, `groups`, `security`, `comms`, `jobs`, `metrics`, `files`) for simplicity. Fine-grained permissions are also supported.
+
+### Answer an Invite
+
+For the signed-in person only: API keys and group tokens get `403`.
+
+**GET** `/api/group/member/invites` lists the caller's own pending invites to
+active groups:
+
+```json
+{
+  "status": true,
+  "data": [{"id": 31, "group": {"id": 7, "name": "Acme"}}]
+}
+```
+
+`group` is the group's `basic` graph (shortened here).
+
+**POST** `/api/group/member/invite/accept` or
+`/api/group/member/invite/decline` with `{"group": 7}`:
+
+```json
+{"status": true, "data": {"id": 31, "status": "member"}}
+```
+
+A decline answers `"status": "declined"`. When the caller has no pending
+invite to that group, for whatever reason, both answer the same `403`.
+
+Two things accept an invite without this call:
+
+- **Finishing the emailed account setup**, for an account that has never signed
+  in (`POST /api/auth/password/reset/token` with the `iv:` token, or
+  `POST /api/auth/invite/accept`). It accepts every invite waiting for that
+  account.
+- **Joining the group yourself**, by registering into it.
 
 ### Update Member Permissions
 

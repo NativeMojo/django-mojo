@@ -676,11 +676,13 @@ def on_register(request):
                 # USER_REGISTERED_HANDLER so per-group setup runs. Already a member
                 # (or no group_uuid) → pure login, no handler. Atomic so a raising
                 # handler does not leave a dangling membership.
-                from mojo.apps.account.models.member import GroupMember
+                from mojo.apps.account.models.member import GroupMember, INVITE_PENDING
+                # A pending invite is not a membership yet, so joining accepts it.
                 if group is not None and not GroupMember.objects.filter(
-                        user=existing, group=group).exists():
+                        user=existing, group=group).exclude(
+                        invite_status=INVITE_PENDING).exists():
                     with transaction.atomic():
-                        GroupMember.objects.get_or_create(user=existing, group=group)
+                        GroupMember.join(existing, group)
                         account_extensions.fire_user_registered(
                             user=existing, request=request, group=group,
                             source="sms", extra=extra)
@@ -805,7 +807,7 @@ def on_register(request):
 
             if group is not None:
                 from mojo.apps.account.models.member import GroupMember
-                GroupMember.objects.get_or_create(user=user, group=group)
+                GroupMember.join(user, group)
 
             account_extensions.fire_user_registered(
                 user=user, request=request, group=group,
@@ -1465,7 +1467,9 @@ def on_user_password_reset_token(request):
         if verified.pk != locked.pk:
             raise merrors.ValueException("Invalid token")
         if is_invite:
+            from mojo.apps.account.models.member import GroupMember
             locked.is_email_verified = True
+            GroupMember.accept_pending_for_new_account(locked)
         elif locked.last_login is None:
             # If the user has never logged in, this token was consumed via an invite link —
             # the fact they received and clicked it proves email ownership.
@@ -1733,8 +1737,10 @@ def on_invite_accept(request):
     user = tok_utils.verify_invite_token(token)
     if not user.is_active:
         raise merrors.PermissionDeniedException("Account is disabled", 403, 403)
+    from mojo.apps.account.models.member import GroupMember
     user.is_email_verified = True
     user.save(update_fields=["is_email_verified", "modified"])
+    GroupMember.accept_pending_for_new_account(user)
     return jwt_login(request, user, source="invite")
 
 

@@ -344,8 +344,11 @@ member = group.get_member_for_user(user, check_parents=True)
 # membership (this group first, then each parent) decides (#14913)
 has_perm = group.user_has_permission(user, ["manage_members"])
 
-# Invite a user by email
+# Invite a user by email: a pending row until they accept (see Invitations)
 member = group.invite("alice@example.com")
+
+# Add someone directly, without asking them (server code only)
+member = group.add_member(user)
 
 # Active direct member count (excludes inactive memberships and descendants)
 n = group.member_count
@@ -454,6 +457,39 @@ member.has_permission("manage_content")
 member.permissions["manage_content"] = True
 member.save()
 ```
+
+### Invitations
+
+`Group.invite(email)` never makes anyone a member (#8764). It creates the
+account if the email has none, then a **pending** row: `is_active=False`,
+`invite_status="pending"`. A pending row grants no permission and no reach,
+like any inactive row. An active member is returned unchanged and gets no
+email. Re-inviting an inactive row makes it pending again and clears its
+`permissions`.
+
+`Group.add_member(user)` stays the deliberate direct add for server code. It
+creates an active row, and leaves an existing inactive or pending row as it is.
+
+| `GroupMember` | Does |
+|---|---|
+| `invite_status` | `"pending"`, or `""` for a row that is no open invite. REST saves cannot write it |
+| `accept_invite()` | Makes a pending row an active membership; logs `member:invite_accepted`. `False` if it was no longer pending |
+| `decline_invite()` | Closes a pending row and leaves it inactive; logs `member:invite_declined`. `False` if it was no longer pending |
+| `GroupMember.join(user, group)` | A person joining by their own action: get or create the row, and accept a pending invite. Registration into a group uses it |
+| `GroupMember.accept_pending_for_new_account(user)` | Accepts every pending invite of an account that has never signed in. Emailed account setup calls it before the sign-in is recorded |
+
+Over REST, a viewer without the platform account view (`view_users`,
+`manage_users`, `users`, superuser) never sees who a pending row belongs to.
+The row is left out of lists, counts, aggregates and exports, and its detail
+uses the `pending` graph whatever `graph` is asked for. Nobody can set
+`is_active` on it. `DELETE` revokes it; other member rows still cannot be
+deleted over REST. Queries of your own that read `GroupMember` must filter on
+`is_active=True`, or leave pending rows out, before showing people.
+
+`GroupMember.send_invite()` sends the `group_invite` email, or account setup
+to someone who has never signed in. The seed template changed with #8764. A
+deployment that already has its own `group_invite` row keeps its old wording
+("You've been added…") until someone edits it.
 
 ### Member save transactions
 

@@ -728,23 +728,34 @@ class Group(MojoSecrets, MojoModel):
 
     def invite(self, email, context=None):
         """
-        Invites a user to join the group.
+        Invites a user to join the group, creating the account if needed.
+
+        The membership is pending: inactive until the person accepts it
+        (#8764). An active member is returned as is, with no email. For a
+        deliberate direct add from server code, use add_member.
         """
         from mojo.apps.account.models import User
+        from mojo.apps.account.models.member import INVITE_PENDING
         email = email.strip().lower()
         user = User.objects.filter(email=email).last()
-        ms = None
-        if user:
-            ms = self.add_member(user)
-        elif not user:
+        if user is None:
             user = User(is_active=True, email=email)
             user.org = self.top_most_parent
             user.on_rest_pre_save(dict(email=None), True)
             user.save()
-            # this is important to invite the user to the group
-            user.send_invite(group=self)
-            ms = self.add_member(user)
+        # An active row, if there is one, sorts last.
+        ms = self.members.filter(user=user).order_by("is_active", "id").last()
+        if ms is not None and ms.is_active:
             return ms
+        if ms is None:
+            ms = self.members.create(user=user, is_active=False, invite_status=INVITE_PENDING)
+        else:
+            # A fresh invite does not bring back what the row granted before.
+            ms.invite_status = INVITE_PENDING
+            ms.permissions = {}
+            ms.save()
+        # Account setup for someone who has never signed in, else group_invite.
+        # A failed send is logged for both, so the caller cannot tell them apart.
         try:
             ms.send_invite(context=context)
         except Exception as e:

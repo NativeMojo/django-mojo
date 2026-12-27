@@ -100,6 +100,11 @@ def _metrics_timezone():
 def _metrics_track_user_activity():
     return settings.get("METRICS_TRACK_USER_ACTIVITY", False)
 
+
+# GroupMember.invite_status while the invited person has not answered.
+INVITE_PENDING = "pending"
+
+
 class GroupMember(models.Model, MojoModel):
     """
     A member of a group
@@ -115,6 +120,10 @@ class GroupMember(models.Model, MojoModel):
         "account.Group", related_name="members",
         on_delete=models.CASCADE)
     is_active = models.BooleanField(default=True, db_index=True)
+    # "pending" while an invite waits for the person to accept it (#8764): the
+    # row is inactive, so it grants nothing. "" for every other row. Never
+    # written by a REST save.
+    invite_status = models.CharField(max_length=16, blank=True, default="", db_index=True)
     # JSON-based permissions field
     permissions = models.JSONField(default=dict, blank=True)
     # JSON-based metadata field
@@ -128,6 +137,7 @@ class GroupMember(models.Model, MojoModel):
         # the member graphs already show. Phone is deliberately not one.
         FILTER_RELATED = ["user__username", "user__email", "user__display_name", "group__name"]
         POST_SAVE_ACTIONS = ['resend_invite']
+        NO_SAVE_FIELDS = ["invite_status"]
         CREATED_BY_OWNER_FIELD = 'created_by'  # we do this to protect user
         GRAPHS = {
             "default": {
@@ -141,6 +151,14 @@ class GroupMember(models.Model, MojoModel):
                 ],
                 "graphs": {
                     "user": "default",
+                    "group": "basic"
+                }
+            },
+            # What a manager sees of an invite nobody accepted yet: never the
+            # person (#8764).
+            "pending": {
+                "fields": ['id', 'created', 'is_active', 'invite_status'],
+                "graphs": {
                     "group": "basic"
                 }
             }
@@ -220,6 +238,93 @@ class GroupMember(models.Model, MojoModel):
             body["actor"] = "system"
         self.log(json.dumps(body, indent=4), kind="member:permissions_changed")
 
+    @property
+    def is_invite_open(self):
+        """True while the person has not agreed to be a member."""
+        return self.invite_status == INVITE_PENDING
+
+    def _hides_person_from(self, request):
+        """An open invite shows its person only to that person and to a viewer
+        with the platform account view (#8764)."""
+        from mojo.apps.account.models import User
+        from mojo.helpers.request import is_key_backed_session, is_request_user
+        if not self.is_invite_open or User.rest_viewer_has_account_view(request):
+            return False
+        # An ApiKey can share a pk with a User, so check the kind first.
+        return not (is_request_user(request) and not is_key_backed_session(request)
+                    and request.user.pk == self.user_id)
+
+    @classmethod
+    def on_rest_list_filter(cls, request, queryset):
+        """Leave open invites out for anyone without the account view, before
+        the count, aggregates and exports are taken (#8764)."""
+        from mojo.apps.account.models import User
+        queryset = super().on_rest_list_filter(request, queryset)
+        if not User.rest_viewer_has_account_view(request):
+            queryset = queryset.exclude(invite_status=INVITE_PENDING)
+        return queryset
+
+    def on_rest_get(self, request, graph="default"):
+        if self._hides_person_from(request):
+            # Whatever `graph` the caller asked for.
+            from mojo.serializers import get_serializer_manager
+            return get_serializer_manager().get_serializer(
+                self, graph="pending").to_response(request)
+        return super().on_rest_get(request, graph=graph)
+
+    @classmethod
+    def on_rest_handle_delete(cls, request, instance):
+        """Deleting an open invite revokes it. Real memberships still cannot be
+        deleted over REST (no CAN_DELETE); they are switched off."""
+        if not instance.is_invite_open:
+            return super().on_rest_handle_delete(request, instance)
+        cls.rest_check_permission_or_raise(
+            request, ["DELETE_PERMS", "SAVE_PERMS", "VIEW_PERMS"], instance)
+        return instance.on_rest_delete(request)
+
+    def _close_invite(self, accepted):
+        """Settle a pending invite once. False when it is no longer pending."""
+        with transaction.atomic():
+            row = (GroupMember.objects.select_for_update()
+                   .filter(pk=self.pk, invite_status=INVITE_PENDING).first())
+            if row is None:
+                return False
+            self.is_active = accepted
+            self.invite_status = ""
+            # Only these columns: this copy may be older than the row.
+            self.save(update_fields=["is_active", "invite_status", "modified"])
+            self.log(json.dumps({
+                "member_id": self.pk, "user_id": self.user_id, "group_id": self.group_id,
+            }, indent=4), kind="member:invite_accepted" if accepted else "member:invite_declined")
+        return True
+
+    def accept_invite(self):
+        """The person agreed: the pending row becomes a membership."""
+        return self._close_invite(True)
+
+    def decline_invite(self):
+        """The person refused: the row stays inactive."""
+        return self._close_invite(False)
+
+    @classmethod
+    def accept_pending_for_new_account(cls, user):
+        """Finishing the emailed account setup accepts the invites that asked
+        for it. Only for an account that has never signed in; call it before
+        the sign-in is recorded (#8764)."""
+        if user.last_login is not None:
+            return
+        for member in cls.objects.filter(user=user, invite_status=INVITE_PENDING):
+            member.accept_invite()
+
+    @classmethod
+    def join(cls, user, group):
+        """A person joins `group` by their own action. Accepts a pending invite
+        to it; an inactive row that is no invite stays inactive."""
+        member, created = cls.objects.get_or_create(user=user, group=group)
+        if member.is_invite_open:
+            member.accept_invite()
+        return member
+
     def on_rest_save(self, request, data_dict):
         """Remember the row as the request found it (#12924).
 
@@ -248,6 +353,7 @@ class GroupMember(models.Model, MojoModel):
         By the time this runs a group move has already passed the framework's
         SAVE check on the destination (MojoModel._rest_check_group_move).
         """
+        self._reject_activating_open_invite()
         if self.__dict__.get("_rest_started_new", created):
             self._reject_create_outside_request_group()
         elif self.user_id != self.__dict__.get("_rest_from_user_id", self.user_id):
@@ -266,6 +372,19 @@ class GroupMember(models.Model, MojoModel):
         from_group_id = self.__dict__.get("_rest_from_group_id", self.group_id)
         if self.group_id != from_group_id:
             self._log_group_move(from_group_id)
+
+    def _reject_activating_open_invite(self):
+        """Only the invited person turns an invite into a membership (#8764)."""
+        if self.pk is None:
+            return
+        stored = (GroupMember.objects.filter(pk=self.pk, invite_status=INVITE_PENDING)
+                  .values_list("is_active", flat=True).first())
+        if stored is not None and self.is_active != stored:
+            raise merrors.PermissionDeniedException(
+                reason="only the invited person can accept a pending invite",
+                model_name=type(self).__name__,
+                branch="member_invite_pending",
+            )
 
     def _reject_create_outside_request_group(self):
         """A REST create authorized through a group lands in that group.
@@ -506,6 +625,9 @@ class GroupMember(models.Model, MojoModel):
         if context is None:
             context = {}
         context['group'] = self.group.to_dict("basic")
+        # Where to sign in and answer. No token: accepting needs a sign-in.
+        from mojo.apps.account.utils.webapp_url import get_webapp_base_url
+        context['webapp_url'] = get_webapp_base_url(user=self.user, group=self.group)
         email_template = "group_invite"
         template_prefix = self.group.get_metadata_value('email_template')
         self.user.send_template_email(

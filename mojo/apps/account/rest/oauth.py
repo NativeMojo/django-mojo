@@ -473,7 +473,7 @@ def _create_oauth_user(provider_name, profile, *, email, verified, state_data, r
     resolved_group = _resolve_state_group(state_data)
     if resolved_group is not None:
         from mojo.apps.account.models.member import GroupMember
-        GroupMember.objects.get_or_create(user=user, group=resolved_group)
+        GroupMember.join(user, resolved_group)
 
     # USER_REGISTERED_HANDLER — runtime errors propagate. On /complete there
     # is no atomic here (the user + conn are already committed, so the

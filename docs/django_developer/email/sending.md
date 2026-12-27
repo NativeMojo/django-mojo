@@ -350,7 +350,7 @@ These template names are used by the framework. Create matching `EmailTemplate` 
 | Template Name | Used By | Key Context Variables |
 |---|---|---|
 | `invite` | `User.send_invite()` | `user`, `token_url` |
-| `group_invite` | `GroupMember.send_invite()` | `group`, `display_name` |
+| `group_invite` | `GroupMember.send_invite()` | `user`, `group`, `webapp_url` |
 | `password_reset_code` | Forgot password (code flow) | `code`, `display_name` |
 | `password_reset_link` | Forgot password (link flow) | `token_url`, `display_name` |
 | `magic_login_link` | Magic login | `token_url`, `display_name` |
