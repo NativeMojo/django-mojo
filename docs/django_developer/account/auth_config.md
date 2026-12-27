@@ -229,9 +229,11 @@ def pin_sources(*, config, group, request):
   values: the hosted pages, the bouncer challenge, `GET /api/auth/config`, the
   register schema and OAuth. Do not call `resolve_auth_config` from the hook.
 - It runs on each resolve, so keep it cheap.
-- **A broken hook is safe.** When the path cannot be loaded, the hook raises or
-  it returns anything but a dict or `None`, the error is logged once per
-  process, and `api_base`, `custom_css_url` and `terms_url` go back to the
+- What the hook changes is checked by the same rules as a group's saved config
+  (see [Per-Group Config](#per-group-config--groupmetadataauth_config)). A value it hands back unchanged is not.
+- **A broken hook is safe.** When the path cannot be loaded, the hook raises, or
+  it returns anything but `None` or a dict that passes that check, all of its
+  answer is ignored, the error is logged once per process, and `api_base`, `custom_css_url` and `terms_url` go back to the
   deployment's own values (`AUTH_CONFIG`, then the code defaults). No group's
   value for those three is used. The rest of the config is as resolved, and
   sign-in keeps working.

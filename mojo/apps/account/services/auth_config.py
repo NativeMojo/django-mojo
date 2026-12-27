@@ -182,6 +182,32 @@ def _hook_failed(path, why, cfg, deployment):
         key: own.get(key, DEFAULT_AUTH_CONFIG["theme"][key]) for key in _SOURCE_THEME_KEYS}})
 
 
+def _validate_pinned(cfg, pinned):
+    """Raise when a hook's answer holds something the sign-in pages cannot use.
+
+    Only what differs from the resolved `cfg` is checked: a hook may answer
+    with the whole config, and an old stored value it left alone must not
+    cancel its pins.
+    """
+    changed = {}
+    for section in DEFAULT_AUTH_CONFIG:
+        if section not in pinned:
+            continue
+        if not isinstance(pinned[section], dict):
+            raise merrors.ValueException(f"{section} must be an object")
+        current = cfg.get(section)
+        if not isinstance(current, dict):
+            current = {}
+        changed[section] = {
+            key: value for key, value in pinned[section].items()
+            if key not in current or current[key] != value}
+    validate_auth_config(changed)
+    # Not checked on a group save, but the register form strips it.
+    identity_field = changed.get("registration", {}).get("identity_field")
+    if identity_field is not None and not isinstance(identity_field, str):
+        raise merrors.ValueException("registration.identity_field must be a string")
+
+
 def _apply_resolved_hook(cfg, deployment, group, request):
     """Let the deployment's AUTH_CONFIG_RESOLVED_HOOK pin values in `cfg`.
 
@@ -212,11 +238,13 @@ def _apply_resolved_hook(cfg, deployment, group, request):
     if not isinstance(pinned, dict):
         return _hook_failed(
             path, f"returned {type(pinned).__name__}, not a dict or None", cfg, deployment)
-    for section in DEFAULT_AUTH_CONFIG:
-        if section in pinned and not isinstance(pinned[section], dict):
-            return _hook_failed(
-                path, f"returned a {section!r} that is not a dict", cfg, deployment)
-    return _deep_merge(cfg, pinned)
+    try:
+        _validate_pinned(cfg, pinned)
+        return _deep_merge(cfg, pinned)
+    except Exception as exc:
+        # Any exception: a list where a name belongs is a TypeError in there.
+        return _hook_failed(
+            path, f"returned an unusable config: {type(exc).__name__}: {exc}", cfg, deployment)
 
 
 def resolve_auth_config(group=None, request=None):

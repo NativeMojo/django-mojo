@@ -1155,9 +1155,10 @@ class Group(MojoSecrets, MojoModel):
         name from anyone but platform staff (#11281). Returns the changes.
 
         Clearing one is allowed: what is left is the page's own origin, no
-        stylesheet, or no host. A value set after this instance was read is
-        not something it cleared, though. Writing "nothing" over it would undo
-        a change the caller never saw, so that is refused like a new value.
+        stylesheet, or no host. That holds for the value this instance was
+        read with. One set or replaced since then is not something the caller
+        saw, and writing "nothing" over it would undo that change, so it is
+        refused like a new value.
         """
         old = _signin_sources(stored_metadata, stored_auth_domain)
         new = _signin_sources(self.metadata, self.auth_domain)
@@ -1167,7 +1168,7 @@ class Group(MojoSecrets, MojoModel):
             if value == old[key] or (_is_unset(value) and _is_unset(old[key])):
                 continue
             changes[key] = (old[key], value)
-            cleared = _is_unset(value) and not (key in seen and _is_unset(seen[key]))
+            cleared = _is_unset(value) and key in seen and seen[key] == old[key]
             if not cleared and not self._has_global_permission(WEBAPP_URL_PERMS):
                 raise merrors.PermissionDeniedException(
                     f"Changing {key} requires the global "

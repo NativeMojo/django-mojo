@@ -196,8 +196,8 @@ or changing one needs the same global permission, on an update and on a create.
 **Clearing** one (`null` or `""`) does not. Each allowed change or clear writes
 one `group:signin_source_changed` log row. These three are not taken from the
 stored row as the link settings below are: a manager's save that was loaded
-before platform staff changed one is refused with a `403`, and passes when it
-is sent again on fresh data. See
+before platform staff changed one, a clear included, is refused with a `403`,
+and passes when it is sent again on fresh data. See
 [auth_config.md](auth_config.md#who-may-set-the-sign-in-sources).
 
 **A save does not write back a link setting it did not change.** A `Group`

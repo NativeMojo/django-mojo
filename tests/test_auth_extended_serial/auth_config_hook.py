@@ -14,13 +14,18 @@ GROUP_THEME = {"app_title": "Hooked", "api_base": "https://group.example",
                "terms_url": "https://group.example/terms"}
 
 CALLS = []
+ANSWER = None
+
+
+def _module():
+    """This file as the hook sees it. The runner loads it under another module
+    name than the dotted path the setting names."""
+    import importlib
+    return importlib.import_module(_HERE)
 
 
 def _calls():
-    """The list the hook writes to. The runner loads this file under another
-    module name than the dotted path the setting names."""
-    import importlib
-    return importlib.import_module(_HERE).CALLS
+    return _module().CALLS
 
 
 def hook_pins(*, config, group, request):
@@ -43,6 +48,12 @@ def hook_returns_text(*, config, group, request):
 
 def hook_breaks_theme(*, config, group, request):
     return {"theme": None}
+
+
+def hook_returns_answer(*, config, group, request):
+    """Whatever the test put in ANSWER, or a function of the config it got."""
+    answer = _module().ANSWER
+    return answer(config) if callable(answer) else answer
 
 
 class _hook:
@@ -88,6 +99,14 @@ def _context(group):
     from django.test import RequestFactory
     from mojo.apps.account.rest.bouncer.views import _auth_context
     return _auth_context(RequestFactory().get("/auth"), group=group)
+
+
+def _page(group, template):
+    from django.test import RequestFactory
+    from mojo.apps.account.rest.bouncer.views import _auth_context, _render_with_csp
+    request = RequestFactory().get("/auth")
+    context = _auth_context(request, group=group, include_registration_extras=True)
+    return _render_with_csp(request, template, context).content.decode()
 
 
 @th.django_unit_test("the hook's values win in the config, the public config and the page")
@@ -140,6 +159,61 @@ def test_broken_hook_is_safe(opts):
             assert_eq(logged.call_count, 1, f"{name} must be logged once, got {logged.call_args_list}")
             page = _context(opts.group)
             assert_eq(page["api_base"], "https://own.example", f"with {name}, the page must still build")
+
+
+@th.django_unit_test("a hook answer the pages cannot use is dropped whole, and both pages still render")
+def test_unusable_hook_answer_is_safe(opts):
+    from unittest import mock
+    from mojo.apps.account.services import auth_config as ac
+    own = {"theme": {"api_base": "https://own.example", "terms_url": "/own-terms"}}
+    answers = (
+        {"login": {"methods": True}}, {"login": {"methods": []}}, {"login": {"heading": 7}},
+        {"theme": {"layout": ["split"]}}, {"theme": {"api_base": "http://pinned.example"}},
+        {"registration": {"identity_field": 7}}, {"registration": {"fields": True}},
+        {"registration": {"methods": "password"}}, {"registration": {"extra_fields": 7}},
+    )
+    for answer in answers:
+        # A good pin beside the bad value: the answer is dropped as a whole.
+        answer = {**answer, "theme": {"app_title": "Pinned", **answer.get("theme", {})}}
+        with _hook(f"{_HERE}.hook_returns_answer"), mock.patch.object(_module(), "ANSWER", answer), \
+                mock.patch.object(ac, "_global_config", return_value=own), \
+                mock.patch.object(ac.logit, "error") as logged:
+            theme = ac.resolve_auth_config(group=opts.group).theme
+            assert_eq((theme.api_base, theme.custom_css_url, theme.terms_url),
+                      ("https://own.example", "", "/own-terms"),
+                      f"SECURITY: with the answer {answer}, a group's address is still live")
+            assert_eq(theme.app_title, "Hooked", f"nothing of {answer} may be used")
+            for template in ("account/login.html", "account/register.html"):
+                html = _page(opts.group, template)
+                assert_true("https://own.example/api/account/static/mojo-auth.js" in html
+                            and "group.example" not in html,
+                            f"{template} must load from the deployment's address with {answer}")
+            assert_eq(logged.call_count, 1, f"{answer} must be logged once, got {logged.call_args_list}")
+
+
+@th.django_unit_test("a hook may hand back the whole config beside an old stored value")
+def test_hook_whole_config_keeps_its_pins(opts):
+    from unittest import mock
+    from mojo.apps.account.models import Group
+    from mojo.apps.account.services import auth_config as ac
+
+    def answer(config):
+        config["theme"]["api_base"] = "https://pinned.example"
+        return config
+    legacy = {"theme": {**GROUP_THEME, "terms_url": "mailto:legal@example.com"},
+              "login": {"methods": ["password", "retired"]}}
+    try:
+        Group.objects.filter(pk=opts.group.pk).update(metadata={"auth_config": legacy})
+        group = Group.objects.get(pk=opts.group.pk)
+        with _hook(f"{_HERE}.hook_returns_answer"), mock.patch.object(_module(), "ANSWER", answer), \
+                mock.patch.object(ac.logit, "error") as logged:
+            cfg = ac.resolve_auth_config(group=group)
+            assert_eq(cfg.theme.api_base, "https://pinned.example",
+                      "an old stored value the hook left alone must not cancel its pin")
+            assert_eq(logged.call_count, 0, f"nothing failed, got {logged.call_args_list}")
+    finally:
+        Group.objects.filter(pk=opts.group.pk).update(
+            metadata={"auth_config": {"theme": dict(GROUP_THEME)}})
 
 
 @th.django_unit_test("with no hook set, the config resolves as before")

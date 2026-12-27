@@ -465,3 +465,45 @@ def test_overlapping_save_is_refused(opts):
                 f"SECURITY: {what}, a manager's stale save undid the staff change: {row}"
             assert refused, f"{what}: the stale save must be refused, not dropped silently"
     _restore(opts)
+
+
+@th.django_unit_test("#11281: a manager's clear cannot erase a value platform staff set meanwhile")
+def test_overlapping_clear_is_refused(opts):
+    from mojo import errors as merrors
+    from mojo.apps.account.models import Group
+    child = opts.ids["child"]
+    older = {"api_base": EVIL, "custom_css_url": EVIL_CSS, "auth_domain": EVIL_HOST}
+    newer = {"api_base": GOOD, "custom_css_url": GOOD_CSS, "auth_domain": GOOD_HOST}
+
+    def store(values):
+        theme = {key: values[key] for key in ("api_base", "custom_css_url")}
+        Group.objects.filter(pk=child).update(
+            metadata={"motto": "kept", "auth_config": {"theme": theme}},
+            auth_domain=values["auth_domain"])
+
+    try:
+        for key, payload in _sources(None, None, None):
+            for before_check in (True, False):
+                _restore(opts)
+                store(older)
+                # Staff replace only this one: a stale copy of another would
+                # be refused whatever the clear is judged by.
+                staff = {**older, key: newer[key]}
+                refused = False
+                try:
+                    _overlapping_save(opts, payload, lambda: store(staff), before_check)
+                except merrors.PermissionDeniedException:
+                    refused = True
+                what = f"staff replacing {key} {'before' if before_check else 'after'} the check"
+                row = _row(child)
+                stored = {**_stored_theme(child), "auth_domain": row["auth_domain"]}
+                assert stored == staff, \
+                    f"SECURITY: with {what}, a manager's clear erased the staff value: {row}"
+                assert refused, f"with {what}, the stale clear must be refused, not dropped silently"
+                # Sent again on fresh data, the same clear passes.
+                _overlapping_save(opts, payload, lambda: None, before_check)
+                row = _row(child)
+                left = row["auth_domain"] if key == "auth_domain" else _stored_theme(child).get(key)
+                assert not left, f"a fresh clear of {key} must pass, got {row}"
+    finally:
+        _restore(opts)
