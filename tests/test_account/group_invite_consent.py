@@ -17,6 +17,7 @@ PREFIX = "gic8764_"
 PASSWORD = "gic8764_pw_99"
 MANAGER = f"{PREFIX}manager@test.com"
 PLATFORM = f"{PREFIX}platform@test.com"
+PLATFORM_MANAGER = f"{PREFIX}platform_manager@test.com"
 PLAIN = f"{PREFIX}plain@test.com"
 OTHER = f"{PREFIX}other@test.com"
 PERSON_NAME = "Gic Quillfeather"
@@ -94,6 +95,7 @@ def setup_group_invite_consent(opts):
     _join(_make_user(MANAGER), group, ["manage_group", "view_members"])
     _join(_make_user(PLAIN), group)
     _make_user(PLATFORM, {"view_users": True, "view_groups": True})
+    _make_user(PLATFORM_MANAGER, {"manage_groups": True, "manage_users": True})
     _make_user(OTHER)
 
 
@@ -422,6 +424,289 @@ def test_resend_only_when_answerable(opts):
     row.decline_invite()
     resp = opts.client.post(f"/api/group/member/{row.pk}", {"resend_invite": True})
     assert resp.status_code == 400, f"the API must answer 400, got {resp.status_code}: {_body(opts)}"
+
+
+def _copies(tag, group=None, status="pending", active=False, permissions=None):
+    """One membership row read twice, as two overlapping requests hold it."""
+    from mojo.apps.account.models import GroupMember
+    row = GroupMember.objects.create(
+        user=_person(tag), group=group or _open_group(tag), is_active=active,
+        invite_status=status, permissions=dict(permissions or {}))
+    return GroupMember.objects.get(pk=row.pk), GroupMember.objects.get(pk=row.pk)
+
+
+def _stored(row):
+    from mojo.apps.account.models import GroupMember
+    row = GroupMember.objects.get(pk=row.pk)
+    return row.is_active, row.invite_status, row.group_id, row.permissions
+
+
+def _as_manager(call, group=None, data=None):
+    """Run call(request) as a platform manager, inside this process."""
+    from objict import objict
+    from mojo.apps.account.models import User
+    from mojo.models.rest import ACTIVE_REQUEST
+    user = User.objects.get(email=PLATFORM_MANAGER)
+    request = objict(
+        user=user, group=group, api_key=None, group_token=None, acting_user=None,
+        DATA=objict.fromdict(data or {}), QUERY_PARAMS=objict(), META={}, method="POST",
+        path="/api/group/member", ip="127.0.0.1")
+    token = ACTIVE_REQUEST.set(request)
+    try:
+        return call(request)
+    finally:
+        ACTIVE_REQUEST.reset(token)
+
+
+class _BetweenReadAndLock:
+    """Runs `change` once, just after the code under test first reads a row of
+    this person: another request landing before the lock is taken."""
+
+    def __init__(self, user, change):
+        self.user_id, self.change = user.pk, change
+
+    def __enter__(self):
+        from django.db.models.signals import post_init
+        from mojo.apps.account.models import GroupMember
+        post_init.connect(self._read, sender=GroupMember, weak=False)
+        return self
+
+    def __exit__(self, *exc):
+        from django.db.models.signals import post_init
+        from mojo.apps.account.models import GroupMember
+        post_init.disconnect(self._read, sender=GroupMember)
+
+    def _read(self, instance, **kwargs):
+        if self.change and instance.pk and instance.user_id == self.user_id:
+            change, self.change = self.change, None
+            change(instance.pk)
+
+
+@th.django_unit_test("O1: an answer counts only for the group the person was asked about")
+def test_answer_stays_with_its_group(opts):
+    from mojo.apps.account.models import GroupMember
+    from mojo.apps.logit.models import Log
+    for action in ("accept_invite", "decline_invite"):
+        mine, other = _copies("o1")
+        asked, elsewhere = mine.group_id, _open_group("o1b")
+        GroupMember.objects.filter(pk=mine.pk).update(group=elsewhere)
+        assert getattr(mine, action)() is False, f"{action} after a move must report failure"
+        assert _stored(mine) == (False, "pending", elsewhere.pk, {}), \
+            f"{action} must not touch the moved invite, got {_stored(mine)}"
+        assert not Log.objects.filter(
+            model_name="account.GroupMember", model_id=mine.pk,
+            kind__startswith="member:invite_").exists(), f"{action} must log nothing"
+        # The other order: answered first, so a second answer changes nothing.
+        mine, other = _copies("o1c")
+        assert getattr(mine, action)() is True, f"{action} must work on an unmoved invite"
+        answered = _stored(mine)
+        assert other.accept_invite() is False and other.decline_invite() is False, \
+            "an invite is answered once"
+        assert _stored(mine) == answered, f"the first answer must stand, got {_stored(mine)}"
+
+    # Joining: the invite is moved away between the read and the lock.
+    group, elsewhere = _open_group("o1j"), _open_group("o1k")
+    mine, other = _copies("o1j", group=group)
+    person = mine.user
+    with _BetweenReadAndLock(
+            person, lambda pk: GroupMember.objects.filter(pk=pk).update(group=elsewhere)):
+        joined = GroupMember.join(person, group)
+    assert joined.group_id == group.pk and _stored(joined)[:2] == (True, ""), \
+        f"the join must end as a member of the group joined, got {_stored(joined)}"
+    assert _stored(mine) == (False, "pending", elsewhere.pk, {}), \
+        f"the moved invite must still wait, got {_stored(mine)}"
+
+
+@th.django_unit_test("O2: an older copy never undoes an answer, a renewed invite or a revoke")
+def test_older_copy_keeps_the_answer(opts):
+    from mojo import errors as merrors
+    from mojo.apps.account.models import GroupMember
+
+    def rest_save(row):
+        _as_manager(lambda request: row.on_rest_save(request, {"metadata": {"note": "x"}}),
+                    group=row.group)
+
+    def set_permissions(row):
+        _as_manager(lambda request: row.set_permissions({"view_members": True}), group=row.group)
+
+    edits = {
+        "add_permission": (lambda row: row.add_permission("view_members"), {"view_members": True}),
+        "set_permissions": (set_permissions, {"view_members": True}),
+        "REST save": (rest_save, {}),
+        "plain save": (lambda row: row.save(), {}),
+        "assigned status": (lambda row: (setattr(row, "invite_status", ""), row.save()), {}),
+    }
+    for name, (edit, granted) in edits.items():
+        for answer, expected in (("accept_invite", (True, "")),
+                                 ("decline_invite", (False, "declined"))):
+            older, other = _copies("o2")
+            assert getattr(other, answer)(), "the setup answer must work"
+            edit(older)
+            got = _stored(older)
+            assert got[:2] == expected, f"{name} after {answer}: expected {expected}, got {got}"
+            assert got[3] == granted, f"{name} after {answer}: the edit must be saved, got {got}"
+            assert (older.is_active, older.invite_status) == expected, \
+                f"{name}: the older copy must read as stored afterwards"
+            # The other order: edited first, then answered from the older copy.
+            older, other = _copies("o2b")
+            edit(other)
+            assert getattr(older, answer)(), f"{name} first: {answer} must work"
+            assert _stored(older)[:2] == expected and _stored(older)[3] == granted, \
+                f"{name} then {answer}: got {_stored(older)}"
+        # A removed member is invited again: still an invite, with no old grants.
+        older, other = _copies("o2c", status="", permissions={"manage_group": True})
+        older.group.invite(older.user.email)
+        edit(older)
+        got = _stored(older)
+        assert got[:2] == (False, "pending") and got[3] == granted, \
+            f"{name} after a new invite: expected pending and {granted}, got {got}"
+    # Revoked: an older copy must not bring the invite back.
+    older, other = _copies("o2d")
+    GroupMember.objects.filter(pk=older.pk).delete()
+    try:
+        older.save()
+    except merrors.ValueException:
+        pass
+    assert not GroupMember.objects.filter(pk=older.pk).exists(), "a revoked invite must stay revoked"
+
+
+@th.django_unit_test("O3: nobody is switched on without accepting, however the requests overlap")
+def test_switching_on_is_decided_at_the_save(opts):
+    from mojo import errors as merrors
+    # A removed member: a new invite lands after the checks, before the save.
+    older, other = _copies("o3", status="")
+
+    def switch_on(request):
+        older.is_active = True
+        older.on_rest_pre_save({}, False)
+        older.group.invite(older.user.email)
+        older.save()
+
+    refused = False
+    try:
+        _as_manager(switch_on, group=older.group)
+    except merrors.PermissionDeniedException:
+        refused = True
+    assert _stored(older)[:2] == (False, "pending"), \
+        f"the person must still be asked, got {_stored(older)}"
+    assert refused, "switching on must be refused"
+    # Switched on first: they are a member, and the invite leaves them alone.
+    older, other = _copies("o3b", status="")
+    other.is_active = True
+    other.save()
+    older.group.invite(older.user.email)
+    assert _stored(older)[:2] == (True, ""), f"the member must stay, got {_stored(older)}"
+    # Switching a member off still works, also from a copy read before they accepted a permission.
+    older, other = _copies("o3c", status="", active=True)
+    other.add_permission("view_members")
+    older.is_active = False
+    older.save()
+    got = _stored(older)
+    assert got[:2] == (False, "") and got[3] == {"view_members": True}, \
+        f"switching off must save and keep the other edit, got {got}"
+
+
+@th.django_unit_test("O4: inviting someone who has just accepted leaves them a member and emails nobody")
+def test_invite_after_accept_keeps_member(opts):
+    import threading
+    import time
+    from django.db import connection, transaction
+    older, other = _copies("o4", permissions={"view_members": True})
+    context = {}
+    written, errors = threading.Event(), []
+
+    def accept_slowly():
+        # A second connection: the accept is written but not yet committed
+        # while the manager invites again.
+        try:
+            with transaction.atomic():
+                assert other.accept_invite(), "the accept must work"
+                written.set()
+                time.sleep(1)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            written.set()
+            connection.close()
+
+    thread = threading.Thread(target=accept_slowly)
+    thread.start()
+    try:
+        assert written.wait(10), "the accept must start"
+        row = older.group.invite(older.user.email, context=context)
+    finally:
+        thread.join(10)
+    assert not errors, f"the accept must succeed, got {errors}"
+    assert row.is_active and _stored(older)[:2] == (True, ""), \
+        f"the member must stay active, got {_stored(older)}"
+    assert _stored(older)[3] == {"view_members": True}, "their permissions must stay"
+    assert context == {}, "no email may be prepared"
+
+
+@th.django_unit_test("O5: revoking an invite the person has just accepted keeps the member")
+def test_revoke_after_accept_keeps_member(opts):
+    from mojo import errors as merrors
+    from mojo.apps.account.models import GroupMember
+    older, other = _copies("o5")
+    assert other.accept_invite(), "the setup accept must work"
+    status = 403
+    try:
+        status = _as_manager(
+            lambda request: GroupMember.on_rest_handle_delete(request, older),
+            group=older.group).status_code
+    except merrors.PermissionDeniedException as exc:
+        assert exc.status == 403, f"the refusal must be a 403, got {exc.status}"
+    assert GroupMember.objects.filter(pk=older.pk).exists(), "the membership must remain"
+    assert status == 403, f"revoking must be refused, got {status}"
+    assert _stored(older)[:2] == (True, ""), f"the member must stay active, got {_stored(older)}"
+    # Revoked first: the answer comes too late.
+    older, other = _copies("o5b")
+    resp = _as_manager(
+        lambda request: GroupMember.on_rest_handle_delete(request, other), group=other.group)
+    assert resp.status_code == 200, f"revoking a pending invite must work, got {resp.status_code}"
+    assert older.accept_invite() is False, "a revoked invite cannot be accepted"
+    assert not GroupMember.objects.filter(pk=older.pk).exists(), "it must stay revoked"
+
+
+@th.django_unit_test("O6: an invite cannot be moved to another group, also when it is accepted meanwhile")
+def test_unaccepted_invite_cannot_move(opts):
+    from mojo import errors as merrors
+    from mojo.apps.account.models import Group, User
+    # Through the API, by a manager of both groups.
+    target = _open_group("o6")
+    _join(User.objects.get(email=MANAGER), target, ["manage_group", "view_members"])
+    group = Group.objects.get(pk=opts.group_id)
+    _login(opts, MANAGER)
+    for status in ("pending", "declined"):
+        row, other = _copies("o6", group=group, status=status)
+        for field in ("group", "group_id"):
+            resp = opts.client.post(f"/api/group/member/{row.pk}", {field: target.pk, "metadata": {"a": 1}})
+            assert _stored(row)[2] == group.pk, f"{status} by {field}: the invite must stay, got {_stored(row)}"
+            assert resp.status_code == 400, \
+                f"{status} by {field}: expected 400, got {resp.status_code}: {_body(opts)}"
+            assert "cannot be moved" in str(_body(opts)), f"the error must say why, got {_body(opts)}"
+    # Accepted, or invited again and accepted, while the move is in progress.
+    for case, status in (("accepted", "pending"), ("invited again and accepted", "")):
+        older, other = _copies("o6b", status=status)
+        asked = older.group_id
+        if status == "":
+            other.group.invite(other.user.email)
+            other.refresh_from_db()
+        assert other.accept_invite(), "the setup accept must work"
+        refused = False
+        try:
+            _as_manager(lambda request: older.on_rest_save(request, {"group": target.pk}),
+                        group=older.group)
+        except merrors.ValueException:
+            refused = True
+        assert _stored(older)[:3] == (True, "", asked), \
+            f"{case}: the acceptance must stay with the group asked about, got {_stored(older)}"
+        assert refused, f"{case}: the move must be refused"
+    # An ordinary member still moves.
+    older, other = _copies("o6c", status="", active=True, permissions={"view_members": True})
+    _as_manager(lambda request: older.on_rest_save(request, {"group": target.pk}), group=older.group)
+    assert _stored(older) == (True, "", target.pk, {"view_members": True}), \
+        f"an ordinary move must work, got {_stored(older)}"
 
 
 @th.django_unit_test("G1: inviting an active member changes only the posted permissions")

@@ -743,17 +743,20 @@ class Group(MojoSecrets, MojoModel):
             user.org = self.top_most_parent
             user.on_rest_pre_save(dict(email=None), True)
             user.save()
-        # An active row, if there is one, sorts last.
-        ms = self.members.filter(user=user).order_by("is_active", "id").last()
-        if ms is not None and ms.is_active:
-            return ms
-        if ms is None:
-            ms = self.members.create(user=user, is_active=False, invite_status=INVITE_PENDING)
-        else:
-            # A fresh invite does not bring back what the row granted before.
-            ms.invite_status = INVITE_PENDING
-            ms.permissions = {}
-            ms.save()
+        with transaction.atomic():
+            # Locked, so an answer given meanwhile is seen, not overwritten.
+            rows = list(self.members.select_for_update().filter(user=user).order_by("id"))
+            ms = max(rows, key=lambda row: (row.is_active, row.pk), default=None)
+            if ms is not None and ms.is_active:
+                return ms
+            if ms is None:
+                ms = self.members.create(
+                    user=user, is_active=False, invite_status=INVITE_PENDING)
+            else:
+                # A fresh invite does not bring back what the row granted before.
+                ms.invite_status = INVITE_PENDING
+                ms.permissions = {}
+                ms._save_invite()
         # Account setup for someone who has never signed in, else group_invite.
         # A failed send is logged for both, so the caller cannot tell them apart.
         try:

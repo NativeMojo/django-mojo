@@ -257,6 +257,14 @@ again. Setting `is_active` on
 an invite nobody accepted returns `403` for everyone. Inviting someone again whose
 membership was switched off starts from no permissions.
 
+An invite nobody accepted cannot be moved to another group: changing `group`
+returns `400` and saves nothing. The person was asked about one group only, so
+revoke the invite and invite them to the other group.
+
+The person can answer while a manager is working on the same invite. Their
+answer always stands: an edit made at that moment keeps it, and revoking an
+invite they have just accepted returns `403`.
+
 > **Changed (#8764):** an invite used to add the person at once and return the
 > full member row with their details. Your app now needs a place where people
 > see and answer their invites.
@@ -349,6 +357,9 @@ rights on the destination the request gets `403` and the membership stays
 where it was. The member keeps their permissions, so if they hold a protected
 one you must also be allowed to give it in the new group. Otherwise the
 request gets `403` too. An allowed move is recorded in the audit log.
+An [invite nobody accepted](#invite-a-user) cannot be moved (`400`). A move also
+gets `400`, and saves nothing, when the membership was switched on or off, or
+its invite answered, while the move was in progress: load it again.
 
 A membership's person is fixed: sending `user` or `user_id` with a different
 person for an existing membership returns `400`, and nothing is saved. Sending

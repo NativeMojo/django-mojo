@@ -171,8 +171,106 @@ class GroupMember(models.Model, MojoModel):
     def __str__(self):
         return f"{self.user.username}@{self.group.name}"
 
+    # The columns a save compares with the stored row (see _merge_stored).
+    _TRACKED = ("group_id", "is_active", "invite_status", "permissions")
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        instance._remember_loaded()
+        return instance
+
+    def refresh_from_db(self, using=None, fields=None, **kwargs):
+        if fields is not None:
+            fields = list(fields)
+        super().refresh_from_db(using=using, fields=fields, **kwargs)
+        self._remember_loaded(fields)
+
+    def _remember_loaded(self, fields=None):
+        """Note what this copy knows to be stored, for the named fields or all.
+        A deferred column is left out until it is read."""
+        loaded = dict(self.__dict__.get("_loaded", {}))
+        for name in self._TRACKED:
+            if name not in self.__dict__ or not (
+                    fields is None or name in fields
+                    or (name == "group_id" and "group" in fields)):
+                continue
+            value = self.__dict__[name]
+            loaded[name] = dict(value) if isinstance(value, dict) else value
+        self._loaded = loaded
+
+    def _changed_here(self, name):
+        """True when this copy, not another one, changed the column."""
+        if name not in self.__dict__:
+            return False
+        loaded = self.__dict__.get("_loaded", {})
+        return name not in loaded or loaded[name] != self.__dict__[name]
+
+    def _merge_stored(self, stored, update_fields):
+        """Bring this copy up to date with the locked row before it is written,
+        so an older copy never undoes an answer to an invite (#8764).
+
+        invite_status always stays as stored: only invite, accept, decline and
+        join change it, on the locked row (_save_invite). is_active and
+        permissions keep only what this copy itself changed.
+        """
+        def writes(*names):
+            return update_fields is None or bool(set(names).intersection(update_fields))
+
+        loaded = self.__dict__.get("_loaded", {})
+        unaccepted = stored["invite_status"] in UNACCEPTED_INVITES
+        answered = any(name in loaded and loaded[name] != stored[name]
+                       for name in ("is_active", "invite_status"))
+        moves = writes("group", "group_id") and "group_id" in self.__dict__ \
+            and self.group_id != stored["group_id"]
+        if moves:
+            # The person was asked about one group only.
+            if self.__dict__.get("_rest_defer_save", False) and (
+                    unaccepted or loaded.get("invite_status") in UNACCEPTED_INVITES):
+                raise merrors.ValueException(
+                    "an invite nobody accepted cannot be moved to another group; "
+                    "revoke it and invite the person to the other group")
+            if answered:
+                raise merrors.ValueException(
+                    "this membership changed while it was being moved; load it again")
+        if writes("is_active"):
+            if not self._changed_here("is_active"):
+                self.is_active = stored["is_active"]
+            elif self.is_active and unaccepted:
+                raise merrors.PermissionDeniedException(
+                    reason="only the invited person can accept an invite",
+                    model_name=type(self).__name__,
+                    branch="member_invite_pending",
+                )
+        if writes("invite_status"):
+            self.invite_status = stored["invite_status"]
+        # A move was judged on the permissions this copy holds, so it takes
+        # exactly those along.
+        if writes("permissions") and not moves:
+            self._merge_stored_permissions(stored["permissions"], loaded)
+
+    def _merge_stored_permissions(self, stored, loaded):
+        before, mine = loaded.get("permissions"), self.__dict__.get("permissions")
+        if before == stored or not all(isinstance(v, dict) for v in (before, mine, stored)):
+            return
+        merged = {k: v for k, v in stored.items() if k not in before or k in mine}
+        merged.update({k: v for k, v in mine.items() if k not in before or before[k] != v})
+        self.permissions = merged
+
+    def _save_invite(self, fields=None):
+        """Write a decision on an invite. Only for a row read under its lock."""
+        self._deciding_invite = True
+        try:
+            self.save(update_fields=fields)
+        finally:
+            self.__dict__.pop("_deciding_invite", None)
+
     def save(self, *args, **kwargs):
-        """Commit the member and synchronous signal cleanup together."""
+        """Commit the member and synchronous signal cleanup together.
+
+        An existing row is locked from here to the write, and what is written
+        is decided from what is stored now (_merge_stored).
+        """
         # Match Django's write routing, including the legacy positional using
         # argument, and pin super().save to that same connection.
         using = kwargs.get("using") or (args[2] if len(args) > 2 else None)
@@ -195,25 +293,33 @@ class GroupMember(models.Model, MojoModel):
             else:
                 kwargs["update_fields"] = update_fields
         audit = update_fields is None or "permissions" in update_fields
+        # touch() writes only last_activity, so it takes no lock.
+        guarded = update_fields is None or bool(
+            {"group", *self._TRACKED}.intersection(update_fields))
         with transaction.atomic(using=using):
-            before = self._stored_permissions(using) if audit else None
+            stored = self._stored_row(using) if guarded else None
+            if stored is not None and not self.__dict__.get("_deciding_invite", False):
+                self._merge_stored(stored, update_fields)
             result = super().save(*args, **kwargs)
             if audit:
-                self._log_permissions_change(before)
-            return result
+                # set_permissions and server code edit self.permissions in
+                # place, so "before" is the stored value, not the loaded one.
+                before = stored["permissions"] if stored is not None else {}
+                self._log_permissions_change(before if isinstance(before, dict) else {})
+        self._remember_loaded(update_fields)
+        return result
 
-    def _stored_permissions(self, using):
-        """The permissions as committed, read from the row, not the instance.
-
-        set_permissions and server code edit self.permissions in place, so the
-        loaded value is no "before". Locking the row makes concurrent edits
-        record the true before. A new row starts from {}.
-        """
+    def _stored_row(self, using):
+        """The tracked columns as committed, with the row locked. None for a
+        new row."""
         if self.pk is None:
-            return {}
+            return None
         stored = (GroupMember.objects.using(using).select_for_update()
-                  .filter(pk=self.pk).values_list("permissions", flat=True).first())
-        return stored if isinstance(stored, dict) else {}
+                  .filter(pk=self.pk).values(*self._TRACKED).first())
+        if stored is None and not self._state.adding:
+            # Django would insert it again: a revoked invite must stay revoked.
+            raise merrors.ValueException("this membership no longer exists")
+        return stored
 
     def _log_permissions_change(self, before):
         """Write one member:permissions_changed record when a grant changed.
@@ -280,32 +386,39 @@ class GroupMember(models.Model, MojoModel):
     def on_rest_handle_delete(cls, request, instance):
         """Deleting an open invite revokes it. Real memberships still cannot be
         deleted over REST (no CAN_DELETE); they are switched off."""
-        if not instance.is_unaccepted_invite:
-            return super().on_rest_handle_delete(request, instance)
-        cls.rest_check_permission_or_raise(
-            request, ["DELETE_PERMS", "SAVE_PERMS", "VIEW_PERMS"], instance)
-        return instance.on_rest_delete(request)
+        with transaction.atomic():
+            # The person may have answered since `instance` was read.
+            row = cls.objects.select_for_update().filter(pk=instance.pk).first()
+            if row is not None and row.is_unaccepted_invite:
+                cls.rest_check_permission_or_raise(
+                    request, ["DELETE_PERMS", "SAVE_PERMS", "VIEW_PERMS"], row)
+                return row.on_rest_delete(request)
+        return super().on_rest_handle_delete(request, row or instance)
 
     def _settle_invite(self, was, now, kind):
         """Move an invite from status `was` to `now` once; "" makes the person a
-        member. False when the row is no longer `was`."""
-        # Only these columns: this copy may be older than the row.
+        member. False when the row is no longer `was`, or no longer this
+        person's invite to this group."""
         fields = ["is_active", "invite_status", "modified"]
         with transaction.atomic():
             row = (GroupMember.objects.select_for_update()
-                   .filter(pk=self.pk, invite_status=was).first())
+                   .filter(pk=self.pk, user_id=self.user_id, group_id=self.group_id,
+                           invite_status=was).first())
             if row is None:
                 return False
-            self.is_active = now == ""
-            self.invite_status = now
+            row.is_active = now == ""
+            row.invite_status = now
             if was == INVITE_DECLINED:
                 # They refused that offer, and what it granted with it.
-                self.permissions = {}
+                row.permissions = {}
                 fields.append("permissions")
-            self.save(update_fields=fields)
-            self.log(json.dumps({
-                "member_id": self.pk, "user_id": self.user_id, "group_id": self.group_id,
+            row._save_invite(fields)
+            row.log(json.dumps({
+                "member_id": row.pk, "user_id": row.user_id, "group_id": row.group_id,
             }, indent=4), kind=kind)
+        for name in fields:
+            setattr(self, name, getattr(row, name))
+        self._remember_loaded(fields)
         return True
 
     def accept_invite(self):
@@ -331,12 +444,20 @@ class GroupMember(models.Model, MojoModel):
         """A person joins `group` by their own action. Accepts a pending invite
         to it. After a decline they join without the permissions they refused.
         An inactive row that is no invite stays inactive."""
-        member, created = cls.objects.get_or_create(user=user, group=group)
-        if member.invite_status == INVITE_PENDING:
-            member.accept_invite()
-        elif member.invite_status == INVITE_DECLINED:
-            member._settle_invite(INVITE_DECLINED, "", "member:joined_after_decline")
-        return member
+        for _ in range(3):
+            with transaction.atomic():
+                member, created = cls.objects.get_or_create(user=user, group=group)
+                row = (cls.objects.select_for_update()
+                       .filter(pk=member.pk, user=user, group=group).first())
+                if row is None:
+                    # Revoked or moved since it was read: look again.
+                    continue
+                if row.invite_status == INVITE_PENDING:
+                    row.accept_invite()
+                elif row.invite_status == INVITE_DECLINED:
+                    row._settle_invite(INVITE_DECLINED, "", "member:joined_after_decline")
+                return row
+        raise merrors.ValueException("The group could not be joined, try again")
 
     def on_rest_save(self, request, data_dict):
         """Remember the row as the request found it (#12924).
@@ -365,8 +486,8 @@ class GroupMember(models.Model, MojoModel):
 
         By the time this runs a group move has already passed the framework's
         SAVE check on the destination (MojoModel._rest_check_group_move).
+        The invite rules are in _merge_stored, decided on the locked row.
         """
-        self._reject_activating_unaccepted_invite()
         if self.__dict__.get("_rest_started_new", created):
             self._reject_create_outside_request_group()
         elif self.user_id != self.__dict__.get("_rest_from_user_id", self.user_id):
@@ -385,19 +506,6 @@ class GroupMember(models.Model, MojoModel):
         from_group_id = self.__dict__.get("_rest_from_group_id", self.group_id)
         if self.group_id != from_group_id:
             self._log_group_move(from_group_id)
-
-    def _reject_activating_unaccepted_invite(self):
-        """Only the invited person turns an invite into a membership (#8764)."""
-        if self.pk is None:
-            return
-        stored = (GroupMember.objects.filter(pk=self.pk, invite_status__in=UNACCEPTED_INVITES)
-                  .values_list("is_active", flat=True).first())
-        if stored is not None and self.is_active != stored:
-            raise merrors.PermissionDeniedException(
-                reason="only the invited person can accept an invite",
-                model_name=type(self).__name__,
-                branch="member_invite_pending",
-            )
 
     def _reject_create_outside_request_group(self):
         """A REST create authorized through a group lands in that group.

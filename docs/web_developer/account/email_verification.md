@@ -235,7 +235,7 @@ Tokens are **single-use** and expire after 24 hours by default (configurable via
 
 ## Invite Links
 
-When a user is invited to the system or to a group, they receive an invite email containing a token. This token serves two purposes at once:
+Someone who has never signed in gets an invite email containing a token when they are invited to the system or to a group, whether or not their account already existed. This token serves two purposes at once:
 
 1. It verifies their email address.
 2. It logs them in immediately — no password is required to complete verification.
@@ -264,7 +264,8 @@ The response is identical to the email verify response — a full JWT on success
 ```
 
 If the account has never signed in, this also accepts the group invites waiting
-for it. Someone who already has an account gets no token: they sign in and
+for it. Someone who has signed in before gets a different email for a group
+invite, without a token: they sign in and
 [answer the invite](group.md#answer-an-invite).
 
 Invite tokens expire after 7 days by default (configurable via `INVITE_TOKEN_TTL`).

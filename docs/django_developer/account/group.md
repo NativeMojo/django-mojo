@@ -483,13 +483,33 @@ Over REST, a viewer without the platform account view (`view_users`,
 The row is left out of lists, counts, aggregates and exports, and its detail
 uses the `pending` graph whatever `graph` is asked for. Nobody can set
 `is_active` on it. `DELETE` revokes it; other member rows still cannot be
-deleted over REST. Queries of your own that read `GroupMember` must filter on
+deleted over REST. A REST save cannot move it to another group (400): the person
+was asked about one group only. Queries of your own that read `GroupMember` must filter on
 `is_active=True`, or leave these rows out, before showing people.
 
 `GroupMember.send_invite()` sends the `group_invite` email, or account setup
 to someone who has never signed in. The seed template changed with #8764. A
 deployment that already has its own `group_invite` row keeps its old wording
 ("You've been added…") until someone edits it.
+
+**Answers and other writes can overlap.** Every `save()` of an existing row that
+writes `group`, `is_active`, `invite_status` or `permissions` locks the row and
+decides from what is stored now:
+
+- `invite_status` stays as stored. Only `Group.invite`, `accept_invite`,
+  `decline_invite` and `join` change it; a value you assign is not saved.
+- `is_active` and `permissions` keep what is stored, plus only what this copy
+  changed since it was loaded. So a permission edit on an older copy does not
+  undo an accept, a decline or a new invite, or bring back old grants.
+- Setting `is_active` on an unaccepted invite raises `PermissionDeniedException`,
+  from server code too.
+- A group change raises `ValueException` when `is_active` or `invite_status`
+  changed since the copy was loaded.
+- Saving a row that was deleted raises `ValueException` instead of inserting it
+  again.
+
+`accept_invite` and `decline_invite` return `False` when the row no longer
+belongs to the same person and group. Queryset `.update()` skips all of this.
 
 ### Member save transactions
 

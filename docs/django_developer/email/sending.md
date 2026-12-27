@@ -193,7 +193,8 @@ aws.send_template_email(
     context={"token_url": reset_url, "display_name": user.display_name}
 )
 
-# Group invite
+# Group invite (GroupMember.send_invite() uses it for someone who has signed in
+# before; someone who never has gets the `invite` account setup email)
 aws.send_template_email(
     to=user.email,
     template_name="group_invite",

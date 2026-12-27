@@ -655,7 +655,8 @@ POST /api/group/member/invite
 ```
 
 The person must accept before they are a member, and the reply shows only the
-invite's `id` and `status`. Requires authentication — an unauthenticated call
+invite's `id` and `status`. Someone who has never signed in gets an account setup
+email; anyone else is asked to sign in and answer. Requires authentication — an unauthenticated call
 returns a clean `403`, never a `500`. See [Invite a User](group.md#invite-a-user) for the full permission
 list and error-response detail.
 
