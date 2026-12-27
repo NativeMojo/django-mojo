@@ -202,6 +202,11 @@ def _validate_pinned(cfg, pinned):
             key: value for key, value in pinned[section].items()
             if key not in current or current[key] != value}
     validate_auth_config(changed)
+    # Null is skipped there, but merged it would replace the working list and
+    # leave a page with no way in.
+    for section in ("login", "registration"):
+        if changed.get(section, {}).get("methods", ()) is None:
+            raise merrors.ValueException(f"{section}.methods must be a list")
     # Not checked on a group save, but the register form strips it.
     identity_field = changed.get("registration", {}).get("identity_field")
     if identity_field is not None and not isinstance(identity_field, str):

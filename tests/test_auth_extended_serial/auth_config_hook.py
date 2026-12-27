@@ -3,6 +3,8 @@
 The setting is file-only, so these tests set it on django.conf.settings in this
 process and restore it. The live server never sees it.
 """
+import threading
+
 from testit import helpers as th
 from testit.helpers import assert_true, assert_eq
 
@@ -171,6 +173,8 @@ def test_unusable_hook_answer_is_safe(opts):
         {"theme": {"layout": ["split"]}}, {"theme": {"api_base": "http://pinned.example"}},
         {"registration": {"identity_field": 7}}, {"registration": {"fields": True}},
         {"registration": {"methods": "password"}}, {"registration": {"extra_fields": 7}},
+        {"login": {"methods": None}}, {"registration": {"methods": None}},
+        {"theme": {"logo_url": threading.Lock()}},  # cannot be copied into the config
     )
     for answer in answers:
         # A good pin beside the bad value: the answer is dropped as a whole.
@@ -188,7 +192,21 @@ def test_unusable_hook_answer_is_safe(opts):
                 assert_true("https://own.example/api/account/static/mojo-auth.js" in html
                             and "group.example" not in html,
                             f"{template} must load from the deployment's address with {answer}")
+                if template == "account/login.html":
+                    assert_true('id="form-signin"' in html, f"with {answer}, nobody can sign in")
             assert_eq(logged.call_count, 1, f"{answer} must be logged once, got {logged.call_args_list}")
+
+
+@th.django_unit_test("a hook may close every sign-up method with an empty list")
+def test_hook_may_empty_registration_methods(opts):
+    from unittest import mock
+    from mojo.apps.account.services import auth_config as ac
+    answer = {"registration": {"methods": []}}
+    with _hook(f"{_HERE}.hook_returns_answer"), mock.patch.object(_module(), "ANSWER", answer), \
+            mock.patch.object(ac.logit, "error") as logged:
+        cfg = ac.resolve_auth_config(group=opts.group)
+        assert_eq(list(cfg.registration.methods), [], "the empty list must be used")
+        assert_eq(logged.call_count, 0, f"an empty list is valid here, got {logged.call_args_list}")
 
 
 @th.django_unit_test("a hook may hand back the whole config beside an old stored value")

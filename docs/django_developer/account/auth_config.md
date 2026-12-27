@@ -231,6 +231,8 @@ def pin_sources(*, config, group, request):
 - It runs on each resolve, so keep it cheap.
 - What the hook changes is checked by the same rules as a group's saved config
   (see [Per-Group Config](#per-group-config--groupmetadataauth_config)). A value it hands back unchanged is not.
+  From the hook, `login.methods` and `registration.methods` cannot be `None`
+  either: leave the key out to keep the list.
 - **A broken hook is safe.** When the path cannot be loaded, the hook raises, or
   it returns anything but `None` or a dict that passes that check, all of its
   answer is ignored, the error is logged once per process, and `api_base`, `custom_css_url` and `terms_url` go back to the
