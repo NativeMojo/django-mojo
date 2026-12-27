@@ -92,15 +92,15 @@ def _is_person(request):
     return is_request_user(request) and not is_key_backed_session(request)
 
 
-def _own_pending_invite(request):
-    """The signed-in person's pending invite to request.group, or a 403."""
-    if not _is_person(request) or request.group is None:
-        _reject_invite_answer()
-    ms = GroupMember.objects.filter(
-        user=request.user, group=request.group, invite_status=INVITE_PENDING).last()
+def _answer_own_invite(request, accept):
+    """Answer the signed-in person's invite to request.group, or a 403."""
+    ms = None
+    if _is_person(request) and request.group is not None:
+        ms = GroupMember.answer_invite(request.user.pk, request.group.pk, accept)
     if ms is None:
         _reject_invite_answer()
-    return ms
+    return {"status": True, "data": {
+        "id": ms.pk, "status": "member" if accept else "declined"}}
 
 
 @md.GET('group/member/invites')
@@ -120,19 +120,13 @@ def on_group_member_invites(request):
 @md.POST('group/member/invite/accept')
 @md.requires_auth()
 def on_group_invite_accept(request):
-    ms = _own_pending_invite(request)
-    if not ms.accept_invite():
-        _reject_invite_answer()
-    return {"status": True, "data": {"id": ms.pk, "status": "member"}}
+    return _answer_own_invite(request, True)
 
 
 @md.POST('group/member/invite/decline')
 @md.requires_auth()
 def on_group_invite_decline(request):
-    ms = _own_pending_invite(request)
-    if not ms.decline_invite():
-        _reject_invite_answer()
-    return {"status": True, "data": {"id": ms.pk, "status": "declined"}}
+    return _answer_own_invite(request, False)
 
 
 @md.POST('group/webhook_secret')

@@ -465,7 +465,7 @@ account if the email has none, then a **pending** row: `is_active=False`,
 `invite_status="pending"`. A pending row grants no permission and no reach,
 like any inactive row. An active member is returned unchanged and gets no
 email. Re-inviting an inactive row makes it pending again and clears its
-`permissions`.
+`permissions`. Invites sent at the same moment leave one pending row.
 
 `Group.add_member(user)` stays the deliberate direct add for server code. It
 creates an active row, and leaves an existing inactive or pending row as it is.
@@ -473,10 +473,20 @@ creates an active row, and leaves an existing inactive or pending row as it is.
 | `GroupMember` | Does |
 |---|---|
 | `invite_status` | `"pending"`, `"declined"`, or `""` for any other row. REST saves cannot write it |
-| `accept_invite()` | Makes a pending row an active membership; logs `member:invite_accepted`. `False` if it was no longer pending |
-| `decline_invite()` | Marks a pending row `"declined"` and leaves it inactive; logs `member:invite_declined`. `False` if it was no longer pending |
-| `GroupMember.join(user, group)` | A person joining by their own action: get or create the row, and accept a pending invite. After a decline they join without the refused invite's permissions; logs `member:joined_after_decline`. Any other inactive row stays inactive. Registration into a group uses it |
+| `accept_invite()` | Makes the person's newest pending row in the group an active membership; logs `member:invite_accepted`. `False` if none was pending |
+| `decline_invite()` | Marks that row `"declined"` and leaves it inactive; logs `member:invite_declined`. `False` if none was pending |
+| `GroupMember.join(user, group)` | A person joining by their own action. Returns `(member, joined)`; `joined` is `True` only if this call made them a member. Creates a row if there is none, or accepts a pending invite. After a decline they join without the refused invite's permissions; logs `member:joined_after_decline`. Any other inactive row stays inactive. Registration into a group uses it, and calls `USER_REGISTERED_HANDLER` for an existing account only when `joined` is `True` |
 | `GroupMember.accept_pending_for_new_account(user)` | Accepts every pending invite of an account that has never signed in. Emailed account setup calls it before the sign-in is recorded |
+
+Nothing in the database stops one person having several rows in a group, for
+example an invite beside an active or a switched-off membership. Joining and
+answering then act on one row: an active one, else the newest pending, declined,
+then ordinary inactive one. Its permissions are never combined with another
+row's. The person's other pending and declined rows in the group are deleted, each
+logged as `member:invite_removed`; ordinary rows never are. An active member who
+accepts or declines keeps the membership unchanged. These calls lock the
+person's `User` row and then their member rows, so code that locks both must use
+the same order.
 
 Over REST, a viewer without the platform account view (`view_users`,
 `manage_users`, `users`, superuser) never sees who a pending or declined row belongs to.
@@ -508,8 +518,8 @@ decides from what is stored now:
 - Saving a row that was deleted raises `ValueException` instead of inserting it
   again.
 
-`accept_invite` and `decline_invite` return `False` when the row no longer
-belongs to the same person and group. Queryset `.update()` skips all of this.
+`accept_invite` and `decline_invite` return `False` when that person no longer
+has a pending invite to that group. Queryset `.update()` skips all of this.
 
 ### Member save transactions
 

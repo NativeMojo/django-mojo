@@ -458,28 +458,38 @@ def _as_manager(call, group=None, data=None):
         ACTIVE_REQUEST.reset(token)
 
 
-class _BetweenReadAndLock:
-    """Runs `change` once, just after the code under test first reads a row of
-    this person: another request landing before the lock is taken."""
+class _Uncommitted:
+    """Another request, on its own connection, that has written `change` and
+    commits it a moment after the block starts."""
 
-    def __init__(self, user, change):
-        self.user_id, self.change = user.pk, change
+    def __init__(self, change):
+        import threading
+        self.change, self.errors = change, []
+        self.written = threading.Event()
+        self.thread = threading.Thread(target=self._run)
+
+    def _run(self):
+        import time
+        from django.db import connection, transaction
+        try:
+            with transaction.atomic():
+                self.change()
+                self.written.set()
+                time.sleep(0.5)
+        except Exception as exc:
+            self.errors.append(exc)
+        finally:
+            self.written.set()
+            connection.close()
 
     def __enter__(self):
-        from django.db.models.signals import post_init
-        from mojo.apps.account.models import GroupMember
-        post_init.connect(self._read, sender=GroupMember, weak=False)
+        self.thread.start()
+        assert self.written.wait(10), "the other request must start"
         return self
 
     def __exit__(self, *exc):
-        from django.db.models.signals import post_init
-        from mojo.apps.account.models import GroupMember
-        post_init.disconnect(self._read, sender=GroupMember)
-
-    def _read(self, instance, **kwargs):
-        if self.change and instance.pk and instance.user_id == self.user_id:
-            change, self.change = self.change, None
-            change(instance.pk)
+        self.thread.join(10)
+        assert not self.errors, f"the other request must succeed, got {self.errors}"
 
 
 @th.django_unit_test("O1: an answer counts only for the group the person was asked about")
@@ -504,15 +514,14 @@ def test_answer_stays_with_its_group(opts):
             "an invite is answered once"
         assert _stored(mine) == answered, f"the first answer must stand, got {_stored(mine)}"
 
-    # Joining: the invite is moved away between the read and the lock.
+    # Joining: the invite is being moved away, so the join waits for its row.
     group, elsewhere = _open_group("o1j"), _open_group("o1k")
     mine, other = _copies("o1j", group=group)
     person = mine.user
-    with _BetweenReadAndLock(
-            person, lambda pk: GroupMember.objects.filter(pk=pk).update(group=elsewhere)):
-        joined = GroupMember.join(person, group)
-    assert joined.group_id == group.pk and _stored(joined)[:2] == (True, ""), \
-        f"the join must end as a member of the group joined, got {_stored(joined)}"
+    with _Uncommitted(lambda: GroupMember.objects.filter(pk=mine.pk).update(group=elsewhere)):
+        GroupMember.join(person, group)
+    assert _rows(person, group) == [(True, "", {})], \
+        f"the join must end as a member of the group joined, got {_rows(person, group)}"
     assert _stored(mine) == (False, "pending", elsewhere.pk, {}), \
         f"the moved invite must still wait, got {_stored(mine)}"
 
@@ -707,6 +716,285 @@ def test_unaccepted_invite_cannot_move(opts):
     _as_manager(lambda request: older.on_rest_save(request, {"group": target.pk}), group=older.group)
     assert _stored(older) == (True, "", target.pk, {"view_members": True}), \
         f"an ordinary move must work, got {_stored(older)}"
+
+
+def _rows(person, group):
+    """Every row the person has in the group, oldest first."""
+    from mojo.apps.account.models import GroupMember
+    return [(r.is_active, r.invite_status, r.permissions)
+            for r in GroupMember.objects.filter(user=person, group=group).order_by("id")]
+
+
+def _with_rows(tag, *rows):
+    """A person who already has these (active, status, permission) rows in one
+    new group, oldest first. The model allows more than one."""
+    from mojo.apps.account.models import GroupMember
+    person, group = _person(tag), _open_group(tag)
+    for active, status, perm in rows:
+        GroupMember.objects.create(
+            user=person, group=group, is_active=active, invite_status=status,
+            permissions={perm: True})
+    return person, group
+
+
+def _manager_clients(opts, count=2):
+    from mojo.decorators.limits import clear_rate_limits
+    from testit.client import RestClient
+    clients = []
+    for _ in range(count):
+        clear_rate_limits(ip="127.0.0.1", key="login")
+        client = RestClient(opts.client.host)
+        assert client.login(MANAGER, PASSWORD), f"login failed: {client.last_response.body}"
+        clients.append(client)
+    return clients
+
+
+def _invite_at_once(clients, email, group_id):
+    """Each client invites the same email at the same moment, over HTTP."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    barrier = Barrier(len(clients))
+
+    def post(client):
+        barrier.wait(timeout=10)
+        return client.post("/api/group/member/invite", {"email": email, "group": group_id})
+
+    with ThreadPoolExecutor(max_workers=len(clients)) as pool:
+        replies = list(pool.map(post, clients))
+    for reply in replies:
+        assert reply.status_code == 200, \
+            f"every invite must succeed, got {reply.status_code}: {reply.response!r}"
+    return [reply.response.data for reply in replies]
+
+
+def _register_calls(opts, person, group):
+    """Register the person into the group; how often the handler ran."""
+    from tests.test_register import _capture
+    capture_id = _capture.new_capture_id()
+    try:
+        _register_into(opts, person, group, capture_id)
+        return len(_capture.read_capture(capture_id).get("register", []))
+    finally:
+        _capture.clear_capture(capture_id)
+
+
+@th.django_unit_test("D1: two first invites at the same moment leave one invite, and registering accepts it")
+def test_overlapping_first_invites_then_register(opts):
+    from mojo.apps.account.models import Group, GroupMember, User
+    group = Group.objects.get(pk=opts.group_id)
+    group.get_uuid()
+    clients = _manager_clients(opts)
+    for attempt in range(5):
+        person = _person("d1")
+        replies = _invite_at_once(clients, person.email, group.pk)
+        ids = list(GroupMember.objects.filter(user=person, group=group).values_list("pk", flat=True))
+        assert _rows(person, group) == [(False, "pending", {})], \
+            f"attempt {attempt}: there must be one pending row, got {_rows(person, group)}"
+        assert replies == [{"id": ids[0], "status": "pending"}] * 2, \
+            f"attempt {attempt}: both replies must name row {ids[0]}, got {replies}"
+    calls = _register_calls(opts, person, group)
+    assert _rows(person, group) == [(True, "", {})], \
+        f"registering must leave one active membership, got {_rows(person, group)}"
+    assert calls == 1, f"the registered handler must run once, got {calls}"
+    _login(opts, person.email)
+    resp = opts.client.get("/api/group/member/invites")
+    assert resp.response.data == [], f"no invite may stay open, got {resp.response!r}"
+
+
+@th.django_unit_test("D1b: two first invites at the same moment for an unknown email make one account and one invite")
+def test_overlapping_first_invites_unknown_email(opts):
+    from mojo.apps.account.models import Group, User
+    group = Group.objects.get(pk=opts.group_id)
+    clients = _manager_clients(opts)
+    for attempt in range(5):
+        email = f"{PREFIX}d1b_{_uuid.uuid4().hex[:8]}@test.com"
+        replies = _invite_at_once(clients, email, group.pk)
+        person = User.objects.get(email=email)
+        assert _rows(person, group) == [(False, "pending", {})], \
+            f"attempt {attempt}: there must be one pending row, got {_rows(person, group)}"
+        assert replies[0] == replies[1], f"attempt {attempt}: the replies must match, got {replies}"
+
+
+@th.django_unit_test("D2: answering after two first invites at the same moment leaves no invite behind")
+def test_overlapping_first_invites_then_answer(opts):
+    from mojo.apps.account.models import Group
+    group = Group.objects.get(pk=opts.group_id)
+    clients = _manager_clients(opts)
+    for action, status, expected in (("accept", "member", (True, "", {})),
+                                     ("decline", "declined", (False, "declined", {}))):
+        person = _person("d2")
+        _invite_at_once(clients, person.email, group.pk)
+        _login(opts, person.email)
+        resp = opts.client.post(f"/api/group/member/invite/{action}", {"group": group.pk})
+        assert resp.status_code == 200, f"{action} must work, got {resp.status_code}: {_body(opts)}"
+        assert resp.response.data["status"] == status, f"{action}: got {resp.response!r}"
+        resp = opts.client.get("/api/group/member/invites")
+        assert resp.response.data == [], f"{action}: no invite may stay open, got {resp.response!r}"
+        assert _rows(person, group) == [expected], \
+            f"{action}: expected one row {expected}, got {_rows(person, group)}"
+
+
+ORDINARY, ACTIVE = (False, "", "view_groups"), (True, "", "view_groups")
+FIRST, SECOND = (False, "pending", "view_members"), (False, "pending", "manage_group")
+NO, NO_TWO = (False, "declined", "view_members"), (False, "declined", "manage_group")
+KEPT_ORDINARY = (False, "", {"view_groups": True})
+KEPT_ACTIVE = (True, "", {"view_groups": True})
+
+# rows already there -> what is left after joining, accepting and declining
+DUPLICATES = {
+    "two pending": ((FIRST, SECOND), {
+        "join": [(True, "", {"manage_group": True})],
+        "accept": [(True, "", {"manage_group": True})],
+        "decline": [(False, "declined", {"manage_group": True})]}),
+    "ordinary, then pending": ((ORDINARY, SECOND), {
+        "join": [KEPT_ORDINARY, (True, "", {"manage_group": True})],
+        "accept": [KEPT_ORDINARY, (True, "", {"manage_group": True})],
+        "decline": [KEPT_ORDINARY, (False, "declined", {"manage_group": True})]}),
+    "pending, then ordinary": ((FIRST, ORDINARY), {
+        "join": [(True, "", {"view_members": True}), KEPT_ORDINARY],
+        "accept": [(True, "", {"view_members": True}), KEPT_ORDINARY],
+        "decline": [(False, "declined", {"view_members": True}), KEPT_ORDINARY]}),
+    "active, then pending": ((ACTIVE, SECOND), {
+        "join": [KEPT_ACTIVE], "accept": [KEPT_ACTIVE], "decline": [KEPT_ACTIVE]}),
+    "pending, then active": ((FIRST, ACTIVE), {
+        "join": [KEPT_ACTIVE], "accept": [KEPT_ACTIVE], "decline": [KEPT_ACTIVE]}),
+    "pending, then declined": ((FIRST, NO_TWO), {
+        "join": [(True, "", {"view_members": True})],
+        "accept": [(True, "", {"view_members": True})],
+        "decline": [(False, "declined", {"view_members": True})]}),
+    "two declined": ((NO, NO_TWO), {"join": [(True, "", {})]}),
+    "declined, then ordinary": ((NO, ORDINARY), {"join": [(True, "", {}), KEPT_ORDINARY]}),
+    "two ordinary": ((ORDINARY, ORDINARY), {"join": [KEPT_ORDINARY, KEPT_ORDINARY]}),
+    "two active": ((ACTIVE, ACTIVE), {"join": [KEPT_ACTIVE, KEPT_ACTIVE]}),
+}
+
+
+@th.django_unit_test("D3: joining and answering settle rows that are already duplicated")
+def test_duplicate_rows_are_settled(opts):
+    from mojo.apps.account.models import GroupMember
+    from mojo.apps.logit.models import Log
+    failures = []
+    for case, (rows, outcomes) in DUPLICATES.items():
+        for action, expected in outcomes.items():
+            person, group = _with_rows("d3", *rows)
+            ids = list(GroupMember.objects.filter(
+                user=person, group=group).order_by("id").values_list("pk", flat=True))
+            try:
+                if action == "join":
+                    GroupMember.join(person, group)
+                else:
+                    ms = GroupMember.objects.filter(
+                        user=person, group=group, invite_status="pending").last()
+                    if not getattr(ms, f"{action}_invite")():
+                        failures.append(f"{case}, {action}: reported no invite")
+            except GroupMember.MultipleObjectsReturned as exc:
+                failures.append(f"{case}, {action}: {exc!r}")
+                continue
+            got = _rows(person, group)
+            if got != expected:
+                failures.append(f"{case}, {action}: expected {expected}, got {got}")
+            removed = len(ids) - len(expected)
+            logged = Log.objects.filter(
+                model_name="account.GroupMember", model_id__in=ids,
+                kind="member:invite_removed").count()
+            if logged != removed:
+                failures.append(f"{case}, {action}: {removed} removed, {logged} logged")
+    assert not failures, "\n".join(failures)
+
+
+@th.django_unit_test("D4: registering runs the handler only when the person becomes a member")
+def test_register_with_duplicate_rows(opts):
+    cases = {
+        "two pending": ((FIRST, SECOND), 1, [(True, "", {"manage_group": True})]),
+        "ordinary, then pending": ((ORDINARY, SECOND), 1, [KEPT_ORDINARY, (True, "", {"manage_group": True})]),
+        "pending, then ordinary": ((FIRST, ORDINARY), 1, [(True, "", {"view_members": True}), KEPT_ORDINARY]),
+        "active, then pending": ((ACTIVE, SECOND), 0, [KEPT_ACTIVE]),
+        "active": ((ACTIVE,), 0, [KEPT_ACTIVE]),
+        "two ordinary": ((ORDINARY, ORDINARY), 0, [KEPT_ORDINARY, KEPT_ORDINARY]),
+        "no row": ((), 1, [(True, "", {})]),
+    }
+    failures = []
+    for case, (rows, calls, expected) in cases.items():
+        person, group = _with_rows("d4", *rows)
+        try:
+            got = (_register_calls(opts, person, group), _rows(person, group))
+        except AssertionError as exc:
+            failures.append(f"{case}: {exc}")
+            continue
+        if got != (calls, expected):
+            failures.append(f"{case}: expected {(calls, expected)}, got {got}")
+    assert not failures, "\n".join(failures)
+
+
+@th.django_unit_test("D5: answering an open invite to a group the person is already in, over the API")
+def test_answer_while_already_a_member(opts):
+    from mojo.apps.account.models import GroupMember
+    for action, status in (("accept", "member"), ("decline", "declined")):
+        person, group = _with_rows("d5", ACTIVE, SECOND)
+        member = GroupMember.objects.filter(user=person, group=group).order_by("id").first()
+        _login(opts, person.email)
+        resp = opts.client.post(f"/api/group/member/invite/{action}", {"group": group.pk})
+        assert resp.status_code == 200, f"{action} must work, got {resp.status_code}: {_body(opts)}"
+        assert resp.response.data["status"] == status, f"{action}: got {resp.response!r}"
+        if action == "accept":
+            assert resp.response.data["id"] == member.pk, \
+                f"the reply must name the membership {member.pk}, got {resp.response!r}"
+        assert _rows(person, group) == [KEPT_ACTIVE], \
+            f"{action}: the membership must stay as it was, got {_rows(person, group)}"
+
+
+@th.django_unit_test("D6: inviting again reuses the open invite, also beside an ordinary inactive row")
+def test_reinvite_keeps_one_open_invite(opts):
+    for rows, expected in (
+            ((FIRST, ORDINARY), [(False, "pending", {}), KEPT_ORDINARY]),
+            ((FIRST, SECOND), [(False, "pending", {})]),
+            ((NO, ORDINARY), [(False, "pending", {}), KEPT_ORDINARY])):
+        person, group = _with_rows("d6", *rows)
+        group.invite(person.email)
+        assert _rows(person, group) == expected, \
+            f"{rows}: expected {expected}, got {_rows(person, group)}"
+
+
+@th.django_unit_test("D7: joining and answering wait for account setup instead of deadlocking with it")
+def test_join_and_answer_wait_for_account_setup(opts):
+    import threading
+    import time
+    from django.db import connection, transaction
+    from mojo.apps.account.models import GroupMember, User
+    actions = {
+        "join": lambda row: GroupMember.join(row.user, row.group),
+        "accept": lambda row: row.accept_invite(),
+        "decline": lambda row: row.decline_invite(),
+    }
+    for name, action in actions.items():
+        row, other = _copies("d7")
+        User.objects.filter(pk=row.user_id).update(last_login=None)
+        locked, errors = threading.Event(), []
+
+        def set_up_account():
+            # As auth/password/reset/token does: the User row, then the invites.
+            try:
+                with transaction.atomic():
+                    user = User.objects.select_for_update().get(pk=row.user_id)
+                    locked.set()
+                    time.sleep(0.5)
+                    GroupMember.accept_pending_for_new_account(user)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                locked.set()
+                connection.close()
+
+        thread = threading.Thread(target=set_up_account)
+        thread.start()
+        try:
+            assert locked.wait(10), "the account setup must start"
+            action(other)
+        finally:
+            thread.join(10)
+        assert not errors, f"{name}: the account setup must succeed, got {errors}"
+        assert _stored(row)[:2] == (True, ""), \
+            f"{name}: the setup came first, so the person is a member, got {_stored(row)}"
 
 
 @th.django_unit_test("G1: inviting an active member changes only the posted permissions")

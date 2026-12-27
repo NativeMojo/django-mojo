@@ -395,39 +395,96 @@ class GroupMember(models.Model, MojoModel):
                 return row.on_rest_delete(request)
         return super().on_rest_handle_delete(request, row or instance)
 
-    def _settle_invite(self, was, now, kind):
-        """Move an invite from status `was` to `now` once; "" makes the person a
-        member. False when the row is no longer `was`, or no longer this
-        person's invite to this group."""
-        fields = ["is_active", "invite_status", "modified"]
-        with transaction.atomic():
-            row = (GroupMember.objects.select_for_update()
-                   .filter(pk=self.pk, user_id=self.user_id, group_id=self.group_id,
-                           invite_status=was).first())
-            if row is None:
-                return False
-            row.is_active = now == ""
-            row.invite_status = now
-            if was == INVITE_DECLINED:
-                # They refused that offer, and what it granted with it.
-                row.permissions = {}
-                fields.append("permissions")
-            row._save_invite(fields)
+    @classmethod
+    def lock_person_rows(cls, user_id, group_id):
+        """Every row the person has in the group, oldest first, locked until
+        the caller's transaction ends (#8764).
+
+        The person's User row is locked first, so decisions about one person
+        run one at a time even when there is no row to lock yet. Account setup
+        locks in the same order. The rows are read after that lock, so they
+        include what the previous decision left.
+        """
+        from mojo.apps.account.models import User
+        from mojo.apps.account.services import group_hierarchy
+        if group_hierarchy.lock_rows(
+                User.objects.filter(pk=user_id)).values_list("pk", flat=True).first() is None:
+            raise merrors.ValueException("this person's account no longer exists")
+        return list(cls.objects.select_for_update()
+                    .filter(user_id=user_id, group_id=group_id).order_by("id"))
+
+    @staticmethod
+    def deciding_row(rows):
+        """The one row that counts when a person has several: an active one,
+        else the newest pending, declined, then ordinary inactive one."""
+        def rank(row):
+            return (row.is_active, row.invite_status == INVITE_PENDING,
+                    row.invite_status == INVITE_DECLINED, row.pk)
+        return max(rows, key=rank, default=None)
+
+    @classmethod
+    def remove_other_invites(cls, rows, keep):
+        """Delete the pending and declined rows in `rows` except `keep`. Only
+        for locked rows. An ordinary row is never deleted."""
+        for row in rows:
+            if row.pk == keep.pk or not row.is_unaccepted_invite:
+                continue
             row.log(json.dumps({
                 "member_id": row.pk, "user_id": row.user_id, "group_id": row.group_id,
-            }, indent=4), kind=kind)
-        for name in fields:
-            setattr(self, name, getattr(row, name))
-        self._remember_loaded(fields)
-        return True
+                "invite_status": row.invite_status, "kept_member_id": keep.pk,
+            }, indent=4), kind="member:invite_removed")
+            cls.objects.filter(pk=row.pk).delete()
+
+    def _settle_invite(self, now, kind):
+        """Move this invite to status `now`; "" makes the person a member.
+        Only for a row read under its lock."""
+        fields = ["is_active", "invite_status", "modified"]
+        if self.invite_status == INVITE_DECLINED:
+            # They refused that offer, and what it granted with it.
+            self.permissions = {}
+            fields.append("permissions")
+        self.is_active = now == ""
+        self.invite_status = now
+        self._save_invite(fields)
+        self.log(json.dumps({
+            "member_id": self.pk, "user_id": self.user_id, "group_id": self.group_id,
+        }, indent=4), kind=kind)
+
+    @classmethod
+    def answer_invite(cls, user_id, group_id, accept):
+        """The person answers their newest pending invite to the group; any
+        other open invite to it goes. Returns the row that now counts, or None
+        when no invite is pending. Someone who is already an active member
+        keeps that membership as it is, whatever they answer."""
+        with transaction.atomic():
+            rows = cls.lock_person_rows(user_id, group_id)
+            if not any(row.invite_status == INVITE_PENDING for row in rows):
+                return None
+            row = cls.deciding_row(rows)
+            if not row.is_active:
+                if accept:
+                    row._settle_invite("", "member:invite_accepted")
+                else:
+                    row._settle_invite(INVITE_DECLINED, "member:invite_declined")
+            cls.remove_other_invites(rows, keep=row)
+        return row
+
+    def _answer(self, accept):
+        row = GroupMember.answer_invite(self.user_id, self.group_id, accept)
+        if row is not None and row.pk == self.pk:
+            fields = ["is_active", "invite_status", "modified"]
+            for name in fields:
+                setattr(self, name, getattr(row, name))
+            self._remember_loaded(fields)
+        return row is not None
 
     def accept_invite(self):
-        """The person agreed: the pending row becomes a membership."""
-        return self._settle_invite(INVITE_PENDING, "", "member:invite_accepted")
+        """The person agreed to this group's invite. See answer_invite."""
+        return self._answer(True)
 
     def decline_invite(self):
-        """The person refused: the row stays inactive, and hidden from managers."""
-        return self._settle_invite(INVITE_PENDING, INVITE_DECLINED, "member:invite_declined")
+        """The person refused: they stay hidden from managers. See answer_invite."""
+        return self._answer(False)
 
     @classmethod
     def accept_pending_for_new_account(cls, user):
@@ -443,21 +500,23 @@ class GroupMember(models.Model, MojoModel):
     def join(cls, user, group):
         """A person joins `group` by their own action. Accepts a pending invite
         to it. After a decline they join without the permissions they refused.
-        An inactive row that is no invite stays inactive."""
-        for _ in range(3):
-            with transaction.atomic():
-                member, created = cls.objects.get_or_create(user=user, group=group)
-                row = (cls.objects.select_for_update()
-                       .filter(pk=member.pk, user=user, group=group).first())
-                if row is None:
-                    # Revoked or moved since it was read: look again.
-                    continue
-                if row.invite_status == INVITE_PENDING:
-                    row.accept_invite()
-                elif row.invite_status == INVITE_DECLINED:
-                    row._settle_invite(INVITE_DECLINED, "", "member:joined_after_decline")
-                return row
-        raise merrors.ValueException("The group could not be joined, try again")
+        An inactive row that is no invite stays inactive.
+
+        Returns (member, joined). `joined` is True only when this call made
+        them a member.
+        """
+        with transaction.atomic():
+            rows = cls.lock_person_rows(user.pk, group.pk)
+            row = cls.deciding_row(rows)
+            if row is None:
+                return cls.objects.create(user=user, group=group), True
+            joined = row.is_unaccepted_invite and not row.is_active
+            if joined:
+                row._settle_invite("", "member:invite_accepted"
+                                   if row.invite_status == INVITE_PENDING
+                                   else "member:joined_after_decline")
+            cls.remove_other_invites(rows, keep=row)
+        return row, joined
 
     def on_rest_save(self, request, data_dict):
         """Remember the row as the request found it (#12924).

@@ -676,16 +676,15 @@ def on_register(request):
                 # USER_REGISTERED_HANDLER so per-group setup runs. Already a member
                 # (or no group_uuid) → pure login, no handler. Atomic so a raising
                 # handler does not leave a dangling membership.
-                from mojo.apps.account.models.member import GroupMember, UNACCEPTED_INVITES
+                from mojo.apps.account.models.member import GroupMember
                 # An unaccepted invite is not a membership: joining settles it.
-                if group is not None and not GroupMember.objects.filter(
-                        user=existing, group=group).exclude(
-                        invite_status__in=UNACCEPTED_INVITES).exists():
+                if group is not None:
                     with transaction.atomic():
-                        GroupMember.join(existing, group)
-                        account_extensions.fire_user_registered(
-                            user=existing, request=request, group=group,
-                            source="sms", extra=extra)
+                        _member, joined = GroupMember.join(existing, group)
+                        if joined:
+                            account_extensions.fire_user_registered(
+                                user=existing, request=request, group=group,
+                                source="sms", extra=extra)
             except Exception:
                 # The single-use token was consumed above. If the work failed
                 # (e.g. a per-group register handler raised), restore it so the user

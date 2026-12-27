@@ -1,4 +1,4 @@
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from mojo.models import MojoModel, MojoSecrets
 from mojo.helpers import crypto, dates, logit
 from mojo.helpers.request import (
@@ -735,18 +735,26 @@ class Group(MojoSecrets, MojoModel):
         deliberate direct add from server code, use add_member.
         """
         from mojo.apps.account.models import User
-        from mojo.apps.account.models.member import INVITE_PENDING
+        from mojo.apps.account.models.member import GroupMember, INVITE_PENDING
         email = email.strip().lower()
         user = User.objects.filter(email=email).last()
         if user is None:
             user = User(is_active=True, email=email)
             user.org = self.top_most_parent
             user.on_rest_pre_save(dict(email=None), True)
-            user.save()
+            try:
+                with transaction.atomic():
+                    user.save()
+            except IntegrityError:
+                # Someone else invited the same new person at this moment.
+                user = User.objects.filter(email=email).last()
+                if user is None:
+                    raise
         with transaction.atomic():
-            # Locked, so an answer given meanwhile is seen, not overwritten.
-            rows = list(self.members.select_for_update().filter(user=user).order_by("id"))
-            ms = max(rows, key=lambda row: (row.is_active, row.pk), default=None)
+            # Locked, so an answer or another invite given meanwhile is seen,
+            # not overwritten or doubled.
+            rows = GroupMember.lock_person_rows(user.pk, self.pk)
+            ms = GroupMember.deciding_row(rows)
             if ms is not None and ms.is_active:
                 return ms
             if ms is None:
@@ -757,6 +765,7 @@ class Group(MojoSecrets, MojoModel):
                 ms.invite_status = INVITE_PENDING
                 ms.permissions = {}
                 ms._save_invite()
+                GroupMember.remove_other_invites(rows, keep=ms)
         # Account setup for someone who has never signed in, else group_invite.
         # A failed send is logged for both, so the caller cannot tell them apart.
         try:

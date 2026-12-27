@@ -294,7 +294,10 @@ active groups:
 {"status": true, "data": {"id": 31, "status": "member"}}
 ```
 
-A decline answers `"status": "declined"`. When the caller has no pending
+A decline answers `"status": "declined"`. If the caller was added to the group
+while the invite was open, either answer only removes the invite: their
+membership and its permissions stay as they were, and `id` is the membership.
+When the caller has no pending
 invite to that group, for whatever reason, both answer the same `403`.
 
 Two things accept an invite without this call:
