@@ -3182,6 +3182,12 @@ class MojoModel:
                 self._report_fk_attach_denied(
                     field, None, request, branch="related_pk_missing",
                     requested_id=field_value)
+                if field.name in self.get_rest_meta_prop("NO_FK_VIEW_CHECK_FIELDS", []):
+                    # The model guards this field itself, from the changed
+                    # fields, so the attempt must reach that guard too. The id,
+                    # not None: nothing-to-nothing is not recorded as a change.
+                    self._set_field_change(
+                        field.name, getattr(self, field.name, None), field_value)
                 return
             # Gate the assignment by VIEW_PERMS on the related instance —
             # otherwise a user with SAVE_PERMS on this model could attach FKs

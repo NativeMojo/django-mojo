@@ -36,8 +36,10 @@ When a save links a record by id, an id you can't see and an id that doesn't
 exist get the same answer: the id is ignored, the save succeeds and the link is
 unchanged. Moving a record to such a group is refused with `403`. A new record
 that gets its group from a parent record (a docit page and its book, for
-example) is refused with `403` if you name a group in the request and the
-parent is ignored. Check the returned record if you need to confirm the link.
+example) is refused with `403` if you name a group in the request, the parent
+is ignored and you don't have platform-wide create permission. A field you
+aren't allowed to change (`org` on your own profile, for example) is refused
+with `403` for either kind of id. Check the returned record if you need to confirm the link.
 
 ```bash
 # GET with query params

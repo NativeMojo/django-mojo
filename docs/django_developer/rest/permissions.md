@@ -517,7 +517,7 @@ When a save payload assigns a ForeignKey field by primary key — e.g. `data={"g
 
 The event carries these metadata fields: `field_name`, `related_model`, `related_id`, `branch`. It is not a 403 response — the request still returns 200 with the field left at its previous value.
 
-**A missing id gets the same answer as one the caller can't view** (#8351): the assignment is skipped, the save returns 200, and one `fk_attach_denied` incident is filed. Otherwise a caller could try ids one by one and learn which records exist in other groups. Only the incident tells the two apart: `branch` is `related_pk_missing` (or `related_save_pk_missing` for a model with a custom `on_rest_related_save`) instead of `related_pk_assign` / `related_save_pk_assign`, and `related_id` is the id the caller sent. When the FK is the row's owning group, an update is refused with 403 in both cases (see [Moving a row to another group](#moving-a-row-to-another-group)). When it is the parent a related `GROUP_FIELD` path runs through, a create that ends up in no group is refused with 403 in both cases (see [Creating a row in another group](#creating-a-row-in-another-group)).
+**A missing id gets the same answer as one the caller can't view** (#8351): the assignment is skipped, the save returns 200, and one `fk_attach_denied` incident is filed. Otherwise a caller could try ids one by one and learn which records exist in other groups. Only the incident tells the two apart: `branch` is `related_pk_missing` (or `related_save_pk_missing` for a model with a custom `on_rest_related_save`) instead of `related_pk_assign` / `related_save_pk_assign`, and `related_id` is the id the caller sent. When the FK is the row's owning group, an update is refused with 403 in both cases (see [Moving a row to another group](#moving-a-row-to-another-group)). When it is the parent a related `GROUP_FIELD` path runs through, a create that names a group in the request but ends up in none is refused with 403 in both cases, unless the caller holds the create permission platform-wide (see [Creating a row in another group](#creating-a-row-in-another-group)).
 
 This prevents cross-model privilege escalation: a user with SAVE_PERMS on model A but no view access to model B cannot attach B records to A. The same gate has always applied when the value is a dict (which triggers a cascading save and additionally requires SAVE_PERMS on the target).
 
@@ -559,8 +559,18 @@ Cases that do **not** require VIEW_PERMS on the target:
 | Inline create via a custom relation hook (base64 / data-URL string) | New record the caller owns — a create, not an attach |
 | Field listed in the parent's `NO_FK_VIEW_CHECK_FIELDS` | Model opts the field out (guarded elsewhere) |
 
-A missing id is skipped for these fields too, never a 500. The exception is a
+A missing id is skipped for the fields in `NO_FK_VIEW_CHECK_FIELDS` too, never a
+500, but it still counts as an attempted change: the field is in
+`changed_fields` with the row unchanged. So a guard in `on_rest_pre_save` that
+reads `changed_fields` gives a missing id the same answer as a real one. For
+example, posting `org` to your own profile is a 403 whether or not that group
+exists (#8351). When the guard allows the change, the save returns 200 with the
+link unchanged, and the change log still lists the field. The exception is a
 custom relation hook on an exempt field, which does its own lookup.
+
+Known limit: don't exempt a row's own group field. On a create, a real group id
+would be used and a missing one skipped, so the caller could tell the two apart.
+No framework model does this.
 
 ## Batch Save Permissions
 

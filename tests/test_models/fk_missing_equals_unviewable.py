@@ -241,6 +241,51 @@ def test_parent_missing_equals_hidden(opts):
         w.cleanup()
 
 
+# -- a field the model guards itself (NO_FK_VIEW_CHECK_FIELDS) ----------------
+
+@th.django_unit_test("#8351: your own profile answers a missing org exactly like a hidden one")
+def test_own_org_missing_equals_hidden(opts):
+    """User.org has no view check; User.on_rest_pre_save refuses the change."""
+    from mojo.apps.account.models import Group, User
+    w = _World(opts, {}, member_of_b=False)
+    try:
+        for org in (None, w.a):
+            # Not save(): this copy predates the login, which set the auth key.
+            User.objects.filter(pk=w.actor.pk).update(org=org)
+            had = org.pk if org else None
+            answers = []
+            for pk in (w.b.pk, _missing(Group)):
+                status, body = w.post(f"/api/user/{w.actor.pk}", {"org": pk})
+                assert status == 403, f"org {had} -> {pk}: expected 403, got {status} {body}"
+                w.actor.refresh_from_db()
+                assert w.actor.org_id == had, f"org {had} -> {pk}: org became {w.actor.org_id}"
+                answers.append(body)
+            assert answers[0] == answers[1], f"org {had}: the two refusals differ: {answers}"
+    finally:
+        w.cleanup()
+
+
+@th.django_unit_test("#8351: a user admin still sets a real org, and a missing one is skipped")
+def test_admin_org(opts):
+    from mojo.apps.account.models import Group, User
+    w = _World(opts, {}, member_of_b=False)
+    try:
+        w.actor.refresh_from_db()
+        w.actor.add_permission("manage_users")
+        target = w.author = User.objects.create_user(
+            username=f"fme_target_{w.tag}", email=f"fme_target_{w.tag}@missing.test", password=PWORD)
+        missing = _missing(Group)
+        for sent, expected in ((missing, None), (w.b.pk, w.b.pk), (missing, w.b.pk)):
+            status, body = w.post(f"/api/user/{target.pk}", {"org": sent})
+            assert status == 200, f"org {sent}: expected 200, got {status} {body}"
+            target.refresh_from_db()
+            assert target.org_id == expected, f"org {sent}: expected {expected}, got {target.org_id}"
+        assert [(e.get("branch"), e.get("related_id")) for e in w.events()] == \
+            [("related_pk_missing", missing)] * 2, "each skip must be audited"
+    finally:
+        w.cleanup()
+
+
 # -- a related model with its own on_rest_related_save ------------------------
 
 @th.django_unit_test("#8351: a custom relation hook is not reached for a missing id, as for an unviewable one")
