@@ -224,10 +224,14 @@ auth host, the page names the account and asks "Continue as <name>?" with a
 masked email (or "phone ending 42" when there is no email). It never continues
 by itself, so a session someone else left there is seen before it is used.
 
-- **Continue** goes to the redirect destination.
+- **Continue** goes to the redirect destination. If another tab changed the
+  stored session meanwhile, the page asks again and names the new account, or
+  shows the form when no session is left.
 - **Use another account** forgets the session stored in this browser and shows
   the normal form.
 - If the account name can't be loaded, the page still asks, without a name.
+- If the display name contains the account's own email or phone number, the
+  page shows the masked form in its place.
 
 It doesn't ask when a sign-in link (`?token=`) or a provider return
 (`?code=&state=`) completes the sign-in, with `force_reauth=1` or

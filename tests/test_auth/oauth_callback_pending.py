@@ -296,18 +296,18 @@ def _run_node(payload, label):
     return result.stdout
 
 
-def _run_continue_as(template, label):
+def _run_continue_as(template, label, mode='continue_as', passed='continue-as scenarios passed'):
     tree = _parse(_render(template, {'redirect': '/dashboard'}))
     path = '/auth' if template.endswith('login.html') else '/register'
     out = _run_node({
-        'mode': 'continue_as', 'page': label,
+        'mode': mode, 'page': label,
         'url': f'https://auth.example.test{path}?redirect=/dashboard',
         'tree': tree.root,
         'scripts': tree.scripts,
         'variants': {name: _parse(_render(template, {'redirect': '/dashboard', name: '1'})).scripts
                      for name in ('force_reauth', 'signed_out')},
     }, label)
-    assert_true(f"continue-as scenarios passed: {label}" in out,
+    assert_true(f"{passed}: {label}" in out,
                 f"{label}: the continue-as scenarios must run to the end: {out!r}")
 
 
@@ -319,6 +319,26 @@ def test_continue_as_login(opts):
 @th.django_unit_test("#11282: hosted register asks before continuing a stored session")
 def test_continue_as_register(opts):
     _run_continue_as('account/register.html', 'register')
+
+
+@th.django_unit_test("#11282: hosted login never continues as an account it did not name")
+def test_continue_as_changed_login(opts):
+    _run_continue_as('account/login.html', 'login', 'continue_as_changed', 'session-changed cases passed')
+
+
+@th.django_unit_test("#11282: hosted register never continues as an account it did not name")
+def test_continue_as_changed_register(opts):
+    _run_continue_as('account/register.html', 'register', 'continue_as_changed', 'session-changed cases passed')
+
+
+@th.django_unit_test("#11282: hosted login masks a name that is the email or phone number")
+def test_continue_as_names_login(opts):
+    _run_continue_as('account/login.html', 'login', 'continue_as_names', 'contact-name cases passed')
+
+
+@th.django_unit_test("#11282: hosted register masks a name that is the email or phone number")
+def test_continue_as_names_register(opts):
+    _run_continue_as('account/register.html', 'register', 'continue_as_names', 'contact-name cases passed')
 
 
 @th.django_unit_test("#11282: the contact page never touches a stored session")

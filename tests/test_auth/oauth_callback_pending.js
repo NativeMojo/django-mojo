@@ -179,9 +179,13 @@ function boot(options) {
   let held = null, heldVerify = null, heldLogin = null, heldTotp = null, heldForced = null, heldRefresh = null, heldBegin = null;
   const beginOpts = [], heldBegins = [], heldLogins = [];
   const holdInto = setter => new Promise((resolve, reject) => setter({ resolve, reject }));
+  // #11282: a scenario passes `session` to hold a stored session it can
+  // replace, as another tab would; like the real library, every read is live.
+  const session = options.session || { auth: 'Bearer fresh-access' };
+  const handoffs = [];
   const MojoAuth = {
-    init() {}, getTokenType: () => options.tokenType || 'bearer', getAuthHeader: () => 'Bearer fresh-access', getRefreshToken: () => options.refresh || null,
-    isPasskeySupported: () => false, isAuthenticated: () => false,
+    init() {}, getTokenType: () => session.type || options.tokenType || 'bearer', getAuthHeader: () => session.auth, getRefreshToken: () => options.refresh || null,
+    isPasskeySupported: () => false, isAuthenticated: () => !!(options.session && session.auth),
     logout() { logouts.push(1); },
     login(username, password, opts) {
       logins.push({ username, password, opts });
@@ -243,7 +247,7 @@ function boot(options) {
       resends.push({ provider, token });
       return Promise.resolve({ status: true });
     },
-    requestHandoffCode: () => new Promise(() => {}),
+    requestHandoffCode: target => { handoffs.push({ target, auth: session.auth }); return new Promise(() => {}); },
     loginWithMagicToken: () => new Promise(() => {}),
   };
 
@@ -268,7 +272,7 @@ function boot(options) {
   const $ = id => doc.getElementById(id);
   return {
     $, doc, advance, navigations, reloads, replaced, completions, begins, store, verifies, resends,
-    logins, totps, forced, refreshes, logouts, beginOpts, fetches,
+    logins, totps, forced, refreshes, logouts, beginOpts, fetches, handoffs,
     settle(which, ok, value) {
       const h = { login: heldLogin, totp: heldTotp, forced: heldForced, refresh: heldRefresh, begin: heldBegin }[which];
       (ok ? h.resolve : h.reject)(value);
@@ -298,6 +302,10 @@ if (input.mode === 'mfa') {
   mfaScenarios().catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });
 } else if (input.mode === 'continue_as') {
   continueAsScenarios().catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });
+} else if (input.mode === 'continue_as_changed') {
+  runCases('session-changed', sessionChangedCases());
+} else if (input.mode === 'continue_as_names') {
+  runCases('contact-name', contactNameCases());
 } else if (input.mode === 'no_session_check') {
   const p = boot({ refresh: 'old-refresh' });
   flush().then(() => {
@@ -1143,4 +1151,148 @@ async function continueAsScenarios() {
     assert.equal(p.logouts.length, label === 'signed_out' ? 1 : 0, `${page} (h ${label}): logouts`);
   }
   console.log(`continue-as scenarios passed: ${page}`);
+}
+
+// Review of #11282: every case runs, so a failure lists all that broke.
+async function runCases(label, cases) {
+  const failed = [];
+  for (const [name, run] of Object.entries(cases)) {
+    try { await run(); } catch (error) { failed.push(`${name}: ${error && error.message || error}`); }
+  }
+  const total = Object.keys(cases).length;
+  if (failed.length) {
+    console.error(`${input.page} ${label}: ${failed.length} of ${total} cases failed\n- ${failed.join('\n- ')}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${label} cases passed: ${input.page} ${total}`);
+  }
+}
+
+const promptTitle = p => p.$('view-continue-as') && p.$('view-continue-as').querySelector('.mat-view-title').textContent;
+const answerLookup = (p, i, user) => {
+  p.fetches[i].resolve({ ok: !!user, json: () => Promise.resolve({ status: true, data: user }) });
+  return flush();
+};
+async function promptFor(user, options) {
+  const p = boot({ refresh: 'old-refresh', ...options });
+  await p.settle('refresh', true, { access_token: 'jwt', refresh_token: 'r2' });
+  await answerLookup(p, 0, user);
+  return p;
+}
+
+// The page names account A; another tab then changes the stored session.
+function sessionChangedCases() {
+  const A = { display_name: 'Account A', email: 'a@example.com' };
+  const B = { display_name: 'Account B', email: 'b@example.com' };
+  const SAME = 'https://auth.example.test/dashboard', CROSS = 'https://app.example.net/home';
+  const base = 'https://auth.example.test' + new URL(input.url).pathname;
+  const cases = {};
+  const went = p => p.navigations.length + p.handoffs.length;
+  const arrived = (p, dest, auth) => {
+    if (dest === SAME) {
+      assert.deepEqual([p.navigations, p.handoffs], [[SAME], []], 'one same-site navigation');
+    } else {
+      assert.deepEqual([p.navigations, p.handoffs], [[], [{ target: CROSS, auth }]], 'one handoff, for the account shown');
+    }
+  };
+  for (const [site, dest] of [['same-site', SAME], ['cross-site', CROSS]]) {
+    const open = async user => {
+      const session = { auth: 'Bearer A' };
+      const p = await promptFor(user, { session, url: base + '?redirect=' + encodeURIComponent(dest) });
+      return { p, session };
+    };
+    const cont = p => p.$('btn-continue-as').click();
+    const when = {
+      'before the click': (p, change) => { change(); cont(p); },
+      'during the wait': (p, change) => { cont(p); p.advance(799); change(); p.advance(1); },
+    };
+    cases[`${site}, unchanged`] = async () => {
+      const { p } = await open(A);
+      assert.equal(promptTitle(p), 'Continue as Account A?');
+      cont(p); p.advance(5000);
+      arrived(p, dest, 'Bearer A');
+      assert.equal(p.fetches.length, 1, 'asked once');
+    };
+    for (const [moment, act] of Object.entries(when)) {
+      for (const [prompt, user] of [['named', A], ['generic', null]]) {
+        cases[`${site}, ${prompt} prompt, replaced ${moment}`] = async () => {
+          const { p, session } = await open(user);
+          act(p, () => { session.auth = 'Bearer B'; });
+          p.advance(5000);
+          assert.equal(went(p), 0, 'must not continue as the other account');
+          assert.equal(p.fetches.length, 2, 'the session now stored is looked up');
+          assert.equal(p.fetches[1].opts.headers.Authorization, 'Bearer B', 'with its own token');
+          assert.ok(p.$('mat-overlay').classList.contains('is-visible'), 'the overlay covers the form meanwhile');
+          assert.equal(p.$('mat-overlay-title').textContent, 'Checking session\u2026', 'and no longer says "Signed in!"');
+          await answerLookup(p, 1, B);
+          p.advance(5000);
+          assert.equal(promptTitle(p), 'Continue as Account B?', 'the prompt names the new account');
+          assert.equal(p.doc.querySelectorAll('.mat-view-title').filter(el => /^Continue (as|with)/.test(el.textContent)).length, 1, 'one prompt');
+          assert.equal(went(p), 0, 'and waits for an answer');
+          assert.equal(p.logouts.length, 0, 'nothing is logged out');
+          cont(p); p.advance(5000);
+          arrived(p, dest, 'Bearer B');
+        };
+      }
+      for (const [label, change] of [
+        ['removed', s => { s.auth = null; }],
+        ['replaced by a group session', s => { s.auth = 'grouptoken gt1'; s.type = 'grouptoken'; }],
+      ]) {
+        cases[`${site}, ${label} ${moment}`] = async () => {
+          const { p, session } = await open(A);
+          act(p, () => change(session));
+          await flush();
+          p.advance(5000);
+          assert.equal(went(p), 0, 'must not continue');
+          assert.equal(promptTitle(p), null, 'the prompt is gone');
+          assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), 'no overlay over the form');
+          assert.ok(p.doc.querySelector('.mat-main').children
+            .filter(el => el.id !== 'mat-message').every(el => el.style.display !== 'none'), 'the form is back');
+          assert.equal(p.doc.activeElement.tagName, 'INPUT', 'focus goes to the form');
+          assert.equal(p.logouts.length, 0, 'nothing is logged out');
+        };
+      }
+    }
+  }
+  cases['another account, after being asked again'] = async () => {
+    const session = { auth: 'Bearer A' };
+    const p = await promptFor(A, { session });
+    session.auth = 'Bearer B';
+    p.$('btn-continue-as').click();
+    await answerLookup(p, 1, B);
+    p.$('btn-continue-other').click();
+    p.advance(5000);
+    assert.equal(p.logouts.length, 1, 'one logout');
+    assert.equal(promptTitle(p), null, 'the prompt is gone');
+    assert.ok(p.doc.querySelector('.mat-main').children
+      .filter(el => el.id !== 'mat-message').every(el => el.style.display !== 'none'), 'the form is back');
+    assert.equal(went(p), 0, 'no navigation');
+  };
+  return cases;
+}
+
+// A display name that spells out the email or phone number is not shown.
+function contactNameCases() {
+  const email = 'jane@example.com', phone_number = '+15550001142';
+  const MASKED = 'Continue as j***@example.com?', PHONE = 'Continue as phone ending 42?';
+  const table = {
+    'the email': [{ display_name: email, email }, MASKED],
+    'the email in another case, inside text': [{ display_name: 'Me (JANE@Example.com)', email }, MASKED],
+    'the email across the 80-character cut': [{ display_name: 'n'.repeat(66) + email + 'zzz', email }, MASKED],
+    'the phone number': [{ display_name: phone_number, email: null, phone_number }, PHONE],
+    'the phone number, formatted': [{ display_name: 'Call +1 (555) 000-1142', email: null, phone_number }, PHONE],
+    'the phone number without its country code': [{ display_name: '555-000-1142', email: null, phone_number }, PHONE],
+    'the phone number, on an account with an email': [{ display_name: '1.555.000.1142', email, phone_number }, MASKED],
+    'an ordinary name with a few digits': [{ display_name: 'Jane 1142', email, phone_number }, 'Continue as Jane 1142?', 'j***@example.com'],
+  };
+  const cases = {};
+  for (const [name, [user, title, sub]] of Object.entries(table)) {
+    cases[name] = async () => {
+      const p = await promptFor(user);
+      assert.equal(promptTitle(p), title);
+      const line = p.$('view-continue-as').querySelector('.mat-view-sub');
+      assert.equal(line ? line.textContent : null, sub || null, 'the second line');
+    };
+  }
+  return cases;
 }

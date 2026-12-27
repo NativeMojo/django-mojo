@@ -1169,11 +1169,11 @@
         // full email and phone number stay inside this function: never in the
         // DOM, storage or the URL. Resolves null when the account can't be
         // named; never rejects, so a failed lookup never logs anyone out.
-        function loadAccountHint(signal) {
+        function loadAccountHint(authHeader, signal) {
             var sent;
             try {
                 sent = fetch(API_BASE + "/api/user/me", {
-                    headers: { "Authorization": MojoAuth.getAuthHeader() },
+                    headers: { "Authorization": authHeader },
                     signal: signal,
                 });
             } catch (e) { sent = Promise.reject(e); }
@@ -1183,7 +1183,7 @@
             }).then(function (body) {
                 var user = body && body.data;
                 var name = user && typeof user.display_name === "string"
-                    ? Array.from(user.display_name.trim()).slice(0, 80).join("") : "";
+                    ? user.display_name.trim() : "";
                 if (!name) return null;
                 var hint = "";
                 if (user.email) {
@@ -1195,14 +1195,37 @@
                 } else if (user.phone_number) {
                     hint = "phone ending " + String(user.phone_number).slice(-2);
                 }
-                return { name: name, hint: hint };
+                // A name that spells out the email or phone number would show
+                // it in full: the masked hint stands in for the name.
+                if (nameRevealsContact(name, user)) return { name: hint, hint: "" };
+                return { name: Array.from(name).slice(0, 80).join(""), hint: hint };
             }).catch(function () { return null; });
+        }
+
+        function nameRevealsContact(name, user) {
+            if (user.email && name.toLowerCase().indexOf(String(user.email).toLowerCase()) !== -1) return true;
+            var phone = String(user.phone_number || "").replace(/\D/g, "");
+            var digits = name.replace(/\D/g, "");
+            if (!phone || !digits) return false;
+            // Also the number written without its country code.
+            return digits.indexOf(phone) !== -1
+                || (digits.length >= 7 && phone.slice(-digits.length) === digits);
         }
 
         // Ask before continuing the stored session. The "Checking session"
         // overlay stays up while the name loads, so the form doesn't flash.
         function showContinueAs(attempt) {
-            loadAccountHint(attempt.signal).then(function (account) {
+            // The session this prompt is about. Another tab can replace it
+            // while the person decides, and the redirect reads storage again,
+            // so Continue only goes on while this is still the stored one.
+            var askedAuth = MojoAuth.getAuthHeader();
+            if (!askedAuth || MojoAuth.getTokenType() === "grouptoken") {
+                // Nothing to offer (a group session is never offered here).
+                window._mat.hideOverlay();
+                focusForm();
+                return;
+            }
+            loadAccountHint(askedAuth, attempt.signal).then(function (account) {
                 // Left the page, or started an explicit sign-in, meanwhile.
                 if (!attempt.live()) return;
                 window._mat.hideOverlay();
@@ -1240,8 +1263,23 @@
                 view.appendChild(links);
                 main.appendChild(view);
 
+                function closePrompt() {
+                    if (view.parentNode) view.parentNode.removeChild(view);
+                    hidden.forEach(function (pair) { pair[0].style.display = pair[1]; });
+                    window._mat.hideMessage();
+                }
+                // True when the stored session is no longer the one named
+                // here: ask again about the current one, logging nothing out.
+                function askedAgain() {
+                    if (MojoAuth.getAuthHeader() === askedAuth) return false;
+                    closePrompt();
+                    window._mat.showOverlay("Checking session\u2026", "Verifying your credentials");
+                    showContinueAs(beginAttempt());
+                    return true;
+                }
+
                 continueBtn.addEventListener("click", function () {
-                    if (continueBtn.disabled) return;
+                    if (continueBtn.disabled || askedAgain()) return;
                     var a = beginAttempt(function () {
                         window._mat.setLoading(continueBtn, false);
                     });
@@ -1249,6 +1287,9 @@
                     window._mat.showOverlay("Signed in!", "Taking you there now\u2026");
                     setTimeout(function () {
                         if (!a.live()) return;
+                        // Checked again with nothing asynchronous before the
+                        // redirect, which reads the stored session itself.
+                        if (askedAgain()) return;
                         // A refused destination leaves the prompt usable.
                         window._mat.setLoading(continueBtn, false);
                         window._mat.redirect();
@@ -1257,9 +1298,7 @@
                 otherBtn.addEventListener("click", function () {
                     abandonAttempt();
                     MojoAuth.logout();
-                    if (view.parentNode) view.parentNode.removeChild(view);
-                    hidden.forEach(function (pair) { pair[0].style.display = pair[1]; });
-                    window._mat.hideMessage();
+                    closePrompt();
                     focusForm();
                 });
                 continueBtn.focus();

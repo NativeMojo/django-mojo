@@ -649,9 +649,15 @@ link. `auth_base.html` refreshes the stored session, reads the account from
 `GET /api/user/me` with the new access token, and shows "Continue as
 <display name>?" with a masked email (`j***@example.com`, the
 `oauth_pending.mask_email` rule) or, without an email, "phone ending 42". The
-full email and phone number are never written to the page, storage or URL.
+full email and phone number are never written to the page, storage or URL. A
+display name that contains either one is replaced by the masked form.
 
-- **Continue** goes to the redirect target.
+- **Continue** goes to the redirect target, but only while the stored session is
+  still the one the prompt named. The page compares the `Authorization` value it
+  used for the lookup on the click and again right before the redirect. If
+  another tab replaced the session, the page asks again about the new one; if
+  the session is gone (or is now group-scoped), it shows the form. Neither case
+  logs anything out.
 - **Use another account** calls `MojoAuth.logout()` and shows the form. It
   clears this browser only; nothing is revoked on the server.
 - If the account can't be named, the page still asks, with generic wording.
