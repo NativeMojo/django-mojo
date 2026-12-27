@@ -3050,19 +3050,24 @@ class MojoModel:
             # Audit reporting must never block a save flow.
             pass
 
-    def _report_fk_attach_denied(self, field, related_instance, request, branch):
+    def _report_fk_attach_denied(self, field, related_instance, request, branch,
+                                 requested_id=None):
         """
         Emit an `fk_attach_denied` incident when an FK assignment is silently
-        skipped because the requester lacks VIEW_PERMS on the related model.
+        skipped because the requester lacks VIEW_PERMS on the related model, or
+        because no such record exists (`related_instance` None, with the id
+        the caller sent in `requested_id`). Both get the same answer, so the
+        incident is the only place that tells them apart (#8351).
         Replaces the previous side-effect reporting that lived inside
         rest_check_permission.
         """
+        target_id = requested_id if related_instance is None else related_instance.pk
         if (self.pk is not None and branch != "related_dict_save"
                 and field.name == self._rest_owning_group_field_name()):
-            # An update that names a group the caller cannot even view is a
-            # refused move, not a silent no-op (#12924). A dict is a nested
+            # An update that names a group the caller cannot even view (or that
+            # does not exist) is a refused move, not a silent no-op (#12924). A dict is a nested
             # save of the current group, not a move.
-            self._rest_denied_group_move = getattr(related_instance, "pk", None)
+            self._rest_denied_group_move = target_id
         try:
             self.__class__.class_report_incident_for_user(
                 details=f"FK attach denied: {field.name} on {self.__class__.__name__}",
@@ -3072,7 +3077,7 @@ class MojoModel:
                 branch=branch,
                 field_name=field.name,
                 related_model=field.related_model.__name__,
-                related_id=getattr(related_instance, "id", None),
+                related_id=target_id,
                 model_name=self.__class__.__name__,
                 request_path=getattr(request, "path", None),
             )
@@ -3137,7 +3142,13 @@ class MojoModel:
             if isinstance(field_value, int):
                 no_fk_check = self.get_rest_meta_prop("NO_FK_VIEW_CHECK_FIELDS", [])
                 if field.name not in no_fk_check and hasattr(field.related_model, "rest_check_permission"):
-                    target = field.related_model.objects.get(pk=field_value)
+                    target = field.related_model.objects.filter(pk=field_value).first()
+                    if target is None:
+                        # Same answer as an unviewable id (#8351).
+                        self._report_fk_attach_denied(
+                            field, None, request, branch="related_save_pk_missing",
+                            requested_id=field_value)
+                        return
                     if not field.related_model.rest_check_permission(request, "VIEW_PERMS", target):
                         self._report_fk_attach_denied(field, target, request, branch="related_save_pk_assign")
                         return
@@ -3164,7 +3175,14 @@ class MojoModel:
             if field.related_model == type(self) and self.pk == field_value:
                 self.debug("Skipping self-reference")
                 return
-            related_instance = field.related_model.objects.get(pk=field_value)
+            related_instance = field.related_model.objects.filter(pk=field_value).first()
+            if related_instance is None:
+                # A missing id gets the same answer as one the caller cannot
+                # view, or the difference tells them which ids exist (#8351).
+                self._report_fk_attach_denied(
+                    field, None, request, branch="related_pk_missing",
+                    requested_id=field_value)
+                return
             # Gate the assignment by VIEW_PERMS on the related instance —
             # otherwise a user with SAVE_PERMS on this model could attach FKs
             # to records they cannot otherwise see. Mirrors the dict-value

@@ -294,8 +294,8 @@ resolution above (#12924). A move to no group needs the platform-wide permission
 
 Without it the update is refused with **403**, nothing is saved, and a
 `group_move_denied` incident is filed (`model_name`, `model_id`,
-`from_group_id`, `to_group_id`). A destination the caller cannot even view
-counts as a refused move too, instead of the silent `fk_attach_denied` skip.
+`from_group_id`, `to_group_id`). A destination the caller cannot even view,
+or that does not exist, counts as a refused move too, instead of the silent `fk_attach_denied` skip.
 Single, batch and assistant updates all reach this check through
 `on_rest_save`. `?group=` naming the row's current group is still a no-op
 (#9250). Server code that saves the model directly is not checked.
@@ -327,8 +327,8 @@ creator, so an `"owner"` entry in `SAVE_PERMS` would approve every create.
 Unchanged:
 
 - A request that names no group has nothing to compare, so it is not re-checked.
-- A group the caller cannot view is still skipped (`fk_attach_denied`), and the
-  row lands in the request's group.
+- A group the caller cannot view, or that does not exist, is still skipped
+  (`fk_attach_denied`), and the row lands in the request's group.
 - Models any signed-in user may create (`CREATE_PERMS = ["authenticated"]`)
   still accept another group.
 - `system_request()` holds every permission, and server code that saves the
@@ -513,9 +513,11 @@ For list endpoints, the framework uses `"list"` graph if it exists, otherwise `"
 
 ## FK Assignment During Save
 
-When a save payload assigns a ForeignKey field by primary key — e.g. `data={"group": 5}` — the framework looks up the target via `field.related_model.objects.get(pk=value)` and then runs `field.related_model.rest_check_permission(request, "VIEW_PERMS", related_instance)` before assigning. On denial the assignment is silently skipped (the parent save proceeds with the field unchanged) and a `fk_attach_denied` incident event is emitted directly by `on_rest_save_related_field` via `_report_fk_attach_denied`.
+When a save payload assigns a ForeignKey field by primary key — e.g. `data={"group": 5}` — the framework looks up the target by primary key and then runs `field.related_model.rest_check_permission(request, "VIEW_PERMS", related_instance)` before assigning. On denial the assignment is silently skipped (the parent save proceeds with the field unchanged) and a `fk_attach_denied` incident event is emitted directly by `on_rest_save_related_field` via `_report_fk_attach_denied`.
 
 The event carries these metadata fields: `field_name`, `related_model`, `related_id`, `branch`. It is not a 403 response — the request still returns 200 with the field left at its previous value.
+
+**A missing id gets the same answer as one the caller can't view** (#8351): the assignment is skipped, the save returns 200, and one `fk_attach_denied` incident is filed. Otherwise a caller could try ids one by one and learn which records exist in other groups. Only the incident tells the two apart: `branch` is `related_pk_missing` (or `related_save_pk_missing` for a model with a custom `on_rest_related_save`) instead of `related_pk_assign` / `related_save_pk_assign`, and `related_id` is the id the caller sent. When the FK is the row's owning group, an update is refused with 403 in both cases (see [Moving a row to another group](#moving-a-row-to-another-group)). When it is the parent a related `GROUP_FIELD` path runs through, a create that ends up in no group is refused with 403 in both cases (see [Creating a row in another group](#creating-a-row-in-another-group)).
 
 This prevents cross-model privilege escalation: a user with SAVE_PERMS on model A but no view access to model B cannot attach B records to A. The same gate has always applied when the value is a dict (which triggers a cascading save and additionally requires SAVE_PERMS on the target).
 
@@ -556,6 +558,9 @@ Cases that do **not** require VIEW_PERMS on the target:
 | Related model is non-MojoModel (no `rest_check_permission`) | Framework only gates models that opt in |
 | Inline create via a custom relation hook (base64 / data-URL string) | New record the caller owns — a create, not an attach |
 | Field listed in the parent's `NO_FK_VIEW_CHECK_FIELDS` | Model opts the field out (guarded elsewhere) |
+
+A missing id is skipped for these fields too, never a 500. The exception is a
+custom relation hook on an exempt field, which does its own lookup.
 
 ## Batch Save Permissions
 
