@@ -103,6 +103,10 @@ def _metrics_track_user_activity():
 
 # GroupMember.invite_status while the invited person has not answered.
 INVITE_PENDING = "pending"
+# They said no. Kept apart from "", an ordinary inactive member, or a manager
+# could read their details and switch them on.
+INVITE_DECLINED = "declined"
+UNACCEPTED_INVITES = (INVITE_PENDING, INVITE_DECLINED)
 
 
 class GroupMember(models.Model, MojoModel):
@@ -120,9 +124,9 @@ class GroupMember(models.Model, MojoModel):
         "account.Group", related_name="members",
         on_delete=models.CASCADE)
     is_active = models.BooleanField(default=True, db_index=True)
-    # "pending" while an invite waits for the person to accept it (#8764): the
-    # row is inactive, so it grants nothing. "" for every other row. Never
-    # written by a REST save.
+    # "pending" while an invite waits for the person to accept it, "declined"
+    # once they refuse (#8764): the row is inactive, so it grants nothing. ""
+    # for every other row. Never written by a REST save.
     invite_status = models.CharField(max_length=16, blank=True, default="", db_index=True)
     # JSON-based permissions field
     permissions = models.JSONField(default=dict, blank=True)
@@ -239,16 +243,16 @@ class GroupMember(models.Model, MojoModel):
         self.log(json.dumps(body, indent=4), kind="member:permissions_changed")
 
     @property
-    def is_invite_open(self):
+    def is_unaccepted_invite(self):
         """True while the person has not agreed to be a member."""
-        return self.invite_status == INVITE_PENDING
+        return self.invite_status in UNACCEPTED_INVITES
 
     def _hides_person_from(self, request):
         """An open invite shows its person only to that person and to a viewer
         with the platform account view (#8764)."""
         from mojo.apps.account.models import User
         from mojo.helpers.request import is_key_backed_session, is_request_user
-        if not self.is_invite_open or User.rest_viewer_has_account_view(request):
+        if not self.is_unaccepted_invite or User.rest_viewer_has_account_view(request):
             return False
         # An ApiKey can share a pk with a User, so check the kind first.
         return not (is_request_user(request) and not is_key_backed_session(request)
@@ -261,7 +265,7 @@ class GroupMember(models.Model, MojoModel):
         from mojo.apps.account.models import User
         queryset = super().on_rest_list_filter(request, queryset)
         if not User.rest_viewer_has_account_view(request):
-            queryset = queryset.exclude(invite_status=INVITE_PENDING)
+            queryset = queryset.exclude(invite_status__in=UNACCEPTED_INVITES)
         return queryset
 
     def on_rest_get(self, request, graph="default"):
@@ -276,7 +280,7 @@ class GroupMember(models.Model, MojoModel):
     def on_rest_handle_delete(cls, request, instance):
         """Deleting an open invite revokes it. Real memberships still cannot be
         deleted over REST (no CAN_DELETE); they are switched off."""
-        if not instance.is_invite_open:
+        if not instance.is_unaccepted_invite:
             return super().on_rest_handle_delete(request, instance)
         cls.rest_check_permission_or_raise(
             request, ["DELETE_PERMS", "SAVE_PERMS", "VIEW_PERMS"], instance)
@@ -290,7 +294,7 @@ class GroupMember(models.Model, MojoModel):
             if row is None:
                 return False
             self.is_active = accepted
-            self.invite_status = ""
+            self.invite_status = "" if accepted else INVITE_DECLINED
             # Only these columns: this copy may be older than the row.
             self.save(update_fields=["is_active", "invite_status", "modified"])
             self.log(json.dumps({
@@ -303,7 +307,7 @@ class GroupMember(models.Model, MojoModel):
         return self._close_invite(True)
 
     def decline_invite(self):
-        """The person refused: the row stays inactive."""
+        """The person refused: the row stays inactive, and hidden from managers."""
         return self._close_invite(False)
 
     @classmethod
@@ -321,7 +325,7 @@ class GroupMember(models.Model, MojoModel):
         """A person joins `group` by their own action. Accepts a pending invite
         to it; an inactive row that is no invite stays inactive."""
         member, created = cls.objects.get_or_create(user=user, group=group)
-        if member.is_invite_open:
+        if member.invite_status == INVITE_PENDING:
             member.accept_invite()
         return member
 
@@ -353,7 +357,7 @@ class GroupMember(models.Model, MojoModel):
         By the time this runs a group move has already passed the framework's
         SAVE check on the destination (MojoModel._rest_check_group_move).
         """
-        self._reject_activating_open_invite()
+        self._reject_activating_unaccepted_invite()
         if self.__dict__.get("_rest_started_new", created):
             self._reject_create_outside_request_group()
         elif self.user_id != self.__dict__.get("_rest_from_user_id", self.user_id):
@@ -373,15 +377,15 @@ class GroupMember(models.Model, MojoModel):
         if self.group_id != from_group_id:
             self._log_group_move(from_group_id)
 
-    def _reject_activating_open_invite(self):
+    def _reject_activating_unaccepted_invite(self):
         """Only the invited person turns an invite into a membership (#8764)."""
         if self.pk is None:
             return
-        stored = (GroupMember.objects.filter(pk=self.pk, invite_status=INVITE_PENDING)
+        stored = (GroupMember.objects.filter(pk=self.pk, invite_status__in=UNACCEPTED_INVITES)
                   .values_list("is_active", flat=True).first())
         if stored is not None and self.is_active != stored:
             raise merrors.PermissionDeniedException(
-                reason="only the invited person can accept a pending invite",
+                reason="only the invited person can accept an invite",
                 model_name=type(self).__name__,
                 branch="member_invite_pending",
             )

@@ -472,19 +472,19 @@ creates an active row, and leaves an existing inactive or pending row as it is.
 
 | `GroupMember` | Does |
 |---|---|
-| `invite_status` | `"pending"`, or `""` for a row that is no open invite. REST saves cannot write it |
+| `invite_status` | `"pending"`, `"declined"`, or `""` for any other row. REST saves cannot write it |
 | `accept_invite()` | Makes a pending row an active membership; logs `member:invite_accepted`. `False` if it was no longer pending |
-| `decline_invite()` | Closes a pending row and leaves it inactive; logs `member:invite_declined`. `False` if it was no longer pending |
+| `decline_invite()` | Marks a pending row `"declined"` and leaves it inactive; logs `member:invite_declined`. `False` if it was no longer pending |
 | `GroupMember.join(user, group)` | A person joining by their own action: get or create the row, and accept a pending invite. Registration into a group uses it |
 | `GroupMember.accept_pending_for_new_account(user)` | Accepts every pending invite of an account that has never signed in. Emailed account setup calls it before the sign-in is recorded |
 
 Over REST, a viewer without the platform account view (`view_users`,
-`manage_users`, `users`, superuser) never sees who a pending row belongs to.
+`manage_users`, `users`, superuser) never sees who a pending or declined row belongs to.
 The row is left out of lists, counts, aggregates and exports, and its detail
 uses the `pending` graph whatever `graph` is asked for. Nobody can set
 `is_active` on it. `DELETE` revokes it; other member rows still cannot be
 deleted over REST. Queries of your own that read `GroupMember` must filter on
-`is_active=True`, or leave pending rows out, before showing people.
+`is_active=True`, or leave these rows out, before showing people.
 
 `GroupMember.send_invite()` sends the `group_invite` email, or account setup
 to someone who has never signed in. The seed template changed with #8764. A

@@ -244,10 +244,33 @@ def test_others_cannot_accept_and_decline_works(opts):
     resp = opts.client.post("/api/group/member/invite/decline", {"group": opts.group_id})
     assert resp.status_code == 200, f"declining must work, got {resp.status_code}: {_body(opts)}"
     row.refresh_from_db()
-    assert not row.is_active and row.invite_status != "pending", \
-        f"a declined row must be inactive and answered, got {row.is_active}/{row.invite_status!r}"
+    assert not row.is_active and row.invite_status == "declined", \
+        f"a declined row must be inactive and declined, got {row.is_active}/{row.invite_status!r}"
     resp = opts.client.get("/api/group/member/invites")
     assert resp.response.data == [], f"a declined invite must leave the list, got {resp.response!r}"
+
+
+@th.django_unit_test("R7c: after a decline the manager still cannot see the person or switch them on")
+def test_declined_person_stays_hidden(opts):
+    person, row = _invited(opts, "r7c")
+    _login(opts, person.email)
+    resp = opts.client.post("/api/group/member/invite/decline", {"group": opts.group_id})
+    assert resp.status_code == 200, f"declining must work, got {resp.status_code}: {_body(opts)}"
+    _login(opts, MANAGER)
+    path = f"/api/group/member/{row.pk}"
+    resp = opts.client.post(path, {"is_active": True})
+    row.refresh_from_db()
+    assert resp.status_code == 403 and not row.is_active, \
+        f"a manager must not switch on someone who declined, got {resp.status_code}, active={row.is_active}"
+    resp = opts.client.get(path)
+    assert "user" not in resp.response.data, f"the detail must not show the person, got {resp.response!r}"
+    resp = opts.client.get(f"/api/group/member?group={opts.group_id}&size=100&search={person.email}")
+    assert resp.response.count == 0, f"the list must not show the person, got {resp.response!r}"
+    _invite(opts, person.email)
+    row.refresh_from_db()
+    assert row.invite_status == "pending", f"a new invite must ask again, got {row.invite_status!r}"
+    resp = opts.client.delete(path)
+    assert resp.status_code == 200, f"revoking must work, got {resp.status_code}: {_body(opts)}"
 
 
 @th.django_unit_test("R7b: a group API key acting as the invited person cannot answer for them")

@@ -17,7 +17,7 @@
 | GET | `/api/group/member/invites` | List my own pending invites |
 | POST | `/api/group/member/invite/accept` | Accept my invite to a group |
 | POST | `/api/group/member/invite/decline` | Decline my invite to a group |
-| DELETE | `/api/group/member/<id>` | Revoke a pending invite (pending rows only) |
+| DELETE | `/api/group/member/<id>` | Revoke an invite nobody accepted (no other member row can be deleted) |
 | GET | `/api/group/<id>/member` | Get current user's membership in group |
 
 ## Group Context
@@ -241,7 +241,7 @@ For an active member, `status` is `"member"`, and any `permissions` you sent
 are applied to them.
 
 **An invite is not a membership.** The person has no access until they accept.
-Until then, a caller without the global `view_users`, `manage_users` or
+Until then, and after they decline (`invite_status` is `"declined"`), a caller without the global `view_users`, `manage_users` or
 `users` permission:
 
 - does not get the invite in the member list, its count, search or export
@@ -251,7 +251,7 @@ Until then, a caller without the global `view_users`, `manage_users` or
 Keep the `id` from the reply. With it a manager can send the email again
 (`{"resend_invite": true}`), change the `permissions` the person will get, or
 revoke the invite with `DELETE /api/group/member/<id>`. Setting `is_active` on
-a pending invite returns `403` for everyone. Inviting someone again whose
+an invite nobody accepted returns `403` for everyone. Inviting someone again whose
 membership was switched off starts from no permissions.
 
 > **Changed (#8764):** an invite used to add the person at once and return the
