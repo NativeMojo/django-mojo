@@ -143,6 +143,30 @@ def test_unlinked_api_key_move_refused(opts):
         world.cleanup()
 
 
+@th.django_unit_test("#8351 G4: group rights alone cannot move a row to no group, in any spelling")
+def test_webhook_move_to_no_group_refused(opts):
+    from mojo.apps.account.models import WebhookSubscription
+    from mojo.apps.incident.models.event import Event
+    world = _World()
+    try:
+        actor = world.user("actor")
+        source = world.group("a")
+        world.member(actor, source, MANAGE)
+        sub = _subscription(source)
+        _login(opts, actor)
+        for body in ({"group": None}, {"group_id": None}, {"group_id": ""}, {"group_id": 0}):
+            status, answer = _post(opts, f"/api/group/webhook_subscriptions/{sub.pk}", body)
+            assert status == 403, f"{body}: expected 403, got {status} {answer}"
+            assert _group_id(WebhookSubscription, sub.pk) == source.pk, f"{body}: the row left its group"
+            events = Event.objects.filter(uid=actor.pk, category="group_move_denied")
+            targets = [e.metadata.get("to_group_id") for e in events]
+            assert targets == [None], f"{body}: expected one refused move to no group, got {targets}"
+            events.delete()
+    finally:
+        opts.client.logout()
+        world.cleanup()
+
+
 @th.django_unit_test("#12924 12 control: a manager of both groups moves a webhook subscription")
 def test_webhook_move_by_manager_of_both(opts):
     from mojo.apps.account.models import WebhookSubscription

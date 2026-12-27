@@ -690,7 +690,7 @@ The REST dispatcher in `mojo/decorators/http.py` is the **single emission site**
 | `edit_permission_denied` | 403 | `instance.check_edit_permission` rejected |
 | `group_member_permission_denied` | 403 | Group-scoped perm check failed |
 | `feature_disabled` | 403 | `CAN_UPDATE/CAN_DELETE/CAN_CREATE/CAN_BATCH = False`. Per-row batch drops (`CAN_UPDATE`/`CAN_CREATE` false on an individual batch row) are the n/a exception — no HTTP error, batch response still 200 (see [Batch Operations](#batch-operations)) |
-| `fk_attach_denied` | n/a | FK save silently skipped — field unchanged, no HTTP error |
+| `fk_attach_denied` | n/a | FK save silently skipped (target missing or not viewable) — field unchanged, no HTTP error |
 | `batch_row_denied` | n/a | Batch row dropped by per-row instance permission check — no HTTP error (see [Batch Operations](#batch-operations)) |
 | `group_move_denied` | 403 | An update would move the row to another group without save permission there; nothing is saved (see [REST permissions](../rest/permissions.md#moving-a-row-to-another-group)) |
 | `group_create_denied` | 403 | A create would land in a group other than the request's without create permission there; nothing is saved (see [REST permissions](../rest/permissions.md#creating-a-row-in-another-group)) |

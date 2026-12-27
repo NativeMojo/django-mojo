@@ -1032,14 +1032,14 @@ Every permission denial issued by `MojoModel`'s permission system is automatical
 | `edit_permission_denied` | 403 | `instance.check_edit_permission` rejected |
 | `group_member_permission_denied` | 403 | Group-scoped perm check failed |
 | `feature_disabled` | 403 | `CAN_UPDATE/CAN_DELETE/CAN_CREATE/CAN_BATCH = False` on the model. Per-row batch drops (`CAN_UPDATE`/`CAN_CREATE` false on an individual batch row, branch `batch_can_update_false`/`batch_can_create_false`) are the n/a exception — no HTTP error, batch response still returns 200 |
-| `fk_attach_denied` | n/a | FK field silently skipped during save — no HTTP error, parent save still returns 200 |
+| `fk_attach_denied` | n/a | FK field silently skipped during save because the target is missing or not viewable. The skip itself is no HTTP error and the parent save normally still returns 200, but a later group check, or the model's own guard on the field, can refuse it with 403 |
 | `batch_row_denied` | n/a | Batch row dropped by the per-row instance permission check — no HTTP error, batch response still returns 200 |
 | `group_move_denied` | 403 | An update would move the row to another group without save permission there (#12924). Reported directly (inline, level 4) before the 403; the dispatcher also files its usual `user_permission_denied` row with branch `group_move` |
 | `group_create_denied` | 403 | A create would land in a group other than the request's without create permission there (#11429). Reported directly (inline, level 4) before the 403; the dispatcher also files its usual `user_permission_denied` row with branch `group_create` |
 
 **Recovery paths emit no events.** When a list endpoint returns HTTP 200 with a scoped or empty result (Group list fallback, owner/group-filtered list, `MOJO_REST_LIST_PERM_DENY=False` branch), no denial event is recorded.
 
-**`fk_attach_denied` metadata fields:** `field_name`, `related_model`, `related_id`, `branch`. These can be matched by Rules to alert when users attempt to attach records they cannot view.
+**`fk_attach_denied` metadata fields:** `field_name`, `related_model`, `related_id`, `branch`. These can be matched by Rules to alert when users attempt to attach records they cannot view. `branch` is `related_pk_missing` or `related_save_pk_missing` when no record has that id; the caller gets the same answer either way (#8351). `related_id` is the id the caller sent.
 
 **`group_move_denied` metadata fields:** `model_name`, `model_id`, `from_group_id`, `to_group_id` (`None` for a move to no group), `request_path`. See [Moving a row to another group](../rest/permissions.md#moving-a-row-to-another-group).
 
