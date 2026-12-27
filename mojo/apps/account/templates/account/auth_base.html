@@ -1205,11 +1205,9 @@
         function nameRevealsContact(name, user) {
             if (user.email && name.toLowerCase().indexOf(String(user.email).toLowerCase()) !== -1) return true;
             var phone = String(user.phone_number || "").replace(/\D/g, "");
-            var digits = name.replace(/\D/g, "");
-            if (!phone || !digits) return false;
-            // Also the number written without its country code.
-            return digits.indexOf(phone) !== -1
-                || (digits.length >= 7 && phone.slice(-digits.length) === digits);
+            // The last 7 digits, so a missing country code or other digits in the
+            // name don't hide a match.
+            return !!phone && name.replace(/\D/g, "").indexOf(phone.slice(-7)) !== -1;
         }
 
         // Ask before continuing the stored session. The "Checking session"

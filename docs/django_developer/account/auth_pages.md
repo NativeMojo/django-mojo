@@ -650,7 +650,8 @@ link. `auth_base.html` refreshes the stored session, reads the account from
 <display name>?" with a masked email (`j***@example.com`, the
 `oauth_pending.mask_email` rule) or, without an email, "phone ending 42". The
 full email and phone number are never written to the page, storage or URL. A
-display name that contains either one is replaced by the masked form.
+display name that contains the email, or the last 7 digits of the phone number in
+any format, is replaced by the masked form.
 
 - **Continue** goes to the redirect target, but only while the stored session is
   still the one the prompt named. The page compares the `Authorization` value it

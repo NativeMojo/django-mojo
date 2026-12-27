@@ -1282,6 +1282,9 @@ function contactNameCases() {
     'the phone number': [{ display_name: phone_number, email: null, phone_number }, PHONE],
     'the phone number, formatted': [{ display_name: 'Call +1 (555) 000-1142', email: null, phone_number }, PHONE],
     'the phone number without its country code': [{ display_name: '555-000-1142', email: null, phone_number }, PHONE],
+    'the phone number after another digit': [{ display_name: 'Team 2 (555) 000-1142', email: null, phone_number }, PHONE],
+    'the phone number before another digit': [{ display_name: '555-000-1142 ext 3', email: null, phone_number }, PHONE],
+    'the phone number between other digits': [{ display_name: '2 (555) 000-1142 ext 3', email: null, phone_number }, PHONE],
     'the phone number, on an account with an email': [{ display_name: '1.555.000.1142', email, phone_number }, MASKED],
     'an ordinary name with a few digits': [{ display_name: 'Jane 1142', email, phone_number }, 'Continue as Jane 1142?', 'j***@example.com'],
   };
