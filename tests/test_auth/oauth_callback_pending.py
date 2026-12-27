@@ -284,3 +284,72 @@ def test_mfa_message_only_branch_gone(opts):
     page = (ROOT / "mojo/apps/account/templates/account/login.html").read_text()
     assert_true("MFA required — check your authenticator" not in page,
                 "the message-only MFA branch must be replaced by the shared step")
+
+
+def _run_node(payload, label):
+    node = shutil.which('node')
+    assert_true(node, "Node.js is required for the hosted-page regression")
+    result = subprocess.run([node, str(Path(__file__).with_suffix('.js'))],
+                            input=json.dumps(payload), capture_output=True, text=True, timeout=20)
+    assert_eq(result.returncode, 0,
+              f"{label}: the hosted page scenarios must pass: " + (result.stderr or result.stdout))
+    return result.stdout
+
+
+def _run_continue_as(template, label, mode='continue_as', passed='continue-as scenarios passed'):
+    tree = _parse(_render(template, {'redirect': '/dashboard'}))
+    path = '/auth' if template.endswith('login.html') else '/register'
+    out = _run_node({
+        'mode': mode, 'page': label,
+        'url': f'https://auth.example.test{path}?redirect=/dashboard',
+        'tree': tree.root,
+        'scripts': tree.scripts,
+        'variants': {name: _parse(_render(template, {'redirect': '/dashboard', name: '1'})).scripts
+                     for name in ('force_reauth', 'signed_out')},
+    }, label)
+    assert_true(f"{passed}: {label}" in out,
+                f"{label}: the continue-as scenarios must run to the end: {out!r}")
+
+
+@th.django_unit_test("#11282: hosted login asks before continuing a stored session")
+def test_continue_as_login(opts):
+    _run_continue_as('account/login.html', 'login')
+
+
+@th.django_unit_test("#11282: hosted register asks before continuing a stored session")
+def test_continue_as_register(opts):
+    _run_continue_as('account/register.html', 'register')
+
+
+@th.django_unit_test("#11282: hosted login never continues as an account it did not name")
+def test_continue_as_changed_login(opts):
+    _run_continue_as('account/login.html', 'login', 'continue_as_changed', 'session-changed cases passed')
+
+
+@th.django_unit_test("#11282: hosted register never continues as an account it did not name")
+def test_continue_as_changed_register(opts):
+    _run_continue_as('account/register.html', 'register', 'continue_as_changed', 'session-changed cases passed')
+
+
+@th.django_unit_test("#11282: hosted login masks a name that is the email or phone number")
+def test_continue_as_names_login(opts):
+    _run_continue_as('account/login.html', 'login', 'continue_as_names', 'contact-name cases passed')
+
+
+@th.django_unit_test("#11282: hosted register masks a name that is the email or phone number")
+def test_continue_as_names_register(opts):
+    _run_continue_as('account/register.html', 'register', 'continue_as_names', 'contact-name cases passed')
+
+
+@th.django_unit_test("#11282: the contact page never touches a stored session")
+def test_contact_skips_session_check(opts):
+    from django.test import RequestFactory
+    from mojo.apps.account.rest.bouncer.views import _serve_contact
+    response = _serve_contact(RequestFactory().get('/contact'), kind='contact_us')
+    page = response.content.decode('utf-8')
+    assert_true('var SKIP_SESSION_CHECK = true;' in page,
+                "the contact page must skip the stored-session check")
+    tree = _parse(page)
+    out = _run_node({'mode': 'no_session_check', 'url': 'https://auth.example.test/contact',
+                     'tree': tree.root, 'scripts': tree.scripts}, 'contact')
+    assert_true('no session check passed' in out, f"the contact scenario must run to the end: {out!r}")

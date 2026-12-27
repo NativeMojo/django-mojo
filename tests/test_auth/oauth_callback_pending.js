@@ -179,9 +179,13 @@ function boot(options) {
   let held = null, heldVerify = null, heldLogin = null, heldTotp = null, heldForced = null, heldRefresh = null, heldBegin = null;
   const beginOpts = [], heldBegins = [], heldLogins = [];
   const holdInto = setter => new Promise((resolve, reject) => setter({ resolve, reject }));
+  // #11282: a scenario passes `session` to hold a stored session it can
+  // replace, as another tab would; like the real library, every read is live.
+  const session = options.session || { auth: 'Bearer fresh-access' };
+  const handoffs = [];
   const MojoAuth = {
-    init() {}, getTokenType: () => 'bearer', getRefreshToken: () => options.refresh || null,
-    isPasskeySupported: () => false, isAuthenticated: () => false,
+    init() {}, getTokenType: () => session.type || options.tokenType || 'bearer', getAuthHeader: () => session.auth, getRefreshToken: () => options.refresh || null,
+    isPasskeySupported: () => false, isAuthenticated: () => !!(options.session && session.auth),
     logout() { logouts.push(1); },
     login(username, password, opts) {
       logins.push({ username, password, opts });
@@ -243,9 +247,13 @@ function boot(options) {
       resends.push({ provider, token });
       return Promise.resolve({ status: true });
     },
-    requestHandoffCode: () => new Promise(() => {}),
+    requestHandoffCode: target => { handoffs.push({ target, auth: session.auth }); return new Promise(() => {}); },
     loginWithMagicToken: () => new Promise(() => {}),
   };
+
+  // #11282: the account-name lookup, held until the scenario answers it.
+  const fetches = [];
+  const fetch = (url, opts) => new Promise((resolve, reject) => fetches.push({ url, opts, resolve, reject }));
 
   const windowListeners = {};
   const context = {
@@ -253,18 +261,18 @@ function boot(options) {
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     URL, URLSearchParams, Promise, JSON, Math, Date, Array, Object, String, Number, Error,
-    AbortController,
+    AbortController, fetch,
     console,
     addEventListener: (type, fn) => { (windowListeners[type] = windowListeners[type] || []).push(fn); },
   };
   context.window = context;
   vm.createContext(context);
-  for (const source of input.scripts) vm.runInContext(source, context);
+  for (const source of options.scripts || input.scripts) vm.runInContext(source, context);
 
   const $ = id => doc.getElementById(id);
   return {
     $, doc, advance, navigations, reloads, replaced, completions, begins, store, verifies, resends,
-    logins, totps, forced, refreshes, logouts, beginOpts,
+    logins, totps, forced, refreshes, logouts, beginOpts, fetches, handoffs,
     settle(which, ok, value) {
       const h = { login: heldLogin, totp: heldTotp, forced: heldForced, refresh: heldRefresh, begin: heldBegin }[which];
       (ok ? h.resolve : h.reject)(value);
@@ -292,6 +300,21 @@ const formHidden = page => page.doc.body.classList.contains('mat-oauth-pending')
 // ---------------------------------------------------------------- scenarios
 if (input.mode === 'mfa') {
   mfaScenarios().catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });
+} else if (input.mode === 'continue_as') {
+  continueAsScenarios().catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });
+} else if (input.mode === 'continue_as_changed') {
+  runCases('session-changed', sessionChangedCases());
+} else if (input.mode === 'continue_as_names') {
+  runCases('contact-name', contactNameCases());
+} else if (input.mode === 'no_session_check') {
+  const p = boot({ refresh: 'old-refresh' });
+  flush().then(() => {
+    p.advance(5000);
+    assert.equal(p.refreshes.length + p.fetches.length + p.logouts.length, 0, 'the stored session is never touched');
+    assert.equal(p.$('view-continue-as'), null, 'no prompt');
+    assert.deepEqual(p.navigations, [], 'the visitor stays on the page');
+    console.log('no session check passed');
+  }).catch(error => { console.error(error && error.stack || error); process.exitCode = 1; });
 } else (async () => {
   // (a) held completion -> success -> redirect
   let p = boot({ storage: { oauth_provider: 'google' } });
@@ -969,4 +992,310 @@ async function mfaScenarios() {
     assert.equal(p.logouts.length, 0, `${page} (11): an aborted check never logs out`);
   }
   console.log(`hosted MFA scenarios passed: ${page}`);
+}
+
+// ---------------------------------------------------------------- #11282
+// A stored session is named and offered, never continued silently.
+async function continueAsScenarios() {
+  const page = input.page;
+  const SESSION = { access_token: 'jwt', refresh_token: 'r2' };
+  const JANE = { display_name: 'Jane Doe', email: 'jane@example.com', phone_number: '+15550001142' };
+  const view = p => p.$('view-continue-as');
+  const overlay = p => p.$('mat-overlay').classList.contains('is-visible');
+  const main = p => p.doc.querySelector('.mat-main');
+  const ownViews = p => main(p).children.filter(el =>
+    el.id !== 'mat-message' && el.id !== 'view-continue-as' && !el.classList.contains('mat-header'));
+  const answer = (p, user) => {
+    p.fetches[0].resolve({ ok: true, json: () => Promise.resolve({ status: true, data: user }) });
+    return flush();
+  };
+  const refreshed = async () => {
+    const p = boot({ refresh: 'old-refresh' });
+    await p.settle('refresh', true, SESSION);
+    return p;
+  };
+  const prompted = async user => { const p = await refreshed(); await answer(p, user); return p; };
+
+  // (a) the prompt names the account and nothing continues by itself
+  let p = await refreshed();
+  assert.equal(p.fetches.length, 1, `${page} (a): one account lookup`);
+  assert.equal(p.fetches[0].url, 'https://auth.example.test/api/user/me', `${page} (a): asks who this is`);
+  assert.equal(p.fetches[0].opts.headers.Authorization, 'Bearer fresh-access', `${page} (a): with the refreshed token`);
+  assert.ok(overlay(p), `${page} (a): the checking overlay stays while the name loads`);
+  same(view(p), null, `${page} (a): no prompt before the name`);
+  await answer(p, JANE);
+  p.advance(60000);
+  assert.deepEqual(p.navigations, [], `${page} (a): never continues without an answer`);
+  assert.ok(!overlay(p), `${page} (a): the overlay is gone`);
+  assert.equal(view(p).querySelector('.mat-view-title').textContent, 'Continue as Jane Doe?', `${page} (a): title`);
+  assert.equal(view(p).querySelector('.mat-view-sub').textContent, 'j***@example.com', `${page} (a): masked email`);
+  assert.ok(ownViews(p).length && ownViews(p).every(el => el.style.display === 'none'), `${page} (a): the form is hidden`);
+  same(p.doc.activeElement, p.$('btn-continue-as'), `${page} (a): focus goes to Continue`);
+  const everything = p.doc.documentElement.textContent
+    + [...p.doc.documentElement.walk()].map(el => [...el.attrs.values()].join(' ')).join(' ');
+  assert.ok(!everything.includes('jane@example.com'), `${page} (a): the full email never reaches the page`);
+  assert.ok(!everything.includes('5550001142'), `${page} (a): nor the phone number`);
+  assert.ok(![...p.store.values()].some(v => String(v).includes('jane@')) && !p.url.includes('jane'),
+            `${page} (a): nor storage or the URL`);
+  assert.equal(p.logouts.length, 0, `${page} (a): nothing is logged out`);
+
+  // (b) Continue goes on as the check used to, once
+  p.$('btn-continue-as').click();
+  p.$('btn-continue-as').click();
+  assert.ok(overlay(p), `${page} (b): overlay`);
+  assert.equal(p.$('mat-overlay-title').textContent, 'Signed in!', `${page} (b): signed in`);
+  p.advance(799);
+  assert.deepEqual(p.navigations, [], `${page} (b): not before 800 ms`);
+  p.advance(5000);
+  assert.deepEqual(p.navigations, ['https://auth.example.test/dashboard'], `${page} (b): one navigation`);
+  assert.equal(p.logouts.length, 0, `${page} (b): no logout`);
+
+  // (b2) leaving right after Continue: the restored prompt is usable
+  p = await prompted(JANE);
+  p.$('btn-continue-as').click();
+  p.pagehide();
+  p.pageshow(true);
+  p.advance(5000);
+  assert.deepEqual(p.navigations, [], `${page} (b2): the scheduled redirect dies with the page`);
+  assert.equal(p.$('btn-continue-as').disabled, false, `${page} (b2): Continue is usable again`);
+
+  // (c) another account forgets the session and shows the form
+  p = await prompted(JANE);
+  p.$('btn-continue-other').click();
+  p.advance(5000);
+  assert.equal(p.logouts.length, 1, `${page} (c): one logout`);
+  same(view(p), null, `${page} (c): the prompt is removed`);
+  assert.ok(ownViews(p).every(el => el.style.display !== 'none'), `${page} (c): the form is back`);
+  assert.equal(p.doc.activeElement.tagName, 'INPUT', `${page} (c): focus goes to a field`);
+  assert.ok(main(p).querySelector('.mat-view.is-active').contains(p.doc.activeElement), `${page} (c): in the active view`);
+  assert.deepEqual(p.navigations, [], `${page} (c): no navigation`);
+
+  // (d) no name: still asks, never continues or logs out
+  const failures = {
+    network: p => p.fetches[0].reject(new Error('Failed to fetch')),
+    refused: p => p.fetches[0].resolve({ ok: false, status: 401, json: () => Promise.resolve({ data: JANE }) }),
+    malformed: p => p.fetches[0].resolve({ ok: true, json: () => Promise.reject(new Error('not JSON')) }),
+    nameless: p => p.fetches[0].resolve({ ok: true, json: () => Promise.resolve({ data: { display_name: '  ', email: 'jane@example.com' } }) }),
+  };
+  for (const [label, fail] of Object.entries(failures)) {
+    p = await refreshed();
+    fail(p);
+    await flush();
+    p.advance(5000);
+    assert.ok(view(p), `${page} (d ${label}): still asks`);
+    assert.equal(view(p).querySelector('.mat-view-title').textContent,
+                 'Continue with the account saved in this browser?', `${page} (d ${label}): generic title`);
+    same(view(p).querySelector('.mat-view-sub'), null, `${page} (d ${label}): no hint line`);
+    assert.deepEqual(p.navigations, [], `${page} (d ${label}): no navigation`);
+    assert.equal(p.logouts.length, 0, `${page} (d ${label}): no logout`);
+  }
+  p.$('btn-continue-as').click();
+  p.advance(800);
+  assert.equal(p.navigations.length, 1, `${page} (d): Continue still works`);
+
+  // (e) markup in the name is text; a long name is cut
+  p = await prompted({ display_name: '<img src=x onerror=alert(1)>', email: 'x@example.com' });
+  assert.equal(view(p).querySelector('.mat-view-title').textContent,
+               'Continue as <img src=x onerror=alert(1)>?', `${page} (e): shown as text`);
+  same(view(p).querySelector('img'), null, `${page} (e): no element is created`);
+  p = await prompted({ display_name: 'n'.repeat(200) });
+  assert.equal(view(p).querySelector('.mat-view-title').textContent, `Continue as ${'n'.repeat(80)}?`, `${page} (e): cut to 80`);
+
+  // (f) phone-only account
+  p = await prompted({ display_name: 'Swift Otter', email: null, phone_number: '+15550001142' });
+  assert.equal(view(p).querySelector('.mat-view-sub').textContent, 'phone ending 42', `${page} (f): phone hint`);
+
+  // (g) a late name changes nothing
+  p = await refreshed();
+  p.pagehide();
+  assert.ok(p.fetches[0].opts.signal.aborted, `${page} (g): leaving aborts the lookup`);
+  p.pageshow(true);
+  await answer(p, JANE);
+  p.advance(5000);
+  same(view(p), null, `${page} (g): no prompt after leaving`);
+  assert.deepEqual(p.navigations, [], `${page} (g): no navigation`);
+  assert.equal(p.logouts.length, 0, `${page} (g): no logout`);
+  if (p.$('form-signin')) {
+    p = await refreshed();
+    p.$('signin-username').value = 'u'; p.$('signin-password').value = 'p';
+    p.$('form-signin').dispatch('submit');
+    await answer(p, JANE);
+    p.advance(5000);
+    same(view(p), null, `${page} (g): no prompt over an explicit sign-in`);
+    assert.deepEqual(p.navigations, [], `${page} (g): nor a navigation`);
+  }
+
+  // (h) landings that never check the stored session
+  const base = 'https://auth.example.test' + new URL(input.url).pathname;
+  for (const [label, options] of Object.entries({
+    'sign-in link': { url: base + '?token=ml:x', refresh: 'old-refresh' },
+    'provider return': { url: base + '?code=c&state=s', refresh: 'old-refresh' },
+    'group session': { refresh: 'old-refresh', tokenType: 'grouptoken' },
+    'no stored session': {},
+  })) {
+    p = boot(options);
+    await flush();
+    p.advance(5000);
+    assert.equal(p.refreshes.length, 0, `${page} (h ${label}): no refresh`);
+    assert.equal(p.fetches.length, 0, `${page} (h ${label}): no lookup`);
+    same(view(p), null, `${page} (h ${label}): no prompt`);
+    assert.equal(p.logouts.length, 0, `${page} (h ${label}): no logout`);
+  }
+  // force_reauth and signed_out are decided by the server's render.
+  for (const [label, scripts] of Object.entries(input.variants)) {
+    p = boot({ refresh: 'old-refresh', scripts });
+    await flush();
+    p.advance(5000);
+    assert.equal(p.refreshes.length + p.fetches.length, 0, `${page} (h ${label}): no refresh or lookup`);
+    same(view(p), null, `${page} (h ${label}): no prompt`);
+    assert.equal(p.logouts.length, label === 'signed_out' ? 1 : 0, `${page} (h ${label}): logouts`);
+  }
+  console.log(`continue-as scenarios passed: ${page}`);
+}
+
+// Review of #11282: every case runs, so a failure lists all that broke.
+async function runCases(label, cases) {
+  const failed = [];
+  for (const [name, run] of Object.entries(cases)) {
+    try { await run(); } catch (error) { failed.push(`${name}: ${error && error.message || error}`); }
+  }
+  const total = Object.keys(cases).length;
+  if (failed.length) {
+    console.error(`${input.page} ${label}: ${failed.length} of ${total} cases failed\n- ${failed.join('\n- ')}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`${label} cases passed: ${input.page} ${total}`);
+  }
+}
+
+const promptTitle = p => p.$('view-continue-as') && p.$('view-continue-as').querySelector('.mat-view-title').textContent;
+const answerLookup = (p, i, user) => {
+  p.fetches[i].resolve({ ok: !!user, json: () => Promise.resolve({ status: true, data: user }) });
+  return flush();
+};
+async function promptFor(user, options) {
+  const p = boot({ refresh: 'old-refresh', ...options });
+  await p.settle('refresh', true, { access_token: 'jwt', refresh_token: 'r2' });
+  await answerLookup(p, 0, user);
+  return p;
+}
+
+// The page names account A; another tab then changes the stored session.
+function sessionChangedCases() {
+  const A = { display_name: 'Account A', email: 'a@example.com' };
+  const B = { display_name: 'Account B', email: 'b@example.com' };
+  const SAME = 'https://auth.example.test/dashboard', CROSS = 'https://app.example.net/home';
+  const base = 'https://auth.example.test' + new URL(input.url).pathname;
+  const cases = {};
+  const went = p => p.navigations.length + p.handoffs.length;
+  const arrived = (p, dest, auth) => {
+    if (dest === SAME) {
+      assert.deepEqual([p.navigations, p.handoffs], [[SAME], []], 'one same-site navigation');
+    } else {
+      assert.deepEqual([p.navigations, p.handoffs], [[], [{ target: CROSS, auth }]], 'one handoff, for the account shown');
+    }
+  };
+  for (const [site, dest] of [['same-site', SAME], ['cross-site', CROSS]]) {
+    const open = async user => {
+      const session = { auth: 'Bearer A' };
+      const p = await promptFor(user, { session, url: base + '?redirect=' + encodeURIComponent(dest) });
+      return { p, session };
+    };
+    const cont = p => p.$('btn-continue-as').click();
+    const when = {
+      'before the click': (p, change) => { change(); cont(p); },
+      'during the wait': (p, change) => { cont(p); p.advance(799); change(); p.advance(1); },
+    };
+    cases[`${site}, unchanged`] = async () => {
+      const { p } = await open(A);
+      assert.equal(promptTitle(p), 'Continue as Account A?');
+      cont(p); p.advance(5000);
+      arrived(p, dest, 'Bearer A');
+      assert.equal(p.fetches.length, 1, 'asked once');
+    };
+    for (const [moment, act] of Object.entries(when)) {
+      for (const [prompt, user] of [['named', A], ['generic', null]]) {
+        cases[`${site}, ${prompt} prompt, replaced ${moment}`] = async () => {
+          const { p, session } = await open(user);
+          act(p, () => { session.auth = 'Bearer B'; });
+          p.advance(5000);
+          assert.equal(went(p), 0, 'must not continue as the other account');
+          assert.equal(p.fetches.length, 2, 'the session now stored is looked up');
+          assert.equal(p.fetches[1].opts.headers.Authorization, 'Bearer B', 'with its own token');
+          assert.ok(p.$('mat-overlay').classList.contains('is-visible'), 'the overlay covers the form meanwhile');
+          assert.equal(p.$('mat-overlay-title').textContent, 'Checking session\u2026', 'and no longer says "Signed in!"');
+          await answerLookup(p, 1, B);
+          p.advance(5000);
+          assert.equal(promptTitle(p), 'Continue as Account B?', 'the prompt names the new account');
+          assert.equal(p.doc.querySelectorAll('.mat-view-title').filter(el => /^Continue (as|with)/.test(el.textContent)).length, 1, 'one prompt');
+          assert.equal(went(p), 0, 'and waits for an answer');
+          assert.equal(p.logouts.length, 0, 'nothing is logged out');
+          cont(p); p.advance(5000);
+          arrived(p, dest, 'Bearer B');
+        };
+      }
+      for (const [label, change] of [
+        ['removed', s => { s.auth = null; }],
+        ['replaced by a group session', s => { s.auth = 'grouptoken gt1'; s.type = 'grouptoken'; }],
+      ]) {
+        cases[`${site}, ${label} ${moment}`] = async () => {
+          const { p, session } = await open(A);
+          act(p, () => change(session));
+          await flush();
+          p.advance(5000);
+          assert.equal(went(p), 0, 'must not continue');
+          assert.equal(promptTitle(p), null, 'the prompt is gone');
+          assert.ok(!p.$('mat-overlay').classList.contains('is-visible'), 'no overlay over the form');
+          assert.ok(p.doc.querySelector('.mat-main').children
+            .filter(el => el.id !== 'mat-message').every(el => el.style.display !== 'none'), 'the form is back');
+          assert.equal(p.doc.activeElement.tagName, 'INPUT', 'focus goes to the form');
+          assert.equal(p.logouts.length, 0, 'nothing is logged out');
+        };
+      }
+    }
+  }
+  cases['another account, after being asked again'] = async () => {
+    const session = { auth: 'Bearer A' };
+    const p = await promptFor(A, { session });
+    session.auth = 'Bearer B';
+    p.$('btn-continue-as').click();
+    await answerLookup(p, 1, B);
+    p.$('btn-continue-other').click();
+    p.advance(5000);
+    assert.equal(p.logouts.length, 1, 'one logout');
+    assert.equal(promptTitle(p), null, 'the prompt is gone');
+    assert.ok(p.doc.querySelector('.mat-main').children
+      .filter(el => el.id !== 'mat-message').every(el => el.style.display !== 'none'), 'the form is back');
+    assert.equal(went(p), 0, 'no navigation');
+  };
+  return cases;
+}
+
+// A display name that spells out the email or phone number is not shown.
+function contactNameCases() {
+  const email = 'jane@example.com', phone_number = '+15550001142';
+  const MASKED = 'Continue as j***@example.com?', PHONE = 'Continue as phone ending 42?';
+  const table = {
+    'the email': [{ display_name: email, email }, MASKED],
+    'the email in another case, inside text': [{ display_name: 'Me (JANE@Example.com)', email }, MASKED],
+    'the email across the 80-character cut': [{ display_name: 'n'.repeat(66) + email + 'zzz', email }, MASKED],
+    'the phone number': [{ display_name: phone_number, email: null, phone_number }, PHONE],
+    'the phone number, formatted': [{ display_name: 'Call +1 (555) 000-1142', email: null, phone_number }, PHONE],
+    'the phone number without its country code': [{ display_name: '555-000-1142', email: null, phone_number }, PHONE],
+    'the phone number after another digit': [{ display_name: 'Team 2 (555) 000-1142', email: null, phone_number }, PHONE],
+    'the phone number before another digit': [{ display_name: '555-000-1142 ext 3', email: null, phone_number }, PHONE],
+    'the phone number between other digits': [{ display_name: '2 (555) 000-1142 ext 3', email: null, phone_number }, PHONE],
+    'the phone number, on an account with an email': [{ display_name: '1.555.000.1142', email, phone_number }, MASKED],
+    'an ordinary name with a few digits': [{ display_name: 'Jane 1142', email, phone_number }, 'Continue as Jane 1142?', 'j***@example.com'],
+  };
+  const cases = {};
+  for (const [name, [user, title, sub]] of Object.entries(table)) {
+    cases[name] = async () => {
+      const p = await promptFor(user);
+      assert.equal(promptTitle(p), title);
+      const line = p.$('view-continue-as').querySelector('.mat-view-sub');
+      assert.equal(line ? line.textContent : null, sub || null, 'the second line');
+    };
+  }
+  return cases;
 }

@@ -603,6 +603,9 @@ def _serve_contact(request, kind='', group=None, hosted_config=None):
     ctx['page_title'] = kind_ctx['kind_title']
     ctx['subtitle'] = kind_ctx['kind_subtitle']
     ctx['contact_submit_url'] = 'account/bouncer/message'
+    # A form, not a sign-in: a stored session must neither continue here nor
+    # send the visitor away (#11282).
+    ctx['skip_session_check'] = True
     # frame_ancestors="" drops the directive: embedding /contact?kind=<kind> in
     # an iframe is the documented integration for an external marketing site
     # (docs/web_developer/account/public_messages.md).

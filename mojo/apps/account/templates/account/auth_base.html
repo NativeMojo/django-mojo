@@ -1152,10 +1152,9 @@
                             window._mat.hideOverlay();
                             return;
                         }
-                        window._mat.showOverlay("Signed in!", "Taking you there now\u2026");
-                        setTimeout(function () {
-                            if (sessionAttempt.live()) window._mat.redirect();
-                        }, 800);
+                        // Never continue on its own: the stored session may
+                        // have been planted by someone else (#11282).
+                        showContinueAs(sessionAttempt);
                     })
                     .catch(function () {
                         if (!sessionAttempt.live()) return;
@@ -1163,6 +1162,145 @@
                         window._mat.hideOverlay();
                     });
             }
+        }
+
+        // ---- "Continue as …?" for a stored session (#11282) ----
+        // Who the refreshed session belongs to, as display strings only. The
+        // full email and phone number stay inside this function: never in the
+        // DOM, storage or the URL. Resolves null when the account can't be
+        // named; never rejects, so a failed lookup never logs anyone out.
+        function loadAccountHint(authHeader, signal) {
+            var sent;
+            try {
+                sent = fetch(API_BASE + "/api/user/me", {
+                    headers: { "Authorization": authHeader },
+                    signal: signal,
+                });
+            } catch (e) { sent = Promise.reject(e); }
+            return Promise.resolve(sent).then(function (resp) {
+                if (!resp.ok) return null;
+                return resp.json();
+            }).then(function (body) {
+                var user = body && body.data;
+                var name = user && typeof user.display_name === "string"
+                    ? user.display_name.trim() : "";
+                if (!name) return null;
+                var hint = "";
+                if (user.email) {
+                    // Same rule as services/oauth_pending.py mask_email.
+                    var email = String(user.email);
+                    var at = email.indexOf("@");
+                    var domain = at === -1 ? "" : email.slice(at + 1);
+                    hint = domain ? email.slice(0, at).slice(0, 1) + "***@" + domain : "***";
+                } else if (user.phone_number) {
+                    hint = "phone ending " + String(user.phone_number).slice(-2);
+                }
+                // A name that spells out the email or phone number would show
+                // it in full: the masked hint stands in for the name.
+                if (nameRevealsContact(name, user)) return { name: hint, hint: "" };
+                return { name: Array.from(name).slice(0, 80).join(""), hint: hint };
+            }).catch(function () { return null; });
+        }
+
+        function nameRevealsContact(name, user) {
+            if (user.email && name.toLowerCase().indexOf(String(user.email).toLowerCase()) !== -1) return true;
+            var phone = String(user.phone_number || "").replace(/\D/g, "");
+            // The last 7 digits, so a missing country code or other digits in the
+            // name don't hide a match.
+            return !!phone && name.replace(/\D/g, "").indexOf(phone.slice(-7)) !== -1;
+        }
+
+        // Ask before continuing the stored session. The "Checking session"
+        // overlay stays up while the name loads, so the form doesn't flash.
+        function showContinueAs(attempt) {
+            // The session this prompt is about. Another tab can replace it
+            // while the person decides, and the redirect reads storage again,
+            // so Continue only goes on while this is still the stored one.
+            var askedAuth = MojoAuth.getAuthHeader();
+            if (!askedAuth || MojoAuth.getTokenType() === "grouptoken") {
+                // Nothing to offer (a group session is never offered here).
+                window._mat.hideOverlay();
+                focusForm();
+                return;
+            }
+            loadAccountHint(askedAuth, attempt.signal).then(function (account) {
+                // Left the page, or started an explicit sign-in, meanwhile.
+                if (!attempt.live()) return;
+                window._mat.hideOverlay();
+                var main = document.querySelector(".mat-main") || $("mat-page");
+                if (!main) return;
+
+                var hidden = [];
+                Array.prototype.forEach.call(main.children, function (el) {
+                    if (el.id === "mat-message" || el.classList.contains("mat-header")) return;
+                    hidden.push([el, el.style.display]);
+                    el.style.display = "none";
+                });
+
+                var view = makeEl("div", "mat-view is-active");
+                view.setAttribute("id", "view-continue-as");
+                view.appendChild(makeEl("p", "mat-view-title", account
+                    ? "Continue as " + account.name + "?"
+                    : "Continue with the account saved in this browser?"));
+                if (account && account.hint) {
+                    view.appendChild(makeEl("p", "mat-view-sub", account.hint));
+                }
+                var continueBtn = makeEl("button", "mat-btn mat-btn-primary");
+                continueBtn.setAttribute("type", "button");
+                continueBtn.setAttribute("id", "btn-continue-as");
+                continueBtn.appendChild(makeEl("span", "mat-btn-text", "Continue"));
+                continueBtn.appendChild(makeEl("span", "mat-spinner"));
+                view.appendChild(continueBtn);
+                var links = makeEl("div", "mat-footer-links");
+                var wrap = makeEl("span", "mat-footer-link");
+                var otherBtn = makeEl("button", "", "Use another account");
+                otherBtn.setAttribute("type", "button");
+                otherBtn.setAttribute("id", "btn-continue-other");
+                wrap.appendChild(otherBtn);
+                links.appendChild(wrap);
+                view.appendChild(links);
+                main.appendChild(view);
+
+                function closePrompt() {
+                    if (view.parentNode) view.parentNode.removeChild(view);
+                    hidden.forEach(function (pair) { pair[0].style.display = pair[1]; });
+                    window._mat.hideMessage();
+                }
+                // True when the stored session is no longer the one named
+                // here: ask again about the current one, logging nothing out.
+                function askedAgain() {
+                    if (MojoAuth.getAuthHeader() === askedAuth) return false;
+                    closePrompt();
+                    window._mat.showOverlay("Checking session\u2026", "Verifying your credentials");
+                    showContinueAs(beginAttempt());
+                    return true;
+                }
+
+                continueBtn.addEventListener("click", function () {
+                    if (continueBtn.disabled || askedAgain()) return;
+                    var a = beginAttempt(function () {
+                        window._mat.setLoading(continueBtn, false);
+                    });
+                    window._mat.setLoading(continueBtn, true);
+                    window._mat.showOverlay("Signed in!", "Taking you there now\u2026");
+                    setTimeout(function () {
+                        if (!a.live()) return;
+                        // Checked again with nothing asynchronous before the
+                        // redirect, which reads the stored session itself.
+                        if (askedAgain()) return;
+                        // A refused destination leaves the prompt usable.
+                        window._mat.setLoading(continueBtn, false);
+                        window._mat.redirect();
+                    }, 800);
+                });
+                otherBtn.addEventListener("click", function () {
+                    abandonAttempt();
+                    MojoAuth.logout();
+                    closePrompt();
+                    focusForm();
+                });
+                continueBtn.focus();
+            });
         }
 
         // Magic link token
