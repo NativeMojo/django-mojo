@@ -42,7 +42,8 @@ Default set: `password`, `sms`, `passkey`, `magic`, `google`, `apple`, `github`.
 - **passkey** — WebAuthn discoverable credential flow
 - **magic** — sends a one-click sign-in email
 - Forgot password (code or link; auto-routes via SMS when identity is phone)
-- Session check — auto-redirects if user is already authenticated
+- Session check — asks "Continue as …?" when the browser already holds a session
+  (see [Stored session](#stored-session-continue-as))
 
 When `password` is not among `login.methods` but `sms` is (a passwordless
 config), the page opens directly on the SMS phone-entry form rather than a
@@ -174,7 +175,8 @@ an OAuth landing alike:
   changes the page.
 - The startup session check counts only a completed session. If the refresh is
   answered with a challenge, the page shows the sign-in form; it neither says
-  "Signed in" nor logs the stored session out.
+  "Signed in" nor logs the stored session out. A completed session is offered,
+  never continued by itself: see [Stored session](#stored-session-continue-as).
 - `saveTokens` checks every token before it writes anything: an access token,
   and a refresh token when present, must be a non-empty string with no spaces.
   A malformed answer is refused and leaves the stored session as it was.
@@ -214,6 +216,25 @@ The step appears after an OAuth landing only when a project's own
 `on_oauth_complete` returns an MFA challenge.
 
 ---
+
+### Stored session: "Continue as …?"
+
+When `/auth` or `/register` opens and the browser already holds a session on the
+auth host, the page names the account and asks "Continue as <name>?" with a
+masked email (or "phone ending 42" when there is no email). It never continues
+by itself, so a session someone else left there is seen before it is used.
+
+- **Continue** goes to the redirect destination.
+- **Use another account** forgets the session stored in this browser and shows
+  the normal form.
+- If the account name can't be loaded, the page still asks, without a name.
+
+It doesn't ask when a sign-in link (`?token=`) or a provider return
+(`?code=&state=`) completes the sign-in, with `force_reauth=1` or
+`signed_out=1`, or for a group-scoped session. `/contact` never checks the
+stored session.
+
+If your deployment replaces `auth_base.html`, keep this prompt in your version.
 
 ## Registration Page (`/register`)
 

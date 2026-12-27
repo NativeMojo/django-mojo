@@ -666,8 +666,8 @@ original request are forwarded to the post-challenge login redirect:
 
 The hosted page keeps its own access and refresh tokens in the auth host's
 `localStorage`. An app on a different host cannot clear them, so after the
-app's own sign-out a plain `/auth` visit silently refreshes them and signs the
-same person back in. Send a signed-out visitor to:
+app's own sign-out a plain `/auth` visit refreshes them and asks "Continue as
+…?" with the previous person's name. Send a signed-out visitor to:
 
 ```
 GET <auth origin>/auth?redirect=<app url>&signed_out=1&force_reauth=1

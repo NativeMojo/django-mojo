@@ -637,17 +637,41 @@ unchanged. Deploy `mojo-auth.js` together with `auth_base.html`, whose version
 query follows the script's SHA-256 so browsers fetch the updated formatter. The
 theme stylesheet `mojo-auth-theme.css` is versioned by the same rule.
 
-- Session check on load (auto-redirect if already authenticated)
+- Session check on load (asks "Continue as …?" before continuing a stored session)
 - OAuth callback handling (`?code=...&state=...`) — see the pending view below
 - Magic link token handling (`?token=ml:...`)
+
+### Stored session: "Continue as …?"
+
+The login and register pages never continue a session already stored in the
+browser on their own: someone else may have planted it with their own sign-in
+link. `auth_base.html` refreshes the stored session, reads the account from
+`GET /api/user/me` with the new access token, and shows "Continue as
+<display name>?" with a masked email (`j***@example.com`, the
+`oauth_pending.mask_email` rule) or, without an email, "phone ending 42". The
+full email and phone number are never written to the page, storage or URL.
+
+- **Continue** goes to the redirect target.
+- **Use another account** calls `MojoAuth.logout()` and shows the form. It
+  clears this browser only; nothing is revoked on the server.
+- If the account can't be named, the page still asks, with generic wording.
+
+There is no prompt on a `?token=` or `?code=&state=` landing, with
+`force_reauth=1` or `signed_out=1`, for a group-scoped session, for the Admin
+source session, or on any page whose context sets `skip_session_check`
+(passkey enrollment, consent, device and `/contact`). `/contact` is a form, not
+a sign-in, so it never checks the stored session.
+
+A deployment that replaces `auth_base.html` doesn't get the prompt and must add
+its own.
 
 ### Signed-out landing (`?signed_out=1`)
 
 An app on its own host signs people in through the hosted `/auth` page, which
 stores its access and refresh tokens in the **auth host's** `localStorage`. The
 app's sign-out clears only the app's storage, so without help the next "Sign in"
-refreshes the hosted page's tokens and signs the same person back in, which on
-a shared machine is the previous person.
+refreshes the hosted page's tokens and offers to continue as the same person,
+which on a shared machine is the previous person.
 
 `/auth?signed_out=1` handles this. `_auth_context` sets `signed_out = True` and
 forces `skip_session_check`, and `auth_base.html` calls `MojoAuth.logout()`
