@@ -328,6 +328,99 @@ def test_setup_accept_accepts_new_account_invite(opts):
                 f"{path}, signed in before={signed_in}: got {row.is_active}/{row.invite_status!r}"
 
 
+def _new_account(tag):
+    """An account made by an invite, never signed in, and the inviting group."""
+    from mojo.apps.account.models import User
+    group = _open_group(tag)
+    email = f"{PREFIX}{tag}_{_uuid.uuid4().hex[:8]}@test.com"
+    group.invite(email)
+    return User.objects.get(email=email), group
+
+
+def _check_setup_during_sign_in(opts, path, extra):
+    """The person's first sign-in and a second group's invite are written, but
+    not yet committed, while the emailed account setup runs over HTTP."""
+    import threading
+    import time
+    from django.db import connection, transaction
+    from mojo.apps.account.models import GroupMember, User
+    from mojo.apps.account.utils import tokens
+    from mojo.decorators.limits import clear_rate_limits
+    from mojo.helpers import dates
+    person, first = _new_account("r8b")
+    second = _open_group("r8b_second")
+    token = tokens.get_or_generate_invite_token(person)
+    opts.client.logout()
+    clear_rate_limits(ip="127.0.0.1")
+    written, errors = threading.Event(), []
+
+    def sign_in_slowly():
+        try:
+            with transaction.atomic():
+                User.objects.filter(pk=person.pk).update(last_login=dates.utcnow())
+                GroupMember.objects.create(
+                    user=person, group=second, is_active=False, invite_status="pending")
+                written.set()
+                time.sleep(1.5)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            written.set()
+            connection.close()
+
+    thread = threading.Thread(target=sign_in_slowly)
+    thread.start()
+    try:
+        assert written.wait(10), "the sign-in must start"
+        resp = opts.client.post(path, dict(extra, token=token))
+    finally:
+        thread.join(10)
+    assert not errors, f"the sign-in must succeed, got {errors}"
+    assert resp.status_code == 200, f"{path} must work, got {resp.status_code}: {_body(opts)}"
+    assert resp.response.data.get("access_token"), f"{path} must sign the person in, got {_body(opts)}"
+    for group in (first, second):
+        assert _rows(person, group) == [(False, "pending", {})], \
+            f"{path}: the invite to {group.name} must stay pending, got {_rows(person, group)}"
+
+
+@th.django_unit_test("R8b: invite setup leaves invites pending when the person signs in meanwhile")
+def test_invite_accept_during_sign_in(opts):
+    _check_setup_during_sign_in(opts, "/api/auth/invite/accept", {})
+
+
+@th.django_unit_test("R8c: password setup leaves invites pending when the person signs in meanwhile")
+def test_password_setup_during_sign_in(opts):
+    _check_setup_during_sign_in(
+        opts, "/api/auth/password/reset/token", {"new_password": "Gic##8764pass"})
+
+
+@th.django_unit_test("R8d: an older copy of the account does not hide that the person has signed in")
+def test_setup_reads_stored_sign_in(opts):
+    from mojo.apps.account.models import GroupMember, User
+    from mojo.helpers import dates
+    older, first = _new_account("r8d")
+    second = _open_group("r8d_second")
+    User.objects.filter(pk=older.pk).update(last_login=dates.utcnow())
+    second.invite(older.email)
+    assert older.last_login is None, "the copy must be from before the sign-in"
+    GroupMember.accept_pending_for_new_account(older)
+    for group in (first, second):
+        assert _rows(older, group) == [(False, "pending", {})], \
+            f"the invite to {group.name} must stay pending, got {_rows(older, group)}"
+
+
+@th.django_unit_test("R8e: an account that never signed in accepts the invites of both groups")
+def test_setup_accepts_both_groups(opts):
+    from mojo.apps.account.models import GroupMember
+    person, first = _new_account("r8e")
+    second = _open_group("r8e_second")
+    second.invite(person.email)
+    GroupMember.accept_pending_for_new_account(person)
+    for group in (first, second):
+        assert _rows(person, group) == [(True, "", {})], \
+            f"the person must be a member of {group.name}, got {_rows(person, group)}"
+
+
 def _open_group(tag):
     from mojo.apps.account.models import Group
     group = Group.objects.create(

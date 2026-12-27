@@ -491,10 +491,19 @@ class GroupMember(models.Model, MojoModel):
         """Finishing the emailed account setup accepts the invites that asked
         for it. Only for an account that has never signed in; call it before
         the sign-in is recorded (#8764)."""
-        if user.last_login is not None:
-            return
-        for member in cls.objects.filter(user=user, invite_status=INVITE_PENDING):
-            member.accept_invite()
+        from mojo.apps.account.models import User
+        from mojo.apps.account.services import group_hierarchy
+        with transaction.atomic():
+            # `user` may be an older copy: the person may have signed in, and
+            # been invited again, since it was read. Locked until every invite
+            # is settled, so neither can happen in between.
+            stored = group_hierarchy.lock_rows(
+                User.objects.filter(pk=user.pk)).values_list("pk", "last_login").first()
+            if stored is None or stored[1] is not None:
+                return
+            for member in cls.objects.filter(
+                    user_id=user.pk, invite_status=INVITE_PENDING).order_by("id"):
+                member.accept_invite()
 
     @classmethod
     def join(cls, user, group):
