@@ -738,17 +738,20 @@ class Group(MojoSecrets, MojoModel):
         from mojo.apps.account.models.member import GroupMember, INVITE_PENDING
         email = email.strip().lower()
         user = User.objects.filter(email=email).last()
-        if user is None:
+        for attempt in range(2):
+            if user is not None:
+                break
             user = User(is_active=True, email=email)
             user.org = self.top_most_parent
-            user.on_rest_pre_save(dict(email=None), True)
             try:
+                user.on_rest_pre_save(dict(email=None), True)
                 with transaction.atomic():
                     user.save()
-            except IntegrityError:
-                # Someone else invited the same new person at this moment.
+            except (IntegrityError, merrors.ValueException):
+                # Someone else created this person, or took the username,
+                # meanwhile: use that account, else try once more.
                 user = User.objects.filter(email=email).last()
-                if user is None:
+                if user is None and attempt:
                     raise
         with transaction.atomic():
             # Locked, so an answer or another invite given meanwhile is seen,

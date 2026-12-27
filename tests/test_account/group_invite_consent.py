@@ -815,6 +815,101 @@ def test_overlapping_first_invites_unknown_email(opts):
         assert replies[0] == replies[1], f"attempt {attempt}: the replies must match, got {replies}"
 
 
+def _invite_with_interruption(signal, group, email, meanwhile):
+    """Invite `email`; the first time `signal` fires for its new account, run
+    `meanwhile` to the end first, on its own connection like another request."""
+    import threading
+    from django.db import connection
+    from mojo.apps.account.models import User
+    fired, errors = [], []
+
+    def run():
+        try:
+            meanwhile()
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            connection.close()
+
+    def receiver(sender, instance, **kwargs):
+        if fired or instance.pk is not None or instance.email != email:
+            return
+        fired.append(True)
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join(20)
+        if thread.is_alive():
+            errors.append("the other invite did not finish")
+
+    uid = f"{PREFIX}{_uuid.uuid4().hex}"
+    signal.connect(receiver, sender=User, weak=False, dispatch_uid=uid)
+    try:
+        row = group.invite(email)
+    finally:
+        signal.disconnect(sender=User, dispatch_uid=uid)
+    assert fired, "the other invite must have run in between"
+    assert not errors, f"the other invite must succeed, got {errors}"
+    return row
+
+
+def _check_account_created_meanwhile(group, other):
+    """Another request invites the same new email to `other` after this invite
+    to `group` has looked the account up and found none."""
+    from django.db.models.signals import post_init
+    from mojo.apps.account.models import User
+    email = f"{PREFIX}d1c_{_uuid.uuid4().hex[:8]}@test.com"
+    row = _invite_with_interruption(post_init, group, email, lambda: other.invite(email))
+    accounts = list(User.objects.filter(email=email))
+    assert len(accounts) == 1, f"there must be one account, got {accounts}"
+    assert (row.user_id, row.group_id) == (accounts[0].pk, group.pk), \
+        f"the invite must be for that account and this group, got {row.user_id}, {row.group_id}"
+    for target in (group, other):
+        assert _rows(accounts[0], target) == [(False, "pending", {})], \
+            f"{target.name} must hold one pending row, got {_rows(accounts[0], target)}"
+
+
+@th.django_unit_test("D1c: an account created meanwhile by an invite to the same group is used")
+def test_invite_uses_account_created_meanwhile(opts):
+    group = _open_group("d1c")
+    _check_account_created_meanwhile(group, group)
+
+
+@th.django_unit_test("D1c2: an account created meanwhile by an invite to another group is used")
+def test_invite_uses_account_created_for_another_group(opts):
+    _check_account_created_meanwhile(_open_group("d1c"), _open_group("d1c_other"))
+
+
+@th.django_unit_test("D1d: a username taken between the check and the save is replaced, and both people are invited")
+def test_invite_survives_username_taken_meanwhile(opts):
+    from django.db.models.signals import pre_save
+    from mojo.apps.account.models import User
+    group = _open_group("d1d")
+    name = f"{PREFIX}d1d_{_uuid.uuid4().hex[:8]}"
+    first, second = f"{name}@test.com", f"{name}@example.com"
+    _invite_with_interruption(pre_save, group, first, lambda: group.invite(second))
+    for email, username in ((first, first), (second, name)):
+        accounts = list(User.objects.filter(email=email))
+        assert [a.username for a in accounts] == [username], \
+            f"{email} must have one account named {username}, got {accounts}"
+        assert _rows(accounts[0], group) == [(False, "pending", {})], \
+            f"{email} must have one pending row, got {_rows(accounts[0], group)}"
+
+
+@th.django_unit_test("D1e: an invalid address is still refused, and leaves nothing behind")
+def test_invite_invalid_email_refused(opts):
+    from mojo import errors as merrors
+    from mojo.apps.account.models import User
+    group, email = _open_group("d1e"), f"{PREFIX}d1e_not_an_address"
+    refused = None
+    try:
+        group.invite(email)
+    except merrors.ValueException as exc:
+        refused = str(exc)
+    assert refused and "Invalid email format" in refused, f"the address must be refused, got {refused!r}"
+    assert not User.objects.filter(email=email).exists(), "no account may be created"
+    assert not group.members.exists(), "no invite may be created"
+
+
 @th.django_unit_test("D2: answering after two first invites at the same moment leaves no invite behind")
 def test_overlapping_first_invites_then_answer(opts):
     from mojo.apps.account.models import Group
