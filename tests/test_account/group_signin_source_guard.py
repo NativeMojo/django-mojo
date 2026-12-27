@@ -196,8 +196,20 @@ def test_create_with_a_source_is_refused(opts):
     from mojo.apps.account.models import Group
     _restore(opts)
     top = opts.ids["top"]
+    # Let this parent's managers create sub-groups, so that only the source in
+    # the body can be what refuses them.
+    Group.objects.filter(pk=top).update(
+        metadata={"motto": "kept", "protected": {"allow_member_subgroups": True}})
     _login(opts, "top_mgr")
     try:
+        name = f"{PREFIX}new_plain"
+        resp = opts.client.post("/api/group", {
+            "name": name, "kind": "organization", "parent": top, "group": top})
+        assert resp.status_code == 200, \
+            f"a plain create by the manager must pass, got {resp.status_code}: " \
+            f"{opts.client.last_response.body}"
+        assert Group.objects.filter(name=name, parent=top).exists(), \
+            "the plain create answered 200 but left no sub-group"
         for key, payload in _sources():
             name = f"{PREFIX}new_{key}"
             # `group` names the tenant the caller creates in.

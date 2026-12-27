@@ -153,7 +153,9 @@ time. Validated constraints:
   external URLs (`://`, `url(//)`)
 - `theme.custom_css_url` must start with `https://`
 - `theme.api_base` must be an `https://` origin: a host and an optional port,
-  with no path, query, fragment or user name
+  with no path, query, fragment or user name. The host is an ASCII name (write
+  an international name in its `xn--` form) or a bracketed IPv6 address with no
+  zone
 - `theme.terms_url` must be a relative or absolute HTTP(S) URL
 - `login.methods` must be a non-empty list of valid tokens
 - `registration.methods` must be a list of valid tokens

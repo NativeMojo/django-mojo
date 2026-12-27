@@ -26,6 +26,7 @@ boundary — it is only enforced when a `group_uuid` resolves a group on the
 request. See `assert_login_method`.
 """
 import copy
+import ipaddress
 import json
 import re
 from urllib.parse import urlsplit
@@ -341,12 +342,21 @@ def normalize_api_base(value):
     # characters themselves.
     if parts.path not in ("", "/") or any(ch in value for ch in "?#@"):
         return ""
-    # A host name or an IPv6 literal. The origin is also written into the CSP
-    # header, where ";", "," or a quote would start something new.
+    # An ASCII host name (punycode for any other script) or a plain IPv6
+    # address. The origin is also written into the CSP header, where ";", ","
+    # or a quote would start something new, and where one non-ASCII character
+    # makes Django encode the whole header into something no browser reads.
     host = parts.hostname.lower()
     if ":" in host:
+        # A zone ("%eth0") is free text, and means nothing to a visitor.
+        if "%" in host:
+            return ""
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return ""
         host = f"[{host}]"
-    elif not re.fullmatch(r"[\w.-]+", host):
+    elif not re.fullmatch(r"[a-z0-9_.-]+", host):
         return ""
     try:
         port = parts.port

@@ -491,6 +491,8 @@ BAD_API_BASES = (
     "https://x.example:99999", "https://x.example:port", "https://x.exa mple",
     "https://x.exa\tmple", "https://x.example;script-src", "https://x.example'", "x.example",
     "/api", ["https://x.example"], {"a": 1}, 7, True,
+    "https://[v1.a:b;script-src]", "https://[v1.a:b]", "https://[fe80::1%;x]",
+    "https://[fe80::1%eth0]", "https://\u4f8b.example", "https://\u4f8b.example:8443",
 )
 GOOD_API_BASES = (
     ("https://api.example.com", "https://api.example.com"),
@@ -499,6 +501,7 @@ GOOD_API_BASES = (
     ("HTTPS://api.example.com", "https://api.example.com"),
     (" https://api.example.com ", "https://api.example.com"),
     ("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443"),
+    ("https://xn--fsq.example", "https://xn--fsq.example"),
 )
 BAD_TERMS_URLS = ("javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\nscript:alert(1)",
                   "\x01javascript:alert(1)", "data:text/html,boom", "https:\\evil.test",
