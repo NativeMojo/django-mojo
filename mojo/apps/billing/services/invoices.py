@@ -142,7 +142,8 @@ def _freeze(row):
 @transaction.atomic
 def import_issued(account, number=None, issued_on=None, due_on=None, lines=None,
                   total_amount=None, shipping=None, ship_to=None, reference="", po_number="",
-                  customer_note="", internal_notes="", key=None, request=None):
+                  customer_note="", internal_notes="", back_url="", back_label="", key=None,
+                  request=None):
     """Add a bill that was sent from another system already, with its number and its days.
 
     `total_amount` is what that bill says, and another sum of the lines is refused. The
@@ -152,14 +153,15 @@ def import_issued(account, number=None, issued_on=None, due_on=None, lines=None,
         "number": number, "issued_on": issued_on, "due_on": due_on, "lines": lines,
         "total_amount": total_amount, "shipping": shipping, "ship_to": ship_to,
         "reference": reference, "po_number": po_number, "customer_note": customer_note,
-        "internal_notes": internal_notes})
+        "internal_notes": internal_notes, "back_url": back_url, "back_label": back_label})
     if event:
         return event.invoice
     row, rows = drafts.build_imported(
         account, lines, shipping, ship_to, number=inputs.text(number, "number").strip(),
         issued_on=inputs.day(issued_on, "issued_on"), due_on=inputs.day(due_on, "due_on"),
         reference=reference, po_number=po_number, customer_note=customer_note,
-        internal_notes=internal_notes)
+        internal_notes=internal_notes, back_label=back_label,
+        back_url=back_url and inputs.return_url(back_url, account.issuer, "back_url"))
     if row.total_amount != inputs.amount(total_amount, "total_amount"):
         raise BillingError("invalid_field", f"The lines and the shipping add up to "
                            f"{row.total_amount}, and total_amount is {total_amount}")
