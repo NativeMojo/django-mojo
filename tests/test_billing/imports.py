@@ -128,6 +128,67 @@ def test_nothing_is_added(opts):
     bt.assert_books(account)
 
 
+@th.django_unit_test("import: its pay page has the way back to the project")
+def test_way_back(opts):
+    from mojo.apps.billing.models import Invoice, IssuerProfile
+    from mojo.apps.billing.services import links
+    w = bt.World(opts, "imp-back")
+    IssuerProfile.objects.filter(pk=w.issuer.pk).update(return_origins=["https://shop.example.com"])
+    w.issuer.refresh_from_db()
+    group = w.group()
+    account, key = w.account(group), bt.new_key()
+    back = {"back_url": "https://shop.example.com/?group=1#/orders/7", "back_label": "Back to your order"}
+    bill = _import(account, key=key, **back)
+    assert (bt.fresh(bill).back_url, bt.fresh(bill).back_label) == tuple(back.values()), "it is on the invoice"
+    _, url = links.make(bt.fresh(bill), page="https://shop.example.com/pay")
+    got = opts.client.post("/api/billing/guest/invoice", {"token": url.split("#")[1]}, headers={"Authorization": ""})
+    assert got.json["data"]["back"] == {"url": back["back_url"], "label": back["back_label"]}, f"{got.json}"
+    assert _import(account, key=key, **back).pk == bill.pk, "a repeat"
+    assert bt.refusal(_import, account, key=key) == "idempotency_conflict", "the same key without it"
+    assert bt.refusal(_import, account, "1043", back_url="https://other.example.com/") == "invalid_field", \
+        "only a page of the issuer"
+    staff = w.key(group, "manage_billing")
+    for name, value in back.items():
+        got = staff.post("invoice/import", {
+            "account": account.pk, "idempotency_key": bt.new_key(), **_values("1043"), name: value})
+        assert bt.answer(got) == (400, "invalid_field"), f"REST does not take {name}: {got.json}"
+    assert Invoice.objects.filter(account=account).count() == 1, "nothing else came in"
+
+
+@th.django_unit_test("import: several of one account come in together or not at all, while others are billed")
+def test_all_or_nothing(opts):
+    import time
+    from django.db import transaction
+    from mojo.apps.billing.models import Invoice
+    from mojo.apps.billing.services import invoices
+    w = bt.World(opts, "imp-batch")
+    account, other = w.account(), w.account()
+    taken = _plain(other, "4")
+    drafts = [w.draft(each) for each in (account, other, account, other)]
+
+    def together():
+        with transaction.atomic():
+            rows = []
+            for number in "1234":
+                rows.append(_plain(account, number))
+                time.sleep(0.05)        # the others wait for their number
+            return rows
+
+    def both(index):
+        return together() if index == 0 else invoices.issue(drafts[index - 1]).state
+    assert bt.refusal(together) == "already_exists", "the last number is taken"
+    assert not Invoice.objects.filter(account=account, state="issued").exists(), "so none came in"
+    invoices.undo_import(taken, "Wrong customer")
+    rows, *states = bt.at_once(5, both)
+    assert states == ["issued"] * 4, f"nobody was cancelled: {states}"
+    assert [row.number for row in rows] == list("1234"), f"{rows}"
+    with transaction.atomic():
+        for row in rows:
+            invoices.undo_import(row, "Wrong customer")
+    bt.assert_books(account)
+    assert not Invoice.objects.filter(account=account, number__in="1234").exists(), "and out together"
+
+
 @th.django_unit_test("import: no email, and never a reminder, however late it is")
 def test_quiet(opts):
     from mojo.apps.billing.models.notice import KINDS

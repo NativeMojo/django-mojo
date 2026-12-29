@@ -857,7 +857,8 @@ POST /api/billing/invoice/import
 
 - The reply is the invoice, as `POST invoice` gives it.
 - The account's discounts and waiting charges stay out, and no tax is added. An invoice with tax or a discount cannot be imported yet.
-- It is never reminded of and autopay leaves it alone. Everything else works as on any issued invoice. The action `send` emails it.
+- Before you import it, switch off online payment and reminders for it in the other system, so that nobody pays it twice.
+- It is never reminded of, so `account?follow_up=1` never lists an account for it, and autopay leaves it alone. Find late ones in the list of invoices. Everything else works as on any issued invoice. The action `send` emails it.
 - `imported_number` on one invoice is the number it came in with, and `null` on any other. Use it to tell which actions fit.
 - **To cancel what the customer owes, use `credit`.** `void` is refused with `wrong_state`.
 - **To take a wrong import back, use the action `undo_import`** with a `reason`. The invoice becomes `void` and its `number` `null`, and the right one can be imported. The customer no longer sees it, and `my/invoice` answers 404. Refused with `wrong_state` when it has a credit note.
