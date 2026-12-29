@@ -22,6 +22,9 @@ class FakeDriver:
     def read(self):
         return self.books.documents()
 
+    def add_older(self, number, total_amount):
+        self.books.add_older(number, total_amount)
+
 
 class CsvDriver:
     """Reads the file back, so what is checked is what a person downloads."""
@@ -188,6 +191,7 @@ def test_missing_list(opts):
     w.draft(account)
     w.issued(other)
     trial = w.issued(w.account(mode="test"), 700)
+    w.imported(account, "1042", 900)        # it is booked already, and nobody could add a code
     boss, where = w.staff("view_billing"), {"issuer": w.issuer.slug, "mode": "live"}
     got = boss.get("accounting/missing", **where)
     assert got.status_code == 200 and (got.json["count"], got.json["start"], got.json["size"]) == (3, 0, 10), \

@@ -15,7 +15,7 @@ The billing app protects its own records. The framework knows nothing about bill
 | Permission | Allows |
 |---|---|
 | `view_billing` | Read every staff record |
-| `manage_billing` | Create and edit accounts and drafts, and preview a price. Issue, void, credit, [update](calls.md#an-updated-bill), write off and use credit. Discounts, waiting charges and shipping options. Plans, prices and subscriptions. Tax exemptions, confirm a customer's tax number, and send a refused tax record again. Bill a voided period again, stop a customer's autopay, put an account [on hold](calls.md#an-account-on-hold), make or stop [pay links](#pay-by-link), and email an invoice again. Pay an invoice with a [bank transfer](providers.md#bank-transfers) that no payment took. |
+| `manage_billing` | Create and edit accounts and drafts, and preview a price. Issue, [import](calls.md#an-invoice-that-was-sent-elsewhere), void, credit, [update](calls.md#an-updated-bill), write off and use credit. Discounts, waiting charges and shipping options. Plans, prices and subscriptions. Tax exemptions, confirm a customer's tax number, and send a refused tax record again. Bill a voided period again, stop a customer's autopay, put an account [on hold](calls.md#an-account-on-hold), make or stop [pay links](#pay-by-link), and email an invoice again. Pay an invoice with a [bank transfer](providers.md#bank-transfers) that no payment took. |
 | `record_payments` | Record a payment received outside a provider or goodwill credit, and return one. Say which payment a [returned bank transfer](providers.md#when-a-bank-takes-money-back) had paid. With `manage_billing` too, waive the difference of an updated bill. |
 | `configure_billing` | Create and edit issuers, with all their [tax](#tax) settings, payment providers and accounting connections, and set provider keys. |
 | `approve_money` | Approve or reject what [waits for a second person](#second-approval) |
@@ -98,7 +98,7 @@ def on_payment(request, pk=None):
 - `DENY_AI = True`. The Assistant does not use billing records.
 - `LOG_CHANGES` stays off, because it writes field values to the log. Billing writes its own `BillingEvent`.
 
-`preview` and `options` are not records, so they check for themselves: the caller must be signed in and allowed to create an invoice on the named account. `options` is how staff of one group, or its key, find a plan or a shipping option they cannot list. It shows only what that account can use today.
+`preview`, `options` and `invoice/import` are not records, so they check for themselves: the caller must be signed in and allowed to create an invoice on the named account. `options` is how staff of one group, or its key, find a plan or a shipping option they cannot list. It shows only what that account can use today.
 
 `invoice_lines/<id>` needs what reading that invoice needs, and `subscription_groups` what reading the subscriptions of the named account needs.
 
@@ -221,6 +221,7 @@ Standard refusals from the framework are unchanged: `error` and `code`, where `c
 | [Pay-by-link](#pay-by-link) | There is no signed-in caller |
 | Printing from the customer pages | The answer is a link, not a record |
 | `preview`, `options` and the three `accounting/` reads | They save nothing and have no record |
+| `invoice/import` | It makes an invoice that is issued, with fields that no other invoice may set |
 | The bank details for a transfer | They are read from the provider and never stored, so that no graph, list or export can show them |
 | Autopay, approving a charge, and changing or ending a plan on the customer pages | They are the customer's own decisions. Staff can only stop autopay, and have records of their own for the rest. |
 

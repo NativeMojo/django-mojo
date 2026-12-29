@@ -5,6 +5,9 @@ A driver stands between these checks and one set of books:
     driver.connector      the AccountingConnector, for test documents
     driver.at(mode)       the same one for `live` or `test` documents
     driver.read()         the documents it holds, in the order they arrived
+    driver.add_older(number, total_amount)
+                          put an invoice in the books that billing did not send. Not needed
+                          for a connector that calls nobody
 
 Every check makes its own bills in the World it is given.
 """
@@ -327,6 +330,40 @@ def check_payout(driver, w):
     assert (held.total_amount, rows) == (-355, [("other", "Other", -50), ("fee", "Fees", -305)]), f"{rows}"
 
 
+def check_imported(driver, w):
+    """A bill that another system sent. Books that have it already are asked for it, and get
+    no second one."""
+    from mojo.apps.billing.services import credits
+    from mojo.apps.billing.services.accounting.base import AccountingRefused
+    account = w.account(name="Account name", mode="test")
+    number = bt.new_key()[:20]
+    bill = w.imported(account, number, 5000, shipping={"name": "Ground", "amount": 750}, total_amount=5750,
+                      reference="Lobby")
+    document = _built(account, "imported_invoice")
+    assert _head(document, "number", "date", "due_on", "customer_ref", "customer_name", "project_reference",
+                 "total_amount") == {
+        "number": number, "date": "2026-01-15", "due_on": "2026-02-14", "customer_ref": account.uuid,
+        "customer_name": "Account name", "project_reference": "Lobby", "total_amount": 5750}, f"{document}"
+    assert [(line.kind, line.amount) for line in document.lines] == [("item", 5000), ("shipping", 750)], f"{document}"
+    credits.credit(bill, "Late", lines=[{"line": bill.lines.first().pk, "amount": 500}])
+    note = _built(account, "credit_note")
+    assert (note.corrects, note.invoice_number) == (document.reference, number), f"a credit names it: {note}"
+    if not driver.connector.calls_out:
+        assert _send(driver, document), "a file has it too, under its own kind"
+        return
+    before = driver.read()
+    connector = driver.connector
+    assert _raises(AccountingRefused, connector.send, document), "it is never sent"
+    assert _raises(AccountingRefused, connector.match, document), "it is not there"
+    driver.add_older(number, 5749)
+    assert _raises(AccountingRefused, connector.match, document), "another total is another bill"
+    driver.add_older(number, 5750)
+    assert _raises(AccountingRefused, driver.at("live").match, document), "not in live books"
+    remote = connector.match(document)
+    assert remote and connector.match(document) == remote, "found by its number, each time the same"
+    assert driver.read() == before, "and nothing was made there"
+
+
 def check_once(driver, w):
     account = w.account(mode="test")
     w.issued(account)
@@ -371,7 +408,7 @@ def check_total(driver, w):
 
 CHECKS = [check_invoice, check_part_month, check_credit_note, check_void, check_tax, check_payment, check_goodwill,
           check_returned_payment, check_goodwill_taken_back, check_disputed_payment, check_payout,
-          check_once, check_find, check_mode, check_total]
+          check_imported, check_once, check_find, check_mode, check_total]
 
 
 def run(driver, opts, name):

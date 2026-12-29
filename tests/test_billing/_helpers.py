@@ -260,6 +260,13 @@ class World:
         from mojo.apps.billing.services import invoices
         return invoices.issue(self.draft(account, amount, **fields))
 
+    def imported(self, account, number, amount=100, **fields):
+        """An invoice of one line that another system sent."""
+        from mojo.apps.billing.services import invoices
+        return invoices.import_issued(account, **{
+            "number": number, "issued_on": "2026-01-15", "due_on": "2026-02-14", "lines": lines(amount),
+            "total_amount": amount, **fields})
+
     def pay(self, account, amount, *targets, **fields):
         """Targets are invoices, or (invoice, amount) pairs."""
         from mojo.apps.billing.services import payments

@@ -155,11 +155,12 @@ def _refund(event, account, business):
     refund, invoice = Refund.objects.get(uuid=event.data["refund"]), event.invoice
     if refund.status != "succeeded":
         return None                         # it failed after all
+    number = invoice.number or invoice.imported_number()
     # The money of an invoice that is void can go back too, but nobody can open that one.
     return objict(
         template="refund", bills=[(invoice, {})] if invoice.state == "issued" else [],
-        subject=f"Refund for invoice {invoice.number} from {business}",
-        context={"amount": refund.amount, "number": invoice.number})
+        subject=f"Refund for invoice {number} from {business}",
+        context={"amount": refund.amount, "number": number})
 
 
 def _failed(event, account, business):

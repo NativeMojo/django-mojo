@@ -13,7 +13,7 @@ KINDS = frozenset((
     "provider.created", "provider.updated", "provider.keys_set",
     "invoice.created", "invoice.updated", "invoice.line_added", "invoice.line_removed",
     "invoice.discount_added", "invoice.discount_removed", "invoice.shipping_set",
-    "invoice.issued", "invoice.credit_used", "invoice.paid", "invoice.reopened",
+    "invoice.issued", "invoice.imported", "invoice.import_undone", "invoice.credit_used", "invoice.paid", "invoice.reopened",
     "invoice.voided", "invoice.replaced", "invoice.written_off", "invoice.send_requested",
     "credit_note.issued",
     "payment.started", "payment.pending", "payment.failed", "payment.cleared",

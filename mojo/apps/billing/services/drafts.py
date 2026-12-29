@@ -119,6 +119,26 @@ def build(account, lines=None, discounts=None, shipping=None, ship_to=None, incl
     return invoice, price(invoice, rows)
 
 
+def _charged(values):
+    return shipping.charged(**inputs.only(values, "name", "amount", "accounting_code"))
+
+
+def build_imported(account, lines=None, shipping=None, ship_to=None, **fields):
+    """A bill that was sent from somewhere else, and its lines, not saved. It has only what
+    is posted: none of the account's discounts or waiting charges, and no tax."""
+    invoice = Invoice(account=account, issuer=account.issuer, mode=account.mode,
+                      currency=account.currency, ship_to={} if ship_to is None else ship_to, **fields)
+    rows = [_line(position, values)
+            for position, values in enumerate(inputs.rows(lines, "lines"), 1)]
+    if not rows:
+        raise BillingError("invalid_field", "lines must be a list with at least one line")
+    if shipping is not None:
+        invoice.shipping = _charged(shipping)
+    rows = price(invoice, rows)
+    invoice.tax_status = ""         # nobody is asked, also when the business adds tax
+    return invoice, rows
+
+
 def _discounts(account, posted, include_pending, made, day):
     found = discounts.in_force(account, day or account.issuer.local_day(), include_pending, made)
     for values in inputs.rows(posted, "discounts"):

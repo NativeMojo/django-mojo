@@ -48,7 +48,7 @@ def _rows(w, account):
         books=books, sent=AccountingLink.objects.create(connection=books, event=issued),
         attempt=PaymentAttempt.objects.create(account=account, invoice=third, provider=provider, amount=5,
                                               currency="USD", status="failed", expires_at=dates.utcnow()),
-        draft=w.draft(account), bill=w.issued(account), second=w.issued(account), third=third,
+        draft=w.draft(account), old=w.imported(account, bt.new_key()), bill=w.issued(account), second=w.issued(account), third=third,
         notice=Notice.objects.create(account=account, invoice=third, recipient="ap@example.com", event=issued),
         payment=w.pay(account, 10), note=credits.credit(third, "x", [{"line": third.lines.get().pk, "amount": 5}]),
         discount=discounts.add_discount(account, name="Off", fixed_amount=1, starts_on="2099-01-01", reason="x"),
@@ -125,6 +125,10 @@ def _requests(account, rows, group):
     yield "create invoice", "invoice", {
         **where, "account": account.pk, "idempotency_key": bt.new_key(),
         "lines": [{"quantity": 1, "unit_amount": 5}]}
+    yield "import invoice", "invoice/import", {
+        **where, "account": account.pk, "idempotency_key": bt.new_key(), "number": bt.new_key(), "total_amount": 5,
+        "issued_on": "2026-01-15", "due_on": "2026-02-14", "lines": bt.lines(5)}
+    yield "undo import", f"invoice/{rows['old'].pk}", {**where, "undo_import": bt.action(rows["old"], reason="x")}
     yield "record payment", "payment", {**where, **bt.payment_body(account, 5)}
     yield "issue", f"invoice/{draft.pk}", {**where, "issue": bt.action(draft)}
     yield "use_credit", f"invoice/{bill.pk}", {**where, "use_credit": bt.action(bill, amount=5)}
