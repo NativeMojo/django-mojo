@@ -16,6 +16,7 @@ class AppConfig(BaseAppConfig):
         from mojo.apps.account.services import system_settings  # noqa: F401
         from mojo.apps.account.services import admin_settings
         admin_settings.register_core_descriptors()
+        self._register_metric_gauges()
         from mojo.helpers.settings import settings
         from mojo.deploy import config_override
         config_override.load_schema_modules(
@@ -26,6 +27,16 @@ class AppConfig(BaseAppConfig):
         if settings.is_app_installed("django.contrib.admin"):
             self.unregister_apps()
         self._warn_dev_bypass()
+
+    def _register_metric_gauges(self):
+        """Count active users and groups when the gauges are read, so the
+        totals are right however the rows were written (maestro #4880)."""
+        from mojo.apps import metrics
+        from mojo.apps.account.models import Group, User
+        metrics.register_gauge(
+            "total_users", lambda: User.objects.filter(is_active=True).count())
+        metrics.register_gauge(
+            "total_groups", lambda: Group.objects.filter(is_active=True).count())
 
     def _check_sensitive_body_paths(self):
         from mojo.helpers import request

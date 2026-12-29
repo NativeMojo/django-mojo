@@ -1147,11 +1147,8 @@ class User(MojoSecrets, MojoAuthMixin, AbstractBaseUser, MojoModel):
         self.infer_names_from_email()
         if self.first_name or self.last_name:
             User.objects.filter(pk=self.pk).update(first_name=self.first_name, last_name=self.last_name)
-        metrics.set_value("total_users", User.objects.filter(is_active=True).count(), account="global")
 
     def on_rest_saved(self, changed_fields, created):
-        if "is_active" in changed_fields:
-            metrics.set_value("total_users", User.objects.filter(is_active=True).count(), account="global")
         if getattr(self, "_switched_off_in_save", False):
             # Match disable_entity: drop live websockets once committed.
             # Best effort; the new key is the guarantee (maestro #9533).

@@ -1393,12 +1393,7 @@ class Group(MojoSecrets, MojoModel):
             # emit the config-change evidence after the save lands
             self._geofence_strict_change = (old_strict, gf_strict)
 
-    def on_rest_created(self):
-        metrics.set_value("total_groups", Group.objects.filter(is_active=True).count(), account="global")
-
     def on_rest_saved(self, changed_fields, created):
-        if "is_active" in changed_fields:
-            metrics.set_value("total_groups", Group.objects.filter(is_active=True).count(), account="global")
         if "auth_domain" in changed_fields or "is_active" in changed_fields:
             self._invalidate_auth_domain_cache(changed_fields)
         # JSONField merges don't register in changed_fields, so invalidate this

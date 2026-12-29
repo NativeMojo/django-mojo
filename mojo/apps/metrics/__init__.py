@@ -1,3 +1,4 @@
+from .gauges import register_gauge, registered_slugs
 from .redis_metrics import (
     record,
     fetch,

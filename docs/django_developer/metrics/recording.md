@@ -95,6 +95,38 @@ metrics.set_value("maintenance_mode", "off", account="public")
 mode = metrics.get_value("maintenance_mode", account="public", default="off")
 ```
 
+A stored value reads back as a string.
+
+### Computed gauges
+
+A stored gauge is only right until something changes the data without calling
+`set_value()`. When the number can be worked out from the database, register a
+function instead. It runs on every read, so it is correct after imports, bulk
+updates and a Redis flush:
+
+```python
+# In your AppConfig.ready()
+from mojo.apps import metrics
+
+metrics.register_gauge(
+    "open_orders", lambda: Order.objects.filter(status="open").count())
+```
+
+`register_gauge(slug, fn, account="global")` applies to that one account. The
+same slug on another account stays an ordinary stored value.
+
+- `get_value()`, `GET /api/metrics/value/get` and the assistant's
+  `get_metric_gauge` return whatever `fn()` returns, with its type. `default` is
+  not used.
+- A value written to the same slug with `set_value()` or `value/set` is stored
+  but never read.
+- `fn` runs on every read, so keep it cheap. An error in it reaches the caller;
+  there is no fallback to a stored value.
+- `registered_slugs(account="global")` lists the computed slugs.
+
+The account app registers two on `global`: `total_users` and `total_groups`,
+the number of active users and groups, as integers.
+
 ## Where to Record
 
 Record metrics close to the event:

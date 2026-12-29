@@ -87,6 +87,8 @@ a `prefix` to keep the response small.
 
 Same shape as `list_metric_slugs` but scans the gauge keyspace
 (`mets:<account>:val:*`). Returns slug names only — never values.
+[Computed gauges](../metrics/recording.md#computed-gauges) such as `total_users`
+are listed too, even when nothing is stored for them.
 
 ### `describe_metric_slug`
 

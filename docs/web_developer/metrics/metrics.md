@@ -16,8 +16,8 @@
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/metrics/fetch` | Fetch time-series data |
-| GET | `/api/metrics/series` | Fetch current values for multiple slugs (alias: `/api/metrics/value/get`) |
-| GET | `/api/metrics/value/get` | Fetch current values for slugs |
+| GET | `/api/metrics/series` | Fetch the current time bucket for multiple slugs |
+| GET | `/api/metrics/value/get` | Fetch stored or computed single values (not time-series) |
 | GET | `/api/metrics/categories` | List metric categories |
 | GET | `/api/metrics/discover` | Discover permission-filtered accounts, categories, or full time-series slugs |
 
@@ -144,7 +144,7 @@ rather than the cap. The same limit applies to `/series`, `value/get`,
 **GET** `/api/metrics/value/get`
 
 ```
-GET /api/metrics/value/get?slugs=page_views,user_signups&granularity=hours
+GET /api/metrics/value/get?account=global&slugs=total_users,total_groups,maintenance_mode
 ```
 
 Accepts `slugs` (comma-separated), the singular `slug`, or `category`. A request
@@ -155,13 +155,23 @@ slug, slugs, or category`) — it used to be a 500.
 {
   "status": true,
   "data": {
-    "page_views": 47,
-    "user_signups": 2,
-    "when": "2024-01-15T10:00:00Z",
-    "granularity": "hours"
-  }
+    "total_users": 1234,
+    "total_groups": 56,
+    "maintenance_mode": "off"
+  },
+  "slugs": ["total_users", "total_groups", "maintenance_mode"],
+  "account": "global"
 }
 ```
+
+These are single values, not time-series, so there is no `when` or
+`granularity`. For bucketed counts use `/api/metrics/series`.
+
+- A stored value is always a **string**. A slug with nothing stored is `null`,
+  or the `default` parameter when you send one.
+- `total_users` and `total_groups` on `account=global` are always **integers**:
+  the active users and groups, counted when you ask. They are never `null`, and
+  a value written to either with `value/set` is ignored.
 
 ## Fetch Point-in-Time Values with Delta (`/api/metrics/series`)
 

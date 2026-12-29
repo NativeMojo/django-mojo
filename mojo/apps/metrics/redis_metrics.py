@@ -1,4 +1,4 @@
-from . import utils
+from . import gauges, utils
 from mojo.helpers import redis, dates
 from mojo.helpers.settings import settings
 import datetime
@@ -296,6 +296,11 @@ def set_value(slug, value, redis_con=None, account="global"):
 
 
 def get_value(slug, redis_con=None, account="global", default=None):
+    """Read a gauge. A registered slug (see ``gauges.register_gauge``) is
+    computed and any stored value is ignored; ``default`` does not apply."""
+    provider = gauges.get_provider(slug, account)
+    if provider is not None:
+        return provider()
     if redis_con is None:
         redis_con = redis.get_connection()
     base = utils.generate_value_key(slug, account)
@@ -478,7 +483,7 @@ def list_gauge_slugs(account, prefix=None, limit=500, redis_con=None):
 
     Scans ``{mets:<account>}:mets:<account>:val:*`` via ``scan_iter`` so it is
     cluster-safe. Returns the original slug form (colons, not the normalized
-    ``|``).
+    ``|``). Computed gauges are listed whether or not a key is stored.
 
     Returns a dict: ``{slugs: [...], count: N, total: M, truncated: bool}``.
     """
@@ -489,7 +494,8 @@ def list_gauge_slugs(account, prefix=None, limit=500, redis_con=None):
     # val_prefix_redis_key looks like "{mets:<acct>}:mets:<acct>:val:"
     pattern = f"{val_prefix_redis_key}*"
 
-    slugs = []
+    slugs = {slug for slug in gauges.registered_slugs(account)
+             if not prefix or slug.startswith(prefix)}
     for key in redis_con.scan_iter(match=pattern, count=_SCAN_COUNT):
         key_str = key.decode("utf-8") if isinstance(key, bytes) else key
         # Extract the bit after ":val:" — that's our normalized slug
@@ -502,9 +508,9 @@ def list_gauge_slugs(account, prefix=None, limit=500, redis_con=None):
         slug = raw.replace("|", ":")
         if prefix and not slug.startswith(prefix):
             continue
-        slugs.append(slug)
+        slugs.add(slug)
 
-    slugs.sort()
+    slugs = sorted(slugs)
     total = len(slugs)
     truncated = total > limit
     return {
