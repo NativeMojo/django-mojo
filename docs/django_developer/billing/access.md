@@ -231,7 +231,7 @@ These are for a customer looking at their own account. They use thin handlers of
 
 | Permission on the group | Allows |
 |---|---|
-| `view_account_billing` | See accounts, issued and void invoices with their payments and credit notes, how an online payment is doing, masked saved methods, subscriptions, the next invoice and autopay. Print an invoice or receipt. |
+| `view_account_billing` | See accounts, issued and void invoices, without an import that was undone, with their payments and credit notes, how an online payment is doing, masked saved methods, subscriptions, the next invoice and autopay. Print an invoice or receipt. |
 | `pay_account_billing` | Pay an invoice online or with the account's credit. See the bank details for a transfer. Save, choose and remove payment methods. Turn autopay on and off, and approve a charge that waits. It does not open the pages that only read, so give `view_account_billing` with it. |
 | `change_account_plan` | End a subscription, when the issuer's `customer_can_cancel` is on. Change the plan or the number of seats, when `customer_can_change` is, to a plan with `customer_can_choose`. Take back what a customer asked for. |
 

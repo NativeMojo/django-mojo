@@ -73,8 +73,9 @@ def read(rows):
         last = page[-1].pk
 
 
-def build(page):
-    """A list of events as documents, in the same order."""
+def build(page, today=False):
+    """A list of events as documents, in the same order. Each is as it was recorded, so it is
+    the same every time. With `today`, money on an import that was undone since is credit."""
     prefetch_related_objects(
         page, "issuer", "account", "invoice__lines", Prefetch(
             # Without what a dispute that was won put back.
@@ -85,7 +86,7 @@ def build(page):
     payouts = Payout.objects.prefetch_related("items").in_bulk(
         [event.data["payout"] for event in page if event.kind == "payout.paid"])
     made = _made(page)
-    return [_document(event, made, notes, payouts) for event in page]
+    return [_document(event, made, notes, payouts, today) for event in page]
 
 
 def _made(page):
@@ -98,7 +99,7 @@ def _made(page):
              else ("payment", row.payment_id)): row.uuid for row in found}
 
 
-def _document(event, made, notes, payouts):
+def _document(event, made, notes, payouts, today):
     kind, sign = KINDS[event.kind]
     payout = payouts.get(event.data.get("payout"))
     account = event.account or objict(
@@ -114,7 +115,8 @@ def _document(event, made, notes, payouts):
         _payout(document, payout)
     elif event.payment:
         # Until billing followed disputes, a payment was only returned whole.
-        _money(document, event.payment, sign * event.data.get("amount", event.payment.amount), made)
+        _money(document, event.payment, sign * event.data.get("amount", event.payment.amount), made,
+               today)
     else:
         # An import that was undone has no number any more. Its events have it.
         _bill(document, event.invoice, event.invoice.number or event.data["number"], sign, made,
@@ -147,19 +149,18 @@ def _bill(document, invoice, number, sign, made, note):
                for row in taxes.summary(rows)])
 
 
-def _money(document, payment, amount, made):
+def _money(document, payment, amount, made, today):
     document.update(method_kind=payment.method_kind, payment_reference=payment.reference,
                     provider_ref=payment.provider_ref, total_amount=amount)
     if document.kind in WENT_BACK:
         document.update(corrects=made["payment", payment.pk],
                         lines=[_part(*WENT_BACK[document.kind], amount)])
         return
-    # What was on an import that was undone is credit.
-    applied = [row for row in payment.applied if row.invoice.number]
-    left = payment.amount - sum(row.amount for row in applied)
+    applied = [(row.amount, row.invoice.number or row.invoice.imported_number())
+               for row in payment.applied if row.invoice.number or not today]
+    left = payment.amount - sum(part for part, _ in applied)
     document.update(date=payment.received_on.isoformat(), lines=[
-        _part("applied", f"Applied to {row.invoice.number}", -row.amount, row.invoice.number)
-        for row in applied])
+        _part("applied", f"Applied to {number}", -part, number) for part, number in applied])
     if left > 0:
         document.lines.append(_part("credit", "Kept as credit", -left))
 

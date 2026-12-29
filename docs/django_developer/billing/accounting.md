@@ -127,7 +127,7 @@ An invoice that was [sent elsewhere first](calls.md#an-invoice-that-was-sent-els
 - When it is found, the link is `sent` and `remote_ref` is that invoice. Later payments and credit notes [get it](#what-a-document-is-about) from the queue.
 - When there is none, or its total is another, the link is `failed` and says so. Only a payment or a credit note for that invoice waits, and what the customer has after that. Correct the invoice in the accounting system and `retry`, or undo the import and bring in the right one.
 - `starts_on` does not count for it, because nothing is sent. A payment made after that day needs the invoice also when the import is older.
-- An import that was undone is not looked up, and the accounting system hears nothing of it.
+- An import that was undone is not looked up, and the accounting system hears nothing of it. A payment on it that was not sent yet goes there as the customer's credit.
 - The spreadsheet calls nobody. It has the invoice under its own `kind`, so whoever books it can leave it out, and an `import_undone` when that was a mistake.
 
 ### What a document is about

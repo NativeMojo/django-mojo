@@ -60,7 +60,7 @@ def run(connection, connector=None):
             return
         links = {link.event_id: link for link in AccountingLink.objects.filter(
             connection=connection, event__in=page)}
-        for event, document in zip(page, documents.build(page)):
+        for event, document in zip(page, documents.build(page, today=True)):
             if event.account_id in held:
                 continue
             link = links.get(event.pk)

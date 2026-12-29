@@ -95,7 +95,7 @@ Needs a signed-in person, or a group API key that holds the permission. The serv
 |---|---|
 | `GET /api/billing/my/accounts` | Accounts this person can use, and what they may do there |
 | `GET /api/billing/my/overview?account=<uuid>` | What one account owes, its credit, and the next invoice |
-| `GET /api/billing/my/invoices` | Issued and void invoices, newest first. `account=<uuid>` narrows it to one account, and `open=1` to what is still owed. |
+| `GET /api/billing/my/invoices` | Issued and void invoices, newest first. One that was [imported by mistake](#an-invoice-that-was-sent-elsewhere) is left out. `account=<uuid>` narrows it to one account, and `open=1` to what is still owed. |
 | `GET /api/billing/my/invoice/<uuid>` | One invoice or receipt |
 
 - These four need `view_account_billing` on the caller's own membership of the group, or on the group's API key. A person's own account needs no permission. Staff permissions do not open these endpoints. A caller with nothing to see gets an empty list.
@@ -540,7 +540,7 @@ A permission held globally covers every account. One held on a group, by a membe
 | `account` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing` | `stop_autopay`, `confirm_tax_number`, `hold`, `release_hold`: `manage_billing` |
 | `plan` | `view_billing`, `manage_billing`, global | `manage_billing`, global | `add_price`: `manage_billing`, global |
 | `subscription` | `view_billing`, `manage_billing` | `manage_billing` | `cancel`, `undo_cancel`: `manage_billing` |
-| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `replace`, `create_link`, `revoke_links`, `send`, `use_transfer`, `calculate_tax`: `manage_billing`. `credit_refund`: `manage_billing` and `refund_payments`, both. `issue` with `waive`: `manage_billing` and `record_payments`, both. |
+| `invoice` | `view_billing`, `manage_billing`, `record_payments` | `manage_billing`, edits on drafts only | `issue`, `void`, `undo_import`, `credit`, `write_off`, `use_credit`, `add_line`, `remove_line`, `add_discount`, `remove_discount`, `set_shipping`, `rebill`, `replace`, `create_link`, `revoke_links`, `send`, `use_transfer`, `calculate_tax`: `manage_billing`. `credit_refund`: `manage_billing` and `refund_payments`, both. `issue` with `waive`: `manage_billing` and `record_payments`, both. |
 | `payment` | `view_billing`, `manage_billing`, `record_payments`, `refund_payments` | Create only, `record_payments` | `return_payment`: `record_payments`. `refund`: `refund_payments`. |
 | `refund` | `view_billing`, `manage_billing`, `record_payments`, `refund_payments` | None | None |
 | `credit_refund` | `view_billing`, `manage_billing`, `refund_payments` | None. The invoice's `credit_refund` makes one. | `go_ahead`: `manage_billing` and `refund_payments`, both. `retry`: `refund_payments`. `cancel`: `manage_billing`. |
@@ -828,7 +828,7 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 
 The first five work on a draft only and price it again, with its tax.
 
-**An open online payment.** `credit`, `credit_refund` and its `go_ahead`, `void`, `use_credit`, issuing an [updated invoice](#an-updated-invoice), recording a payment for the invoice, and approving one of these first close a payment page that is still open, and stop waiting for a bank transfer. The customer can no longer pay on it. If the money is already on its way, or nobody can tell yet, the answer is 409 `payment_in_progress` and nothing changes. If the customer paid in the meantime, that payment is recorded and the call is refused: reload the invoice. These calls can also answer 503 `provider_unavailable`.
+**An open online payment.** `credit`, `credit_refund` and its `go_ahead`, `void`, `undo_import`, `use_credit`, issuing an [updated invoice](#an-updated-invoice), recording a payment for the invoice, and approving one of these first close a payment page that is still open, and stop waiting for a bank transfer. The customer can no longer pay on it. If the money is already on its way, or nobody can tell yet, the answer is 409 `payment_in_progress` and nothing changes. If the customer paid in the meantime, that payment is recorded and the call is refused: reload the invoice. These calls can also answer 503 `provider_unavailable`.
 
 ### An invoice that was sent elsewhere
 
@@ -852,7 +852,7 @@ POST /api/billing/invoice/import
 | `issued_on`, `due_on` | Required | Both can be over. An overdue one shows `overdue` at once. |
 | `lines` | Required | The fields of an [invoice line](#invoices). A price of 0 is fine. |
 | `total_amount` | Required | What the customer was billed. When the lines and the shipping come to something else, the answer is 400 `invalid_field` and nothing is saved. |
-| `shipping` | Optional | `name` and `amount` as billed, and optionally `accounting_code`. Not a shipping option. |
+| `shipping` | Optional | `name` and `amount` as billed, and optionally `accounting_code`. Not a shipping option. Send an `accounting_code`, here and on the lines, when you have one: a later credit note uses it. |
 | `ship_to`, `reference`, `po_number`, `customer_note`, `internal_notes` | Optional | |
 
 - The reply is the invoice, as `POST invoice` gives it.
@@ -860,7 +860,8 @@ POST /api/billing/invoice/import
 - It is never reminded of and autopay leaves it alone. Everything else works as on any issued invoice. The action `send` emails it.
 - `imported_number` on one invoice is the number it came in with, and `null` on any other. Use it to tell which actions fit.
 - **To cancel what the customer owes, use `credit`.** `void` is refused with `wrong_state`.
-- **To take a wrong import back, use the action `undo_import`** with a `reason`. The invoice becomes `void` and its `number` `null`, and the right one can be imported. What was paid on it is the account's credit. Refused with `wrong_state` when it has a credit note.
+- **To take a wrong import back, use the action `undo_import`** with a `reason`. The invoice becomes `void` and its `number` `null`, and the right one can be imported. The customer no longer sees it, and `my/invoice` answers 404. Refused with `wrong_state` when it has a credit note.
+- What was paid on it becomes the account's credit, so `use_credit` pays the right invoice of the same customer. When the money is another customer's, use the payment's `return_payment`, and record it again on their invoice.
 - The events are `invoice.imported` and `invoice.import_undone`.
 
 ### Preview
@@ -1203,7 +1204,7 @@ What a customer owes changes with every bill, credit and payment. Each such chan
 |---|---|---|
 | `accounting/export` | `mode`, `starts_on`, `ends_on`, optional `issuer` | The file `accounting-<issuer>-<mode>-<starts_on>-<ends_on>.csv`, not JSON |
 | `accounting/summary` | The same | `data`: a row for each kind and currency, with `kind`, `currency`, `count` and `total_amount` |
-| `accounting/missing` | `mode`, optional `issuer`, `start` and `size` (10, at most 100) | Lines of issued invoices without an `accounting_code`, oldest first: `invoice` (its id), `number`, `line` (its id), `kind`, `description`, `net_amount`, `currency`. Also `count`, `start` and `size`. Lines of nothing and tax are left out. |
+| `accounting/missing` | `mode`, optional `issuer`, `start` and `size` (10, at most 100) | Lines of issued invoices without an `accounting_code`, oldest first: `invoice` (its id), `number`, `line` (its id), `kind`, `description`, `net_amount`, `currency`. Also `count`, `start` and `size`. Lines of nothing, tax and [imported](#an-invoice-that-was-sent-elsewhere) invoices are left out. |
 
 - `mode` is `live` or `test`. A file never holds both. `issuer` is its `slug`, needed when more than one is active. The slug of one that is switched off works too.
 - Both days are included, in the issuer's time zone, and it can be at most 366 days. A document is in the file of the day it was entered in billing. So a payment entered in February for a day in January is in February's file, with both dates.
@@ -1275,7 +1276,7 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 |---|---|
 | `sent` | It is there, as `remote_ref`, since `tried_at`. An `imported_invoice` was not sent but found there. |
 | `unknown` | It is being sent, or there was no answer. Billing looks it up and tries again by itself. |
-| `failed` | It was refused, or an imported invoice was not found there. `error` says why. The customer's later documents wait behind it (behind an imported invoice only what is paid or credited on it), or the later payouts. |
+| `failed` | It was refused, or an imported invoice was not found there. `error` says why. The customer's later documents wait behind it (behind an imported invoice only what is paid or credited on it, and what the customer has after that), or the later payouts. |
 
 `{"retry": true}` on a `failed` one lets it go again. It takes no request ID. A repeat gets 409 `wrong_state`.
 
