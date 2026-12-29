@@ -90,6 +90,7 @@ def _mk_user(tag, *perms, **kw):
 @th.django_unit_setup()
 def setup_declared_view_perms(opts):
     from mojo.apps.account.models import ApiKey, Group, User
+    from mojo.apps.account.services import group_token
 
     User.objects.filter(username__startswith="t7209_").delete()
     Group.objects.filter(name__startswith="t7209_").delete()
@@ -103,8 +104,12 @@ def setup_declared_view_perms(opts):
     group = Group.objects.create(name=f"t7209_{_uuid.uuid4().hex[:6]}", kind="organization")
     key = ApiKey(group=group, name="t7209_key",
                  permissions={"view_security": True, "view_metrics": True})
-    opts.key_token = key.generate_token()
+    key_token = key.generate_token()
     key.save()
+    member = _mk_user("member", "view_security", "view_metrics")
+    group.add_member(member).add_permission(["view_security", "view_metrics"])
+    opts.group_credentials = {
+        "apikey": key_token, "grouptoken": group_token.mint(member, group)}
 
 
 def _login(opts, email):
@@ -121,10 +126,10 @@ def _fetch_status(opts, email):
         opts.client.logout()
 
 
-def _key_fetch_status(opts):
+def _group_fetch_status(opts, bearer):
     opts.client.logout()
-    opts.client.bearer = "apikey"
-    opts.client.access_token = opts.key_token
+    opts.client.bearer = bearer
+    opts.client.access_token = opts.group_credentials[bearer]
     opts.client.is_authenticated = True
     try:
         return opts.client.get("/api/metrics/fetch",
@@ -238,18 +243,30 @@ def test_permissions_list_includes_declared(opts):
     assert not nulls, f"the list must never report null permissions, got {nulls}"
 
 
-@th.django_unit_test("7209: a group's API key cannot read the platform-wide incident account")
-def test_group_key_refused(opts):
+@th.django_unit_test("7209: group credentials cannot read the platform-wide incident account")
+@_isolated
+def test_group_credentials_refused(opts):
     from mojo.apps import metrics
-    _clear_stored()
-    try:
-        status = _key_fetch_status(opts)
-        assert status == 403, f"a group key must not read platform-wide counts by default, got {status}"
-        metrics.set_view_perms(ACCOUNT, "view_metrics")
-        status = _key_fetch_status(opts)
-        assert status == 403, f"a stored permission must not lift the group limit, got {status}"
-    finally:
-        _clear_stored()
+    for stored in (None, "view_metrics"):
+        if stored:
+            metrics.set_view_perms(ACCOUNT, stored)
+        for bearer in opts.group_credentials:
+            status = _group_fetch_status(opts, bearer)
+            assert status == 403, (
+                f"{bearer} must not read platform-wide counts (stored={stored}), got {status}")
+
+
+@th.django_unit_test("7209 guard: an account made public is open to group credentials too")
+@_isolated
+def test_public_account_open_to_group_credentials(opts):
+    from mojo.apps import metrics
+    metrics.set_view_perms(ACCOUNT, "public")
+    opts.client.logout()
+    resp = opts.client.get("/api/metrics/fetch", params=dict(account=ACCOUNT, slugs=SLUG))
+    assert resp.status_code == 200, f"a public account must be readable signed out, got {resp.status_code}"
+    for bearer in opts.group_credentials:
+        status = _group_fetch_status(opts, bearer)
+        assert status == 200, f"{bearer} must read an account anyone can read, got {status}"
 
 
 @th.django_unit_test("7209 guard: clearing an undeclared account still deletes its permission")

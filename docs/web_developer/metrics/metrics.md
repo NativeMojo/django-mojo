@@ -12,7 +12,9 @@
   app-specific collect endpoint, not raw metric writes.
 - The `incident` account is readable by users with global `view_security` or
   `security`, unless an operator changed or closed it. Group API keys and group
-  tokens cannot read it: it counts the whole platform.
+  tokens cannot read it, because it counts the whole platform. The one exception
+  is an operator setting its view permission to `"public"`, which opens it to
+  everyone.
 - `GET /api/metrics/permissions` and `/api/metrics/permissions/<account>` return
   `view_permissions` and `write_permissions` as lists, `[]` when none is set and
   never `null`. `view_permissions_source` is `stored`, `default`, `denied` or
