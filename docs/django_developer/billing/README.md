@@ -10,6 +10,8 @@ Online payment and Stripe Tax work with live money, but have been tried in test 
 
 ## Turn it on
 
+New to billing? [Add billing to a project](setup.md) goes from an empty project to the first real payment, with the pages of portal-mojo and the move from an older system. The list below is the server's part only.
+
 1. Add `"mojo.apps.billing"` to `INSTALLED_APPS` and migrate.
 2. List its path in `MOJO_SENSITIVE_BODY_PATHS`, for example `["/api/billing"]`. Without it, a failed request keeps its body in an incident, and no provider can be added. Billing warns at startup when it is missing.
 3. Name the five staff permissions in `MEMBER_PERMS_PROTECTION` and `APIKEY_PERMS_PROTECTION`, and `groups`, `manage_groups`, `users` and `manage_users` in the second one too. Billing takes no live money before that, also after an update of a project that has live accounts. An account is live unless you make it with `mode="test"`. See [Who can grant them](access.md#who-can-grant-them).
@@ -117,6 +119,7 @@ See [Events for projects](calls.md#events-for-projects).
 
 | Page | What it settles |
 |---|---|
+| [setup.md](setup.md) | Start here: every step from installing to going live, on the server and in the portal |
 | [pricing.md](pricing.md) | Order of calculation, rounding, discounts, shipping, tax, part periods, plan changes, worked examples |
 | [records.md](records.md) | Every record and field, and payment and invoice states |
 | [calls.md](calls.md) | Python calls with examples, sign-ups, your own lines, tax, the billing run, autopay, pay links and printed bills, customer emails, events for projects, settings, then the later calls |
