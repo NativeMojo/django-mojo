@@ -24,7 +24,8 @@ ASSUMED = """
 - A request ID also gives a refusal again, and is kept for some days.
 - DocNumber, PrivateNote, CustomerRef and TxnDate come back in a query as they were sent.
 - A record on or before the closing date is refused.
-- An invoice in a query has every payment on it in LinkedTxn.
+- An invoice in a query has every payment on it in LinkedTxn. A credit memo that was matched to it is
+  there as a payment of 0.
 - A name is taken when a supplier or a customer that is not active has it, and a query for customers
   shows neither.
 - CompanyInfo of the other system answers with an error, and Country is "US".
@@ -61,7 +62,7 @@ FIELDS = {
 FILTERS = {
     "Account": ("Active",), "Item": ("Active", "Name"), "Customer": ("DisplayName",),
     "Invoice": ("DocNumber", "Id"), "CreditMemo": ("DocNumber",), "JournalEntry": ("DocNumber",),
-    "Payment": ("CustomerRef", "TxnDate"), "Preferences": (), "CompanyInfo": (),
+    "Payment": ("Id", "CustomerRef", "TxnDate"), "Preferences": (), "CompanyInfo": (),
 }
 LENGTHS = {"DocNumber": 21, "PaymentRefNum": 21, "PrivateNote": 4000, "DisplayName": 500, "Notes": 2000}
 
@@ -169,6 +170,13 @@ class StandIn:
             self._pay(invoice, row["Id"], amount)
             self.moves += [(row["Id"], "13", "", amount), (row["Id"], "11", customer, -amount)]
         return row
+
+    def match_credit(self, invoice, amount):
+        """A person, or a setting there, uses an open credit memo for a part of an invoice."""
+        with self._lock:
+            row = self._keep("Payment", {"CustomerRef": invoice["CustomerRef"], "TxnDate": "2026-01-20",
+                                         "TotalAmt": 0})
+            self._pay(invoice, row["Id"], amount)
 
     def _pay(self, invoice, key, amount):
         invoice["Balance"] = (cents(invoice["Balance"]) - amount) / 100

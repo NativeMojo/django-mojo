@@ -115,10 +115,12 @@ class QuickBooksConnector(AccountingConnector):
             raise AccountingRefused(f"QuickBooks has no customer named {name}")
         return row["Id"]
 
-    def customer_of(self, remote_ref):
+    def customer_of(self, remote_ref, number):
         rows = self._signed_in().query("Invoice", f"Id = {quoted(remote_ref)}")
         if not rows:
             raise AccountingRefused(f"QuickBooks has no invoice with ID {remote_ref}")
+        if rows[0].get("DocNumber") != number:
+            raise AccountingRefused(f"ID {remote_ref} is invoice {rows[0].get('DocNumber')} there, not {number}")
         return _in(rows[0], "CustomerRef", "value")
 
     def _customer_row(self, api, name):
@@ -350,21 +352,27 @@ class QuickBooksConnector(AccountingConnector):
         for row in rows:
             if _in(row, "CustomerRef", "value") == customer:
                 found[row["Id"]] = min(parts[row["Id"]], self._cents(row.get("Balance")))
-                if found[row["Id"]] < parts[row["Id"]]:
-                    self._check_paid_once(row)
+                self._check_paid_once(document, row, less=found[row["Id"]] < parts[row["Id"]])
         return [{"Amount": self._amount(amount), "LinkedTxn": [{"TxnId": ref, "TxnType": "Invoice"}]}
                 for ref, amount in found.items() if amount > 0]
 
-    def _check_paid_once(self, row):
-        """Less is open there than was paid. A payment that somebody entered by hand is most
-        likely this one, and the money would be there twice. A person decides."""
+    def _check_paid_once(self, document, row, less):
+        """A payment that somebody entered there by hand is most likely this one, when it has the
+        same total or less is open than was paid. The money would be there twice, so a person
+        decides. A credit that was matched to the invoice is there as a payment of 0."""
         there = {link["TxnId"] for link in row.get("LinkedTxn", ()) if link["TxnType"] == "Payment"}
-        ours = AccountingLink.objects.filter(
-            connection=self.row.pk, event__kind="payment.cleared", remote_ref__in=there)
-        if len(there) > ours.count():
-            raise AccountingRefused(
-                f"Invoice {row.get('DocNumber')} has a payment in QuickBooks that billing did not send. If "
-                "it is this one, mark this one as booked. If not, enter this one there and then mark it.")
+        there.difference_update(AccountingLink.objects.filter(
+            connection=self.row.pk, event__kind="payment.cleared", remote_ref__in=there).values_list(
+            "remote_ref", flat=True))
+        if not there:
+            return
+        for payment in self._api().query("Payment", f"Id in ({', '.join(map(quoted, sorted(there)))})"):
+            total = self._cents(payment.get("TotalAmt"))
+            if total and (less or total == -document.total_amount):
+                raise AccountingRefused(
+                    f"Invoice {row.get('DocNumber')} has a payment there, with ID {payment['Id']}, that billing "
+                    "did not send. If it is this one, mark this one as booked. If not, enter this one there "
+                    "and then mark it.")
 
     def _sides(self, document):
         """The lines of an entry as (what it posts to, amount). Above zero is a debit."""

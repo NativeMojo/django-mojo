@@ -1300,13 +1300,13 @@ It asks QuickBooks each time, so it can take some seconds, or answer 503 `provid
 
 5. Save them with `{"posts_to": {"bank": "35"}, "expected_revision": 4}`, all at once or one by one. Then send `is_active: true`.
 
-**`accounting_link`** is one document that was sent, or tried: `connection_id`, `status`, `remote_ref`, `error`, `tried_at`, `retries` and `event`, which holds `uuid`, `kind`, `reason`, and the `account`, `invoice` and `payment` it is about. All three are `null` for a payout. Filter it with `connection` and `status`.
+**`accounting_link`** is one document that was sent, or tried: `connection_id`, `status`, `remote_ref`, `error`, `tried_at` and `event`, which holds `uuid`, `kind`, `reason`, and the `account`, `invoice` and `payment` it is about. All three are `null` for a payout. Filter it with `connection` and `status`. One link, not a list, also has `retries`: how often somebody let it go again.
 
 | `status` | Meaning |
 |---|---|
 | `sent` | It is there, as `remote_ref`, since `tried_at`. An `imported_invoice` was not sent but found there. |
 | `unknown` | It is being sent, or there was no answer. Billing looks it up and tries again by itself. |
-| `failed` | It was refused, or an imported invoice was not found there. `error` says why. The customer's later documents wait behind it (behind an imported invoice only what is paid or credited on it, and what the customer has after that), or the later payouts. |
+| `failed` | It was refused, or an imported invoice was not found there. `error` says why. The customer's later documents wait behind it (behind an imported invoice only what is paid or credited on it, and what the customer has after that), or the later payouts. With QuickBooks, everything of an account waits until billing knows which customer it is there: its imported invoice is found, or you use `set_customer`, or `booked` with the ID. |
 
 What you can do about a `failed` one. None takes a request ID or a revision. A repeat gets 409 `wrong_state`, except of `set_customer`, which says the same again:
 
@@ -1315,7 +1315,7 @@ What you can do about a `failed` one. None takes a request ID or a revision. A r
 | `{"retry": true}` | It was corrected there, or here |
 | `{"retry_all": true}` | The same for every failed document of this connection, for example after a missing product was made |
 | `{"set_customer": {"name": "Harbor Kiosks"}}` | Nobody knows which customer there this account is. `name` is its exact name there. 400 when there is none, 409 `already_exists` when another account is that customer. All failed documents of the account go again. |
-| `{"booked": {"remote_ref": "812"}}` | Somebody entered it there by hand. What waits behind it goes. `remote_ref` is its id there, and optional. For an invoice, send it when you can: billing then knows the customer, and links the payment. 400 when there is no such invoice, 409 when it is on a customer that is another account, or not this one. Also for a payment that is there already. |
+| `{"booked": {"remote_ref": "812"}}` | Somebody entered it there by hand. What waits behind it goes. `remote_ref` is its ID there, and optional. This is not the invoice number. QuickBooks shows it in the address of the record's page, as `txnId`. For an invoice, send it when you can: billing then knows the customer, and links the payment. 400 when there is no such invoice or it has another number, 409 when it is on a customer that is another account, or not this one. Also for a payment that is there already. |
 
 ### Edits and actions
 

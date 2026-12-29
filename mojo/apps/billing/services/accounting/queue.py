@@ -37,6 +37,14 @@ def waiting(connection):
         ~_links(connection, status="sent"))
 
 
+def unanswered(connection, since):
+    """What waits since then, and not behind a document that waits for a person."""
+    behind = set(AccountingLink.objects.filter(connection=connection, status="failed").values_list(
+        "event__account", flat=True))
+    rows = waiting(connection).filter(created__lte=since).exclude(account__in=behind - {None})
+    return rows.exclude(account=None) if None in behind else rows
+
+
 def counts(connection):
     """`waiting` was never tried, `unknown` has no answer yet, `failed` needs a person."""
     links = AccountingLink.objects.filter(connection=connection)
@@ -229,7 +237,8 @@ def booked(link, remote_ref="", request=None, transport=None):
     event, remote_ref, customer = link.event, remote_ref.strip(), None
     if remote_ref and event.kind in documents.BILLED:
         with accounting.asking("invalid_field"):
-            customer = accounting.connect(link.connection, transport).customer_of(remote_ref)
+            customer = accounting.connect(link.connection, transport).customer_of(
+                remote_ref, event.invoice.number)
     now = dates.utcnow()
     try:
         with transaction.atomic():

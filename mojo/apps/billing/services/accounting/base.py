@@ -45,8 +45,9 @@ class AccountingConnector:
         """The reference there of the one customer with this exact name."""
         raise AccountingRefused("Customers cannot be chosen in this accounting system")
 
-    def customer_of(self, remote_ref):
-        """The reference there of the customer that this invoice is on. None when it has none."""
+    def customer_of(self, remote_ref, number):
+        """The reference there of the customer that this invoice is on. AccountingRefused when it
+        has another number. None when there are no customers."""
 
     def _check(self, document):
         if self.calls_out and connection.in_atomic_block:

@@ -95,7 +95,7 @@ rows = export.totals(issuer, "live", "2026-12-01", "2026-12-31")
 - Switched off, nothing is sent. Switched on again, it goes on where it was, and sends nothing twice.
 - A job sends what waits every 15 minutes, for each active connection. The request that made the bill never does.
 - `posts_to` holds the accounts and products there that staff chose. `GET /api/billing/accounting/choices` lists what each may be. Which names there are depends on the `kind`.
-- Staff hear of what waits for them, in one incident a day for each business: `billing:accounting_stopped` when nothing can go until somebody did something, `billing:accounting_failed` when documents were refused, and `billing:accounting_stuck` when there was no answer for 3 days.
+- Staff hear of what waits for them, in one incident a day for each business: `billing:accounting_stopped` when nothing can go until somebody did something, `billing:accounting_failed` when documents were refused, and `billing:accounting_stuck` when there was no answer for 3 days. What waits behind a refused document does not count for that.
 
 `kind` is [`quickbooks`](#quickbooks), or `fake` for tests, and only where `BILLING_ALLOW_FAKE_PROVIDER` is on. To try the fake, with an `issuer` that has sent a test invoice:
 
@@ -128,7 +128,7 @@ What a person can do about a `failed` one, each an action on the link:
 | `retry` | Lets it go again, in the same careful way. For after something was corrected there. |
 | `retry_all` | The same for every failed document of the connection. |
 | `set_customer` with `name` | Says which customer there this account is, by the exact name. All failed documents of the account go again. |
-| `booked` with `remote_ref` | Somebody entered it there by hand, so what waits behind it can go. `remote_ref` is its ID there, and optional. With the ID of an invoice, billing also learns which customer the account is, and later payments are linked to that invoice. |
+| `booked` with `remote_ref` | Somebody entered it there by hand, so what waits behind it can go. `remote_ref` is its ID there, and optional. This is not the invoice number. QuickBooks shows it in the address of the record's page, as `txnId`. With the ID of an invoice, billing also learns which customer the account is, and later payments are linked to that invoice. It must have our number there. When it has another one, use `booked` without an ID, and `set_customer` for the customer. |
 
 `set_customer` and `booked` write an [event](calls.md#events-for-projects).
 
@@ -180,8 +180,8 @@ class MyBooks(AccountingConnector):
 - The same `reference` must never make a second record. `document.attempt` counts how often a person let it go again, for a system that repeats its old answer to the same call.
 - `open` is called before each run. It raises when nothing can be sent at all, so that no document is marked for it. `missing` lists what staff still have to do, without calling anyone.
 - When staff choose accounts or products there, `posts_to` names them and `choices` lists what each may be. `customer_named` is for `set_customer`.
-- `makes_customers` is `True` when it makes a customer for each account. `customer_of` gives the customer that an invoice there is on, for `booked`.
-- `modes` is `("test",)` unless you say otherwise. With `needs_sign_in` a new connection starts switched off, and cannot be switched on while anything is `missing`.
+- `makes_customers` is `True` when it makes a customer for each account. `customer_of` gives the customer that an invoice there is on, for `booked`, and refuses one with another number.
+- `modes` is `("test",)` unless you say otherwise. With `needs_sign_in` a new connection starts switched off. Switching it on calls `open`, so `open` must raise while anything is `missing`. The `connect` action knows only QuickBooks today.
 - `self.row` is the connection. `self.transport` is for tests, and is called like `requests.request`.
 - Raise `AccountingRefused(message)` for a definite no, and `AccountingUnavailable` when nobody can tell. Turn every other error into one of the two. An error of another kind stops the run at that document each time.
 
@@ -254,12 +254,12 @@ Signing in again to the same company only changes the tokens. Another company is
 | `imported_invoice` | Nothing. The invoice there is [looked up](#an-imported-invoice). |
 
 - **Every record has our whole `reference` in its private note**, with our numbers, the PO number, the project and the provider's reference. Not the reason: that stays in billing. Do not remove the reference. It is how a record is found again.
-- **Sync adds records.** A correction is a new record, never an edit or a deletion. A credit memo is not matched to its invoice, so both stay open side by side until somebody matches them. The customer's balance is right all the time.
+- **Sync adds records.** A correction is a new record, never an edit or a deletion. A credit memo is not matched to its invoice, so both stay open side by side until somebody matches them, or QuickBooks does when it is set to apply credits by itself. The customer's balance is right all the time.
 - **Money that went back** is a new open entry. The old invoice stays paid.
 - **Tax is copied, never calculated.** Each tax line of the bill is a line on `tax_item`, and every line says that QuickBooks adds no tax. So QuickBooks' own sales tax report stays empty. File from the [tax service](calls.md#tax) or from billing.
 - **Quantity and price** go along only when they give the exact amount. Otherwise the line says in words how its amount was made.
 - **Links are careful.** A payment is linked to no more than is still open there, and not to an invoice that somebody deleted or moved to another customer. The money still arrives whole.
-- **A payment that is there already.** When less is open than was paid, and the invoice has a payment there that billing did not send, the document is `failed`. Most likely somebody entered the same payment in both places. If so, use `booked`. If it is another one, enter this one there by hand and then use `booked`. Billing can only see this when the payment there is linked to the invoice. So enter each payment in one place only.
+- **A payment that is there already.** The document is `failed` when the invoice has a payment there that billing did not send, and that one has the same total or leaves less open than was paid. Most likely somebody entered the same payment in both places. If so, use `booked` with the ID in `error`. If it is another one, enter this one there by hand and then use `booked`. Billing can only see this when the payment there is linked to the invoice. So enter each payment in one place only.
 - **The total is checked** after each record is made. When QuickBooks made another total, the document is `failed` and says which record to correct or delete there. Then `retry`.
 - **Closed months.** The closing date is read from QuickBooks before each run. A document from before it is dated on the first open day, and the note has its real date.
 - **Customers.** A new account becomes a new customer with the account's name, and no email address, so nothing can be mailed from there. When the name is taken by another account of billing, a supplier or an inactive customer, a part of the account's `uuid` is added. A customer that billing does not know is used only when the email address is the same too. Otherwise the document waits for `set_customer`.

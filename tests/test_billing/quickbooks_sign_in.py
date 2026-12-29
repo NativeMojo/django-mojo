@@ -353,7 +353,7 @@ def test_link_actions(opts):
 @th.django_unit_test("accounting: staff hear once a day of what waits for them")
 def test_staff_are_told(opts):
     from mojo.apps.billing import asyncjobs
-    from mojo.apps.billing.models import BillingEvent
+    from mojo.apps.billing.models import AccountingLink, BillingEvent
     from mojo.apps.incident.models import Event
     from mojo.helpers import dates
     w = bt.World(opts, "qbs-tell")
@@ -383,6 +383,11 @@ def test_staff_are_told(opts):
         quiet.fail_next("before")
         run(quiet.row)
         return Event.objects.filter(category="billing:accounting_stuck", metadata__issuer=second.issuer.pk).count()
+    AccountingLink.objects.create(connection=quiet.row, event=BillingEvent.objects.get(
+        issuer=second.issuer, kind="invoice.issued"), status="failed", error="No")
+    assert silent() == 0, "what waits behind a refused document has its own message"
+    second.issued(second.account(mode="test"))
+    BillingEvent.objects.filter(issuer=second.issuer).update(created=dates.utcnow() - datetime.timedelta(days=4))
     assert [silent(), silent()] == [1, 1], "and once when there is no answer for days"
     type(row).objects.filter(pk=row.pk).update(mode="live")
     run(row)

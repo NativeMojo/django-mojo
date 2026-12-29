@@ -227,11 +227,12 @@ def test_paid_there(opts):
     office = Office(opts, "qbo-twice")
     w, qbo, account = office.w, office.qbo, office.account()
     older = qbo.add_invoice("1042", 1000)
-    qbo.add_payment(older, 1000)
+    typed = qbo.add_payment(older, 1000)
     w.pay(account, 1000, w.imported(account, "1042", 1000))
     office.run()
-    assert office.error() == "Invoice 1042 has a payment in QuickBooks that billing did not send. If it is this " \
-        "one, mark this one as booked. If not, enter this one there and then mark it.", f"{office.error()}"
+    assert office.error() == f"Invoice 1042 has a payment there, with ID {typed['Id']}, that billing did not " \
+        "send. If it is this one, mark this one as booked. If not, enter this one there and then mark it.", \
+        f"{office.error()}"
     queue.booked(office.links(status="failed").get())
     bill = w.issued(account, 1000)
     office.run()
@@ -247,6 +248,34 @@ def test_paid_there(opts):
     customer = ref(older, "CustomerRef")
     assert qbo.balance("receivable", customer) == _owed(account) - 1000 == -1000, \
         "the older bill itself was never posted here, only its payment"
+    second = office.account("Second")
+    bill = w.issued(second, 1000)
+    office.run()
+    typed = qbo.add_payment(qbo.made("Invoice")[-1], 400)
+    w.pay(second, 400, (bill, 400))
+    office.run()
+    assert f"with ID {typed['Id']}, that billing did not send" in office.error(), "a part that is there too"
+    queue.booked(office.links(status="failed").get(), typed["Id"])
+    w.pay(second, 600, bill)
+    office.run()
+    assert set(office.states()) == {"sent"} and qbo.made("Invoice")[-1]["Balance"] == 0, "then the rest is new"
+
+
+@th.django_unit_test("quickbooks: a credit that was matched to an invoice there does not stop its payment")
+def test_credit_matched(opts):
+    from mojo.apps.billing.services import credits, invoices
+    office = Office(opts, "qbo-credit")
+    w, qbo, account = office.w, office.qbo, office.account()
+    first, second = w.issued(account, 1000), w.issued(account, 10000)
+    invoices.void(first, "Not needed")
+    office.run()
+    qbo.match_credit(qbo.made("Invoice")[1], 1000)
+    w.pay(account, 10000, second)
+    office.run()
+    payment = qbo.made("Payment")[0]
+    assert set(office.states()) == {"sent"}, f"{list(office.links().values_list('error', flat=True))}"
+    assert (payment["TotalAmt"], payment["Line"][0]["Amount"]) == (100.0, 90.0), "all the money, linked to what is open"
+    assert qbo.balance("receivable", ref(payment, "CustomerRef")) == 0 == _owed(account), "nobody owes anything"
 
 
 @th.django_unit_test("quickbooks: goodwill, a returned payment and a payout are entries that balance")
@@ -427,6 +456,8 @@ def test_booked(opts):
     def say(link, key):
         return bt.refusal(queue.booked, link, key, transport=office.qbo)
     assert say(office.links().get(), "999") == "invalid_field", "there is no such invoice"
+    other = office.qbo.add_invoice("7001", 1000)
+    assert say(office.links().get(), other["Id"]) == "invalid_field", "that is somebody else's invoice"
     assert say(office.links().get(), typed["Id"]) is None, "this is the one"
     office.run()
     assert office.states() == ["sent", "sent"] and len(office.qbo.made("Payment")) == 1, "now the payment goes"

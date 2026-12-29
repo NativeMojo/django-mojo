@@ -433,7 +433,7 @@ The `metrics` category grants full read+write access to all metrics operations. 
 | TaxRecord | view_billing, manage_billing | manage_billing | GROUP_FIELD=`invoice__account__group`. Only its `retry` action changes it |
 | Payout, PayoutItem | view_billing, manage_billing | (read-only) | Groupless: only a global grant reads it |
 | AccountingConnection | view_billing, manage_billing, configure_billing | configure_billing | Groupless: only a global grant reads it |
-| AccountingLink | view_billing, manage_billing | manage_billing | Groupless: only a global grant reads it. Only its `retry` action changes it |
+| AccountingLink | view_billing, manage_billing | manage_billing | Groupless: only a global grant reads it. Only its actions `retry`, `retry_all`, `set_customer` and `booked` change it |
 
 ## Resolved Issues
 
