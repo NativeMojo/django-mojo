@@ -24,6 +24,9 @@ ASSUMED = """
 - A request ID also gives a refusal again, and is kept for some days.
 - DocNumber, PrivateNote, CustomerRef and TxnDate come back in a query as they were sent.
 - A record on or before the closing date is refused.
+- An invoice in a query has every payment on it in LinkedTxn.
+- A name is taken when a supplier or a customer that is not active has it, and a query for customers
+  shows neither.
 - CompanyInfo of the other system answers with an error, and Country is "US".
 """
 HOST = "https://sandbox-quickbooks.api.intuit.com"
@@ -102,6 +105,7 @@ class StandIn:
         self.calls, self.answers, self.moves = [], {}, []
         self.code, self.access, self.refresh = "code-1", "access-1", "refresh-1"
         self.expires_in = 3600
+        self.suppliers = []             # their names
         self._plans, self._lock, self._last_id = [], threading.RLock(), 100
         self.records = {name: {} for name in FILTERS}
         self.records["CompanyInfo"]["1"] = {"Id": "1", "CompanyName": "Sandbox Company", "Country": country}
@@ -134,9 +138,6 @@ class StandIn:
         """The next request whose name has `on` in it gets this status, and does nothing."""
         self._plans.append((on, "fail", answer(status, body)))
 
-    def refuse(self, text, on=""):
-        self._plans.append((on, "fail", fault(text)))
-
     def lose(self, on="", arrived=True):
         """The next such request gets no answer. It arrived, or not."""
         self._plans.append((on, "lose" if arrived else "drop", None))
@@ -158,6 +159,20 @@ class StandIn:
         customer = customer or self.add("Customer", DisplayName=f"Older {self._last_id}")["Id"]
         return self.add("Invoice", DocNumber=number, CustomerRef={"value": customer}, TxnDate="2026-01-15",
                         TotalAmt=total / 100, Balance=total / 100, **values)
+
+    def add_payment(self, invoice, amount):
+        """A payment that a person entered there, on the whole or a part of an invoice."""
+        customer = ref(invoice, "CustomerRef")
+        with self._lock:
+            row = self._keep("Payment", {"CustomerRef": {"value": customer}, "TxnDate": "2026-01-20",
+                                         "TotalAmt": amount / 100})
+            self._pay(invoice, row["Id"], amount)
+            self.moves += [(row["Id"], "13", "", amount), (row["Id"], "11", customer, -amount)]
+        return row
+
+    def _pay(self, invoice, key, amount):
+        invoice["Balance"] = (cents(invoice["Balance"]) - amount) / 100
+        invoice.setdefault("LinkedTxn", []).append({"TxnId": key, "TxnType": "Payment"})
 
     def delete(self, record, key):
         del self.records[record][key]
@@ -252,14 +267,14 @@ class StandIn:
 
     def _query(self, text):
         text.encode("latin-1")
-        found = re.fullmatch(r"select \* from (\w+)(?: where (.+?))?(?: maxresults (\d+))?", text)
+        found = re.fullmatch(r"select \* from (\w+)(?: where (.+?))? maxresults (\d+)", text)
         assert found, f"no query: {text}"
         record, where, most = found.groups()
         rows = list(self.records[record].values())
         for part in re.split(r" and (?=\w+ (?:=|>=|in) )", where or ""):
             if part:
                 rows = self._filter(record, rows, part)
-        rows = rows[:int(most or 100)]
+        rows = rows[:int(most)]
         return {record: rows} if rows else {}
 
     def _filter(self, record, rows, part):
@@ -299,13 +314,16 @@ class StandIn:
         extra, moves = getattr(self, f"_make_{record.lower()}")(values)
         row = self._keep(record, {**values, **extra, "byBilling": True})
         self.moves += [(row["Id"], *move) for move in moves]
+        for line in values.get("Line", ()) if record == "Payment" else ():
+            self._pay(self.records["Invoice"][line["LinkedTxn"][0]["TxnId"]], row["Id"], cents(line["Amount"]))
         assert sum(move[2] for move in moves) == 0, f"the books must balance: {moves}"
         return {name: value for name, value in row.items() if name != "byBilling"}
 
     def _make_customer(self, values):
         name = values["DisplayName"]
         check(name and not re.search(r"[:\t\n]", name), "The name has a character that it may not have")
-        check(name.lower() not in [row["DisplayName"].lower() for row in self.records["Customer"].values()],
+        taken = [*self.suppliers, *(row["DisplayName"] for row in self.records["Customer"].values())]
+        check(name.lower() not in [each.lower() for each in taken],
               "The name supplied already exists")
         return {"Active": True}, []
 
@@ -355,9 +373,6 @@ class StandIn:
             check(0 < cents(line["Amount"]) <= cents(invoice["Balance"]), "More than what is open")
             paid[link["TxnId"]] = cents(line["Amount"])
         check(sum(paid.values()) <= total, "More than what was received")
-        for key, amount in paid.items():
-            invoice = self.records["Invoice"][key]
-            invoice["Balance"] = (cents(invoice["Balance"]) - amount) / 100
         return {"UnappliedAmt": (total - sum(paid.values())) / 100}, [
             (account, "", total), ("11", customer, -total)]
 

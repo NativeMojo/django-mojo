@@ -173,7 +173,7 @@ def import_issued(account, number=None, issued_on=None, due_on=None, lines=None,
     return row
 
 
-def _forget_customers(account):
+def forget_customers(account):
     """An import told accounting which customer this account is there. When it was a mistake that
     goes too, unless something else of the account is there."""
     sent = AccountingLink.objects.filter(
@@ -207,7 +207,7 @@ def undo_import(invoice, reason=None, key=None, expected_revision=None, request=
     AccountingLink.objects.filter(
         event__invoice=row, event__kind="invoice.imported").exclude(status="sent").delete()
     ledger.recount_invoice(row)
-    _forget_customers(account)
+    forget_customers(account)
     ledger.recount_account(account)
     ledger.finish(account, "invoice.import_undone", fingerprint, key, request, reason=reason,
                   invoice=row, number=number, total_amount=row.total_amount)

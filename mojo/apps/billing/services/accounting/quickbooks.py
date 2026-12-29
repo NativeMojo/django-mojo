@@ -11,11 +11,11 @@ from functools import cached_property
 from django.db import IntegrityError
 from objict import objict
 
-from mojo.apps.billing.models import AccountingCustomer, BillingAccount
-from mojo.apps.billing.services import money
+from mojo.apps.billing.models import AccountingCustomer, AccountingLink, BillingAccount
+from mojo.apps.billing.services import money, pricing
 from . import quickbooks_sign_in
 from .base import AccountingConnector, AccountingRefused, AccountingUnavailable
-from .quickbooks_api import Api, plain, quoted
+from .quickbooks_api import Api, quoted
 
 # What staff choose in their company, and the types that each may have
 ACCOUNTS = {
@@ -46,6 +46,7 @@ class QuickBooksConnector(AccountingConnector):
     # Live waits until a sandbox company has shown that the records below are booked right.
     modes = ("test",)
     needs_sign_in = True
+    makes_customers = True
     posts_to = (*ACCOUNTS, *PRODUCTS)
 
     def __init__(self, **values):
@@ -114,6 +115,12 @@ class QuickBooksConnector(AccountingConnector):
             raise AccountingRefused(f"QuickBooks has no customer named {name}")
         return row["Id"]
 
+    def customer_of(self, remote_ref):
+        rows = self._signed_in().query("Invoice", f"Id = {quoted(remote_ref)}")
+        if not rows:
+            raise AccountingRefused(f"QuickBooks has no invoice with ID {remote_ref}")
+        return _in(rows[0], "CustomerRef", "value")
+
     def _customer_row(self, api, name):
         rows = api.query("Customer", f"DisplayName = {quoted(name)}")
         return rows[0] if rows else None
@@ -130,15 +137,16 @@ class QuickBooksConnector(AccountingConnector):
             # A colon would make it a customer of another one there.
             name = " ".join(account.name.replace(":", " ").split())
             remote_ref = (self._find_or_make(account, name)
-                          or self._find_or_make(account, f"{name} ({account.uuid[:8]})"))
+                          or self._find_or_make(account, f"{name} ({account.uuid[:8]})", last=True))
             if remote_ref is None:
                 raise AccountingRefused(f"QuickBooks has no free name for the customer {name}")
             self._remember(account, remote_ref)
         return remote_ref
 
-    def _find_or_make(self, account, name):
-        """The customer with this name. None when it is another account's. One that billing does
-        not know is only ours with the same email address, else a person decides."""
+    def _find_or_make(self, account, name, last=False):
+        """The customer with this name. None when the name is taken: by another account, a
+        supplier or a customer that is not active. One that billing does not know is only ours
+        with the same email address, else a person decides."""
         api, mark = self._api(), f"{MARK}{account.uuid}"
         row = self._customer_row(api, name)
         if row is None:
@@ -148,7 +156,9 @@ class QuickBooksConnector(AccountingConnector):
             except AccountingRefused:
                 row = self._customer_row(api, name)     # another job was faster
                 if row is None:
-                    raise
+                    if last:
+                        raise
+                    return None
         notes = row.get("Notes") or ""
         if mark in notes:
             return row["Id"]
@@ -208,7 +218,8 @@ class QuickBooksConnector(AccountingConnector):
                 self._check_total(document, record, row)
                 return row["Id"]
         if rows and record != "Payment":
-            raise AccountingRefused(f"QuickBooks has {number} already, and billing did not send it")
+            raise AccountingRefused(
+                f"QuickBooks has {number} already, with ID {rows[0]['Id']}, and billing did not send it")
         return None
 
     def _check_total(self, document, record, row):
@@ -289,7 +300,7 @@ class QuickBooksConnector(AccountingConnector):
         def text(cents):
             return money.plain(cents, self._company.currency)
         words = [f"{quantity:f} x {text(line.unit_amount)}"]
-        if quantity * line.unit_amount != sign * line.list_amount:
+        if pricing.line_amount(quantity, line.unit_amount) != sign * line.list_amount:
             words.append(f"for part of the time {text(sign * line.list_amount)}")
         if line.discount_amount:
             words.append(f"less {text(sign * line.discount_amount)} ({', '.join(line.discounts)})")
@@ -335,10 +346,25 @@ class QuickBooksConnector(AccountingConnector):
         if not parts:
             return []
         rows = self._api().query("Invoice", f"Id in ({', '.join(map(quoted, parts))})")
-        found = {row["Id"]: min(parts[row["Id"]], self._cents(row.get("Balance"))) for row in rows
-                 if _in(row, "CustomerRef", "value") == customer}
+        found = {}
+        for row in rows:
+            if _in(row, "CustomerRef", "value") == customer:
+                found[row["Id"]] = min(parts[row["Id"]], self._cents(row.get("Balance")))
+                if found[row["Id"]] < parts[row["Id"]]:
+                    self._check_paid_once(row)
         return [{"Amount": self._amount(amount), "LinkedTxn": [{"TxnId": ref, "TxnType": "Invoice"}]}
                 for ref, amount in found.items() if amount > 0]
+
+    def _check_paid_once(self, row):
+        """Less is open there than was paid. A payment that somebody entered by hand is most
+        likely this one, and the money would be there twice. A person decides."""
+        there = {link["TxnId"] for link in row.get("LinkedTxn", ()) if link["TxnType"] == "Payment"}
+        ours = AccountingLink.objects.filter(
+            connection=self.row.pk, event__kind="payment.cleared", remote_ref__in=there)
+        if len(there) > ours.count():
+            raise AccountingRefused(
+                f"Invoice {row.get('DocNumber')} has a payment in QuickBooks that billing did not send. If "
+                "it is this one, mark this one as booked. If not, enter this one there and then mark it.")
 
     def _sides(self, document):
         """The lines of an entry as (what it posts to, amount). Above zero is a debit."""

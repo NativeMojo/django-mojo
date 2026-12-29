@@ -91,6 +91,7 @@ def test_suite(opts):
 
 @th.django_unit_test("quickbooks: an invoice says who, when, what for, and how each amount was made")
 def test_invoice(opts):
+    from mojo.apps.billing.services import invoices
     office = Office(opts, "qbo-bill")
     w, account = office.w, office.account()
     suite._options(w)
@@ -117,6 +118,11 @@ def test_invoice(opts):
     office.run()
     assert office.qbo.made("Invoice")[1]["Line"][-1] == _bill_line(0.0, "32", "Free; 1 x 7.50; 7.50 waived"), \
         "free shipping still says what it would cost"
+    invoices.issue(invoices.create_invoice(account, [
+        {"description": "Support", "quantity": "2.25", "unit_amount": 3333}]))
+    office.run()
+    assert office.qbo.made("Invoice")[2]["Line"] == [_bill_line(74.99, "34", "Support; 2.25 x 33.33")], \
+        "a price that was only rounded is not for a part of the time"
 
 
 @th.django_unit_test("quickbooks: a part of a month has its own amount and not the price of all of it")
@@ -212,6 +218,35 @@ def test_payment_links(opts):
     assert payment["TotalAmt"] == 40.0 and set(office.states()) == {"sent"}, "the money arrives whole"
     assert payment["Line"] == [{"Amount": 4.0, "LinkedTxn": [{"TxnId": part["Id"], "TxnType": "Invoice"}]}], \
         f"linked to no more than is open, and to none that is gone, paid or another customer's: {payment['Line']}"
+
+
+@th.django_unit_test("quickbooks: a payment that somebody entered there too is not booked twice")
+def test_paid_there(opts):
+    from mojo.apps.billing.services import payments
+    from mojo.apps.billing.services.accounting import queue
+    office = Office(opts, "qbo-twice")
+    w, qbo, account = office.w, office.qbo, office.account()
+    older = qbo.add_invoice("1042", 1000)
+    qbo.add_payment(older, 1000)
+    w.pay(account, 1000, w.imported(account, "1042", 1000))
+    office.run()
+    assert office.error() == "Invoice 1042 has a payment in QuickBooks that billing did not send. If it is this " \
+        "one, mark this one as booked. If not, enter this one there and then mark it.", f"{office.error()}"
+    queue.booked(office.links(status="failed").get())
+    bill = w.issued(account, 1000)
+    office.run()
+    assert not qbo.made("Payment") and set(office.states()) == {"sent"}, "it is there once, and the next bill goes"
+    first = w.pay(account, 1000, bill)
+    office.run()
+    payments.return_payment(first, "Bounced", key=bt.new_key())
+    w.pay(account, 1000, bill)
+    office.run()
+    assert set(office.states()) == {"sent"}, f"{list(office.links().values_list('error', flat=True))}"
+    assert [row["UnappliedAmt"] for row in qbo.made("Payment")] == [0, 10.0], \
+        "after one of ours came back, the next is money again"
+    customer = ref(older, "CustomerRef")
+    assert qbo.balance("receivable", customer) == _owed(account) - 1000 == -1000, \
+        "the older bill itself was never posted here, only its payment"
 
 
 @th.django_unit_test("quickbooks: goodwill, a returned payment and a payout are entries that balance")
@@ -336,7 +371,7 @@ def _credit(w, account):
     credits.credit(bill, "Late", lines=[{"line": bill.lines.get().pk, "amount": 100}])
 
 
-@th.django_unit_test("quickbooks: a customer whose answer is lost is found, also in the same run")
+@th.django_unit_test("quickbooks: a customer whose answer is lost is found")
 def test_lost_customer(opts):
     office = Office(opts, "qbo-lostc")
     office.w.issued(office.account())
@@ -385,12 +420,25 @@ def test_booked(opts):
     typed = office.qbo.add_invoice(bill.number, 1000)
     w.pay(account, 1000, bill)
     office.run()
-    assert office.error() == f"QuickBooks has {bill.number} already, and billing did not send it", f"{office.error()}"
+    assert office.error() == f"QuickBooks has {bill.number} already, with ID {typed['Id']}, and billing did " \
+        "not send it", f"{office.error()}"
     assert office.states() == ["failed"] and not office.qbo.made("Payment"), "its payment waits"
-    queue.booked(office.links().get(), typed["Id"])
+
+    def say(link, key):
+        return bt.refusal(queue.booked, link, key, transport=office.qbo)
+    assert say(office.links().get(), "999") == "invalid_field", "there is no such invoice"
+    assert say(office.links().get(), typed["Id"]) is None, "this is the one"
     office.run()
     assert office.states() == ["sent", "sent"] and len(office.qbo.made("Payment")) == 1, "now the payment goes"
+    assert typed["Balance"] == 0 and not office.qbo.made("Customer"), "to the customer and the invoice it is for"
     assert not office.qbo.made("Invoice"), "and no second invoice was made"
+    for whose, why in ((office.account("Other"), "already_exists"), (account, "wrong_state")):
+        bill = w.issued(whose, 1000)
+        there = ref(typed, "CustomerRef") if whose != account else None
+        again = office.qbo.add_invoice(bill.number, 1000, there)
+        office.run()
+        assert say(office.links(status="failed", event__account=whose).get(), again["Id"]) == why, \
+            "an account is one customer, and a customer is one account"
 
 
 @th.django_unit_test("quickbooks: two accounts are never one customer")
@@ -419,6 +467,12 @@ def test_customers(opts):
         link = office.links(event__account=account).get()
         assert link.error == f"QuickBooks has a customer named {name} that billing does not know. " \
             "Say which customer this is.", f"with another email address, or none, a person decides: {link.error}"
+    qbo.suppliers.append("Paper Mill")
+    account = office.account("Paper Mill")
+    w.issued(account)
+    office.run()
+    assert qbo.made("Customer")[-1]["DisplayName"] == f"Paper Mill ({account.uuid[:8]})", \
+        "a supplier has the name already"
 
 
 @th.django_unit_test("quickbooks: two runs that make a customer at once agree on it")
@@ -462,6 +516,10 @@ def test_set_customer(opts):
     assert ref(qbo.made("Invoice")[1], "CustomerRef") == there["Id"], "the invoice is on it"
     event = BillingEvent.objects.get(kind="accounting.customer_set", account=first)
     assert event.data == {"accounting": office.row.pk, "remote_ref": there["Id"]}, f"{event.data}"
+    w.pay(first, 100)
+    qbo.lose("create Payment")
+    office.run()
+    assert say(link, "corner store") == "wrong_state", "not while a payment has no answer: it is found by its customer"
 
 
 @th.django_unit_test("quickbooks: an accounting code is the name of one product there")
@@ -550,6 +608,57 @@ def test_imported(opts):
     assert office.links().last().error == "There are 2 invoices 1045 with this total", "nobody guesses"
 
 
+@th.django_unit_test("quickbooks: until an imported bill is found, nothing makes a second customer")
+def test_imported_first(opts):
+    from mojo.apps.billing.services import invoices
+    office = Office(opts, "qbo-first")
+    w, qbo, account = office.w, office.qbo, office.account()
+    older = qbo.add_invoice("1042", 501)
+    w.imported(account, "1042", 500)
+    w.issued(account, 100)
+    office.run()
+    assert (office.states(), office.error()) == (["failed"], "Invoice 1042 has another total there"), \
+        "the new bill waits, without a mark"
+    older["TotalAmt"] = older["Balance"] = 5.0
+    office.retry()
+    assert office.states() == ["sent", "sent"] and not qbo.made("Customer"), "one customer, and it is the older one"
+    second = office.account("Second")
+    there = qbo.add_invoice("1043", 500)
+    typo = w.imported(second, "1043", 500)
+    office.run()
+    w.pay(second, 500, typo)
+    invoices.undo_import(typo, "Wrong due date")
+    w.imported(second, "1043", 500, due_on="2026-03-01")
+    office.run()
+    assert set(office.states()) == {"sent"} and not qbo.made("Customer"), "it is looked up before the payment goes"
+    assert ref(qbo.made("Payment")[0], "CustomerRef") == ref(there, "CustomerRef"), "so the money is on that customer"
+
+
+@th.django_unit_test("quickbooks: an import that is undone during a run leaves nothing behind")
+def test_undone_meanwhile(opts):
+    from mojo.apps.billing.models import AccountingCustomer
+    from mojo.apps.billing.services import invoices
+    from mojo.apps.billing.services.accounting import queue
+    office = Office(opts, "qbo-mean")
+    w, qbo, account = office.w, office.qbo, office.account()
+    qbo.add_invoice("1042", 500)
+    for number in ("1042", "1024"):     # one that is there, and one that is not
+        qbo.add_invoice(f"9{number}", 500)
+        w.imported(office.account("Another"), f"9{number}", 500)
+        typo = w.imported(account, number, 500)
+        connector = office.connector()
+        match = connector.match
+
+        def slow(document):
+            if document.number != number:       # the run has both already
+                invoices.undo_import(typo, "Another customer")
+            return match(document)
+        connector.match = slow
+        queue.run(office.row, connector=connector)
+        assert not office.links(event__account=account).exists(), f"nobody has to do anything about {number}"
+        assert not AccountingCustomer.objects.filter(account=account).exists(), "the account is not that customer"
+
+
 @th.django_unit_test("quickbooks: a bill imported for the wrong account leaves nothing behind")
 def test_import_undone(opts):
     from mojo.apps.billing.services import invoices
@@ -568,11 +677,20 @@ def test_import_undone(opts):
     first, second = qbo.made("Invoice")
     assert ref(first, "CustomerRef") == ref(older, "CustomerRef"), "the right account is that customer"
     assert ref(second, "CustomerRef") == qbo.made("Customer")[0]["Id"], "and the wrong one is a new one"
+    qbo.add_invoice("1043", 500, ref(older, "CustomerRef"))
+    typo = w.imported(right, "1043", 500)
+    office.run()
+    invoices.undo_import(typo, "Not owed")
+    w.issued(right)
+    office.run()
+    assert ref(qbo.made("Invoice")[2], "CustomerRef") == ref(older, "CustomerRef"), \
+        "with other documents there, the account stays that customer"
 
 
 @th.django_unit_test("quickbooks: while anything is missing, no document is marked")
 def test_not_ready(opts):
     from mojo.apps.billing.models import AccountingConnection
+    from mojo.apps.billing.services import accounting
     office = Office(opts, "qbo-wait")
     office.w.issued(office.account())
     rows = AccountingConnection.objects.filter(pk=office.row.pk)
@@ -590,6 +708,8 @@ def test_not_ready(opts):
     assert not office.links().exists() and not office.qbo.names("create"), "nothing was marked, and nothing sent"
     office.run()
     assert office.states() == ["sent"], "then it goes"
+    assert bt.refusal(accounting.check_ready, bt.fresh(office.row), transport=office.qbo) is None, \
+        "and it could be switched on"
 
 
 @th.django_unit_test("quickbooks: what a name in posts_to may be, and nothing else")

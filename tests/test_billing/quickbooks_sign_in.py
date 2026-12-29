@@ -1,4 +1,5 @@
 """Signing in at QuickBooks, and staying signed in. Intuit is a stand-in."""
+import datetime
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -147,6 +148,11 @@ def test_other_company(opts):
     row.posts_to, row.is_active = dict(POSTS_TO), True
     row.save()
     w.issued(account)
+    other.lose("create Invoice")
+    office.run()
+    third = StandIn()
+    assert (office.states(), _finish(row, third)) == (["unknown"], "other_company"), "it may have arrived"
+    office.later()
     office.run()
     assert office.states() == ["sent"], f"{list(office.links().values_list('error', flat=True))}"
     before = _tokens(row)
@@ -347,7 +353,9 @@ def test_link_actions(opts):
 @th.django_unit_test("accounting: staff hear once a day of what waits for them")
 def test_staff_are_told(opts):
     from mojo.apps.billing import asyncjobs
+    from mojo.apps.billing.models import BillingEvent
     from mojo.apps.incident.models import Event
+    from mojo.helpers import dates
     w = bt.World(opts, "qbs-tell")
     row, books = _new(w, is_active=True), w.books()
 
@@ -366,6 +374,16 @@ def test_staff_are_told(opts):
         run(books.row)
     found = told("billing:accounting_failed")
     assert found == ["Documents for accounting wait for a person"], f"once: {found}"
+    second = bt.World(opts, "qbs-quiet")
+    quiet = second.books()
+    second.issued(second.account(mode="test"))
+    BillingEvent.objects.filter(issuer=second.issuer).update(created=dates.utcnow() - datetime.timedelta(days=4))
+
+    def silent():
+        quiet.fail_next("before")
+        run(quiet.row)
+        return Event.objects.filter(category="billing:accounting_stuck", metadata__issuer=second.issuer.pk).count()
+    assert [silent(), silent()] == [1, 1], "and once when there is no answer for days"
     type(row).objects.filter(pk=row.pk).update(mode="live")
     run(row)
     assert len(told("billing:accounting_stopped")) == 1, "a connection that cannot be used here is left alone"

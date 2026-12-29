@@ -17,6 +17,7 @@ class AccountingConnector:
     modes = ("test",)           # the documents it may be connected for
     calls_out = True            # False when `send` reaches nobody outside
     needs_sign_in = False       # True when staff let billing in at the system itself
+    makes_customers = False     # True when it makes one for each account, see AccountingCustomer
     posts_to = ()               # the accounts and products there that staff choose
 
     def __init__(self, mode, ref="", row=None, transport=None):
@@ -43,6 +44,9 @@ class AccountingConnector:
     def customer_named(self, name):
         """The reference there of the one customer with this exact name."""
         raise AccountingRefused("Customers cannot be chosen in this accounting system")
+
+    def customer_of(self, remote_ref):
+        """The reference there of the customer that this invoice is on. None when it has none."""
 
     def _check(self, document):
         if self.calls_out and connection.in_atomic_block:

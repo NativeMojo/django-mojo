@@ -63,8 +63,13 @@ def sync_accounting(job):
         _tell_staff(row.issuer, "billing:accounting_stopped",
                     f"Nothing goes to accounting until somebody did this: {stopped}",
                     AccountingConnection.objects.filter(pk=row.pk))
-    _tell_staff(row.issuer, "billing:accounting_failed", "Documents for accounting wait for a person",
-                AccountingLink.objects.filter(connection=row, status="failed"))
+    links, since = AccountingLink.objects.filter(connection=row), dates.utcnow() - GIVE_UP
+    failed = links.filter(status="failed")
+    _tell_staff(row.issuer, "billing:accounting_failed", "Documents for accounting wait for a person", failed)
+    if not (stopped or failed.exists() or links.filter(status="sent", tried_at__gt=since).exists()):
+        _tell_staff(row.issuer, "billing:accounting_stuck",
+                    "The accounting system gives no answer, and documents have waited for 3 days",
+                    queue.waiting(row).filter(created__lte=since))
 
 
 def tax_sweep(job):

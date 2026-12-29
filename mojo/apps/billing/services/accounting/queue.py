@@ -12,11 +12,12 @@ from mojo.apps import jobs
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import AccountingCustomer, AccountingLink, BillingEvent
-from mojo.apps.billing.services import accounting, inputs, ledger
+from mojo.apps.billing.services import accounting, inputs, invoices, ledger
 from . import documents
-from .base import IMPORTED, AccountingRefused, AccountingUnavailable
+from .base import AccountingRefused, AccountingUnavailable
 
 WAIT = datetime.timedelta(minutes=10)
+IS_IMPORT = Q(kind="invoice.imported")
 MAX_SENT = 200
 
 
@@ -50,8 +51,9 @@ def publish(connection_id):
 
 
 def run(connection, connector=None):
-    """Send what waits, oldest first. A customer whose document could not go is skipped
-    from there on, because a credit note cannot arrive before its bill.
+    """Look up the imported bills, then send what waits, oldest first. A customer whose
+    document could not go is skipped from there on, because a credit note cannot arrive
+    before its bill.
 
     Returns what staff must do first when nothing can go at all, else None."""
     connector = connector or accounting.connect(connection)
@@ -61,12 +63,18 @@ def run(connection, connector=None):
         return str(err)
     except AccountingUnavailable:
         return
-    held, sent, last = set(), 0, 0
+    held, sent, last, imports = set(), 0, 0, True
     while True:
-        page = list(waiting(connection).filter(pk__gt=last).exclude(
-            account__in=held)[:documents.PAGE])
+        rows = waiting(connection).filter(pk__gt=last)
+        rows = rows.filter(IS_IMPORT) if imports else rows.exclude(IS_IMPORT)
+        page = list(rows.exclude(account__in=held)[:documents.PAGE])
         if not page:
-            return
+            if not imports:
+                return
+            imports, last = False, 0
+            if connector.makes_customers:
+                held.update(_not_known_yet(connection))
+            continue
         links = {link.event_id: link for link in AccountingLink.objects.filter(
             connection=connection, event__in=page)}
         for event, document in zip(page, documents.build(page, today=True)):
@@ -75,33 +83,49 @@ def run(connection, connector=None):
             link = links.get(event.pk)
             mine = _add_refs(connection, document) and _take(connection, event, link)
             if not mine:
-                _hold(held, event)
+                if not imports:
+                    held.add(event.account_id)
                 continue
             document.attempt = mine.retries
             try:
-                if document.kind == IMPORTED:
+                if imports:
                     remote = connector.match(document)
                 else:
                     remote = connector.find(document) if link else None
                     remote = remote or connector.send(document)
+                found = {"status": "sent", "remote_ref": remote}
             except AccountingUnavailable:
                 return
             except AccountingRefused as err:
-                _close(mine, "failed", error=str(err)[:255])
-                _hold(held, event)
+                found = {"status": "failed", "error": str(err)[:255]}
+                if not imports:         # one that is not found only holds what is about it
+                    held.add(event.account_id)
+            if imports and _undone(connection, event, mine):
                 continue
-            _close(mine, "sent", remote_ref=remote)
-            sent += 1
+            _close(mine, **found)
+            sent += found["status"] == "sent"
             if sent == MAX_SENT:
                 return
         last = page[-1].pk
 
 
-def _hold(held, event):
-    """The customer's later documents wait. An imported bill that is not found only holds
-    what is about it."""
-    if event.kind != "invoice.imported":
-        held.add(event.account_id)
+def _not_known_yet(connection):
+    """Accounts with an imported bill that was not found, so nobody knows which customer they
+    are there. Another document would make a second one."""
+    known = AccountingCustomer.objects.filter(connection=connection).values("account")
+    return waiting(connection).filter(IS_IMPORT).exclude(account__in=known).values_list(
+        "account_id", flat=True)
+
+
+def _undone(connection, event, link):
+    """An import can be undone while it is looked up. Then nothing of that stays."""
+    with transaction.atomic():
+        account = ledger.lock_account(event.account_id)
+        if waiting(connection).filter(pk=event.pk).exists():
+            return False
+        link.delete()
+        invoices.forget_customers(account)
+        return True
 
 
 def _add_refs(connection, document):
@@ -141,8 +165,8 @@ def _take(connection, event, link):
     taken = AccountingLink.objects.filter(
         Q(tried_at=None) | Q(tried_at__lt=now - WAIT), pk=link.pk, status="unknown").update(
         tried_at=now, modified=now)
-    link.tried_at = now
-    return link if taken else None
+    # Read again, because a person may have let it go again since the page was read
+    return AccountingLink.objects.get(pk=link.pk) if taken else None
 
 
 def _close(link, status, **values):
@@ -196,18 +220,31 @@ def set_customer(link, name, request=None, transport=None):
     publish(link.connection_id)
 
 
-def booked(link, remote_ref="", request=None):
+def booked(link, remote_ref="", request=None, transport=None):
     """A person entered a refused document there, so what comes after it can go. Without its
-    reference there, nothing is linked to it later."""
+    reference there, nothing is linked to it later. That of an invoice also says which
+    customer the account is."""
     if not isinstance(remote_ref, str) or len(remote_ref) > 255:
         raise BillingError("invalid_field", "remote_ref must be text of at most 255 characters")
+    event, remote_ref, customer = link.event, remote_ref.strip(), None
+    if remote_ref and event.kind in documents.BILLED:
+        with accounting.asking("invalid_field"):
+            customer = accounting.connect(link.connection, transport).customer_of(remote_ref)
     now = dates.utcnow()
-    with transaction.atomic():
-        if not AccountingLink.objects.filter(pk=link.pk, status="failed").update(
-                status="sent", remote_ref=remote_ref.strip(), error="", tried_at=now, modified=now):
-            raise BillingError("wrong_state", "Only a failed document can be entered by hand")
-        ledger.record(request, issuer_id=link.event.issuer_id, account=link.event.account,
-                      kind="accounting.booked",
-                      data={"accounting": link.connection_id, "document": link.event.uuid,
-                            "remote_ref": remote_ref.strip()})
+    try:
+        with transaction.atomic():
+            if not AccountingLink.objects.filter(pk=link.pk, status="failed").update(
+                    status="sent", remote_ref=remote_ref, error="", tried_at=now, modified=now):
+                raise BillingError("wrong_state", "Only a failed document can be entered by hand")
+            if customer:
+                known, _ = AccountingCustomer.objects.get_or_create(
+                    connection=link.connection, account=event.account, defaults={"remote_ref": customer})
+                if known.remote_ref != customer:
+                    raise BillingError("wrong_state", "This invoice is on another customer there")
+            ledger.record(request, issuer_id=event.issuer_id, account=event.account,
+                          kind="accounting.booked",
+                          data={"accounting": link.connection_id, "document": event.uuid,
+                                "remote_ref": remote_ref})
+    except IntegrityError:
+        raise BillingError("already_exists", "Another account of billing is this customer") from None
     publish(link.connection_id)
