@@ -148,6 +148,8 @@ const menu = adminSectionsMenu(sections, { mount: '/system', grouped: true });
 
 `admin-billing.md` has the rest, and how to give the pages to one business only.
 
+**Keep a way into Setup.** Only `BILLING_ADMIN_SECTION` has it. `billingPortalPages`, the pages for one business, leaves it out. A project with only those has no screen for the company's details or the live keys, and needs the REST API for them.
+
 **Who sees what.** Customers get these on their own group, never `view_billing`, which shows staff notes:
 
 | Permission | Lets a customer |
