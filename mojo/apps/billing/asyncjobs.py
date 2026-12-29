@@ -5,10 +5,10 @@ from mojo.apps import jobs
 from mojo.apps.incident import report_event_suppressed
 from mojo.helpers import dates
 from mojo.apps.billing.models import (
-    AccountingConnection, BillingEvent, BillingProvider, Invoice, IssuerProfile, ProviderEvent,
-    Refund, TaxRecord)
+    AccountingConnection, AccountingLink, BillingEvent, BillingProvider, Invoice, IssuerProfile,
+    ProviderEvent, Refund, TaxRecord)
 from mojo.apps.billing.services import (
-    attempts, events, reconcile, recurring, refunds, renewals, tax_records, taxes, webhooks)
+    accounting, attempts, events, reconcile, recurring, refunds, renewals, tax_records, taxes, webhooks)
 from mojo.apps.billing.services.accounting import queue
 
 WAIT = datetime.timedelta(minutes=5)
@@ -56,8 +56,15 @@ def run_account(job):
 
 def sync_accounting(job):
     row = AccountingConnection.objects.filter(pk=job.payload["connection"], is_active=True).first()
-    if row is not None:
-        queue.run(row)
+    if row is None or not accounting.is_on(row):
+        return
+    stopped = queue.run(row)
+    if stopped:
+        _tell_staff(row.issuer, "billing:accounting_stopped",
+                    f"Nothing goes to accounting until somebody did this: {stopped}",
+                    AccountingConnection.objects.filter(pk=row.pk))
+    _tell_staff(row.issuer, "billing:accounting_failed", "Documents for accounting wait for a person",
+                AccountingLink.objects.filter(connection=row, status="failed"))
 
 
 def tax_sweep(job):

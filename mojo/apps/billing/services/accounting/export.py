@@ -55,8 +55,8 @@ class CsvExport(AccountingConnector):
                   "discounts": "; ".join(line.discounts)}
         return [_cell(name, values[name], document.currency) for name in COLUMNS]
 
-    def find(self, reference):
-        return reference if reference in self.rows else None
+    def find(self, document):
+        return document.reference if document.reference in self.rows else None
 
     def text(self):
         out = io.StringIO()

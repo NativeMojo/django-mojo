@@ -62,9 +62,18 @@ class Books:
 
 
 class FakeConnector(AccountingConnector):
+    posts_to = ("bank", "clearing")
+
     def __init__(self, **values):
         super().__init__(**values)
         self.books = Books(self.ref)
+
+    def choices(self):
+        rows = [{"id": "1", "name": "Checking"}, {"id": "2", "name": "Savings"}]
+        return {name: rows for name in self.posts_to}
+
+    def customer_named(self, name):
+        return f"fcus_{name}"
 
     def _call(self, name):
         self.books.note_call(name)
@@ -91,10 +100,10 @@ class FakeConnector(AccountingConnector):
             raise AccountingUnavailable()
         return self._ref(document.reference)
 
-    def find(self, reference):
+    def find(self, document):
         self.books.note_call("find")
-        found = self.books.redis.hexists(f"{self.books.key}:documents", reference)
-        return self._ref(reference) if found else None
+        found = self.books.redis.hexists(f"{self.books.key}:documents", document.reference)
+        return self._ref(document.reference) if found else None
 
     def _ref(self, reference):
         return f"fdoc_{reference}"

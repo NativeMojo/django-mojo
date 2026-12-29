@@ -81,10 +81,11 @@ def actor_of(request):
     return actor
 
 
-def record(request, **values):
+def record(request, user=None, **values):
     """Write one audit event. When the project listens for its kind, a job that
-    starts only if this is committed sends it."""
-    event = BillingEvent(user=_resolve_stamp_actor(request), actor=actor_of(request), **values)
+    starts only if this is committed sends it. `user` is who began it, when the request
+    itself says nothing of that."""
+    event = BillingEvent(user=user or _resolve_stamp_actor(request), actor=actor_of(request), **values)
     inputs.clean(event)
     if not events.has_handler(event.kind):
         event.sent_at = dates.utcnow()

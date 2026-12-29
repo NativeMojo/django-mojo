@@ -376,9 +376,9 @@ def check_find(driver, w):
     account = w.account(mode="test")
     w.issued(account)
     document = _built(account, "invoice")
-    assert driver.connector.find(document.reference) is None, "it is not there yet"
+    assert driver.connector.find(document) is None, "it is not there yet"
     remote = driver.connector.send(document)
-    assert driver.connector.find(document.reference) == remote, "found by our own reference"
+    assert driver.connector.find(document) == remote, "found by our own reference"
 
 
 def check_mode(driver, w):

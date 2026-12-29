@@ -28,7 +28,8 @@ def reset(name):
     """Delete a test's rows. Every link is PROTECT, so the order matters."""
     from mojo.apps.account.models import Group, User
     from mojo.apps.billing.models import (
-        AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
+        AccountingConnection, AccountingCustomer, AccountingLink, ApprovalRequest, AutopayConsent,
+        BillingAccount, BillingEvent,
         BillingProvider, CreditNote, CreditNoteLine, CreditRefund, Discount, Dispute, GuestLink, Invoice, InvoiceLine,
         IssuerProfile, Notice, NumberSequence, Payment, PaymentAllocation, PaymentAttempt, PaymentMethod,
         Payout, PayoutItem, PendingItem, Plan, PlanPrice, ProviderCustomer, ProviderEvent, Refund,
@@ -39,6 +40,7 @@ def reset(name):
     TaxExemption.objects.filter(account__in=accounts).delete()
     Notice.objects.filter(account__in=accounts).delete()
     AccountingLink.objects.filter(connection__issuer__in=issuers).delete()
+    AccountingCustomer.objects.filter(connection__issuer__in=issuers).delete()
     BillingEvent.objects.filter(issuer__in=issuers).delete()
     ApprovalRequest.objects.filter(issuer__in=issuers).delete()
     PendingItem.objects.filter(account__in=accounts).delete()

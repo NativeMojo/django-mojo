@@ -21,7 +21,7 @@ EDITABLE = {
     "Subscription": {"reference", "detail"},
     "Invoice": {"reference", "po_number", "customer_note", "internal_notes",
                 "payment_instructions"},
-    "AccountingConnection": {"starts_on", "is_active"},
+    "AccountingConnection": {"starts_on", "is_active", "posts_to"},
     "TaxExemption": {"reason", "certificate_number", "certificate_file", "starts_on",
                      "expires_on", "is_active"},
 }

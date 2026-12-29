@@ -1,12 +1,12 @@
 from django.db.models import BigIntegerField
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponseRedirect
 
 import mojo.decorators as md
 from mojo.apps.billing.errors import BillingError, billing_errors
 from mojo.apps.billing.models import AccountingConnection, AccountingLink, IssuerProfile
 from mojo.apps.billing.models.revisioned import MODES
-from mojo.apps.billing.services import accounts, inputs
-from mojo.apps.billing.services.accounting import documents, export
+from mojo.apps.billing.services import accounting, accounts, inputs
+from mojo.apps.billing.services.accounting import documents, export, quickbooks_sign_in
 
 
 @md.URL('accounting')
@@ -23,6 +23,27 @@ def on_accounting(request, pk=None):
 @billing_errors
 def on_accounting_link(request, pk=None):
     return AccountingLink.on_rest_request(request, pk)
+
+
+@md.GET('accounting/callback')
+@md.handles_invalid_group
+@md.public_endpoint("QuickBooks sends staff back here. The one-time state says for which connection")
+@md.strict_rate_limit("billing_accounting_callback", ip_limit=30, include_request_in_incident=False)
+@billing_errors
+def on_accounting_callback(request):
+    """It goes on to the page they came from, so that no code stays in the address bar."""
+    data = request.DATA
+    url = quickbooks_sign_in.finish(data.get("state"), data.get("code"), data.get("realmId"))
+    return HttpResponseRedirect(url, headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
+
+
+@md.GET('accounting/choices')
+@md.requires_global_perms("configure_billing")
+@billing_errors
+def on_accounting_choices(request):
+    """The accounts and products that each name in `posts_to` may be."""
+    row = AccountingConnection.get_instance_or_404(inputs.pk(request.DATA.get("connection"), "connection"))
+    return {"status": True, "data": accounting.choices(row)}
 
 
 def _books(request):

@@ -5,13 +5,14 @@ later catches up. A link is saved before anyone is called, and it is what makes 
 """
 import datetime
 
-from django.db.models import Count, Exists, OuterRef, Q, Subquery
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Exists, F, OuterRef, Q, Subquery
 
 from mojo.apps import jobs
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import AccountingLink, BillingEvent
-from mojo.apps.billing.services import accounting
+from mojo.apps.billing.models import AccountingCustomer, AccountingLink, BillingEvent
+from mojo.apps.billing.services import accounting, inputs, ledger
 from . import documents
 from .base import IMPORTED, AccountingRefused, AccountingUnavailable
 
@@ -50,8 +51,16 @@ def publish(connection_id):
 
 def run(connection, connector=None):
     """Send what waits, oldest first. A customer whose document could not go is skipped
-    from there on, because a credit note cannot arrive before its bill."""
+    from there on, because a credit note cannot arrive before its bill.
+
+    Returns what staff must do first when nothing can go at all, else None."""
     connector = connector or accounting.connect(connection)
+    try:
+        connector.open()
+    except AccountingRefused as err:
+        return str(err)
+    except AccountingUnavailable:
+        return
     held, sent, last = set(), 0, 0
     while True:
         page = list(waiting(connection).filter(pk__gt=last).exclude(
@@ -68,11 +77,12 @@ def run(connection, connector=None):
             if not mine:
                 _hold(held, event)
                 continue
+            document.attempt = mine.retries
             try:
                 if document.kind == IMPORTED:
                     remote = connector.match(document)
                 else:
-                    remote = connector.find(document.reference) if link else None
+                    remote = connector.find(document) if link else None
                     remote = remote or connector.send(document)
             except AccountingUnavailable:
                 return
@@ -142,9 +152,62 @@ def _close(link, status, **values):
         status=status, tried_at=now, modified=now, **values)
 
 
+def _again(rows):
+    """Let refused documents go again, and say how many. The run looks each up there first.
+    `retries` rises, because an accounting system can repeat its old answer to the same call."""
+    return rows.filter(status="failed").update(
+        status="unknown", tried_at=None, error="", retries=F("retries") + 1, modified=dates.utcnow())
+
+
 def retry(link):
-    """Let a refused document go again. The run looks it up there first."""
-    if not AccountingLink.objects.filter(pk=link.pk, status="failed").update(
-            status="unknown", tried_at=None, error="", modified=dates.utcnow()):
+    if not _again(AccountingLink.objects.filter(pk=link.pk)):
         raise BillingError("wrong_state", "Only a failed document can be tried again")
+    publish(link.connection_id)
+
+
+def retry_all(link):
+    """Every refused document of the connection, for example after a product was made there."""
+    if not _again(AccountingLink.objects.filter(connection=link.connection_id)):
+        raise BillingError("wrong_state", "No document of this connection has failed")
+    publish(link.connection_id)
+
+
+def set_customer(link, name, request=None, transport=None):
+    """Say which customer there this account is. What was sent already is not moved."""
+    account, name = link.event.account, inputs.text(name, "name").strip()
+    if account is None:
+        raise BillingError("wrong_state", "This document has no customer")
+    with accounting.asking("invalid_field"):
+        remote_ref = accounting.connect(link.connection, transport).customer_named(name)
+    try:
+        with transaction.atomic():
+            ledger.lock_account(account.pk)
+            mine = AccountingLink.objects.filter(connection=link.connection_id, event__account=account)
+            if mine.filter(status="unknown").exclude(tried_at=None).exists():
+                raise BillingError("wrong_state", "A document of this customer has no answer yet")
+            AccountingCustomer.objects.update_or_create(
+                connection=link.connection, account=account, defaults={"remote_ref": remote_ref})
+            _again(mine)
+            ledger.record(request, issuer_id=account.issuer_id, account=account,
+                          kind="accounting.customer_set",
+                          data={"accounting": link.connection_id, "remote_ref": remote_ref})
+    except IntegrityError:
+        raise BillingError("already_exists", "Another account of billing is this customer") from None
+    publish(link.connection_id)
+
+
+def booked(link, remote_ref="", request=None):
+    """A person entered a refused document there, so what comes after it can go. Without its
+    reference there, nothing is linked to it later."""
+    if not isinstance(remote_ref, str) or len(remote_ref) > 255:
+        raise BillingError("invalid_field", "remote_ref must be text of at most 255 characters")
+    now = dates.utcnow()
+    with transaction.atomic():
+        if not AccountingLink.objects.filter(pk=link.pk, status="failed").update(
+                status="sent", remote_ref=remote_ref.strip(), error="", tried_at=now, modified=now):
+            raise BillingError("wrong_state", "Only a failed document can be entered by hand")
+        ledger.record(request, issuer_id=link.event.issuer_id, account=link.event.account,
+                      kind="accounting.booked",
+                      data={"accounting": link.connection_id, "document": link.event.uuid,
+                            "remote_ref": remote_ref.strip()})
     publish(link.connection_id)

@@ -7,7 +7,8 @@ from objict import objict
 from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import AccountingLink, Dispute, Invoice, Payment, PaymentAllocation
+from mojo.apps.billing.models import (
+    AccountingCustomer, AccountingLink, Dispute, Invoice, Payment, PaymentAllocation)
 from mojo.apps.billing.services import (
     attempts, autopay, changes, documents, drafts, inputs, ledger, pricing, replacements, schedule,
     taxes)
@@ -172,6 +173,15 @@ def import_issued(account, number=None, issued_on=None, due_on=None, lines=None,
     return row
 
 
+def _forget_customers(account):
+    """An import told accounting which customer this account is there. When it was a mistake that
+    goes too, unless something else of the account is there."""
+    sent = AccountingLink.objects.filter(
+        connection=OuterRef("connection"), event__account=account, status__in=("sent", "unknown")).exclude(
+        event__kind="invoice.imported", event__invoice__number=None)
+    AccountingCustomer.objects.filter(~Exists(sent), account=account).delete()
+
+
 @transaction.atomic
 def undo_import(invoice, reason=None, key=None, expected_revision=None, request=None):
     """The import was a mistake. The invoice is void and its number is free, so the right one
@@ -197,6 +207,7 @@ def undo_import(invoice, reason=None, key=None, expected_revision=None, request=
     AccountingLink.objects.filter(
         event__invoice=row, event__kind="invoice.imported").exclude(status="sent").delete()
     ledger.recount_invoice(row)
+    _forget_customers(account)
     ledger.recount_account(account)
     ledger.finish(account, "invoice.import_undone", fingerprint, key, request, reason=reason,
                   invoice=row, number=number, total_amount=row.total_amount)

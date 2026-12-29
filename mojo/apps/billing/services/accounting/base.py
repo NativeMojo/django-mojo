@@ -14,11 +14,35 @@ class AccountingRefused(Exception):
 
 
 class AccountingConnector:
+    modes = ("test",)           # the documents it may be connected for
     calls_out = True            # False when `send` reaches nobody outside
+    needs_sign_in = False       # True when staff let billing in at the system itself
+    posts_to = ()               # the accounts and products there that staff choose
 
-    def __init__(self, mode, ref=""):
+    def __init__(self, mode, ref="", row=None, transport=None):
+        """`row` is the AccountingConnection. `transport` is for tests, and is called like
+        `requests.request`."""
         self.mode = mode
         self.ref = ref
+        self.row = row
+        self.transport = transport
+
+    def missing(self):
+        """What staff still have to do before anything can be sent, one text each. It calls
+        nobody."""
+        return []
+
+    def open(self):
+        """Called before a run. AccountingRefused when nothing can go until staff did something,
+        AccountingUnavailable when there is no answer. No document is marked for either."""
+
+    def choices(self):
+        """For each name in `posts_to`, a list of {id, name}."""
+        return {}
+
+    def customer_named(self, name):
+        """The reference there of the one customer with this exact name."""
+        raise AccountingRefused("Customers cannot be chosen in this accounting system")
 
     def _check(self, document):
         if self.calls_out and connection.in_atomic_block:
@@ -49,6 +73,6 @@ class AccountingConnector:
     def _send(self, document):
         raise NotImplementedError
 
-    def find(self, reference):
-        """The reference there of the document with our `reference`, or None."""
+    def find(self, document):
+        """The reference there of the record with this document's `reference`, or None."""
         raise NotImplementedError
