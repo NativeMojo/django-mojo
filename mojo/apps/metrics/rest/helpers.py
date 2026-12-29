@@ -1,7 +1,9 @@
 from mojo.apps import metrics
 from mojo.apps.metrics import utils
+from mojo.helpers import declared_defaults
 from mojo.helpers.settings import settings
-from mojo.helpers.request import identity_allows_group, is_override_user_session, is_request_user
+from mojo.helpers.request import (
+    identity_allows_group, is_override_user_session, is_request_user, restricted_identity)
 from objict import nobjict
 import mojo.errors
 
@@ -60,6 +62,17 @@ def _merge_roles(permission, extra_roles):
             continue
         merged.append(role)
     return merged
+
+
+def _outside_tenant_bound(request, account):
+    """True when a group-confined credential asks for a platform-wide account.
+
+    The tenant bound for a custom account: an app that declares its account
+    ``platform_only`` says it counts every tenant, so no single group's
+    credential may read it, whatever permissions that credential holds.
+    """
+    declared = declared_defaults.get("metrics.view_perms", account)
+    return bool(declared and declared.platform_only and restricted_identity(request))
 
 
 def _check_group_account_permission(request, account, permission, extra_roles=None):
@@ -133,6 +146,8 @@ def check_view_permissions(request, account="public"):
         if not perms:
             raise mojo.errors.PermissionDeniedException()
         if perms != "public":
+            if _outside_tenant_bound(request, account):
+                raise mojo.errors.PermissionDeniedException()
             if not request.user.is_authenticated or not _global_perm(request, perms):
                 raise mojo.errors.PermissionDeniedException()
     else:

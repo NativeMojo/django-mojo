@@ -50,18 +50,25 @@ def _mk_user(tag, *perms, **kw):
 
 @th.django_unit_setup()
 def setup_declared_view_perms(opts):
-    from mojo.apps.account.models import User
+    from mojo.apps.account.models import ApiKey, Group, User
 
     _clear_stored()
     _clear_stored(CUSTOM)
 
     User.objects.filter(username__startswith="t7209_").delete()
+    Group.objects.filter(name__startswith="t7209_").delete()
     opts.viewer = _mk_user("viewer", "view_security").email
     opts.security = _mk_user("security", "security").email
     opts.metrics_only = _mk_user("metrics", "view_metrics").email
     opts.plain = _mk_user("plain").email
     opts.admin = _mk_user("admin", "manage_metrics").email
     opts.superuser = _mk_user("super", is_superuser=True).email
+
+    group = Group.objects.create(name=f"t7209_{_uuid.uuid4().hex[:6]}", kind="organization")
+    key = ApiKey(group=group, name="t7209_key",
+                 permissions={"view_security": True, "view_metrics": True})
+    opts.key_token = key.generate_token()
+    key.save()
 
 
 def _login(opts, email):
@@ -71,6 +78,18 @@ def _login(opts, email):
 
 def _fetch_status(opts, email):
     _login(opts, email)
+    try:
+        return opts.client.get("/api/metrics/fetch",
+                               params=dict(account=ACCOUNT, slugs=SLUG)).status_code
+    finally:
+        opts.client.logout()
+
+
+def _key_fetch_status(opts):
+    opts.client.logout()
+    opts.client.bearer = "apikey"
+    opts.client.access_token = opts.key_token
+    opts.client.is_authenticated = True
     try:
         return opts.client.get("/api/metrics/fetch",
                                params=dict(account=ACCOUNT, slugs=SLUG)).status_code
@@ -183,6 +202,20 @@ def test_permissions_list_includes_declared(opts):
     nulls = [row for row in data["data"]
              if row["view_permissions"] is None or row["write_permissions"] is None]
     assert not nulls, f"the list must never report null permissions, got {nulls}"
+
+
+@th.django_unit_test("7209: a group's API key cannot read the platform-wide incident account")
+def test_group_key_refused(opts):
+    from mojo.apps import metrics
+    _clear_stored()
+    try:
+        status = _key_fetch_status(opts)
+        assert status == 403, f"a group key must not read platform-wide counts by default, got {status}"
+        metrics.set_view_perms(ACCOUNT, "view_metrics")
+        status = _key_fetch_status(opts)
+        assert status == 403, f"a stored permission must not lift the group limit, got {status}"
+    finally:
+        _clear_stored()
 
 
 @th.django_unit_test("7209 guard: clearing an undeclared account still deletes its permission")

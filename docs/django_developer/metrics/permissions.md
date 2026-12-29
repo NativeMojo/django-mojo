@@ -167,6 +167,11 @@ so existing deployments get it on upgrade.
 - Declaring the same default twice is a no-op. A different value for the same
   account raises `ImproperlyConfigured`.
 - There are no write defaults. Write permission stays unset until stored.
+- **A group's credential is refused.** By default a declared account counts
+  every tenant (`platform_only=True`), so a group API key or group token cannot
+  read it, whatever permissions it holds and whether the value is stored or
+  default. Only `"public"` opens it to them. A person's own session is
+  unaffected. Pass `platform_only=False` for an account that is safe to share.
 
 The framework declares one: the `incident` account is readable by holders of
 `view_security` or `security`, the same permissions that read incidents. The
