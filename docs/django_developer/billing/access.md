@@ -104,7 +104,7 @@ def on_payment(request, pk=None):
 
 There is no endpoint for totals. The standard lists add up: `GET /api/billing/invoice?_mode=...`, see the [REST API](../../web_developer/billing/README.md#totals). It covers only what the caller can read.
 
-`accounting/export`, `accounting/summary` and `accounting/missing` are not records either. They cover the whole business, so they need `view_billing` or `manage_billing` globally (`@md.requires_global_perms`). A group's staff and its key use the ordinary lists and their downloads. The books of an issuer that is switched off can still be read.
+`accounting/export`, `accounting/summary` and `accounting/missing` are not records either. They cover the whole business, so they need `view_billing` or `manage_billing` globally (`@md.requires_global_perms`). A group's staff and its key use the ordinary lists and their downloads. The books of an issuer that is switched off can still be read. `accounting/choices` asks the accounting system what staff can choose, and needs `configure_billing` globally.
 
 ### Fields
 
@@ -124,7 +124,7 @@ There is no endpoint for totals. The standard lists add up: `GET /api/billing/in
 - **An action** goes alone. Fields beside it, or a second action, are refused, because the framework saves fields before it runs the action.
 - Otherwise edits behave as everywhere in django-mojo: a blocked or unknown field is ignored, and an edit that changes nothing saves nothing.
 - An invoice can be edited only while it is a draft. Once issued, no field can change.
-- On a provider only `is_active` can be edited, and on an accounting connection also `starts_on`. Attempts, saved methods, refunds, disputes, payouts and provider events cannot be edited at all.
+- On a provider only `is_active` can be edited, and on an accounting connection also `starts_on` and `posts_to`. Attempts, saved methods, refunds, disputes, payouts and provider events cannot be edited at all.
 
 **A create** of an account, subscription, invoice, payment, discount or waiting charge goes through the billing calls, not a plain save, so the model overrides `create_from_request`. The framework's first check only knows the group in the request. `inputs.account(request, cls)` finds the account and checks the real one with an unsaved row:
 
@@ -139,7 +139,7 @@ A key names a shipping option or a plan by its `slug`, because it cannot list th
 
 ### Actions and who may run them
 
-`SAVE_PERMS` opens the door to the record's actions. Most records need one permission for all of their actions, so nothing more is checked: `manage_billing` for an account, a plan, a subscription, a discount, a waiting charge, a tax record and an accounting link, `record_payments` for a dispute, `approve_money` for an approval request, and `configure_billing` for a provider. An invoice needs `manage_billing` too, and its action `credit_refund` also checks `REFUND_PERMS`, because it sends money. `issue` with `waive` also checks `GOODWILL_PERMS`, because it gives credit nobody paid for.
+`SAVE_PERMS` opens the door to the record's actions. Most records need one permission for all of their actions, so nothing more is checked: `manage_billing` for an account, a plan, a subscription, a discount, a waiting charge, a tax record and an accounting link, `record_payments` for a dispute, `approve_money` for an approval request, and `configure_billing` for a provider and an accounting connection. An invoice needs `manage_billing` too, and its action `credit_refund` also checks `REFUND_PERMS`, because it sends money. `issue` with `waive` also checks `GOODWILL_PERMS`, because it gives credit nobody paid for.
 
 When an action needs a different permission, `SAVE_PERMS` lists every permission any action needs, and each action then checks its own. A payment does:
 
@@ -165,11 +165,11 @@ class Payment(Revisioned, MojoModel):
 - No record has this yet: where `SAVE_PERMS` is wider than the permission to edit a field, that edit also needs its own `EDIT_PERMS` check.
 - An action may return nothing when everyone who can run it can also read the record. The framework then sends the record, so the action calls `self.refresh_from_db()` first. Otherwise it returns the full reply itself, `{"status": True, "data": {...}}`, with a small result instead of the record. Today four do that: `rebill` and `replace` return the new draft, `create_link` the link, and `credit_refund` the new record.
 - No action shares a name with an entry in `NO_SAVE_FIELDS`. The framework skips blocked names first, so the action would silently do nothing. A test checks this. For the same reason `Refund.payment` uses the related name `refunds`, which leaves `refund` free for the action.
-- `idempotency_key` and `expected_revision` go inside the action's value. `set_keys` takes them too, but a repeat is refused with `record_changed`, not answered from the first. `retry` on an accounting link or a tax record takes neither: a repeat finds it no longer `failed`. Nor does `calculate_tax`, which does nothing when the tax is ready.
+- `idempotency_key` and `expected_revision` go inside the action's value. `set_keys` takes them too, but a repeat is refused with `record_changed`, not answered from the first. `retry` on a tax record and the actions on an accounting link take neither: a repeat finds it no longer `failed`, or says the same again. Nor does `connect` on an accounting connection, which saves nothing. Nor does `calculate_tax`, which does nothing when the tax is ready.
 
 ### Recent login
 
-Recording, returning or refunding a payment, goodwill, a difference that is waived and a credit with its refund included, saying which payment a returned bank transfer had paid, approving or rejecting a request, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask for a login within the last 15 minutes. So do saving, choosing and removing a payment method on the customer pages, turning autopay on or changing its limit, and ending a subscription there. Paying an invoice, using credit, approving a charge and turning autopay off do not. Nothing may be in the way of a customer who wants autopay to stop. Later, so do the other `configure_billing` changes. This uses the framework's own step-up check, `fresh_auth.require_fresh(request, 900)`, after the permission check. API keys pass it, and a project can switch it off, both as the framework already works.
+Recording, returning or refunding a payment, goodwill, a difference that is waived and a credit with its refund included, saying which payment a returned bank transfer had paid, approving or rejecting a request, creating, changing or connecting an issuer, a provider or an accounting connection, and setting a provider's keys ask for a login within the last 15 minutes. So do saving, choosing and removing a payment method on the customer pages, turning autopay on or changing its limit, and ending a subscription there. Paying an invoice, using credit, approving a charge and turning autopay off do not. Nothing may be in the way of a customer who wants autopay to stop. Later, so do the other `configure_billing` changes. This uses the framework's own step-up check, `fresh_auth.require_fresh(request, 900)`, after the permission check. API keys pass it, and a project can switch it off, both as the framework already works.
 
 ### Second approval
 
@@ -220,7 +220,8 @@ Standard refusals from the framework are unchanged: `error` and `code`, where `c
 | Provider webhooks | There is no signed-in caller, and the signature is on the raw body |
 | [Pay-by-link](#pay-by-link) | There is no signed-in caller |
 | Printing from the customer pages | The answer is a link, not a record |
-| `preview`, `options` and the three `accounting/` reads | They save nothing and have no record |
+| `preview`, `options` and the four `accounting/` reads | They save nothing and have no record |
+| `accounting/callback` | There is no signed-in caller. QuickBooks sends staff there after they signed in. |
 | `invoice/import` | It makes an invoice that is issued, with fields that no other invoice may set |
 | The bank details for a transfer | They are read from the provider and never stored, so that no graph, list or export can show them |
 | Autopay, approving a charge, and changing or ending a plan on the customer pages | They are the customer's own decisions. Staff can only stop autopay, and have records of their own for the rest. |
@@ -316,10 +317,13 @@ How it works is in [providers.md](providers.md).
 
 ## Accounting connection
 
-An accounting connection and its links need a global permission. Test documents never reach a live connection: see [Test and live never mix](accounting.md#test-and-live-never-mix). The rest of this section is later, #14839.
+An accounting connection and its links need a global permission. Test documents never reach a live connection: see [Test and live never mix](accounting.md#test-and-live-never-mix).
 
-- Connecting QuickBooks uses a one-time `state` tied to the staff person's session and issuer, and an exact return address. The company name is shown for confirmation before anything is sent.
-- Connecting a different company later is refused while earlier links exist.
+- Connecting [QuickBooks](accounting.md#connect-a-company) uses a one-time `state` that lasts an hour. It says which connection, who began it and which page to go back to. The callback trusts nothing else. It is not tied to a session, because somebody else may have the QuickBooks login. So send the address only to a person who should connect their company here.
+- A new connection is off. Staff see the company's name before they choose its accounts and switch it on.
+- Another company is refused once anything was sent, and so is a company that has another connection.
+- The tokens are stored encrypted. No graph, event, log or error has them. The app's own keys are in the settings file only.
+- Making a connection, choosing its accounts and connecting need `configure_billing`, global, and a recent login. What to do about a refused document needs `manage_billing`, global. Group staff and group keys reach neither.
 - Sync is one way. Nothing read from QuickBooks can change an invoice, payment or permission.
 
 ## Security review
@@ -440,6 +444,6 @@ The review above covers the earlier version of those parts.
 | Before | Now |
 |---|---|
 | A connection of kind `export` | The spreadsheet needs no connection |
-| Actions to connect and disconnect | A plain record with `is_active` |
+| An action to disconnect | A plain record with `is_active` |
 | A stored queue with `queued` rows | What waits is worked out from the events. A link exists only for what was tried. |
-| A document waits until its lines have a code | It goes with an empty one, and staff see the lines in a list. Holding it is #14839, with a way to fill the code in. |
+| A document waits until its lines have a code | It goes with an empty one, and staff see the lines in a list. In QuickBooks they are booked on one chosen product. |

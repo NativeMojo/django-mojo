@@ -498,7 +498,7 @@ It is issued and owed at once. It can be paid, credited, written off and [update
 - **The number comes in once.** A number that the issuer has already, imported or its own, is refused with `already_exists`. The issuer's own numbers go on where they were, and pass over an imported one.
 - `shipping` is the `name` and `amount` that were billed, with an optional `accounting_code`. It is no shipping option.
 - **Nobody is told.** There is no email, and [no reminder](#reminders) ever, however late it is. Staff can email it with the action `send`. Autopay does not charge it. The event is `invoice.imported`, never `invoice.issued`.
-- **It is all still owed.** Import what nothing was paid on. A payment recorded here emails a receipt and goes to accounting, so a part that was paid before would be booked twice.
+- **It is all still owed.** Import what nothing was paid on. A payment recorded here emails a receipt and goes to accounting, so a part that was paid before would be booked twice. When it was paid in full, import it and record the payment with its real day, before the first day (`starts_on`) of the [accounting connection](accounting.md#a-connection). A payment entered before that day is never sent.
 - **Accounting has it already**, so it is [looked up there and never sent](accounting.md#an-imported-invoice). Payments and credit notes after it go there as usual.
 - **The customer does not owe it any more:** [credit](records.md#credit-notes) it, so that accounting hears of it. `void` is refused.
 - **The import was a mistake,** such as a wrong number or customer: `undo_import`. The invoice is then `void`, its number is free, and the right one can be imported. The customer no longer sees the wrong one. Nothing changes in the accounting system. Refused when it has a credit note.
@@ -1024,7 +1024,8 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 | `issuer.created`, `issuer.updated`, `shipping_option.created`, `shipping_option.updated` | No account |
 | `provider.created`, `provider.updated`, `provider.keys_set` | No account. `data.provider` is its id. Never holds a key. |
 | `plan.created`, `plan.updated`, `plan.price_added` | No account. `data.plan` is its id. |
-| `accounting.created`, `accounting.updated` | No account. `data.accounting` is the id of the [connection](accounting.md#a-connection). Sending a document sends no event. |
+| `accounting.created`, `accounting.updated`, `accounting.connected` | No account. `data.accounting` is the id of the [connection](accounting.md#a-connection), and `data.company_name` who it was connected to. Sending a document sends no event. |
+| `accounting.customer_set`, `accounting.booked` | Staff said [which customer an account is there, or that they entered a document by hand](accounting.md#how-a-document-is-sent-once). `data.remote_ref` is what it is there. |
 | `subscription.created`, `subscription.updated` | `data.subscription` is its id |
 | `subscription.started` | **Service may start.** Its first day has come, or its first invoice is paid. |
 | `subscription.end_set`, `subscription.end_cleared` | An end was set or moved, or taken back. `data.ends_on` is the first day without service. |

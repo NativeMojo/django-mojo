@@ -416,17 +416,21 @@ The money is off the payment in every status but `failed`.
 - `posted_at` is when it counts: the moment of issue for a sale, what the service answered for a reversal, and empty until then.
 - `remote_ref` is what the service calls it.
 
-**AccountingConnection**, an issuer's books in one [accounting system](accounting.md#a-connection): `issuer`, `kind` (today only `fake`, for tests), `mode`, `starts_on`, `is_active`, `revision`.
+**AccountingConnection**, an issuer's books in one [accounting system](accounting.md#a-connection): `issuer`, `kind` (`quickbooks`, or `fake` for tests), `mode`, `starts_on`, `is_active`, `company_ref`, `company_name`, `posts_to`, `revision`, and the secrets `access_token`, `refresh_token` and `expires_at`.
 
-- One for each issuer, `kind` and `mode`, also while it is off. Only `starts_on` and `is_active` can be edited.
-- Later, #14839: `company_ref`, `company_name`, `tax_mode`, `clearing_account`, `fee_account`, `default_income_account`, `code_map`, `closed_through`, `connected_by`, and the secrets `access_token` and `refresh_token`.
+- One for each issuer, `kind` and `mode`, also while it is off. Only `starts_on`, `is_active` and `posts_to` can be edited.
+- `company_ref` and `company_name` are the company that staff signed in to. No two connections of one `kind` and `mode` have the same.
+- `posts_to` has the ids of the [accounts and products](accounting.md#connect-a-company) that staff chose there.
+- A new token does not raise the `revision`.
 
-**AccountingLink**, one document at one connection: `connection`, `event`, `status` (`unknown`, `sent`, `failed`), `remote_ref`, `error`, `tried_at`.
+**AccountingCustomer**, what an accounting system calls an account: `connection`, `account`, `remote_ref`. One for each account, and never two accounts for one customer. It has no REST access.
+
+**AccountingLink**, one document at one connection: `connection`, `event`, `status` (`unknown`, `sent`, `failed`), `remote_ref`, `error`, `tried_at`, `retries`.
 
 - One for each connection and event. That is what [sends a document once](accounting.md#how-a-document-is-sent-once).
 - `unknown` is being sent, or had no answer. `failed` was refused and waits for a person. A document without a link was never tried.
 - `tried_at` is the last try, and for `sent` when it was sent.
 - An [imported invoice](accounting.md#an-imported-invoice) is never sent. Its link is `sent` once the invoice was found there, and `remote_ref` is that one.
-- Later, #14839: the status `needs_review`.
+- `retries` is how often a person let it go again.
 
 **RevenueRelease** (Later, #14840): `invoice_line`, `month`, `amount`, `direction` (`release`, `reverse`), `credit_note`, `status` (`pending`, `sent`), `link`. Unique on line, month, direction and credit note, with an empty credit note counting as a value. With it come `income_timing`, `income_account` and `deferred_account`.

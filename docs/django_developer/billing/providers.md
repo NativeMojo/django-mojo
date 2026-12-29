@@ -318,6 +318,7 @@ Each of these also files an incident. Incidents hold record ids only, and belong
 | `billing:webhook_stuck` | A webhook could not be handled for 3 days. One for each webhook. |
 | `billing:event_unsent` | For 3 days a handler of a billing event failed, the project's own or the [email](calls.md#customer-emails), or the job process did not know it. One for each event. |
 | `billing:key_refused` | The provider does not accept the key any more, or it is for another account. Nothing can be paid or read until there is a [new one](#add-the-row-and-its-keys). At most every 12 hours. |
+| `billing:accounting_stopped`, `billing:accounting_failed`, `billing:accounting_stuck` | What waits for staff at an [accounting connection](accounting.md#a-connection). |
 | `billing:check_mismatch` | The [daily check](#the-daily-check) found a payment that is not at the provider, or not with this amount. Or a payout failed after it was paid, and then accounting must be corrected by hand. |
 | `billing:payout_incomplete` | What is in a payout is not known, or does not add up to it |
 | `billing:run_failed` | The [billing run](calls.md#the-billing-run) failed for an account, for example when a line source raised. At most once a day for each account. It is tried again every hour. |

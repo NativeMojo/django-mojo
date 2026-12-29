@@ -6,7 +6,7 @@ Billing accounts, plans and subscriptions, invoices, discounts, shipping, tax, c
 
 | For | Endpoints |
 |---|---|
-| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `refund`, `credit_refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`invoice_lines/<id>`, `subscription_groups`](#many-subscriptions-on-one-bill), [`credit_refund/preview`](#credit-and-refund-in-one-step), [`tax_exemption`, `tax_record`](#tax), [`transfer/<id>`](#bank-transfers), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
+| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `refund`, `credit_refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`invoice_lines/<id>`, `subscription_groups`](#many-subscriptions-on-one-bill), [`credit_refund/preview`](#credit-and-refund-in-one-step), [`tax_exemption`, `tax_record`](#tax), [`transfer/<id>`](#bank-transfers), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`, `accounting/choices`](#accounting) |
 | Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/invoice_lines/<uuid>`, `my/subscription_groups`](#many-subscriptions-on-one-bill), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/transfer/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
 | Whoever has a pay link | [`pay`, `guest/invoice`, `guest/lines`, `guest/pay`, `guest/payment`](#pay-by-link) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
@@ -19,7 +19,7 @@ Everything marked **Later** is a design contract and does not exist yet. Online 
 - Only an issuer, a shipping option, a plan's price, and an account when it is created, accept a `currency`. Changing an issuer's affects new accounts only. Everything else uses its account's.
 - Dates are `YYYY-MM-DD`. Send `hold_until` as ISO 8601 text with a time zone, such as `2026-12-15T00:00:00Z`. In replies it has the same format as `created` and `modified`, the usual django-mojo one.
 - Staff records use the numeric `id`, like every other django-mojo model: `<endpoint>/<id>`, with `id` in each row. This fits `defineModel` in portal-mojo. Customers and guests only ever see `uuid`.
-- Creating a subscription, an invoice, a discount or a waiting charge, recording a payment, paying online and every action but `calculate_tax` and the `retry` of an accounting link or a tax record need an `idempotency_key` (a UUID, new for each thing the person does). Repeating it returns the same record and does nothing more. In an action it goes inside the action's value. Creating an account, an issuer, a plan, a shipping option, a provider or an accounting connection takes none: a repeat answers `already_exists`. Creating a tax exemption takes none either, and a repeat makes a second one.
+- Creating a subscription, an invoice, a discount or a waiting charge, recording a payment, paying online and every action but `calculate_tax`, the `retry` of a tax record and those of an accounting connection or link need an `idempotency_key` (a UUID, new for each thing the person does). Repeating it returns the same record and does nothing more. In an action it goes inside the action's value. Creating an account, an issuer, a plan, a shipping option, a provider or an accounting connection takes none: a repeat answers `already_exists`. Creating a tax exemption takes none either, and a repeat makes a second one.
 - Edits need `expected_revision`, the `revision` you loaded. A stale one returns 409 `record_changed`: reload and show the person what changed. In an action it also goes inside the value. When recording a payment it is the **account's** revision.
 - Success is `{"status": true, "data": {...}}`. Lists add `count`, `start` and `size`.
 - Errors are `{"status": false, "error": "plain message", "code": <HTTP status>}`. A refusal with a billing reason also has `error_code`, listed below. Ordinary framework refusals, such as a missing permission, have only `code`.
@@ -35,8 +35,8 @@ Everything marked **Later** is a design contract and does not exist yet. Online 
 | 404 | `not_found` | On customer endpoints, also used for another customer's record. On a payment, an invoice that is not on that account. On an invoice, a line, discount or shipping option that is not there. On `my/pay`, also a saved method that cannot be used. On `guest/`, a link that does not work, for whatever reason. On a new subscription, a plan that is not there or takes no new ones. |
 | 409 | `record_changed` | Someone else changed it. Reload. On `my/autopay`, the words changed: show them again. |
 | 409 | `idempotency_conflict` | This request ID was used for something else |
-| 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, approving a rejected request, turning on autopay without a saved method, billing a period again that has been billed, using a bank transfer when no money arrived, refunding a payment that the bank can still take back or may have taken back, trying an accounting document or a tax record again that has not failed, confirming a tax number that is not there, or working out the tax of an issued invoice |
-| 409 | `already_exists` | This payer already has an account, the `slug` of an issuer, plan or shipping option is taken, the issuer already has an active provider for this `mode`, or it already has this accounting connection |
+| 409 | `wrong_state` | Not possible any more, for example editing an issued invoice, voiding one that has a credit note, paying one that owes nothing, approving a rejected request, turning on autopay without a saved method, billing a period again that has been billed, using a bank transfer when no money arrived, refunding a payment that the bank can still take back or may have taken back, trying an accounting document or a tax record again that has not failed, switching on an accounting connection that still misses something, confirming a tax number that is not there, or working out the tax of an issued invoice |
+| 409 | `already_exists` | This payer already has an account, the `slug` of an issuer, plan or shipping option is taken, the issuer already has an active provider for this `mode`, it already has this accounting connection, or another account is this customer in the accounting system |
 | 409 | `payment_in_progress` | An online payment on this invoice is on its way or not settled yet. Wait for it. |
 | 409 | `tax_needed` | The tax of this draft must be worked out first. Rare: billing does it by itself. Send the request again. |
 | 409 | `dispute_open` | The customer's bank has taken money of this payment back. It cannot be refunded until the dispute is over. |
@@ -559,8 +559,8 @@ A permission held globally covers every account. One held on a group, by a membe
 | `attempt` | `view_billing`, `manage_billing`, `record_payments` | None. A customer starts one with [`my/pay`](#pay-an-invoice-online). | None |
 | `provider` | `view_billing`, `manage_billing` or `configure_billing`, global | `configure_billing`, global | `set_keys`: `configure_billing`, global |
 | `provider_event` | `view_billing`, `manage_billing` or `configure_billing`, global | None | None |
-| `accounting` | `view_billing`, `manage_billing` or `configure_billing`, global | `configure_billing`, global | None |
-| `accounting_link` | `view_billing`, `manage_billing`, global | None | `retry`: `manage_billing`, global |
+| `accounting` | `view_billing`, `manage_billing` or `configure_billing`, global | `configure_billing`, global | `connect`: `configure_billing`, global |
+| `accounting_link` | `view_billing`, `manage_billing`, global | None | `retry`, `retry_all`, `set_customer`, `booked`: `manage_billing`, global |
 
 `billing` alone opens none of these. Nothing can be deleted.
 
@@ -1262,15 +1262,45 @@ Text that starts with `=`, `+`, `-`, `@`, a tab or a new line has an apostrophe 
 | Field | Create | Notes |
 |---|---|---|
 | `issuer` | Optional | Its `slug`. Needed when more than one is active. |
-| `kind` | Required | An accounting system the server knows. Today only `fake`, for tests. |
-| `mode` | Required | `live` or `test`. `fake` takes only `test`. |
+| `kind` | Required | `quickbooks`, or `fake` for tests |
+| `mode` | Required | `live` or `test`. Both kinds take only `test` today. |
 | `starts_on` | Required | Documents entered on this day or later are sent. Can be edited. An earlier day sends the older ones too. |
-| `is_active` | No | `true` when it is made. Can be edited. Switched on again, it sends nothing twice. |
+| `is_active` | No | `true` when it is made, but `false` for `quickbooks`. Can be edited. Switched on again, it sends nothing twice. Switching on is refused with 409 `wrong_state` while something is missing, and `error` says what. |
+| `posts_to` | No | The accounts and products there, as `{name: id}`. Can be edited: only the names you send change. An id that is not one of its [choices](#connect-quickbooks) is refused with 400. |
+| `company_ref`, `company_name` | No | The company that staff signed in to. Empty before that. |
+| `is_connected` | No | On one connection: whether somebody is signed in there. Always `true` for `fake`. |
+| `missing` | No | On one connection: what staff still have to do, one text each, such as `Connect QuickBooks` or `Choose bank` |
 | `queue` | No | On one connection: how many documents are `waiting`, `unknown` and `failed` |
 
 An issuer has one connection for each `kind` and `mode`, also while it is off.
 
-**`accounting_link`** is one document that was sent, or tried: `connection_id`, `status`, `remote_ref`, `error`, `tried_at` and `event`, which holds `uuid`, `kind`, `reason`, and the `account`, `invoice` and `payment` it is about. All three are `null` for a payout. Filter it with `connection` and `status`.
+#### Connect QuickBooks
+
+1. `POST accounting/<id>` with `{"connect": {"return_url": "https://..."}}`. The page to come back to must be one of the issuer's `return_origins`. Send it without the `accounting` of an earlier try. The reply has `data.url` and `data.expires_at`, an hour from now. It asks for a recent login.
+2. Send the browser to `url`. Somebody signs in at Intuit and picks the company. The address works once.
+3. They come back to `return_url` with `accounting` added:
+
+| `accounting` | Meaning |
+|---|---|
+| `connected` | Signed in. Read the connection again and show `company_name`. |
+| `declined` | They said no |
+| `other_company` | Something was sent to another company already, or this company has another connection |
+| `not_supported` | The company is not in the US, or the server cannot use it |
+| `failed` | It was not accepted, or there was no answer. Start again. |
+
+An address that was used, or is too old, shows a 404 `not_found` in place of your page.
+
+4. `GET accounting/choices?connection=<id>` (`configure_billing`, global) gives for each name in `posts_to` a list of `id` and `name`:
+
+```json
+{"status": true, "data": {"bank": [{"id": "35", "name": "Checking"}], "fees": []}}
+```
+
+It asks QuickBooks each time, so it can take some seconds, or answer 503 `provider_unavailable`. Before anybody signed in it is 409 `wrong_state`. The names, and what is booked on each, are in the [developer page](../../django_developer/billing/accounting.md#connect-a-company).
+
+5. Save them with `{"posts_to": {"bank": "35"}, "expected_revision": 4}`, all at once or one by one. Then send `is_active: true`.
+
+**`accounting_link`** is one document that was sent, or tried: `connection_id`, `status`, `remote_ref`, `error`, `tried_at`, `retries` and `event`, which holds `uuid`, `kind`, `reason`, and the `account`, `invoice` and `payment` it is about. All three are `null` for a payout. Filter it with `connection` and `status`.
 
 | `status` | Meaning |
 |---|---|
@@ -1278,14 +1308,21 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 | `unknown` | It is being sent, or there was no answer. Billing looks it up and tries again by itself. |
 | `failed` | It was refused, or an imported invoice was not found there. `error` says why. The customer's later documents wait behind it (behind an imported invoice only what is paid or credited on it, and what the customer has after that), or the later payouts. |
 
-`{"retry": true}` on a `failed` one lets it go again. It takes no request ID. A repeat gets 409 `wrong_state`.
+What you can do about a `failed` one. None takes a request ID or a revision. A repeat gets 409 `wrong_state`, except of `set_customer`, which says the same again:
+
+| Action | When |
+|---|---|
+| `{"retry": true}` | It was corrected there, or here |
+| `{"retry_all": true}` | The same for every failed document of this connection, for example after a missing product was made |
+| `{"set_customer": {"name": "Harbor Kiosks"}}` | Nobody knows which customer there this account is. `name` is its exact name there. 400 when there is none, 409 `already_exists` when another account is that customer. All failed documents of the account go again. |
+| `{"booked": {"remote_ref": "812"}}` | Somebody entered it there by hand. What waits behind it goes. `remote_ref` is its id there, and optional. For an invoice, send it when you can: billing then knows the customer, and links the payment. 400 when there is no such invoice, 409 when it is on a customer that is another account, or not this one. Also for a payment that is there already. |
 
 ### Edits and actions
 
 - An action is posted to the record as one key, as above. Send one action at a time and no other fields with it, except `group`. A reason is up to 500 characters. An unknown field inside the action is refused.
-- An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `data.approval`, `rebill` and `replace`, which return the new draft, `create_link`, which returns the link, and `credit_refund`, which returns the new record.
+- An action returns the whole record as it is now, so a portal can update its row from the reply. The exceptions are `connect`, which returns the address to go to, `data.approval`, `rebill` and `replace`, which return the new draft, `create_link`, which returns the link, and `credit_refund`, which returns the new record.
 - In a plain edit, a blocked or unknown field is ignored, as on every django-mojo endpoint.
-- Recording, returning or refunding a payment, `issue` with `waive`, a credit with its refund, saying which payment a returned bank transfer had paid, approving or rejecting, creating or changing an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
+- Recording, returning or refunding a payment, `issue` with `waive`, a credit with its refund, saying which payment a returned bank transfer had paid, approving or rejecting, creating, changing or connecting an issuer, a provider or an accounting connection, and setting a provider's keys ask a signed-in person for a recent login (440). API keys are not asked.
 
 ### Events
 

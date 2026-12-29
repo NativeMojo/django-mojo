@@ -258,4 +258,4 @@ Online payment has been tried in Stripe's test mode only, so the small real paym
 
 ## Which version this describes
 
-django-mojo 1.47.0 and portal-mojo 0.2.35. MojoWare is the first project that uses it. Not built yet: QuickBooks.
+django-mojo 1.47.0 and portal-mojo 0.2.35. MojoWare is the first project that uses it. [QuickBooks](accounting.md#quickbooks) takes test documents only, and has no pages yet.
