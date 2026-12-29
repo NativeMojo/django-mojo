@@ -204,15 +204,17 @@ GET /api/metrics/permissions
 }
 ```
 
-Both permission fields are always lists, `[]` when nobody is granted.
+Both permission fields are always lists, `[]` when none is set. On a custom
+account that means nobody has access. The `public` account stays readable by
+anyone while its view list is empty (see the view flow above).
 `view_permissions_source` says where the view list comes from:
 
 | Source | Meaning |
 |--------|---------|
 | `stored` | An operator set it |
 | `default` | Nothing stored; an app's declared default applies |
-| `denied` | An operator closed the account |
-| `unset` | Nothing stored and no default, so nobody is granted |
+| `denied` | An operator closed the (custom) account |
+| `unset` | Nothing stored and no default |
 
 Accounts with a declared default are listed even when nothing is stored.
 

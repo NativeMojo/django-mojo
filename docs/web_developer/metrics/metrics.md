@@ -14,10 +14,13 @@
   `security`, unless an operator changed or closed it. Group API keys and group
   tokens cannot read it: it counts the whole platform.
 - `GET /api/metrics/permissions` and `/api/metrics/permissions/<account>` return
-  `view_permissions` and `write_permissions` as lists, `[]` when nobody is
-  granted and never `null`. `view_permissions_source` is `stored`, `default`,
-  `denied` or `unset`. POST `"view_permissions": "default"` to restore an
-  account's built-in default; an empty value closes the account.
+  `view_permissions` and `write_permissions` as lists, `[]` when none is set and
+  never `null`. `view_permissions_source` is `stored`, `default`, `denied` or
+  `unset`.
+- On a **custom** account such as `incident`, an empty view list means nobody
+  can read it, and POSTing an empty `view_permissions` closes it. POST
+  `"view_permissions": "default"` to restore an account's built-in default. The
+  `public` account differs: with nothing stored, anyone can read it.
 
 ## Endpoints
 
