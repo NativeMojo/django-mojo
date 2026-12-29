@@ -314,6 +314,15 @@ def test_refund(opts):
     assert bt.fresh(bill).state == "void", "its money came too late, and staff sent it back at the provider"
     check(bill, "$1.00", f"Refund for invoice {bill.number} from Acme Ltd", [])
 
+    bill = w.imported(account, "1042")
+    attempt = w.start(bill)
+    sandbox.complete(attempt.provider_ref, "succeeded")
+    attempt = attempts.sync(attempt)
+    invoices.undo_import(bill, "Mistake")
+    assert bt.fresh(bill).number is None, "its number is free"
+    refunds.send(refunds.create(attempt.payment, "Mistake", bt.new_key()))
+    check(bill, "$1.00", "Refund for invoice 1042 from Acme Ltd", [])
+
 
 @th.django_unit_test("email: a failed payment says why, and only once for one failure")
 def test_failed(opts):

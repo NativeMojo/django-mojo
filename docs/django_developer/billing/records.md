@@ -50,7 +50,7 @@ Its [tax](calls.md#tax) fields. Each counts for what is issued afterwards:
 
 - In `tax_rates` the most exact row counts: region and category, then the region with any category, then the country and category, then the country. Without a row the line has no tax, and `not_registered` says why.
 
-**NumberSequence**: `issuer`, `mode`, `kind` (`invoice`, `credit_note`), `next_number`. Unique on the first three. Locked last, inside the issue transaction, so numbers have no gaps. A number is the issuer's prefix and at least five digits, such as `INV-00001`. Test numbers start with `TEST-`.
+**NumberSequence**: `issuer`, `mode`, `kind` (`invoice`, `credit_note`), `next_number`. Unique on the first three. Locked last, inside the issue transaction, so numbers have no gaps. A number is the issuer's prefix and at least five digits, such as `INV-00001`. Test numbers start with `TEST-`. A number that an [imported](calls.md#an-invoice-that-was-sent-elsewhere) invoice has is passed over.
 
 **BillingAccount**, who pays one issuer in one currency: `uuid`, `issuer`, `group` or `user` (exactly one), `name`, `email`, `extra_emails`, `billing_address`, `shipping_address`, `currency`, `mode`, `terms_days`, `po_number`, `internal_notes`, `credit_amount`, `tax_number`, `tax_number_confirmed`, `hold_reason`, `hold_until`, `default_payment_method`, `revision`.
 
@@ -169,14 +169,14 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 - `ship_to` is where the goods go.
 - `reference` is the project's own name for what was sold, such as an order number. Customers can see it.
 - `bill_to` and `issued_by_profile` are copies of the customer's and the issuer's details, their tax numbers included, frozen at issue.
-- `issued_on` is the date in the issuer's time zone. `due_on` is the date sent with the invoice or with `issue`, or else `issued_on` plus the payment terms.
+- `issued_on` is the date in the issuer's time zone. `due_on` is the date sent with the invoice or with `issue`, or else `issued_on` plus the payment terms. An [imported](calls.md#an-invoice-that-was-sent-elsewhere) invoice has the number and both days it was sent with. Once the import is undone, its `number` is empty.
 - Only `reference`, `po_number`, `customer_note`, `internal_notes` and `payment_instructions` are plain edits. Lines, discounts, shipping and `ship_to` change through [calls](calls.md#built). Both are possible on a draft only.
-- `back_url` and `back_label` are the [way back](calls.md#a-way-back-to-your-pages) from the page of a pay link. Only `create_invoice` sets them, an updated bill keeps those of the first one, and no graph has them.
+- `back_url` and `back_label` are the [way back](calls.md#a-way-back-to-your-pages) from the page of a pay link. Only `create_invoice` and `import_issued` set them, an updated bill keeps those of the first one, and no graph has them.
 - `balance_amount`, `written_off_amount`, `credited_amount` and `pending_amount` are stored, so lists can filter and sort on them.
 - `pending_amount` is money on its way through a provider. It lowers no balance until it arrives.
 - `recurring_on` is the billing date, on an invoice that subscriptions made. One invoice covers every subscription of the account due that day. It is empty on any other invoice.
 - `autopay_state` says how [autopay](calls.md#autopay) stands: empty (nothing in the way), `held` (waits for the customer's approval), `approved`, or `failed` (no more tries).
-- `remind_on` is the day of the next [reminder](calls.md#reminders), and `remind_from` the day they are counted from. An invoice without a `remind_from`, such as an imported one, has none.
+- `remind_on` is the day of the next [reminder](calls.md#reminders), and `remind_from` the day they are counted from. An invoice without a `remind_from`, such as an [imported](calls.md#an-invoice-that-was-sent-elsewhere) one, has none.
 - `pay_by` is set while the bill is an [offer](pricing.md#upgrades-that-wait-for-payment): the last moment somebody can pay it. It is empty again once it is paid or over.
 - `replaces` is the issued invoice whose place this one takes, or has taken. See [An updated bill](calls.md#an-updated-bill).
 - `is_disputed` is set while the customer's bank has an open [dispute](providers.md#when-a-bank-takes-money-back) about a payment that is or was on it. It changes no status and no balance.
@@ -191,7 +191,7 @@ A `calendar_month` start typed in late waits for the next 1st, and then takes ev
 **InvoiceLine**: `invoice`, `position`, `kind`, `title`, `description`, `plan`, `change_item`, `quantity` (up to four decimals, above zero), `unit_amount`, `list_amount`, `discount_amount`, `waived_amount`, `net_amount`, `discounts`, `tax_category`, `tax_amount`, `taxable_amount`, `tax_name`, `tax_percent`, `zero_tax_reason`, `tax_part`, `tax_line_ref`, `accounting_code`, `detail`, `subscription`, `period_start`, `period_end`, `is_void`.
 
 - `plan` is what a subscription line was billed for, and `title` its name without the reference and the days. Lines with the same `title`, `unit_amount` and days can be shown as one row with a count. `change_item` is set instead of `subscription` when the line is the difference that a [dearer plan](pricing.md#plan-changes) costs.
-- `kind` is `item` (the default), `subscription`, `charge` or `shipping`. It decides which discounts reach the line. A `shipping` line comes only from a shipping option.
+- `kind` is `item` (the default), `subscription`, `charge` or `shipping`. It decides which discounts reach the line. A `shipping` line comes only from a shipping option, or with an imported invoice.
 - `subscription`, `period_start` and `period_end` say which subscription a line is for, and its first day and the first day after it. Only billing fills them in. They are empty on any other line.
 - `is_void` is set when the invoice is voided. The database allows one line per subscription and `period_start` that is not void, so no period is ever billed twice.
 - `list_amount` is `quantity x unit_amount`, rounded once per line with halves up. For a [part period](pricing.md#part-periods) it is the share of that for the days used. `waived_amount` is shipping that became free. `net_amount = list_amount - discount_amount - waived_amount`. The invoice total is the sum of the net amounts and the tax.
@@ -224,7 +224,7 @@ A credit note is the only way to reduce an issued invoice. It is never edited.
 |---|---|
 | `draft` | Can be edited. No number, owes nothing. Hidden from the customer. |
 | `issued` | Final and numbered. |
-| `void` | Cancelled. Keeps its number and owes nothing. A draft can be voided too, and never gets a number. |
+| `void` | Cancelled. Keeps its number and owes nothing. A draft can be voided too, and never gets a number. An import that was undone is void and has lost its number. |
 
 `status` is what people see. It is worked out each time, never stored. The first match wins:
 
@@ -426,6 +426,7 @@ The money is off the payment in every status but `failed`.
 - One for each connection and event. That is what [sends a document once](accounting.md#how-a-document-is-sent-once).
 - `unknown` is being sent, or had no answer. `failed` was refused and waits for a person. A document without a link was never tried.
 - `tried_at` is the last try, and for `sent` when it was sent.
+- An [imported invoice](accounting.md#an-imported-invoice) is never sent. Its link is `sent` once the invoice was found there, and `remote_ref` is that one.
 - Later, #14839: the status `needs_review`.
 
 **RevenueRelease** (Later, #14840): `invoice_line`, `month`, `amount`, `direction` (`release`, `reverse`), `credit_note`, `status` (`pending`, `sent`), `link`. Unique on line, month, direction and credit note, with an empty credit note counting as a value. With it come `income_timing`, `income_account` and `deferred_account`.

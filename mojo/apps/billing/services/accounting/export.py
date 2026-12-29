@@ -10,7 +10,7 @@ from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import CreditNote, Payout
 from mojo.apps.billing.services import inputs, money
 from . import documents
-from .base import AccountingConnector
+from .base import IMPORTED, UNDONE, AccountingConnector
 
 # A later column goes at the end, so that nobody's import breaks.
 COLUMNS = (
@@ -95,7 +95,8 @@ def totals(issuer, mode, starts_on, ends_on):
             currency, amount = "currency", "total_amount" if name == "credit_note" else "amount"
         else:
             currency = "account__currency"
-            amount = "invoice__total_amount" if name in ("invoice", "void") else Coalesce(
+            is_bill = name in ("invoice", "void", IMPORTED, UNDONE)
+            amount = "invoice__total_amount" if is_bill else Coalesce(
                 Cast(KT("data__amount"), BigIntegerField()), F("payment__amount"))
         for row in rows.values(currency).annotate(
                 count=Count("pk"), total=Sum(amount)).order_by(currency):
