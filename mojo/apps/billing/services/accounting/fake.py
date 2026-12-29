@@ -30,6 +30,16 @@ class Books:
         for table in ("documents", "order"):
             self.redis.expire(f"{self.key}:{table}", KEEP)
 
+    def add_older(self, number, total_amount):
+        """An invoice that is in these books from before billing."""
+        self.redis.hset(f"{self.key}:older", number, total_amount)
+        self.redis.expire(f"{self.key}:older", KEEP)
+
+    def older(self, number):
+        """Its total, or None."""
+        found = self.redis.hget(f"{self.key}:older", number)
+        return None if found is None else int(found)
+
     def calls(self):
         """The name of every call made, oldest first."""
         return self.redis.lrange(f"{self.key}:calls", 0, -1)
@@ -39,7 +49,7 @@ class Books:
         self.redis.expire(f"{self.key}:calls", KEEP)
 
     def fail_next(self, how):
-        """Make the next `send` get no answer `before` or `after` the document arrived,
+        """Make the next `send` or `match` get no answer `before` or `after` the document arrived,
         or be `refused`."""
         self.redis.set(f"{self.key}:fail", how, ex=KEEP)
 
@@ -48,7 +58,7 @@ class Books:
 
     def clear(self):
         self.redis.delete(*(f"{self.key}:{name}"
-                            for name in ("documents", "order", "calls", "fail")))
+                            for name in ("documents", "order", "older", "calls", "fail")))
 
 
 class FakeConnector(AccountingConnector):
@@ -56,13 +66,26 @@ class FakeConnector(AccountingConnector):
         super().__init__(**values)
         self.books = Books(self.ref)
 
-    def _send(self, document):
-        self.books.note_call("send")
+    def _call(self, name):
+        self.books.note_call(name)
         how = self.books.failure()
         if how == "before":
             raise AccountingUnavailable()
         if how == "refused":
             raise AccountingRefused("The fake books refused this document")
+        return how
+
+    def _match(self, document):
+        self._call("match")
+        total = self.books.older(document.number)
+        if total is None:
+            raise AccountingRefused(f"There is no invoice {document.number}")
+        if total != document.total_amount:
+            raise AccountingRefused(f"Invoice {document.number} has another total there")
+        return self._ref(document.number)
+
+    def _send(self, document):
+        how = self._call("send")
         self.books.add(document)
         if how == "after":
             raise AccountingUnavailable()

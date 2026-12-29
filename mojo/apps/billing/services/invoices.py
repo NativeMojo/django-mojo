@@ -7,7 +7,7 @@ from objict import objict
 from mojo.db.pinning import use_primary
 from mojo.helpers import dates
 from mojo.apps.billing.errors import BillingError
-from mojo.apps.billing.models import Dispute, Invoice, Payment, PaymentAllocation
+from mojo.apps.billing.models import AccountingLink, Dispute, Invoice, Payment, PaymentAllocation
 from mojo.apps.billing.services import (
     attempts, autopay, changes, documents, drafts, inputs, ledger, pricing, replacements, schedule,
     taxes)
@@ -103,26 +103,15 @@ def _issue(invoice, due_on, key, expected_revision, request, tax, waive, reason)
         raise BillingError("invalid_field", "waive and reason are for one that replaces another")
     if not row.lines.exclude(kind=pricing.SHIPPING).exists():
         raise BillingError("wrong_state", "This invoice has no lines")
-    issuer, row.account = row.issuer, account
-    row.issued_on = issuer.local_day()
+    row.account, row.issued_on = account, row.issuer.local_day()
     taxes.check(row, row.issued_on, tax)
     drafts.keep_unused(row)
-    row.bill_to = {"name": account.name, "address": account.billing_address, "email": account.email}
-    row.issued_by_profile = {"name": issuer.legal_name, "address": issuer.address,
-                             "email": issuer.email, "timezone": issuer.timezone,
-                             "logo_url": issuer.logo_url, "brand_color": issuer.brand_color,
-                             "footer": issuer.footer}
-    row.template_version = documents.VERSION
-    row.payment_instructions = row.payment_instructions or issuer.payment_instructions
     if due_on is not None:
         row.due_on = inputs.day(due_on, "due_on")
     elif row.due_on is None:
         row.due_on = row.issued_on + datetime.timedelta(days=account.days_to_pay())
-    if row.due_on < row.issued_on:
-        raise BillingError("invalid_field", "due_on is before the issue date")
-    row.state = "issued"
-    taxes.freeze(row)
-    row.number = ledger.next_number(issuer, row.mode, "invoice")
+    _freeze(row)
+    row.number = ledger.next_number(row.issuer, row.mode, "invoice")
     schedule.begin(row)
     ledger.recount_invoice(row)
     ledger.finish(account, "invoice.issued", fingerprint, key, request, invoice=row,
@@ -130,6 +119,87 @@ def _issue(invoice, due_on, key, expected_revision, request, tax, waive, reason)
     if row.replaces_id:
         row = replacements.settle(row, reason, waive, request)
     autopay.review(account, row)
+    return row
+
+
+def _freeze(row):
+    """Make it a bill with these days: it keeps both parties, and how it prints, as they are
+    now. The caller numbers and saves it."""
+    if row.due_on < row.issued_on:
+        raise BillingError("invalid_field", "due_on is before the issue date")
+    issuer, account = row.issuer, row.account
+    row.bill_to = {"name": account.name, "address": account.billing_address, "email": account.email}
+    row.issued_by_profile = {"name": issuer.legal_name, "address": issuer.address,
+                             "email": issuer.email, "timezone": issuer.timezone,
+                             "logo_url": issuer.logo_url, "brand_color": issuer.brand_color,
+                             "footer": issuer.footer}
+    row.template_version = documents.VERSION
+    row.payment_instructions = row.payment_instructions or issuer.payment_instructions
+    row.state = "issued"
+    taxes.freeze(row)
+
+
+@transaction.atomic
+def import_issued(account, number=None, issued_on=None, due_on=None, lines=None,
+                  total_amount=None, shipping=None, ship_to=None, reference="", po_number="",
+                  customer_note="", internal_notes="", key=None, request=None):
+    """Add a bill that was sent from another system already, with its number and its days.
+
+    `total_amount` is what that bill says, and another sum of the lines is refused. The
+    customer gets no email and no reminder. Accounting has the bill, so it is looked up
+    there and never sent. From then on it is paid and credited like any other."""
+    account, event, fingerprint = ledger.begin(account.pk, "invoice.imported", key, {
+        "number": number, "issued_on": issued_on, "due_on": due_on, "lines": lines,
+        "total_amount": total_amount, "shipping": shipping, "ship_to": ship_to,
+        "reference": reference, "po_number": po_number, "customer_note": customer_note,
+        "internal_notes": internal_notes})
+    if event:
+        return event.invoice
+    row, rows = drafts.build_imported(
+        account, lines, shipping, ship_to, number=inputs.text(number, "number").strip(),
+        issued_on=inputs.day(issued_on, "issued_on"), due_on=inputs.day(due_on, "due_on"),
+        reference=reference, po_number=po_number, customer_note=customer_note,
+        internal_notes=internal_notes)
+    if row.total_amount != inputs.amount(total_amount, "total_amount"):
+        raise BillingError("invalid_field", f"The lines and the shipping add up to "
+                           f"{row.total_amount}, and total_amount is {total_amount}")
+    ledger.claim_number(row.issuer, row.mode, row.number)
+    drafts.save_new(row, rows)
+    _freeze(row)
+    ledger.recount_invoice(row)
+    ledger.finish(account, "invoice.imported", fingerprint, key, request, invoice=row,
+                  number=row.number, total_amount=row.total_amount)
+    return row
+
+
+@transaction.atomic
+def undo_import(invoice, reason=None, key=None, expected_revision=None, request=None):
+    """The import was a mistake. The invoice is void and its number is free, so the right one
+    can be imported. What was paid on it is the account's credit again.
+
+    Accounting hears nothing, because it has the bill from somewhere else."""
+    account, event, fingerprint = ledger.begin(
+        invoice.account_id, "invoice.import_undone", key, {"invoice": invoice.pk, "reason": reason})
+    if event:
+        return event.invoice
+    reason = inputs.text(reason, "reason")
+    row = Invoice.objects.get(pk=invoice.pk)
+    ledger.check(row, expected_revision, "issued")
+    number = row.imported_number()
+    if not number:
+        raise BillingError("wrong_state", "This invoice was not imported")
+    if row.credited_amount:
+        raise BillingError("wrong_state", "This invoice has a credit note. Credit the rest instead.")
+    ledger.check_no_attempt(row)
+    ledger.release(row, ledger.net(row))
+    row.lines.update(is_void=True)
+    row.state, row.number = "void", None
+    AccountingLink.objects.filter(
+        event__invoice=row, event__kind="invoice.imported").exclude(status="sent").delete()
+    ledger.recount_invoice(row)
+    ledger.recount_account(account)
+    ledger.finish(account, "invoice.import_undone", fingerprint, key, request, reason=reason,
+                  invoice=row, number=number, total_amount=row.total_amount)
     return row
 
 
@@ -144,6 +214,9 @@ def void(invoice, reason=None, key=None, expected_revision=None, request=None):
     reason = inputs.text(reason, "reason")
     row = Invoice.objects.get(pk=invoice.pk)
     ledger.check(row, expected_revision, "draft", "issued")
+    if row.imported_number():
+        raise BillingError("wrong_state", "This invoice was imported. Credit it when it is not "
+                           "owed any more, or undo the import when that was a mistake.")
     if row.credited_amount:
         # Voiding would free charges the credit note already settled.
         raise BillingError("wrong_state", "This invoice has a credit note. Credit the rest instead.")

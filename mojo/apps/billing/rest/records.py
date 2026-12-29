@@ -4,7 +4,7 @@ from mojo.apps.billing.models import (
     ApprovalRequest, BillingAccount, BillingEvent, BillingProvider, CreditNote, Discount, Invoice,
     IssuerProfile, Payment, PaymentAttempt, PendingItem, Plan, ProviderEvent, ShippingOption,
     Subscription, SubscriptionChange)
-from mojo.apps.billing.models.invoice import PRICED
+from mojo.apps.billing.models.invoice import IMPORTED, PRICED
 from mojo.apps.billing.services import inputs, invoices, plan_changes, plans, shipping, subscriptions
 
 
@@ -165,6 +165,19 @@ def on_preview(request):
     values = inputs.only(request.DATA, "account", *PRICED)
     values.pop("account")
     return {"status": True, "data": invoices.preview(account, **values)}
+
+
+@md.POST('invoice/import')
+@md.requires_auth()
+@billing_errors
+def on_invoice_import(request):
+    """Add an invoice that was sent from another system. It needs what creating one needs."""
+    account = inputs.account(request, Invoice)
+    values = inputs.only(request.DATA, "account", "idempotency_key", *IMPORTED)
+    key = inputs.request_key(values.pop("idempotency_key", None))
+    values.pop("account")
+    row = invoices.import_issued(account, key=key, request=request, **values)
+    return {"status": True, "data": row.to_dict("default")}
 
 
 @md.GET('options')

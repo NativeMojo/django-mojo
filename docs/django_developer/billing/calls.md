@@ -18,7 +18,9 @@ Import the module you need from `mojo.apps.billing.services`.
 | `create_invoice(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False, reference="", po_number=None, due_on=None, supplied_on=None, customer_note="", internal_notes="", payment_instructions="", back_url="", back_label="", key=None, request=None)` | A priced draft. See [What goes on a draft](#what-goes-on-a-draft). Without `po_number` it takes the account's. Its [tax](#tax) is added when it is issued, or before that by `taxes.prepare`. |
 | `preview(account, lines=None, discounts=None, shipping=None, ship_to=None, include_pending=False)` | The price of that draft as a plain dict: `currency`, `subtotal_amount`, `discount_amount`, `shipping_amount`, `tax_amount`, `taxes`, `tax_status`, `tax_problem`, `tax_warning`, `total_amount`, `discounts`, `shipping`, `ship_to` and `lines`. Takes no lock and saves nothing. Without an answer from the tax service, `tax_amount` is `None`, `tax_problem` says why, and the total is before tax. |
 | `issue(invoice, due_on=None, key=None, expected_revision=None, request=None, waive=False, reason=None)` | Freeze both parties, date it and number it. The amounts stay as they were on the draft, and its [tax](#issue-with-tax) is worked out first when that was not done for today. A draft without lines is refused. `reason` and `waive` are for [an updated bill](#an-updated-bill) only. |
-| `void(invoice, reason, key=None, expected_revision=None, request=None)` | Cancel a draft or an issued invoice. Refused while payment money is on it, also money that an [updated bill](#an-updated-bill) took over, while an [online payment](#an-open-online-payment) is open, or when it has a credit note. Credit used on it goes back. Charges and discounts that were waiting for the next invoice wait again. |
+| `import_issued(account, number, issued_on, due_on, lines, total_amount, shipping=None, ship_to=None, reference="", po_number="", customer_note="", internal_notes="", key=None, request=None)` | Bring in an invoice that another system sent already, with its own number and days. See [An invoice that was sent elsewhere](#an-invoice-that-was-sent-elsewhere). |
+| `void(invoice, reason, key=None, expected_revision=None, request=None)` | Cancel a draft or an issued invoice. Refused while payment money is on it, also money that an [updated bill](#an-updated-bill) took over, while an [online payment](#an-open-online-payment) is open, or when it has a credit note. Credit used on it goes back. Charges and discounts that were waiting for the next invoice wait again. Refused for an [imported](#an-invoice-that-was-sent-elsewhere) one. |
+| `undo_import(invoice, reason, key=None, expected_revision=None, request=None)` | Take back an import that was a mistake. See [An invoice that was sent elsewhere](#an-invoice-that-was-sent-elsewhere). |
 | `write_off(invoice, reason, key=None, expected_revision=None, request=None)` | Stop expecting the rest of the balance |
 | `status(invoice)` | Whether it is paid, and whether goods may leave. See [below](#has-it-been-paid). |
 
@@ -471,6 +473,37 @@ attempts.run(lambda: credit_refunds.go_ahead(both))       # when the goods are c
 - Several can wait for one invoice. They reserve nothing.
 - **Goods can come back before the second person has approved.** There is no record then. So your project keeps its own mark that they are back, and calls `go_ahead` at the check-in, on the event `credit_refund.asked`, and once an hour for what still waits. Catch `BillingError` at the check-in, so that a refund that cannot go yet does not stop it. Show staff the ones that keep being refused.
 
+### An invoice that was sent elsewhere
+
+A customer owes on an invoice that another system sent, for example the accounting system. `import_issued` brings it in as it was:
+
+```python
+import uuid
+
+from mojo.apps.billing.services import invoices
+
+bill = invoices.import_issued(
+    account, number="1042", issued_on="2026-11-02", due_on="2026-12-02",
+    lines=[{"description": "Reader", "quantity": 2, "unit_amount": 12500, "accounting_code": "4000"},
+           {"description": "Cable", "quantity": 2, "unit_amount": 0}],
+    shipping={"name": "Ground", "amount": 2050},
+    ship_to={"line1": "1 Dock Road", "city": "Northport", "region": "NO", "country": "XA"},
+    reference="ORDER-7", total_amount=27050, key=uuid.uuid4())
+```
+
+It is issued and owed at once. It can be paid, credited, written off and [updated](#an-updated-bill) like any other, and the customer sees it in their list.
+
+- **The total must fit.** `total_amount` is what the customer was billed. When the lines and the shipping come to something else, it is refused with `invalid_field` and nothing is saved.
+- **Nothing is added.** The account's discounts, waiting charges, purchase order number and tax stay out. An invoice with tax or a discount on it cannot be imported yet, because its total does not fit.
+- **The number comes in once.** A number that the issuer has already, imported or its own, is refused with `already_exists`. The issuer's own numbers go on where they were, and pass over an imported one.
+- `shipping` is the `name` and `amount` that were billed, with an optional `accounting_code`. It is no shipping option.
+- **Nobody is told.** There is no email, and [no reminder](#reminders) ever, however late it is. Staff can email it with the action `send`. Autopay does not charge it. The event is `invoice.imported`, never `invoice.issued`.
+- **It is all still owed.** Import what nothing was paid on. A payment recorded here emails a receipt and goes to accounting, so a part that was paid before would be booked twice.
+- **Accounting has it already**, so it is [looked up there and never sent](accounting.md#an-imported-invoice). Payments and credit notes after it go there as usual.
+- **The customer does not owe it any more:** [credit](records.md#credit-notes) it, so that accounting hears of it. `void` is refused.
+- **The import was a mistake,** such as a wrong number or customer: `undo_import`. The invoice is then `void`, its number is free, and the right one can be imported. Nothing changes in the accounting system. What was paid on it is the account's credit again, so use that on the right one. Refused when it has a credit note.
+- Neither ever needs a second person.
+
 ### An updated bill
 
 An issued invoice never changes. When a customer has paid and something is different after all, such as the address, an item or a price, make an updated one. Only the difference is owed:
@@ -771,7 +804,7 @@ The issuer's `reminder_days` are days counted from the due date. Below zero is b
 - **One email a day at most**, for all bills of the account that are due. After an outage only the latest reminder is sent. The run starts at 8:00 in the business's time zone.
 - **Not every unpaid bill.** Left out are bills with a payment on its way, with a dispute, that [autopay](#autopay) will still charge, that are an [offer](#change-a-plan) of a day, or of an account on hold. When an email about a failed payment went out that day, the reminder waits for the next day on the list.
 - All of this is looked at again just before the email is sent. When nothing is left to pay by then, there is no email.
-- A bill never starts a reminder on its day of issue, because the bill itself was sent then. One that is due at once is listed when the account gets a reminder of others that day. An imported bill is never reminded of, nor one that was issued before billing had reminders.
+- A bill never starts a reminder on its day of issue, because the bill itself was sent then. One that is due at once is listed when the account gets a reminder of others that day. An [imported](#an-invoice-that-was-sent-elsewhere) bill is never reminded of, nor one that was issued before billing had reminders.
 - When a part of a bank transfer has arrived, the reminder says how much, and asks for the rest.
 - **After the last day** billing sends `invoice.final_notice` and stops. Somebody has to talk to the customer: `GET account?follow_up=1` lists them. The last day is not passed over. While something is in its way it waits.
 - When a payment is taken back, or a dispute is lost, the days start again: from that day, or from the due date when that is later. A return that staff record sends no email of its own, so the first reminder comes the next morning and says it. So does the first one after a dispute that was lost.
@@ -954,6 +987,8 @@ Do not plan a job with `run_at` for the end of a hold. A job expires 15 minutes 
 | `invoice.created`, `invoice.updated` | A draft was made, or its text fields were edited |
 | `invoice.line_added`, `invoice.line_removed`, `invoice.discount_added`, `invoice.discount_removed`, `invoice.shipping_set` | A draft changed |
 | `invoice.issued` | |
+| `invoice.imported` | An invoice that [another system sent](#an-invoice-that-was-sent-elsewhere) was brought in. `data.number` and `data.total_amount`. |
+| `invoice.import_undone` | That was a mistake. The same `data`. The invoice has no `number` any more. |
 | `invoice.send_requested` | Staff asked to email it again |
 | `invoice.credit_used` | Account credit was put on it |
 | `invoice.paid` | It now shows `paid`, whatever made it so. A zero-total invoice sends it at issue. |

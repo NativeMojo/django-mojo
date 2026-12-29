@@ -120,15 +120,34 @@ def log_edit(row, verb, changed=()):
     record(row.active_request, kind=f"{name}.{verb}", data=data, **links)
 
 
-def next_number(issuer, mode, kind):
-    """Take it last. A rollback gives the number back, so there are no gaps."""
+def _sequence(issuer, mode, kind):
     row, _ = NumberSequence.objects.get_or_create(issuer=issuer, mode=mode, kind=kind)
-    row = group_hierarchy.lock_rows(NumberSequence.objects.filter(pk=row.pk)).get()
-    number = row.next_number
-    row.next_number += 1
-    row.save()
+    return group_hierarchy.lock_rows(NumberSequence.objects.filter(pk=row.pk)).get()
+
+
+def _is_used(issuer, mode, number):
+    return Invoice.objects.filter(issuer=issuer, mode=mode, number=number).exists()
+
+
+def next_number(issuer, mode, kind):
+    """Take it last. A rollback gives the number back, so there are no gaps. One that an
+    imported invoice has already is passed over."""
+    row = _sequence(issuer, mode, kind)
     prefix = issuer.invoice_prefix if kind == "invoice" else issuer.credit_prefix
-    return f"{'TEST-' if mode == 'test' else ''}{prefix}{number:05d}"
+    number = None
+    while number is None or (kind == "invoice" and _is_used(issuer, mode, number)):
+        number = f"{'TEST-' if mode == 'test' else ''}{prefix}{row.next_number:05d}"
+        row.next_number += 1
+    row.save()
+    return number
+
+
+def claim_number(issuer, mode, number):
+    """Refuse a number from somewhere else that an invoice has already. Nobody can take it
+    until this is committed. Our own numbers go on where they were."""
+    _sequence(issuer, mode, "invoice")
+    if _is_used(issuer, mode, number):
+        raise BillingError("already_exists", f"There is an invoice {number} already")
 
 
 def move(payment, invoice, amount, kind, dispute=None):

@@ -46,6 +46,14 @@ def choose(account, ship_to, option=None, weight=None, amount=None):
     return copy
 
 
+def charged(name=None, amount=None, accounting_code=""):
+    """The same copy for what an imported bill charged. It comes from no option."""
+    return {"option": "", "name": inputs.text(name, "name"), "speed": "", "description": "",
+            "rule": "quoted", "amount": inputs.amount(amount), "unit_amount": 0,
+            "free_over_amount": None, "min_days": None, "max_days": None, "tax_category": "",
+            "accounting_code": accounting_code}
+
+
 def line(copy, lines, position):
     """The shipping line of a draft, priced from its copy of the option."""
     units = Decimal(copy.get("weight", 0))

@@ -13,6 +13,8 @@ Billing never waits for accounting.
 | Event | `kind` | `date` | `total_amount` | Lines |
 |---|---|---|---|---|
 | `invoice.issued` | `invoice` | `issued_on` | plus the total | One for each invoice line, then one for each tax |
+| `invoice.imported` | `imported_invoice` | `issued_on` | plus the total | As an `invoice`. The accounting system [has it already](#an-imported-invoice). |
+| `invoice.import_undone` | `import_undone` | The day it was undone | less the total | Every line of the import, turned round. Only in the spreadsheet. |
 | `invoice.voided` | `void` | The day it was voided | less the total | Every line of the invoice document, turned round. A draft that is voided was never a bill, and has no document. |
 | `credit_note.issued` | `credit_note` | `issued_on` | less the total | One for each credited line, then one for each tax |
 | `payment.cleared` | `payment` | `received_on` | less the amount | One for each invoice it paid when it was recorded, and one for the rest, kept as credit |
@@ -34,14 +36,14 @@ On every document:
 | `reference` | The event's `uuid`. Our name for the record in the accounting system. |
 | `recorded_on`, `date` | The day it was entered in billing, in the issuer's time zone, and the day it counts for. A payment typed in late has an older `date`. |
 | `number` | The invoice's or credit note's own number |
-| `invoice_number` | The invoice that a void or a credit note is about |
+| `invoice_number` | The invoice that a void, an undone import or a credit note is about |
 | `corrects` | The `reference` of the document that this one undoes or reduces |
 | `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money. Empty on a `payout`. |
-| `due_on`, `po_number`, `project_reference` | From the invoice. `due_on` is on an `invoice` only. |
+| `due_on`, `po_number`, `project_reference` | From the invoice. `due_on` is on an `invoice` and an `imported_invoice` only. |
 | `method_kind`, `payment_reference`, `provider_ref` | From the payment. It has a `provider_ref` when it came through a provider. A `payout` has its own `provider_ref`. |
 | `reason` | The event's |
 
-On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start`, `period_end` (the first day after it) and `invoice_number`, the invoice that part of a payment went to. The lines of an `invoice` and a `void` also have `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` and `discounts`, a list of names. For tax there are `tax_name`, `tax_percent`, `taxable_amount` and `zero_tax_reason`. Amounts are whole numbers, days are ISO text, and `quantity` is text. What does not apply is empty, or `None` for an amount.
+On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start`, `period_end` (the first day after it) and `invoice_number`, the invoice that part of a payment went to. The lines of an `invoice`, an `imported_invoice`, a `void` and an `import_undone` also have `quantity`, `unit_amount`, `list_amount`, `discount_amount`, `waived_amount` and `discounts`, a list of names. For tax there are `tax_name`, `tax_percent`, `taxable_amount` and `zero_tax_reason`. Amounts are whole numbers, days are ISO text, and `quantity` is text. What does not apply is empty, or `None` for an amount.
 
 - `amount = list_amount - discount_amount - waived_amount`. A discount stays on the line it reduces. It is never a line of its own.
 - **A part month.** `list_amount` is the price of the line. For 22 of 31 days at 9900, `quantity` is 1, `unit_amount` 9900 and `list_amount` 7026. When `list_amount` is not `quantity x unit_amount` (without the signs, on a void), a connector sends the amount alone. Sent with quantity and price, the books would show a full month.
@@ -67,7 +69,7 @@ On every line: `kind`, `description`, `amount`, `accounting_code`, `period_start
 
 A line keeps the code it was made with. Changing a plan or a shipping option changes new drafts only. After issue a code cannot be added or changed. Filling in a missing one is later, #14839.
 
-A document whose lines have no code goes out all the same, with an empty one. `GET /api/billing/accounting/missing` lists those lines, so staff can correct the plan or the shipping option they came from. Tax is not in that list.
+A document whose lines have no code goes out all the same, with an empty one. `GET /api/billing/accounting/missing` lists those lines, so staff can correct the plan or the shipping option they came from. Tax is not in that list, and neither is an imported invoice, which is booked already. A credit note for one still takes the code of its line, so send one with the import when you have it.
 
 ## The spreadsheet
 
@@ -117,6 +119,28 @@ fake.Books(row.pk).documents()                  # what arrived
 4. Without an answer it stays `unknown` and the run ends. After ten minutes a run looks for our `reference` there first, and sends the document only when it is not there.
 5. A `failed` one waits for a person. The action `retry` lets it go again, in the same careful way.
 
+### An imported invoice
+
+An invoice that was [sent elsewhere first](calls.md#an-invoice-that-was-sent-elsewhere) is in the books already. So its document, `imported_invoice`, is never sent. `send` refuses it.
+
+- The queue asks the connector for the invoice there with the same number and the same total. That is its `match`. It makes and changes nothing.
+- When it is found, the link is `sent` and `remote_ref` is that invoice. Later payments and credit notes [get it](#what-a-document-is-about) from the queue.
+- When there is none, or its total is another, the link is `failed` and says so. Only a payment or a credit note for that invoice waits, and what the customer has after that. Correct the invoice in the accounting system and `retry`, or undo the import and bring in the right one.
+- `starts_on` does not count for it, because nothing is sent. A payment made after that day needs the invoice also when the import is older.
+- An import that was undone is not looked up, and the accounting system hears nothing of it.
+- The spreadsheet calls nobody. It has the invoice under its own `kind`, so whoever books it can leave it out, and an `import_undone` when that was a mistake.
+
+### What a document is about
+
+A credit note, a void or a returned payment is about a record that is there already, and so is a payment for an invoice. Before it sends one, the queue adds the `remote_ref` of that record's link:
+
+| Field | What it is there |
+|---|---|
+| `corrects_ref` | The record of the document in `corrects` |
+| `invoice_ref`, on a line of kind `applied` | The invoice that this part of the payment went to |
+
+Both are empty when that document never went to this connection, for example because it is from before `starts_on`. Always use these. An imported invoice does not have our `reference` there, so nothing else leads to it.
+
 One connection shows in `queue` how many are `waiting` (never tried), `unknown` and `failed`.
 
 ### Test and live never mix
@@ -131,9 +155,11 @@ Write a class in `services/accounting/`, and add it to `CONNECTORS` there. `acco
 class MyBooks(AccountingConnector):
     def _send(self, document): ...              # make the record, return its reference there
     def find(self, reference): ...              # the reference of the record with ours, or None
+    def _match(self, document): ...             # the invoice there with this number and total
 ```
 
 - The base class has `send`. It refuses a document of the other mode, one whose lines do not add up, and a call inside a database transaction. Then it calls `_send`. The spreadsheet calls no one, so it sets `calls_out = False` and also works inside a transaction.
+- `match` is for an [imported invoice](#an-imported-invoice). `_match` refuses when no invoice there has its `number`, or when that one has another total.
 - The same `reference` must never make a second record.
 - Raise `AccountingRefused(message)` for a definite no, and `AccountingUnavailable` when nobody can tell. Turn every other error into one of the two. An error of another kind stops the run at that document each time.
 
@@ -143,7 +169,7 @@ class MyBooks(AccountingConnector):
 
 Later, #14839. Each business connects its own QuickBooks Online company. These rules hold for it, and the built parts already follow those that apply:
 
-1. Every issued invoice is sent, with our number and one line per invoice line.
+1. Every issued invoice is sent, with our number and one line per invoice line. An [imported](#an-imported-invoice) one is found there by its number and never sent. The customer it has there is the one that the account's later documents go to.
 2. Sync adds records. A correction is a new credit note or reversing entry, never an edit or deletion.
 3. Card and bank payments through a provider go to a clearing account. Each `payout` document becomes one deposit: payments, less refunds, disputes and fees. The fees of a bank debit that failed, and a refund that failed and came back, are in it too. The clearing account should return to zero. A payment that came through a provider has a `provider_ref`.
 4. Money that a bank takes back posts its cash side the day it leaves, not when a dispute is lost: out of clearing and back onto the customer's unpaid invoice. Writing off the debt is always a person's decision.
@@ -155,7 +181,7 @@ Later, #14839. Each business connects its own QuickBooks Online company. These r
 10. Tax is copied from the invoice. QuickBooks must not calculate it again. If a company's setup cannot accept that, `tax_mode` posts tax as its own line to the tax payable account.
 11. When a company is connected, QuickBooks is asked whether it is a sandbox. When that does not fit the connection's `mode`, it is refused.
 
-It also adds filling in a missing code on an issued invoice, and holding an invoice until its codes are there. The two come together, and only the lines of `invoice`, `void` and `credit_note` documents count, because a payment never has a code.
+It also adds filling in a missing code on an issued invoice, and holding an invoice until its codes are there. The two come together, and only the lines of `invoice`, `void` and `credit_note` documents count, because a payment never has a code. An import is never held for one.
 
 ## Annual income
 
@@ -201,7 +227,7 @@ Billing works with these defaults from the first day. Every business may want so
 | Provider fees and dispute fees | An expense of their own, in one fee account | The fee account on the connection (#14839) |
 | Goodwill credit | Not sent until it has an account. Then it is a sales allowance. | The accounts on the connection (#14839) |
 | Where a line is booked | No code. The document goes with an empty one, and staff see the line in a list. | `accounting_code` on the plan, the shipping option, the waiting charge or the line |
-| Invoices from before the connection | Not sent | `starts_on`, the first day on the connection. Give new invoices their own `invoice_prefix` on the issuer. |
+| Invoices from before the connection | Not sent | `starts_on`, the first day on the connection. Give new invoices their own `invoice_prefix` on the issuer. One that is still owed can be [imported](calls.md#an-invoice-that-was-sent-elsewhere). |
 | Closing the books | Monthly. A late change goes to the first open month. | `closed_through` on the connection (#14839) |
 | Currencies | One that the company does not use is refused | Fixed rule |
 | Bad debts and lost disputes | The invoice is open again, the cash side is sent, and staff see it in a list. Nothing is written off by itself. | Staff write it off, invoice by invoice |

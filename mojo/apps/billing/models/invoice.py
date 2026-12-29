@@ -13,6 +13,9 @@ TAX_STATUSES = [("needed", "Not worked out"), ("ready", "Ready"), ("waiting", "T
                 ("held", "Needs a person")]
 # What sets the price of a new invoice, and of a preview.
 PRICED = ("lines", "discounts", "shipping", "ship_to", "include_pending")
+# What one that was sent from another system comes with.
+IMPORTED = ("number", "issued_on", "due_on", "lines", "total_amount", "shipping", "ship_to",
+            "reference", "po_number", "customer_note", "internal_notes")
 
 
 class Invoice(Revisioned, MojoModel):
@@ -126,7 +129,7 @@ class Invoice(Revisioned, MojoModel):
         CAN_DELETE = False
         DENY_AI = True
         POST_SAVE_ACTIONS = [
-            "issue", "void", "use_credit", "write_off", "credit", "credit_refund",
+            "issue", "void", "undo_import", "use_credit", "write_off", "credit", "credit_refund",
             "add_line", "remove_line", "add_discount", "remove_discount", "set_shipping", "rebill",
             "replace", "create_link",
             "revoke_links", "send", "use_transfer", "calculate_tax"]
@@ -177,7 +180,8 @@ class Invoice(Revisioned, MojoModel):
                     "customer_note", "internal_notes", "payment_instructions"],
                 "extra": [("shown_status", "status"), ("applied_amount", "paid_amount"),
                           ("tax_rows", "taxes"), ("first_bill", "replaces"),
-                          ("new_bill", "replaced_by"), ("what_changes", "change"), ("rows", "rows")],
+                          ("new_bill", "replaced_by"), ("what_changes", "change"), ("rows", "rows"),
+                          ("imported_number", "imported_number")],
                 "graphs": {"account": "basic", "issuer": "basic", "lines": "default",
                            "allocations": "default", "credit_notes": "basic"}},
             "customer": {
@@ -268,6 +272,13 @@ class Invoice(Revisioned, MojoModel):
 
     def payable_online(self, own_page=False):
         return bool(self.ways_to_pay(own_page))
+
+    def imported_number(self):
+        """The number it came in with from another system, or None. It keeps that when the
+        import is undone and `number` is empty."""
+        from mojo.apps.billing.models import BillingEvent
+        event = BillingEvent.objects.filter(invoice=self, kind="invoice.imported").first()
+        return event and event.data["number"]
 
     def first_bill(self, ref="id"):
         """The invoice this one replaces, or will when it is issued. Sent as `replaces`."""
@@ -418,6 +429,10 @@ class Invoice(Revisioned, MojoModel):
     def on_action_void(self, value):
         from mojo.apps.billing.services import invoices
         self._run(invoices.void, value, "reason")
+
+    def on_action_undo_import(self, value):
+        from mojo.apps.billing.services import invoices
+        self._run(invoices.undo_import, value, "reason")
 
     def on_action_rebill(self, value):
         """The answer is the new draft, not this invoice."""

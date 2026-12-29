@@ -304,3 +304,90 @@ def test_voided_draft_is_no_document(opts):
     books = w.books()
     invoices.void(w.draft(w.account(mode="test")), "x")
     assert _waiting(books) == [], "it was never a bill"
+
+
+@th.django_unit_test("accounting queue: an imported bill is looked up and never sent, and what follows goes after it")
+def test_imported_is_matched(opts):
+    from mojo.apps.billing.services import credits
+    w = bt.World(opts, "que-imp")
+    account, other = w.account(mode="test"), w.account(mode="test")
+    books = w.books()
+    bill = w.imported(account, "1042", 500)
+    w.pay(account, 200, bill)
+    credits.credit(bill, "Late", lines=[{"line": bill.lines.get().pk, "amount": 100}])
+    w.issued(other, 30)
+    _run(books)
+    link = _link(books, event__kind="invoice.imported")
+    assert (link.status, link.error) == ("failed", "There is no invoice 1042"), "it is not there"
+    assert _held(books) == [("invoice", 30)], "what is about it waits, and other customers do not"
+    books.add_older("1042", 500)
+    from mojo.apps.billing.services.accounting import queue
+    queue.retry(link)
+    _run(books)
+    link.refresh_from_db()
+    assert (link.status, link.remote_ref) == ("sent", "fdoc_1042"), "found by its number"
+    assert _held(books) == [("invoice", 30), ("payment", -200), ("credit_note", -100)], "and then the rest goes"
+    payment, note = books.documents()[1:]
+    assert (payment.lines[0].invoice_ref, note.corrects_ref) == ("fdoc_1042", "fdoc_1042"), \
+        "both say which record there they are for"
+    assert _waiting(books) == [], "nothing is left"
+    assert books.calls().count("send") == 3, f"it was never sent: {books.calls()}"
+
+
+@th.django_unit_test("accounting queue: no answer about an imported bill, and it is asked again")
+def test_imported_without_an_answer(opts):
+    w = bt.World(opts, "que-imp-out")
+    books = w.books()
+    w.imported(w.account(mode="test"), "1042", 500)
+    books.add_older("1042", 500)
+    books.fail_next("before")
+    _run(books)
+    assert _link(books).status == "unknown", "nobody knows yet"
+    _later(books)
+    _run(books)
+    assert (_link(books).status, _held(books)) == ("sent", []), "found the next time, and nothing was made"
+
+
+@th.django_unit_test("accounting queue: an imported bill is looked up whatever the first day is")
+def test_imported_before_the_first_day(opts):
+    from mojo.apps.billing.models import BillingEvent
+    w = bt.World(opts, "que-imp-old")
+    account = w.account(mode="test")
+    bill = w.imported(account, "1042", 500)
+    w.issued(account, 40)
+    w.pay(account, 70, w.imported(account, "7", 70))
+    BillingEvent.objects.filter(account=account).update(created="2026-02-01T12:00Z")
+    books = w.books(starts_on="2026-03-01")
+    books.add_older("1042", 500)
+    w.issued(account, 20)
+    w.pay(account, 500, bill)
+    _run(books)
+    assert (_link(books, event__invoice=bill).status, _held(books)) == (
+        "sent", [("invoice", 20), ("payment", -500)]), "or its payment would have nothing to go to"
+    assert _link(books, status="failed").event.data["number"] == "7", \
+        "one that was settled before, in other books, stops nobody"
+
+
+@th.django_unit_test("accounting queue: an import that was undone holds nothing up")
+def test_imported_and_undone(opts):
+    from mojo.apps.billing.services import invoices
+    from mojo.apps.billing.services.accounting import queue
+    w = bt.World(opts, "que-imp-void")
+    account, books = w.account(mode="test"), w.books()
+    typo = w.imported(account, "1024", 500)
+    w.pay(account, 500, typo)
+    _run(books)
+    assert queue.counts(books.row) == {"waiting": 1, "unknown": 0, "failed": 1}, "there is no such number"
+    invoices.undo_import(typo, "Typed wrong")
+    assert queue.counts(books.row) == {"waiting": 1, "unknown": 0, "failed": 0}, "only the payment is left"
+    books.add_older("1042", 500)
+    right = w.imported(account, "1042", 500)
+    _run(books)
+    assert _link(books, event__invoice=right).status == "sent", "the right one is found"
+    assert [(line.kind, line.invoice_ref) for line in books.documents()[0].lines] == [("credit", "")], \
+        "and the payment goes out as credit"
+    invoices.undo_import(right, "Wrong due date")
+    w.imported(account, "1042", 500, due_on="2026-03-01")
+    _run(books)
+    assert (_waiting(books), _held(books)) == ([], [("payment", -500)]), "once more, and no bill was ever made there"
+    bt.assert_books(account)

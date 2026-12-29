@@ -204,7 +204,7 @@ billing.on("invoice.final_notice", tell_staff)  # the last reminder went out and
 
 ## 7. Move from the old billing
 
-Do this for a business that bills customers today. Billing has no import: old bills, payments and saved cards stay in the old system.
+Do this for a business that bills customers today. Old payments, paid bills and saved cards stay in the old system. Only an unpaid bill can be [brought over](calls.md#an-invoice-that-was-sent-elsewhere), one at a time.
 
 **The rule: each period is billed by one system only.** Choose one day for the switch. The old system bills every period that starts before it, and the new one every period from it on.
 
@@ -223,7 +223,7 @@ Do this for a business that bills customers today. Billing has no import: old bi
    - `subscription.started` arrives on that day, for customers who have service already. Your handler must not set them up again.
 4. **Compare both systems**, customer by customer: who is billed, for what, and how much. Do not go on while one differs without a reason. `recurring.upcoming(account)` gives the date and the estimate of the next bill.
 5. **Leave `auto_issue_days` empty** for the first bills. Staff check them and send them by hand. Then set it.
-6. **Collect old unpaid bills in the old system.** Keep it readable: it is the record of everything before the switch.
+6. **Collect old unpaid bills in one system only.** Either leave them in the old one, or [import](calls.md#an-invoice-that-was-sent-elsewhere) those on which nothing was paid yet. For each one you import, switch off online payment and reminders in the old system first, so that nobody pays it twice. From then on record its payments in billing. Billing sends no reminder of it. Keep the old system readable: it is the record of everything before the switch.
 7. **Ask customers to save a card again** and to turn on automatic payment. Nobody else can agree for them.
 
 Write the way back before you start. Until the first bill is sent, ending the new plans and unblocking the old system is enough. After that, let the old system take over from a later period, never from one that was billed.
@@ -258,4 +258,4 @@ Online payment has been tried in Stripe's test mode only, so the small real paym
 
 ## Which version this describes
 
-django-mojo 1.47.0 and portal-mojo 0.2.35. MojoWare is the first project that uses it. Not built yet: QuickBooks, and an import of old bills.
+django-mojo 1.47.0 and portal-mojo 0.2.35. MojoWare is the first project that uses it. Not built yet: QuickBooks.

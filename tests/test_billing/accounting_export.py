@@ -205,3 +205,30 @@ def test_parts_that_went_back(opts):
     data = export.totals(w.issuer, "test", day, day)
     assert {row["kind"]: row["total_amount"] for row in data} == found, f"the summary says the same: {data}"
     bt.assert_books(account)
+
+
+@th.django_unit_test("accounting export: an imported bill has a kind of its own, so nobody books it twice")
+def test_imported_bill(opts):
+    from mojo.apps.billing.services import invoices
+    w = bt.World(opts, "exp-imp")
+    account, day = w.account(), w.issuer.local_day().isoformat()
+    bill = w.imported(account, "1042", 500)
+    w.issued(account, 100)
+
+    def totals():
+        from mojo.apps.billing.services.accounting import export
+        return [(row["kind"], row["count"], row["total_amount"])
+                for row in export.totals(w.issuer, "live", day, day)]
+    rows = [(row["kind"], row["number"], row["date"], row["recorded_on"], row["amount"]) for row in _file(w, day, day)]
+    assert rows == [("imported_invoice", "1042", "2026-01-15", day, "5.00"),
+                    ("invoice", "INV-00001", day, day, "1.00")], f"{rows}"
+    assert totals() == [("invoice", 1, 100), ("imported_invoice", 1, 500)], f"{totals()}"
+    invoices.undo_import(bill, "Wrong customer")
+    after = [(row["kind"], row["number"], row["date"], row["recorded_on"], row["amount"])
+             for row in _file(w, day, day)]
+    assert after[:2] == rows, f"a row that was in a file stays: {after}"
+    undone = _file(w, day, day)[2]
+    assert (undone["kind"], undone["invoice_number"], undone["amount"], undone["corrects"]) == (
+        "import_undone", "1042", "-5.00", _file(w, day, day)[0]["reference"]), f"and another one takes it away: {undone}"
+    assert sorted(totals()) == [("import_undone", 1, -500), ("imported_invoice", 1, 500), ("invoice", 1, 100)], \
+        f"{totals()}"

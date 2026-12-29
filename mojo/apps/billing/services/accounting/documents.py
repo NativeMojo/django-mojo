@@ -8,16 +8,19 @@ are ISO text. What does not apply is empty, or None for an amount.
 import datetime
 
 import pytz
-from django.db.models import Prefetch, Q, prefetch_related_objects
+from django.db.models import Exists, OuterRef, Prefetch, Q, prefetch_related_objects
 from objict import objict
 
 from mojo.apps.billing.models import (
     BillingEvent, CreditNote, InvoiceLine, PaymentAllocation, Payout)
 from mojo.apps.billing.services import taxes
+from .base import IMPORTED, UNDONE
 
 # event: the document it is, and which way its total goes
 KINDS = {
     "invoice.issued": ("invoice", 1),
+    "invoice.imported": (IMPORTED, 1),
+    "invoice.import_undone": (UNDONE, -1),
     "invoice.voided": ("void", -1),
     "credit_note.issued": ("credit_note", -1),
     "payment.cleared": ("payment", -1),
@@ -29,6 +32,7 @@ KINDS = {
     "credit.taken_back": ("goodwill_return", 1),
     "payout.paid": ("payout", 1),
 }
+BILLED = ("invoice.issued", "invoice.imported")
 # What the one line says of money that went back, or came again after that
 WENT_BACK = {"payment_return": ("returned", "Taken back"),
              "goodwill_return": ("returned", "Taken back"),
@@ -87,10 +91,10 @@ def build(page):
 def _made(page):
     """The reference of the document that each invoice or payment came with."""
     found = BillingEvent.objects.filter(
-        Q(kind="invoice.issued", invoice__in=[event.invoice_id for event in page])
+        Q(kind__in=BILLED, invoice__in=[event.invoice_id for event in page])
         | Q(kind__in=("payment.cleared", "credit.granted"),
             payment__in=[event.payment_id for event in page]))
-    return {(("invoice", row.invoice_id) if row.kind == "invoice.issued"
+    return {(("invoice", row.invoice_id) if row.kind in BILLED
              else ("payment", row.payment_id)): row.uuid for row in found}
 
 
@@ -112,19 +116,21 @@ def _document(event, made, notes, payouts):
         # Until billing followed disputes, a payment was only returned whole.
         _money(document, event.payment, sign * event.data.get("amount", event.payment.amount), made)
     else:
-        _bill(document, event.invoice, sign, made, notes.get(event.data.get("credit_note")))
+        # An import that was undone has no number any more. Its events have it.
+        _bill(document, event.invoice, event.invoice.number or event.data["number"], sign, made,
+              notes.get(event.data.get("credit_note")))
     return document
 
 
-def _bill(document, invoice, sign, made, note):
+def _bill(document, invoice, number, sign, made, note):
     """An invoice, or what takes all or a part of it away."""
     document.update(customer_name=invoice.bill_to["name"], po_number=invoice.po_number,
                     project_reference=invoice.reference)
-    if document.kind == "invoice":
-        document.update(number=invoice.number, date=invoice.issued_on.isoformat(),
+    if document.kind in ("invoice", IMPORTED):
+        document.update(number=number, date=invoice.issued_on.isoformat(),
                         due_on=invoice.due_on.isoformat())
     else:
-        document.update(invoice_number=invoice.number, corrects=made["invoice", invoice.pk])
+        document.update(invoice_number=number, corrects=made["invoice", invoice.pk])
     if note is not None:
         document.update(
             number=note.number, date=note.issued_on.isoformat(),
@@ -148,10 +154,12 @@ def _money(document, payment, amount, made):
         document.update(corrects=made["payment", payment.pk],
                         lines=[_part(*WENT_BACK[document.kind], amount)])
         return
-    left = payment.amount - sum(row.amount for row in payment.applied)
+    # What was on an import that was undone is credit.
+    applied = [row for row in payment.applied if row.invoice.number]
+    left = payment.amount - sum(row.amount for row in applied)
     document.update(date=payment.received_on.isoformat(), lines=[
         _part("applied", f"Applied to {row.invoice.number}", -row.amount, row.invoice.number)
-        for row in payment.applied])
+        for row in applied])
     if left > 0:
         document.lines.append(_part("credit", "Kept as credit", -left))
 
@@ -212,7 +220,10 @@ def _line(row, amount, sign=None):
 
 
 def missing(issuer, mode):
-    """Lines of bills that went out without an accounting code, oldest first."""
+    """Lines of bills that went out without an accounting code, oldest first. An imported bill
+    is booked already."""
+    imported = BillingEvent.objects.filter(kind="invoice.imported", invoice=OuterRef("invoice"))
     return InvoiceLine.objects.filter(
-        invoice__issuer=issuer, invoice__mode=mode, invoice__number__isnull=False,
-        net_amount__gt=0, accounting_code="").order_by("invoice__issued_on", "pk")
+        ~Exists(imported), invoice__issuer=issuer, invoice__mode=mode,
+        invoice__number__isnull=False, net_amount__gt=0, accounting_code="").order_by(
+        "invoice__issued_on", "pk")

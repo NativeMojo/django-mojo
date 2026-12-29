@@ -760,7 +760,7 @@ Read only:
 |---|---|
 | `state` | `draft`, `issued`, `void` |
 | `status` | `draft`, `open`, `part_paid`, `processing`, `overdue`, `paid`, `credited`, `written_off`, `void` |
-| `number`, `issued_on`, `bill_to`, `issued_by_profile` | Set at issue |
+| `number`, `issued_on`, `bill_to`, `issued_by_profile` | Set at issue, or by an [import](#an-invoice-that-was-sent-elsewhere) |
 | `subtotal_amount` | The full price of every line but shipping |
 | `discount_amount` | What discounts take off those lines |
 | `shipping_amount` | Shipping, after its own discount |
@@ -814,7 +814,8 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 | `issue` | Optional `due_on`, not before today in the issuer's time zone | Dated, numbered and final. The amounts stay as on the draft. When its [tax](#tax) was not worked out for today, that is done first. If it changes the total, the answer is `record_changed`: show the new total and ask again. Blank `payment_instructions` are filled from the issuer's. A draft without lines is refused. For [an updated invoice](#an-updated-invoice) also `reason`, and optional `waive`. Can wait for approval. |
 | `credit` | `reason`, optional `customer_note` and `lines` | A [credit note](#credit-notes). Can wait for approval. |
 | `credit_refund` | `reason`, optional `customer_note`, `lines` and `wait` | A credit note, and [the money sent back](#credit-and-refund-in-one-step). **The reply is the new `credit_refund`**, not this invoice. Can wait for approval. |
-| `void` | `reason` | Cancelled. Refused while a payment is on it, also one that an [updated invoice](#an-updated-invoice) took over, or when it has a credit note. Credit used on it goes back, and waiting charges and discounts wait again. |
+| `void` | `reason` | Cancelled. Refused while a payment is on it, also one that an [updated invoice](#an-updated-invoice) took over, or when it has a credit note. Credit used on it goes back, and waiting charges and discounts wait again. Refused for an [imported](#an-invoice-that-was-sent-elsewhere) one. |
+| `undo_import` | `reason` | Takes back an [import](#an-invoice-that-was-sent-elsewhere) that was a mistake |
 | `write_off` | `reason` | The rest of the balance is no longer expected |
 | `use_credit` | Optional `amount` | Paid from the account's credit, as much as possible without `amount` |
 | `rebill` | Nothing more | For a voided invoice with a `recurring_on`: a **new draft** for the same periods, at the prices that hold for them. **The reply is the new draft**, not this invoice. Staff issue it. Refused with `wrong_state` when a period was billed again already. |
@@ -828,6 +829,39 @@ An allocation is money on an invoice, listed on the invoice and on the payment: 
 The first five work on a draft only and price it again, with its tax.
 
 **An open online payment.** `credit`, `credit_refund` and its `go_ahead`, `void`, `use_credit`, issuing an [updated invoice](#an-updated-invoice), recording a payment for the invoice, and approving one of these first close a payment page that is still open, and stop waiting for a bank transfer. The customer can no longer pay on it. If the money is already on its way, or nobody can tell yet, the answer is 409 `payment_in_progress` and nothing changes. If the customer paid in the meantime, that payment is recorded and the call is refused: reload the invoice. These calls can also answer 503 `provider_unavailable`.
+
+### An invoice that was sent elsewhere
+
+`POST invoice/import` brings in an invoice that another system sent already. It keeps its number and its days, is issued at once, and nobody is emailed. It needs `manage_billing` on the account. An unknown field is refused.
+
+```
+POST /api/billing/invoice/import
+{"account": 34, "idempotency_key": "<uuid>", "number": "1042",
+ "issued_on": "2026-11-02", "due_on": "2026-12-02", "total_amount": 27050,
+ "lines": [{"description": "Reader", "quantity": 2, "unit_amount": 12500},
+           {"description": "Cable", "quantity": 2, "unit_amount": 0}],
+ "shipping": {"name": "Ground", "amount": 2050},
+ "ship_to": {"line1": "1 Dock Road", "city": "Northport", "region": "NO", "country": "XA"},
+ "reference": "ORDER-7"}
+```
+
+| Field | Create | Notes |
+|---|---|---|
+| `account`, `idempotency_key` | Required | |
+| `number` | Required | As the customer has it. 409 `already_exists` when the issuer has that number already. |
+| `issued_on`, `due_on` | Required | Both can be over. An overdue one shows `overdue` at once. |
+| `lines` | Required | The fields of an [invoice line](#invoices). A price of 0 is fine. |
+| `total_amount` | Required | What the customer was billed. When the lines and the shipping come to something else, the answer is 400 `invalid_field` and nothing is saved. |
+| `shipping` | Optional | `name` and `amount` as billed, and optionally `accounting_code`. Not a shipping option. |
+| `ship_to`, `reference`, `po_number`, `customer_note`, `internal_notes` | Optional | |
+
+- The reply is the invoice, as `POST invoice` gives it.
+- The account's discounts and waiting charges stay out, and no tax is added. An invoice with tax or a discount cannot be imported yet.
+- It is never reminded of and autopay leaves it alone. Everything else works as on any issued invoice. The action `send` emails it.
+- `imported_number` on one invoice is the number it came in with, and `null` on any other. Use it to tell which actions fit.
+- **To cancel what the customer owes, use `credit`.** `void` is refused with `wrong_state`.
+- **To take a wrong import back, use the action `undo_import`** with a `reason`. The invoice becomes `void` and its `number` `null`, and the right one can be imported. What was paid on it is the account's credit. Refused with `wrong_state` when it has a credit note.
+- The events are `invoice.imported` and `invoice.import_undone`.
 
 ### Preview
 
@@ -1179,6 +1213,8 @@ What a customer owes changes with every bill, credit and payment. Each such chan
 | `kind` | What it is | `total_amount` |
 |---|---|---|
 | `invoice` | An issued invoice, also one that was voided later | Above zero |
+| `imported_invoice` | An invoice that [another system sent](#an-invoice-that-was-sent-elsewhere). The books may have it already, so do not enter it twice. | Above zero |
+| `import_undone` | An import that was a mistake and was taken back | Below zero |
 | `void` | An issued invoice that was voided | Below zero |
 | `credit_note` | A credit note | Below zero |
 | `payment` | Money received | Below zero |
@@ -1198,7 +1234,7 @@ The file has one row for each line of a document. What belongs to the document i
 | `reference` | Our id of the document |
 | `recorded_on`, `date`, `due_on` | The day it was entered, the day it counts for, and when an invoice is due |
 | `number` | Of the invoice or credit note |
-| `invoice_number` | The invoice that a void or credit note is about, or that this part of a payment went to |
+| `invoice_number` | The invoice that a void, an undone import or a credit note is about, or that this part of a payment went to |
 | `corrects` | The `reference` of the document that this one undoes or reduces |
 | `customer_ref`, `customer_name` | The account's `uuid`, and the name on the invoice, or the account's name for money. Empty for a payout. |
 | `currency`, `document_total` | |
@@ -1237,9 +1273,9 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 
 | `status` | Meaning |
 |---|---|
-| `sent` | It is there, as `remote_ref`, since `tried_at` |
+| `sent` | It is there, as `remote_ref`, since `tried_at`. An `imported_invoice` was not sent but found there. |
 | `unknown` | It is being sent, or there was no answer. Billing looks it up and tries again by itself. |
-| `failed` | It was refused. `error` says why. The customer's later documents wait behind it, or the later payouts. |
+| `failed` | It was refused, or an imported invoice was not found there. `error` says why. The customer's later documents wait behind it (behind an imported invoice only what is paid or credited on it), or the later payouts. |
 
 `{"retry": true}` on a `failed` one lets it go again. It takes no request ID. A repeat gets 409 `wrong_state`.
 
