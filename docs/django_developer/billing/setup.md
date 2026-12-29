@@ -2,7 +2,7 @@
 
 From nothing to the first real payment, on the server and in the portal. Each step links to the page with the details. To know what billing can do first, read [Billing](README.md).
 
-You need django-mojo 1.47.0 or later, and portal-mojo 0.2.35 or later for the pages.
+You need django-mojo 1.47.1 or later, and portal-mojo 0.2.35 or later for the pages.
 
 | Part | Where | You are done when |
 |---|---|---|
@@ -258,4 +258,4 @@ Online payment has been tried in Stripe's test mode only, so the small real paym
 
 ## Which version this describes
 
-django-mojo 1.47.0 and portal-mojo 0.2.35. MojoWare is the first project that uses it. Not built yet: QuickBooks.
+django-mojo 1.47.1 and portal-mojo 0.2.35. MojoWare is the first project that uses it. Not built yet: QuickBooks.
