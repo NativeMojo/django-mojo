@@ -12,6 +12,8 @@ from .redis_metrics import (
     get_view_perms,
     get_write_perms,
     set_view_perms,
+    reset_view_perms,
+    view_perms_state,
     set_write_perms,
     list_accounts,
     list_accounts_with_data,

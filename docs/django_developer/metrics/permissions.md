@@ -48,7 +48,9 @@ check_view_permissions(request, account):
         → look up per-account view perms from Redis
         → if "public", allowed
         → if set, user must have that permission
-        → if not set, denied
+        → if closed by an operator, denied
+        → if not set, an app's declared default applies (see
+          "Declared defaults" below); with none, denied
 ```
 
 The `public` branch used to be a flat `allowed (no auth)` that never read the
@@ -124,7 +126,8 @@ metrics.set_write_perms("my-app", "manage_my_app")
 metrics.set_view_perms("my-app", "public")
 
 # Read current permissions
-view = metrics.get_view_perms("my-app")   # returns string or None
+view = metrics.get_view_perms("my-app")   # effective value: string, list or None
+state = metrics.view_perms_state("my-app")  # {"source": ..., "value": [...]}
 write = metrics.get_write_perms("my-app")  # returns string or None
 
 # List all accounts that have permissions configured
@@ -133,7 +136,42 @@ accounts = metrics.list_accounts()
 # Remove permissions (denies all access)
 metrics.set_view_perms("my-app", None)
 metrics.set_write_perms("my-app", None)
+
+# Forget the stored view value, so a declared default applies again
+metrics.reset_view_perms("my-app")
 ```
+
+### Declared defaults
+
+An app that records to its own account declares who may read it, from
+`AppConfig.ready()`:
+
+```python
+from mojo.helpers import declared_defaults
+
+declared_defaults.declare("metrics.view_perms", "my-app",
+                          ["view_my_app"], owner="my_app")
+```
+
+The default is applied when permissions are read. Nothing is written to Redis,
+so existing deployments get it on upgrade.
+
+- **A stored value wins** over the default.
+- **A clear closes the account.** `set_view_perms(account, None)`, an empty
+  `view_permissions` or a `DELETE` stores an explicit deny on a declared
+  account, so the default does not come back. Everyone is refused, superusers
+  included. On an account with no declared default a clear deletes the stored
+  value, as before.
+- **To restore the default**, POST `"view_permissions": "default"` or call
+  `reset_view_perms(account)`. `delete_account(account)` also restores it.
+- Declaring the same default twice is a no-op. A different value for the same
+  account raises `ImproperlyConfigured`.
+- There are no write defaults. Write permission stays unset until stored.
+
+The framework declares one: the `incident` account is readable by holders of
+`view_security` or `security`, the same permissions that read incidents. The
+check is on the user's **global** permissions. The account counts the whole
+platform, so a group-level `view_security` does not open it.
 
 ### REST API
 
@@ -149,15 +187,29 @@ GET /api/metrics/permissions
 {
   "data": [
     {
+      "id": "my-app",
       "account": "my-app",
-      "view_permissions": "view_my_app",
-      "write_permissions": "manage_my_app"
+      "view_permissions": ["view_my_app"],
+      "view_permissions_source": "stored",
+      "write_permissions": ["manage_my_app"]
     }
   ],
   "count": 1,
   "status": true
 }
 ```
+
+Both permission fields are always lists, `[]` when nobody is granted.
+`view_permissions_source` says where the view list comes from:
+
+| Source | Meaning |
+|--------|---------|
+| `stored` | An operator set it |
+| `default` | Nothing stored; an app's declared default applies |
+| `denied` | An operator closed the account |
+| `unset` | Nothing stored and no default, so nobody is granted |
+
+Accounts with a declared default are listed even when nothing is stored.
 
 **Get permissions for a specific account:**
 
@@ -178,7 +230,9 @@ POST /api/metrics/permissions/<account>
 }
 ```
 
-Permission values are comma-separated strings. Use `"public"` to allow unauthenticated access.
+Permission values are lists or comma-separated strings. Use `"public"` to allow
+unauthenticated access, and `"view_permissions": "default"` to restore a
+[declared default](#declared-defaults).
 
 **Each list is written only when its key is present in the request body.** A
 POST carrying just `write_permissions` leaves the view list untouched, and vice
@@ -190,7 +244,7 @@ string no user can hold.) Send an **empty** value to clear a list explicitly:
 {"view_permissions": ""}
 ```
 
-The response reports what is stored after the write, not an echo of what was
+The response reports what applies after the write, not an echo of what was
 sent, so a one-sided POST shows the untouched list's real value.
 
 **Remove all permissions for an account:**
@@ -198,6 +252,9 @@ sent, so a one-sided POST shows the untouched list's real value.
 ```
 DELETE /api/metrics/permissions/<account>
 ```
+
+On an account with a declared default this closes it. It does not restore the
+default.
 
 ## Group-Scoped Permissions
 

@@ -4,6 +4,10 @@ from mojo.helpers import logit
 
 logger = logit.get_logger(__name__, "incident.log")
 
+# Who may read incidents, and by default the "incident" metrics account
+# (declared in apps.py). One constant so the two cannot drift apart.
+INCIDENT_VIEW_PERMS = ["view_security", "security"]
+
 
 class Incident(models.Model, MojoModel):
     id = models.BigAutoField(primary_key=True)
@@ -45,7 +49,7 @@ class Incident(models.Model, MojoModel):
         SEARCH_FIELDS = [
             "category", "title", "details", "source_ip", "hostname", "model_name",
         ]
-        VIEW_PERMS = ["view_security", "security"]
+        VIEW_PERMS = INCIDENT_VIEW_PERMS
         CREATE_PERMS = None
         SAVE_PERMS = ["manage_security", "security"]
         DELETE_PERMS = ["manage_security"]

@@ -1872,6 +1872,13 @@ created = admin_security.apply_action({
 | `GEOLOCATION_INTERNAL_THREAT_WINDOW_HOURS` | `24` | Window the `ip_recent_*` rule fields and the `is_known_attacker` / `is_known_abuser` predicates count over |
 | `GEOLOCATION_RECHECK_THREATS_MAX` | `500` | Rows the daily `recheck_active_threats` decay cron processes |
 
+### Who can read incident metrics
+
+Events and incidents are counted on the `incident` metrics account. Holders of
+global `view_security` or `security` can read it, the same permissions that read
+incidents, with no setup. To change or close it, see
+[Declared defaults](../metrics/permissions.md#declared-defaults).
+
 ### CloudWatch alarm events
 
 The AWS SNS receiver records CloudWatch transitions as

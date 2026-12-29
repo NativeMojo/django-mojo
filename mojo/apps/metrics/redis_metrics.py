@@ -1,5 +1,5 @@
 from . import gauges, utils
-from mojo.helpers import redis, dates
+from mojo.helpers import declared_defaults, redis, dates
 from mojo.helpers.settings import settings
 import datetime
 from objict import objict, nobjict
@@ -330,7 +330,9 @@ def list_accounts(redis_con=None):
 def delete_account(account, redis_con=None):
     if redis_con is None:
         redis_con = redis.get_connection()
-    set_view_perms(account, None, redis_con)
+    # The raw keys, not set_view_perms(None): on a declared account that stores
+    # a deny, which would outlive the account.
+    reset_view_perms(account, redis_con)
     set_write_perms(account, None, redis_con)
     return redis_con.srem(utils.generate_accounts_key(), account)
 
@@ -339,11 +341,21 @@ def delete_account(account, redis_con=None):
 # Permission helpers (tagged)
 # ============================
 
+# Stored in place of a permission when a declared account is cleared, so "the
+# operator closed it" differs from "nothing stored, use the default". Never
+# returned to a caller.
+DENY = "!deny"
+
+
 def set_view_perms(account, perms, redis_con=None):
+    """Store who may read ``account``. ``None`` closes it: that deletes the
+    stored value, or stores a deny when the account has a declared default."""
     if redis_con is None:
         redis_con = redis.get_connection()
     base = utils.generate_perm_view_key(account)
     k = tkey(account, base)
+    if perms is None and declared_defaults.get("metrics.view_perms", account):
+        perms = DENY
     if perms is None:
         redis_con.delete(k)
     else:
@@ -367,16 +379,42 @@ def set_write_perms(account, perms, redis_con=None):
         redis_con.set(k, perms)
 
 
-def get_view_perms(account, redis_con=None):
+def reset_view_perms(account, redis_con=None):
+    """Forget what is stored, so a declared default applies again."""
     if redis_con is None:
         redis_con = redis.get_connection()
-    k = tkey(account, utils.generate_perm_view_key(account))
-    perms = redis_con.get(k)
-    if not perms:
-        return None
+    redis_con.delete(tkey(account, utils.generate_perm_view_key(account)))
+
+
+def view_perms_state(account, redis_con=None):
+    """The effective view permissions and where they come from.
+
+    ``source`` is ``stored``, ``default`` (declared by an app), ``denied``
+    (closed on purpose) or ``unset``. ``value`` is always a list,
+    empty when nobody is granted.
+    """
+    if redis_con is None:
+        redis_con = redis.get_connection()
+    perms = redis_con.get(tkey(account, utils.generate_perm_view_key(account)))
     if isinstance(perms, bytes):
         perms = perms.decode('utf-8')
-    return perms.split(',') if ',' in perms else perms
+    # A stored empty string (set_view_perms(account, [])) grants nobody either.
+    if perms in (DENY, ""):
+        return {"source": "denied", "value": []}
+    if perms:
+        return {"source": "stored", "value": perms.split(',')}
+    declared = declared_defaults.get("metrics.view_perms", account)
+    if declared is not None:
+        return {"source": "default", "value": list(declared.value)}
+    return {"source": "unset", "value": []}
+
+
+def get_view_perms(account, redis_con=None):
+    """The effective view permissions: a string, a list, or None for nobody."""
+    perms = view_perms_state(account, redis_con)["value"]
+    if not perms:
+        return None
+    return perms if len(perms) > 1 else perms[0]
 
 
 def get_write_perms(account, redis_con=None):
@@ -411,9 +449,9 @@ def get_accounts_with_permissions(redis_con=None):
             acct = parts[1].split('}')[0].split('{')[-1].replace('mets:', '') if parts[0].startswith('{') else parts[1]
             accounts.setdefault(acct, {"account": acct, "view_permissions": None, "write_permissions": None})
             perms = redis_con.get(key)
-            if perms:
-                if isinstance(perms, bytes):
-                    perms = perms.decode('utf-8')
+            if isinstance(perms, bytes):
+                perms = perms.decode('utf-8')
+            if perms and perms != DENY:
                 if ',' in perms:
                     perms = perms.split(',')
                 accounts[acct]["view_permissions"] = perms

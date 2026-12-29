@@ -10,6 +10,13 @@
   into anonymous writes server-side (`set_write_perms("public", "public")`).
   Anonymous clients that need to count something should go through an
   app-specific collect endpoint, not raw metric writes.
+- The `incident` account is readable by users with global `view_security` or
+  `security`, unless an operator changed or closed it.
+- `GET /api/metrics/permissions` and `/api/metrics/permissions/<account>` return
+  `view_permissions` and `write_permissions` as lists, `[]` when nobody is
+  granted and never `null`. `view_permissions_source` is `stored`, `default`,
+  `denied` or `unset`. POST `"view_permissions": "default"` to restore an
+  account's built-in default; an empty value closes the account.
 
 ## Endpoints
 

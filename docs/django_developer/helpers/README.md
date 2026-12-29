@@ -17,3 +17,4 @@ Helpers live in `mojo/helpers/`. Import directly — no registration required.
 - [redis](redis.md) — Redis client and caching
 - [async_db](async_db.md) — Connection boundary for ORM work on threads and executors outside the request cycle
 - [other](other.md) — stats, qrcode, filetypes, domain, geoip, sysinfo, urls
+- declared_defaults — defaults an app declares in `ready()` and a reader applies when nothing is stored; see [Metrics permissions](../metrics/permissions.md#declared-defaults)
