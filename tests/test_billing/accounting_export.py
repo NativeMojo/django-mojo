@@ -214,6 +214,7 @@ def test_imported_bill(opts):
     account, day = w.account(), w.issuer.local_day().isoformat()
     bill = w.imported(account, "1042", 500)
     w.issued(account, 100)
+    w.pay(account, 700, bill)
 
     def totals():
         from mojo.apps.billing.services.accounting import export
@@ -221,14 +222,15 @@ def test_imported_bill(opts):
                 for row in export.totals(w.issuer, "live", day, day)]
     rows = [(row["kind"], row["number"], row["date"], row["recorded_on"], row["amount"]) for row in _file(w, day, day)]
     assert rows == [("imported_invoice", "1042", "2026-01-15", day, "5.00"),
-                    ("invoice", "INV-00001", day, day, "1.00")], f"{rows}"
-    assert totals() == [("invoice", 1, 100), ("imported_invoice", 1, 500)], f"{totals()}"
+                    ("invoice", "INV-00001", day, day, "1.00"),
+                    ("payment", "", "2026-12-01", day, "-5.00"), ("payment", "", "2026-12-01", day, "-2.00")], f"{rows}"
+    assert totals() == [("invoice", 1, 100), ("imported_invoice", 1, 500), ("payment", 1, -700)], f"{totals()}"
+    before = _file(w, day, day)
+    assert [row["invoice_number"] for row in before[2:]] == ["1042", ""], "a part of the payment went to it"
     invoices.undo_import(bill, "Wrong customer")
-    after = [(row["kind"], row["number"], row["date"], row["recorded_on"], row["amount"])
-             for row in _file(w, day, day)]
-    assert after[:2] == rows, f"a row that was in a file stays: {after}"
-    undone = _file(w, day, day)[2]
+    *after, undone = _file(w, day, day)
+    assert after == before, f"every row that was in a file stays: {after}"
     assert (undone["kind"], undone["invoice_number"], undone["amount"], undone["corrects"]) == (
-        "import_undone", "1042", "-5.00", _file(w, day, day)[0]["reference"]), f"and another one takes it away: {undone}"
-    assert sorted(totals()) == [("import_undone", 1, -500), ("imported_invoice", 1, 500), ("invoice", 1, 100)], \
-        f"{totals()}"
+        "import_undone", "1042", "-5.00", before[0]["reference"]), f"and another one takes it away: {undone}"
+    assert sorted(totals()) == [("import_undone", 1, -500), ("imported_invoice", 1, 500), ("invoice", 1, 100),
+                                ("payment", 1, -700)], f"{totals()}"

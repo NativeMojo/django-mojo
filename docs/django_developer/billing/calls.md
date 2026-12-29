@@ -501,8 +501,9 @@ It is issued and owed at once. It can be paid, credited, written off and [update
 - **It is all still owed.** Import what nothing was paid on. A payment recorded here emails a receipt and goes to accounting, so a part that was paid before would be booked twice.
 - **Accounting has it already**, so it is [looked up there and never sent](accounting.md#an-imported-invoice). Payments and credit notes after it go there as usual.
 - **The customer does not owe it any more:** [credit](records.md#credit-notes) it, so that accounting hears of it. `void` is refused.
-- **The import was a mistake,** such as a wrong number or customer: `undo_import`. The invoice is then `void`, its number is free, and the right one can be imported. Nothing changes in the accounting system. What was paid on it is the account's credit again, so use that on the right one. Refused when it has a credit note.
-- Neither ever needs a second person.
+- **The import was a mistake,** such as a wrong number or customer: `undo_import`. The invoice is then `void`, its number is free, and the right one can be imported. The customer no longer sees the wrong one. Nothing changes in the accounting system. Refused when it has a credit note.
+- **A mistake that was paid:** the money becomes the account's credit. Use it on the right invoice of the same customer. Accounting does not hear of credit that is used, so check there which invoice the payment is on. When the money is another customer's, `return_payment` it, and record it again on their invoice.
+- `import_issued` and `undo_import` never need a second person. Import each invoice in a transaction of its own.
 
 ### An updated bill
 
@@ -541,7 +542,7 @@ If the order is being packed already, stop it and let it wait again, with the ad
 
 ### An open online payment
 
-An open attempt could still take the customer's money. So `void`, `credit`, `credit_refunds.start` and `go_ahead`, `use_credit`, ending a sign-up, and `record_payment` for that invoice are refused with `payment_in_progress` while there is one. They are plain database calls and never talk to the provider themselves. Issuing an [updated bill](#an-updated-bill) closes the page by itself, unless you call it inside a transaction of your own.
+An open attempt could still take the customer's money. So `void`, `undo_import`, `credit`, `credit_refunds.start` and `go_ahead`, `use_credit`, ending a sign-up, and `record_payment` for that invoice are refused with `payment_in_progress` while there is one. They are plain database calls and never talk to the provider themselves. Issuing an [updated bill](#an-updated-bill) closes the page by itself, unless you call it inside a transaction of your own.
 
 Wrap the call in `attempts.run`. It closes the open page at the provider and runs the call again:
 
@@ -594,8 +595,8 @@ When `funds_cleared` is false, one of these says why:
 
 ### Locks
 
-- Every call that changes something locks the `BillingAccount` row, and that is the only lock apart from the number sequence, which `issue` and `credit` take after it. A provider's keys lock the provider's own row, and `add_price` the plan's. So two requests for one account wait for each other, and requests for different accounts do not.
-- Work on one account per transaction, and keep it short. Issuing or crediting for several accounts in one outer transaction can deadlock on the number sequence. PostgreSQL then cancels one of them.
+- Every call that changes something locks the `BillingAccount` row, and that is the only lock apart from the number sequence, which `issue`, `import_issued` and `credit` take after it. A provider's keys lock the provider's own row, and `add_price` the plan's. So two requests for one account wait for each other, and requests for different accounts do not.
+- Work on one account per transaction, and keep it short. Issuing, importing or crediting for several accounts in one outer transaction can deadlock on the number sequence. PostgreSQL then cancels one of them.
 - No lock and no transaction is held while a provider or a tax service is called.
 
 ## Tax

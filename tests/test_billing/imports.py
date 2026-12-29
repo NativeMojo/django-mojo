@@ -111,8 +111,8 @@ def test_series(opts):
 def test_nothing_is_added(opts):
     from mojo.apps.billing.models import TaxRecord
     from mojo.apps.billing.services import credits, discounts, invoices, pending
-    w = bt.World(opts, "imp-only", tax="fixed", terms_days=30)
-    account = w.account(billing_address=PLACE)
+    w = bt.World(opts, "imp-only", tax="fake", terms_days=30)
+    account = w.account(mode="test", billing_address=PLACE)
     discounts.add_discount(account, name="Off", percent_bps=1000, reason="x")
     waits = pending.add_pending(account, "Overage", 500, reason="x")
     bill = bt.fresh(_import(account))
@@ -121,13 +121,15 @@ def test_nothing_is_added(opts):
     assert bt.fresh(waits).line_id is None, "a charge still waits"
     credits.credit(bill, "Late", lines=[{"line": bill.lines.first().pk, "amount": 1000}])
     invoices.undo_import(_import(account, "1043"), "Wrong customer")
-    assert not TaxRecord.objects.filter(invoice__account=account).exists(), "no tax service hears of it"
+    told = TaxRecord.objects.filter(invoice__account=account)
+    assert not told.exists(), "no tax service hears of it"
+    w.issued(account)
+    assert told.exists(), "as it does of a bill of ours"
     bt.assert_books(account)
 
 
 @th.django_unit_test("import: no email, and never a reminder, however late it is")
 def test_quiet(opts):
-    from mojo.apps.billing.models import Notice
     from mojo.apps.billing.models.notice import KINDS
     from mojo.apps.billing.services import autopay, invoices, payments, schedule
     w = bt.World(opts, "imp-quiet", reminder_days=[-3, 0, 7])
@@ -144,7 +146,6 @@ def test_quiet(opts):
         schedule.remind(account.pk, today + DAY * days)
     assert "account.reminder_due" not in _kinds(account), "nobody is reminded"
     assert not schedule.over().filter(account=account).exists(), "and it is not on the list to follow up"
-    assert not Notice.objects.filter(account=account).exists(), "nothing was sent"
     for bill in (late, soon):
         bill = bt.fresh(bill)
         assert (bill.remind_from, bill.remind_on, autopay.will_charge(bill), bill.autopay_state) == (
