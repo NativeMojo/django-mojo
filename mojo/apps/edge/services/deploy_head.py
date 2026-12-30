@@ -20,12 +20,12 @@ import subprocess
 from datetime import timedelta
 from urllib.parse import quote
 
+import redis as redis_lib
 import requests
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from objict import objict
-import redis as redis_lib
 
 from mojo.apps.edge import validators
 from mojo.apps.edge.models import PlatformDeployment

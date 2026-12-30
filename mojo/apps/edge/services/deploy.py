@@ -784,11 +784,6 @@ def reconcile_branch_head():
     if not head.ok:
         deploy_head.save_state(state)
         return f"unreadable:{head.reason}"
-    if PlatformDeployment.objects.count() != known:
-        # Something was requested while GitHub answered, perhaps a newer push.
-        # The last request wins, so this older answer must not follow it.
-        deploy_head.save_state(dict(state, checked_at=None))
-        return "newer_request"
     deploy_head.save_state(state)
     if deploy_head.rows_for(head.sha).exists():
         return "known"
@@ -796,6 +791,12 @@ def reconcile_branch_head():
     if head.reader == deploy_head.READER_GITHUB_APP:
         links["github_commit"] = (
             f"https://github.com/{deploy_head.repository()}/commit/{head.sha}")
+    if PlatformDeployment.objects.count() != known:
+        # Something was requested while GitHub answered, perhaps a newer push.
+        # The last request wins, so this older answer must not follow it. Asked
+        # last, to leave as little time as possible before the request.
+        deploy_head.save_state(dict(state, checked_at=None))
+        return "newer_request"
     return _reconcile_request("requested", head.sha, source=HEAD_SOURCE, links=links)
 
 
