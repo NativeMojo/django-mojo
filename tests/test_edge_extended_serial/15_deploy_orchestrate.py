@@ -1600,7 +1600,7 @@ def test_failed_api_node_stops_rollout(opts):
     th.assert_eq(
         (diagnosis.get("runner"), diagnosis.get("phase"),
          diagnosis.get("updated"), diagnosis.get("not_dispatched")),
-        (API_A, "update_script", [CANARY_ID], [API_B, opts.me, SITES_ID]),
+        (API_A, "update_script", [CANARY_ID], [API_B, SITES_ID, opts.me]),
         f"the diagnosis must split the fleet by release, got {diagnosis!r}")
     th.assert_eq(incidents.call_count, 1,
                  f"exactly one halt incident, got {incidents.call_args_list!r}")
