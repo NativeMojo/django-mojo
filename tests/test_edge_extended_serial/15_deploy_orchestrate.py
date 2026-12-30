@@ -3117,3 +3117,356 @@ def test_job_retried_before_the_release_started(opts):
         th.assert_eq(again.told, [], "a second retry tells nobody")
     finally:
         _clear_node_jobs(opts)
+
+
+# --- an earlier restart on a server that went silent (review 336875) --------
+
+
+def _reap(job):
+    """One pass of the real job reaper, as that server's new engine runs it."""
+    import time
+
+    from mojo.apps.jobs.job_engine import JobEngine
+
+    class OnePass:
+        stopped = False
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, seconds):
+            self.stopped = True
+
+    engine = JobEngine(channels=[job.channel], max_workers=1)
+    processing = engine.keys.processing(job.channel)
+    try:
+        engine.redis.zadd(processing, {job.pk: int(time.time() * 1000) - 3600000})
+        engine.redis.delete(engine.keys.reaper_lock(job.channel))
+        engine.running, engine.stop_event = True, OnePass()
+        engine._reaper_loop()
+    finally:
+        engine.running = False
+        engine.executor.shutdown(wait=True)
+        engine.redis.delete(processing, engine.keys.reaper_lock(job.channel))
+    job.refresh_from_db()
+
+
+def _age_finish(job, seconds=60):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    type(job).objects.filter(pk=job.pk).update(
+        finished_at=timezone.now() - timedelta(seconds=seconds))
+    job.refresh_from_db()
+
+
+def _halted_with_one_out(opts, runner=API_A, **job_fields):
+    """A release that gave up on `runner`, whose update is still running."""
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    halted = _arm(SHA_A, api, api_roster=api)
+    job_fields.setdefault("age", 605)
+    node_job = _node_job(runner, halted, **job_fields)
+    platform_deploy.evidence(halted.pk, runner, "dispatched")
+    platform_deploy.transition(halted.pk, "failed", {"reason": "fleet_node_failed"})
+    deploy.clear_status(halted.pk)
+    return halted, node_job
+
+
+def _retried_with(opts, halted, visible):
+    """The real Retry same SHA, with only `visible` API servers reporting."""
+    from mojo.apps.edge.services import platform_deploy
+
+    with mock.patch.object(platform_deploy, "edge_roster",
+                           return_value=(list(visible), list(visible))), \
+         th.capture_publishes(_deploy_publish) as calls:
+        retry = platform_deploy.same_sha_retry(
+            halted, actor="test", idempotency_key=str(uuid.uuid4()))
+    th.assert_eq(len(_chained(calls)), 1, f"the retry starts once, got {calls!r}")
+    return retry, _chained(calls)[0]["payload"]
+
+
+class SilentServerFleet(WaitingFleet):
+    """Notes who may still be restarting, silent servers included."""
+
+    def __init__(self, deployment, api_roster, **kwargs):
+        super().__init__(deployment, api_roster, **kwargs)
+        self.settled_by = None
+
+    def publish(self, runner_id, *args, **kwargs):
+        result = super().publish(runner_id, *args, **kwargs)
+        self.restarting_at_publish[-1] = (
+            runner_id, _restarting([CANARY_ID, API_A, API_B]))
+        return result
+
+    def touch(self, *args, **kwargs):
+        if self.settled_by is not None and not self.told:
+            self.waited += 1
+            if self.waited == self.polls:
+                self.settled_by()
+        return super().touch(*args, **kwargs)
+
+
+def _incident_sink():
+    return mock.Mock(return_value=mock.Mock(pk=14830))
+
+
+def _silent_server_holds_release(opts, visible):
+    try:
+        halted, node_job = _halted_with_one_out(opts)
+        retry, payload = _retried_with(opts, halted, visible)
+        fleet = SilentServerFleet(retry, visible, earlier=node_job)
+        incidents = _incident_sink()
+        _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+        th.assert_eq(
+            fleet.restarting_at_publish, [(runner, []) for runner in visible],
+            f"{len(visible)} visible: told a server while {API_A} was restarting")
+        th.assert_true(fleet.waited >= fleet.polls * 2,
+                       "it waited out the job and then the engine window")
+        waits = [(item.get("detail") or {}).get("waiting_on")
+                 for item in retry.transitions]
+        th.assert_in([API_A], waits, f"the row names the server, got {waits!r}")
+        th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a server that went silent mid-update still holds the next release until its job ends")
+def test_silent_server_holds_release_three_visible(opts):
+    _silent_server_holds_release(opts, [CANARY_ID, API_B, opts.me])
+
+
+@th.django_unit_test("a silent server holds the next release even when only one API server is still visible")
+def test_silent_server_holds_release_one_visible(opts):
+    _silent_server_holds_release(opts, [opts.me])
+
+
+def _silent_server_never_ends(opts, visible):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    limit = deploy.SCRIPT_TIMEOUT + asyncjobs.RESTART_MARGIN
+    try:
+        halted, _job = _halted_with_one_out(opts, age=limit - 1)
+        retry, payload = _retried_with(opts, halted, visible)
+        fleet, incidents = SilentServerFleet(retry, visible), _incident_sink()
+        _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+        th.assert_eq(fleet.told, [], f"nobody may be told, got {fleet.told!r}")
+        last = _last_transition(retry)
+        th.assert_eq((retry.status, last["detail"].get("reason")),
+                     ("failed", "previous_restart_unresolved"), f"got {last!r}")
+        th.assert_eq([c.kwargs.get("title") for c in incidents.call_args_list],
+                     ["Edge deploy blocked by an earlier restart"],
+                     f"got {incidents.call_args_list!r}")
+        th.assert_in(API_A, incidents.call_args.args[0], "it names the server")
+
+        again, payload = _retried_with(opts, retry, visible)
+        fleet, incidents = SilentServerFleet(again, visible), _incident_sink()
+        _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+        th.assert_eq(fleet.told, visible, f"the next retry runs, got {fleet.told!r}")
+        th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a silent server whose update never ends fails the release at the limit, and the next retry goes through")
+def test_silent_server_never_ends_three_visible(opts):
+    _silent_server_never_ends(opts, [CANARY_ID, API_B, opts.me])
+
+
+@th.django_unit_test("the same limit holds when only one API server is still visible")
+def test_silent_server_never_ends_one_visible(opts):
+    _silent_server_never_ends(opts, [opts.me])
+
+
+def _reaped(opts, status, age=605):
+    """A halted release whose server is back, its update's job closed by the reaper."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    # The node job's own expiry decides which of its two endings the reaper writes.
+    expiry = timedelta(seconds=-5 if status == "expired" else 600)
+    halted, node_job = _halted_with_one_out(
+        opts, age=age, expires_at=timezone.now() + expiry)
+    _reap(node_job)
+    th.assert_eq(node_job.status, status, "the reaper closes the lost job")
+    _age_finish(node_job)
+    return halted, node_job
+
+
+def _reaped_job_holds_until_the_report(opts, status):
+    from mojo.apps.edge.services import platform_deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    for state in ("deploying", "identity_pending", "proven", "failed"):
+        try:
+            halted, _job = _reaped(opts, status)
+            retry, payload = _retried_with(opts, halted, api)
+            fleet, incidents = SilentServerFleet(retry, api), _incident_sink()
+            told_at_report = []
+
+            def report():
+                told_at_report.append(list(fleet.told))
+                # What Admin Verify can write while the update still runs.
+                platform_deploy.evidence(halted.pk, API_A, "identity_mismatch")
+
+            def settle():
+                report()
+                fleet.waited, fleet.settled_by = 0, lambda: (
+                    told_at_report.append(list(fleet.told)),
+                    platform_deploy.evidence(halted.pk, API_A, state))
+
+            fleet.settled_by = settle
+            _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+            label = f"closed as {status}, then reported {state}"
+            th.assert_eq(told_at_report, [[], []],
+                         f"{label}: nobody is told before the report")
+            th.assert_eq(fleet.told, api, f"{label}: then everyone is, once")
+            th.assert_true(not incidents.called,
+                           f"{label}: got {incidents.call_args_list!r}")
+        finally:
+            _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a node job the reaper closed as failed is lost, not over: the next release waits for the server's report")
+def test_job_reaped_as_failed_holds(opts):
+    _reaped_job_holds_until_the_report(opts, "failed")
+
+
+@th.django_unit_test("a node job the reaper closed as expired is lost, not over: the next release waits for the server's report")
+def test_job_reaped_as_expired_holds(opts):
+    _reaped_job_holds_until_the_report(opts, "expired")
+
+
+def _reaped_job_keeps_the_limit(opts, status):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    limit = deploy.SCRIPT_TIMEOUT + asyncjobs.RESTART_MARGIN
+    try:
+        halted, _job = _reaped(opts, status, age=limit - 2)
+        retry, payload = _retried_with(opts, halted, api)
+        fleet, incidents = SilentServerFleet(retry, api), _incident_sink()
+        _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+        last = _last_transition(retry)
+        th.assert_eq((fleet.told, last["detail"].get("reason")),
+                     ([], "previous_restart_unresolved"), f"{status}: got {last!r}")
+        th.assert_eq(incidents.call_count, 1,
+                     f"{status}: got {incidents.call_args_list!r}")
+
+        again, payload = _retried_with(opts, retry, api)
+        fleet, incidents = SilentServerFleet(again, api), _incident_sink()
+        _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+        th.assert_eq((fleet.told, incidents.called), (api, False),
+                     f"{status}: a job past the limit is ignored")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a job reaped as failed that nobody reports on fails the release at the limit, and is ignored after it")
+def test_reaped_job_keeps_the_limit_failed(opts):
+    _reaped_job_keeps_the_limit(opts, "failed")
+
+
+@th.django_unit_test("a job reaped as expired that nobody reports on fails the release at the limit, and is ignored after it")
+def test_reaped_job_keeps_the_limit_expired(opts):
+    _reaped_job_keeps_the_limit(opts, "expired")
+
+
+@th.django_unit_test("jobs that cannot take an API server out never hold a release back")
+def test_unrelated_node_jobs_do_not_hold_a_release(opts):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from mojo.apps.jobs.models import Job
+    from mojo.apps.jobs.services.job_actions import JobActionsService
+
+    visible = [CANARY_ID, API_B, opts.me]
+
+    def with_payload(job, **extra):
+        Job.objects.filter(pk=job.pk).update(payload=dict(job.payload, **extra))
+
+    def other_node(halted, job):
+        with_payload(job, api_cohort=False)
+
+    def being_added(halted, job):
+        with_payload(job, api_cohort=True, capacity_operation="op-1")
+
+    def canceled_by_hand(halted, job):
+        # The server is silent, so the Jobs admin closes the job at once.
+        Job.objects.filter(pk=job.pk).update(runner_id=API_A)
+        job.refresh_from_db()
+        answer = JobActionsService.cancel_job(job)
+        job.refresh_from_db()
+        th.assert_eq((answer.get("status"), job.status), (True, "canceled"),
+                     f"got {answer!r}")
+        _age_finish(job)
+
+    def never_started(halted, job):
+        Job.objects.filter(pk=job.pk).update(
+            status="expired", started_at=None,
+            finished_at=timezone.now() - timedelta(seconds=60))
+
+    def failed_by_its_own_engine(halted, job):
+        _finish(job, ago=60)
+        Job.objects.filter(pk=job.pk).update(status="failed")
+
+    for settle in (other_node, being_added, canceled_by_hand, never_started,
+                   failed_by_its_own_engine):
+        try:
+            halted, node_job = _halted_with_one_out(opts)
+            settle(halted, node_job)
+            retry, payload = _retried_with(opts, halted, visible)
+            fleet, incidents = SilentServerFleet(retry, visible), _incident_sink()
+            _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+            waits = [(item.get("detail") or {}).get("waiting_on")
+                     for item in retry.transitions]
+            th.assert_eq((fleet.told, [w for w in waits if w]), (visible, []),
+                         f"{settle.__name__}: the release starts at once")
+            th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+        finally:
+            _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a capacity job on a server the release will update still holds it")
+def test_capacity_job_inside_the_roster_holds(opts):
+    from mojo.apps.jobs.models import Job
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    try:
+        halted, node_job = _halted_with_one_out(opts)
+        Job.objects.filter(pk=node_job.pk).update(
+            payload=dict(node_job.payload, api_cohort=True, capacity_operation="op-1"))
+        retry, payload = _retried_with(opts, halted, api)
+        fleet, incidents = SilentServerFleet(retry, api, earlier=node_job), _incident_sink()
+        _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+        th.assert_eq(fleet.restarting_at_publish, [(runner, []) for runner in api],
+                     "it is waited for like any other")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a single-server fleet still updates itself, whatever its own earlier job says")
+def test_single_server_is_not_held_by_its_own_job(opts):
+    from mojo.apps.edge.services import deploy
+
+    for own_job in (None, "running"):
+        _clear_node_jobs(opts)
+        try:
+            halted = _arm(SHA_B, [opts.me], api_roster=[opts.me])
+            deploy.clear_status(halted.pk)
+            if own_job:
+                _node_job(opts.me, halted, age=605)
+            row = _arm(SHA_A, [opts.me], api_roster=[opts.me])
+            fleet, incidents = SilentServerFleet(row, [opts.me]), _incident_sink()
+            _orchestrate_on(opts, opts.me, {"deployment": str(row.pk)}, fleet, incidents)
+            th.assert_eq((fleet.told, row.status, incidents.called),
+                         ([opts.me], "canary", False), f"own job {own_job}")
+        finally:
+            _clear_node_jobs(opts)
