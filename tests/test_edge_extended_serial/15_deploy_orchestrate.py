@@ -2434,7 +2434,10 @@ def _race_the_terminal(opts, receive, before_claim=None):
         stack.enter_context(mock.patch.object(
             platform_deploy, "edge_roster", return_value=(list(api), list(api))))
         stack.callback(go.set)
-        calls = stack.enter_context(th.capture_publishes(_deploy_publish))
+        # Outlives the old release's run, to see a receiver that finishes
+        # last. The old release's own job is really queued.
+        calls = stack.enter_context(th.capture_publishes(
+            lambda call: _deploy_publish(call) and call.get("channel") != CHANNEL))
         _run_fleet(opts, old, fleet, incidents)
         finish_receiver()
     th.assert_eq(errors, [], f"the receiver raised {errors!r}")
