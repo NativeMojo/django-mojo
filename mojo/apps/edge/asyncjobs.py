@@ -219,6 +219,13 @@ def deploy_orchestrate(job):
         logit.warn("edge deploy: orchestrate fired with no usable target")
         return "no_target"
     sha = record.sha
+    if record.status != "requested":
+        # Another copy of this job already began the release, or it has ended.
+        # Judged before the target and the lease are read: from here on, even
+        # a failure would clear the lease of the copy that is driving.
+        logit.info(
+            f"edge deploy {sha}: already {record.status}, not started again")
+        return f"not_started:{sha}"
     me = job.runner_id or deploy.local_runner_id()
     runners = list(record.frozen_roster or [])
     raw_api = (record.detail or {}).get("api_roster")
@@ -324,7 +331,12 @@ def deploy_orchestrate(job):
             deployment_id=deployment_id)
 
     platform_deploy.set_framework(deployment_id, framework)
-    platform_deploy.transition(deployment_id, "canary", {"runner": me})
+    # The claim: two copies can both have waited above while the row was still
+    # `requested`. Only the one that moves it tells anybody.
+    if not platform_deploy.transition(
+            deployment_id, "canary", {"runner": me}, expected=["requested"]):
+        logit.info(f"edge deploy {sha}: another orchestrator began it, leaving")
+        return f"not_started:{sha}"
     if len(runners) <= 1:
         # Single-runner fleet: this node IS the canary. Fire-and-forget — the
         # script records terminal intent, this engine dies with the update,

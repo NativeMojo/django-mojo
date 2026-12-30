@@ -272,6 +272,15 @@ is still there. The queue notes are `publishing`, then `orchestrator_published`
 (receiver), `orchestrator_republished` (sweep) or `orchestrator_chained` (terminal).
 The second is missing when the orchestrator was faster than its publisher.
 
+**The orchestrator begins once too.** Its job can be copied without any of those
+callers: the Jobs admin can retry a failed, canceled or expired one. So
+`deploy_orchestrate` starts only while the row is `requested`, and its move to `canary`
+is the claim: of two copies that both waited for an earlier restart, one tells the
+first server. The other returns `not_started:<sha>` and changes neither the row nor the
+lease. Retrying the orchestrator job from the Jobs admin therefore works only while the
+release has not started. After that, recover with **Retry same SHA**, which opens a new
+deployment.
+
 A successor is judged before an expiry, from whichever key is still there. One
 key can be gone while the other names the deploy that took over: this deploy's
 lease expired after a newer target was recorded, or a newer deploy holds the

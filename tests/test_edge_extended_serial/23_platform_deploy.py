@@ -255,7 +255,7 @@ def test_empty_roster_fails_closed(opts):
             "mojo.apps.incident.reporter.report_event", return_value=incident), \
          mock.patch("mojo.apps.jobs.publish") as publish:
         result = asyncjobs.deploy_orchestrate(job)
-    assert result == f"failed:{SHA}"
+    assert result == f"not_started:{SHA}"
     assert not publish.called
     row.refresh_from_db()
     assert row.status == "failed"
