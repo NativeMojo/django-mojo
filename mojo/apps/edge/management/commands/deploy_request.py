@@ -111,7 +111,8 @@ class Command(BaseCommand):
             # reason says as much as an operator needs.
             return self._unavailable(sha, self._attempt(sha, key))
         row = self._attempt(sha, key)
-        if platform_deploy.failure_reason(row) in platform_deploy.COORDINATION_FAILURES:
+        if (platform_deploy.failure_reason(row) in platform_deploy.COORDINATION_FAILURES
+                or platform_deploy.overtaken(row)):
             return self._unavailable(sha, row)
         self._print(
             result="replayed" if earlier else "started" if started else "recorded",

@@ -4,9 +4,10 @@ Fleet code-deploy coordination — the state and the decisions.
 The deploy state is two Redis keys, both TTL'd (maestro item #1458, D3):
 
 - ``TARGET_KEY`` — what the fleet should converge onto: the pushed commit SHA
-  and who asked for it. Last writer wins, on purpose: a push arriving mid-deploy
-  overwrites the target and the orchestrator's chain check picks it up at its
-  terminal, so the fleet converges on the newest commit exactly once.
+  and who asked for it. The request accepted last wins, on purpose: a push
+  arriving mid-deploy overwrites the target and the orchestrator's chain check
+  picks it up at its terminal, so the fleet converges on the newest commit
+  exactly once. Postgres holds the order of acceptance (``claim_target``).
 - ``STATUS_KEY`` — what is happening right now (``migrating`` | ``deploying`` |
   ``failed``), stamped with the SHA of the deploy it belongs to. Arming is a
   Lua compare-and-set that lands only when nothing is armed **or** the armed
@@ -48,10 +49,12 @@ global ``manage_settings`` grant (same reasoning as ``installer.py``).
 import json
 import re
 import subprocess
+import uuid
 from datetime import timedelta
 
 import redis as redis_lib
 import requests
+from django.db import transaction
 from django.utils import timezone
 from objict import objict
 
@@ -160,7 +163,7 @@ RECONCILE_ACTOR = "reconciler"
 # How far back requests_seen looks. A server whose clock is behind still records
 # attempts well inside it.
 REQUESTS_SEEN_WINDOW = timedelta(days=1)
-# Seconds Redis gets for a target write that other requests wait for.
+# Seconds Redis gets per try for a target write that other requests wait for.
 TARGET_WRITE_TIMEOUT = 2.0
 # The outcome of a request that something newer overtook.
 NEWER_REQUEST = "newer_request"
@@ -213,7 +216,8 @@ return 1
 # is already terminal-failed. `migrating`/`deploying` are never stealable —
 # that is the "one live deploy" invariant. A lease that will not decode is
 # treated as absent: garbage in the key must not be able to wedge the plane.
-# The very payload being written means the client repeated a claim that landed.
+# The very payload being written means the client repeated a claim that landed:
+# every claim carries an id of its own.
 _ARM_STATUS_LUA = """
 local raw = redis.call('GET', KEYS[1])
 if raw and raw ~= ARGV[1] then
@@ -241,17 +245,18 @@ redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
 return 1
 """
 
-# The sweep and ``deploy_request --head`` ask for a commit they looked up some
-# time ago, so they may write the target only while it is still the one that was
-# recorded when they began. ARGV[1] is empty when there was none. The Redis
-# client may send a command again when its reply is lost, so the write leaves a
-# marker of its own, KEYS[2]: a repeat then reports the success it repeats, even
-# if another target has landed since. A refusal means it was never written.
-_REPLACE_TARGET_LUA = """
-if redis.call('EXISTS', KEYS[2]) == 1 then return 1 end
-if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
-redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
-redis.call('SET', KEYS[2], '1', 'EX', tonumber(ARGV[3]))
+# The target carries the order in which its request was accepted, in microseconds.
+# A write that Redis executes late must not replace the target of a later request.
+# The very same write sent twice succeeds twice, whatever became of the key in
+# between. A target without an order, or one that cannot be read, is replaced.
+_SET_TARGET_LUA = """
+local raw = redis.pcall('GET', KEYS[1])
+if type(raw) == 'string' and ARGV[2] ~= '' then
+  local ok, cur = pcall(cjson.decode, raw)
+  local order = ok and type(cur) == 'table' and tonumber(cur['order'])
+  if order and order > tonumber(ARGV[2]) then return 0 end
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[3]))
 return 1
 """
 
@@ -396,42 +401,38 @@ def _loads(raw):
     return value if isinstance(value, dict) else None
 
 
-def _target_payload(sha, actor, deployment_id):
-    return dict(
+def set_target(sha, actor=None, deployment_id=None, order=None, client=None):
+    """Record what the fleet should be on, unless a later request already did.
+
+    Every deploy request goes through ``claim_target``, which passes ``order``.
+    Returns the recorded payload, or None when the target is a later request's.
+    """
+    payload = dict(
         sha=sha, actor=actor or "unknown",
         deployment=str(deployment_id) if deployment_id else "",
         at=dates.utcnow().isoformat())
+    if order is not None:
+        payload["order"] = order
+    recorded = (client or get_client()).eval(
+        _SET_TARGET_LUA, 1, TARGET_KEY, json.dumps(payload),
+        "" if order is None else order, status_ttl())
+    return payload if recorded else None
 
 
-def set_target(sha, actor=None, deployment_id=None):
-    """Record what the fleet should be on. Last writer wins (D3)."""
-    payload = _target_payload(sha, actor, deployment_id)
-    get_client().set(TARGET_KEY, json.dumps(payload), ex=status_ttl())
-    return payload
+def claim_target(row):
+    """Make ``row`` the target unless a request was accepted after it.
 
-
-def replace_target(client, seen, row):
-    """Record ``row`` as the target if the target is still the one ``seen``."""
-    payload = _target_payload(row.sha, row.actor, row.pk)
-    # The braces keep both keys in one Redis Cluster slot.
-    written = f"{{{TARGET_KEY}}}:written:{row.pk}"
-    return bool(client.eval(
-        _REPLACE_TARGET_LUA, 2, TARGET_KEY, written, seen.target,
-        json.dumps(payload), status_ttl()))
-
-
-def claim_target(seen, row):
-    """Make ``row`` the target unless anything was requested after ``seen``.
-
-    The check and the write are one step for every other request: none can be
-    recorded in between. Redis is given little time, because they all wait for it.
+    The one way a deploy request writes the target, whoever made it. The check
+    and the write are one step for every other request: none can be accepted in
+    between. Redis is given little time, because they all wait for it.
     """
     from mojo.apps.edge.services import platform_deploy
 
     with get_bounded_connection(timeout=TARGET_WRITE_TIMEOUT) as client:
         with platform_deploy.accepting():
-            return (not requested_since(seen, own=row.pk)
-                    and replace_target(client, seen, row))
+            return not platform_deploy.accepted_after(row) and bool(set_target(
+                row.sha, actor=row.actor, deployment_id=row.pk,
+                order=platform_deploy.acceptance_order(row), client=client))
 
 
 def requests_seen():
@@ -468,6 +469,15 @@ def get_status():
     return _loads(get_client().get(STATUS_KEY))
 
 
+def _claim_payload(sha, deployment_id):
+    """A lease claim. Its own id tells it from any other caller's claim for the
+    same deploy, and stays the same when the Redis client repeats the command."""
+    return json.dumps(dict(
+        state=STATUS_MIGRATING, sha=sha,
+        deployment=str(deployment_id) if deployment_id else "",
+        at=dates.utcnow().isoformat(), claim=uuid.uuid4().hex))
+
+
 def arm_status(sha, force=False, deployment_id=None):
     """Arm ``migrating`` for one deploy.
 
@@ -482,10 +492,7 @@ def arm_status(sha, force=False, deployment_id=None):
     plane uses it: an ending deploy hands over with ``claim_successor``, which
     never takes a live lease from anyone else. Returns whether the arm landed.
     """
-    payload = json.dumps(dict(
-        state=STATUS_MIGRATING, sha=sha,
-        deployment=str(deployment_id) if deployment_id else "",
-        at=dates.utcnow().isoformat()))
+    payload = _claim_payload(sha, deployment_id)
     client = get_client()
     if force:
         return bool(client.set(STATUS_KEY, payload, ex=status_ttl()))
@@ -500,10 +507,7 @@ def claim_successor(sha, deployment_id, ending):
     arming the same target: exactly one of them lands, and only that one may
     publish the orchestrator. Returns whether this claim landed.
     """
-    payload = json.dumps(dict(
-        state=STATUS_MIGRATING, sha=sha,
-        deployment=str(deployment_id) if deployment_id else "",
-        at=dates.utcnow().isoformat()))
+    payload = _claim_payload(sha, deployment_id)
     return bool(get_client().eval(
         _CLAIM_SUCCESSOR_LUA, 1, STATUS_KEY, payload, status_ttl(),
         STATUS_FAILED, str(ending) if ending else ""))
@@ -750,12 +754,19 @@ def _receiver_published(row):
 def _withdraw(row):
     """Take back an attempt that lost to a newer request before it was a target.
 
-    No target ever named it, so nothing can have started it. It is deleted, not
-    closed: a row for this commit would make the branch check
-    and a late webhook believe it had been requested, and as the newest attempt it
-    would stop the retry of the request it lost to.
+    It is deleted, not closed: a row for this commit would make the branch check
+    and a late webhook believe it had been requested. An attempt that shows any
+    sign of having been queued or started is kept, and False is returned.
     """
-    row.delete()
+    from mojo.apps.edge.services import platform_deploy
+
+    with transaction.atomic():
+        current = platform_deploy.get(row.pk, for_update=True)
+        if current is not None:
+            if not platform_deploy.untouched(current):
+                logger.warning(f"deploy {row.sha}: kept, it has already been taken up")
+                return False
+            current.delete()
     logger.info(f"deploy {row.sha}: not requested, something newer was")
     raise NewerDeployRequest(row.sha)
 
@@ -765,9 +776,11 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
                    idempotency_key=None, source_delivery="", retry_of=None,
                    return_deployment=False, links=None, unless_newer=None):
     """The uniform receiver rule (D3), shared by the webhook and the manual
-    endpoint: always record the target; publish an orchestrate job only when
-    this call armed the status. Returns True when a deploy was started, False
-    when the target was recorded onto a deploy already in flight.
+    endpoint: record the target unless a later request was accepted; publish an
+    orchestrate job only when this call armed the status. Returns True when a
+    deploy was started, False when the target was recorded onto a deploy already
+    in flight, or when a later request overtook this one: its attempt then ends
+    ``superseded`` with the reason ``newer_request``.
 
     ``unless_newer`` is for a caller that looked ``sha`` up: what ``requests_seen``
     returned before it did. If anything else was requested since, this raises
@@ -785,12 +798,8 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
         started = _receiver_published(row)
         return (started, row) if return_deployment else started
 
-    recorded = True
     try:
-        if unless_newer:
-            recorded = claim_target(unless_newer, row)
-        else:
-            set_target(sha, actor=row.actor, deployment_id=row.pk)
+        recorded = claim_target(row)
     except Exception:
         # The write can have landed all the same, and an ending deploy started it.
         if not platform_deploy.transition(
@@ -800,7 +809,14 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
             return (False, row) if return_deployment else False
         raise DeploymentCoordinationError("deploy coordination unavailable") from None
     if not recorded:
-        _withdraw(row)
+        if unless_newer:
+            _withdraw(row)
+        elif platform_deploy.transition(
+                row.pk, "superseded", {"reason": NEWER_REQUEST},
+                expected=["requested"]):
+            logger.info(f"deploy {sha}: superseded, something newer was requested")
+        row.refresh_from_db()
+        return (False, row) if return_deployment else False
     platform_deploy.transition(
         row.pk, "requested", {"coordination": "target_recorded"},
         # An ending deploy may have started this target already.

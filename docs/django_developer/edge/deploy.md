@@ -355,8 +355,28 @@ in between are skipped. If anything else is requested after the sweep began, up 
 moment it would record its own commit, the sweep starts nothing, leaves no attempt behind
 and reads again five minutes later. An older answer therefore never replaces a newer push.
 This holds even when the newer request failed before it had a target; that one gets the
-retry described below. To make it so, new attempts are recorded one at a time, under a
-Postgres advisory lock (`advisory_locks.DEPLOY_REQUEST`).
+retry described below.
+
+**The request accepted last wins, whoever made it.** Webhooks, `POST /api/edge/deploy`,
+`deploy_request`, the Admin retry and the sweep all follow one rule:
+
+- Attempts are accepted one at a time, under a Postgres advisory lock
+  (`advisory_locks.DEPLOY_REQUEST`). `created` holds the order. It comes from the database
+  clock and is always later than every other attempt's, so the servers' own clocks don't
+  matter.
+- The target is written under the same lock, by `deploy.claim_target`. A request that was
+  delayed between the two steps, while a later one was accepted, writes no target and starts
+  nothing. Its attempt ends `superseded` / `newer_request`. An attempt of the sweep or of
+  `--head` is deleted instead, unless something has already queued or started it.
+- The target in Redis carries the same order, so a write that Redis executes late cannot
+  replace the target of a later request.
+
+If Redis hangs, other requests wait for the target write that holds the lock: two seconds
+per try, and longer on a Redis Cluster.
+
+A webhook that GitHub *delivers* late, after a newer commit was requested, is accepted later
+and so still wins. The sweep leaves the newer commit alone, because it has an attempt, and
+the [lag alert](#how-far-behind-the-servers-are) reports it.
 
 `EDGE_DEPLOY_HEAD_CHECK` sets how often the branch is read. When it is unset, the check is
 `hourly` where `GITHUB_WEBHOOK_SECRET` is configured and `off` where it is not. A value you
@@ -384,7 +404,8 @@ ran. If it is still the newest attempt, the sweep requests the same commit again
 `reconcile_retry`, linked by `retry_of`) after 5, 10, 20, 40 and 80 minutes, up to
 `EDGE_DEPLOY_HEAD_RETRIES`. Each failed attempt gets one automatic retry at most, even when
 two sweeps overlap, and none once something newer was requested. An attempt that ever left
-`requested` is not retried, whatever its reason says. This needs no GitHub read and runs whatever the check setting is.
+`requested` is not retried, whatever its reason says. This needs no GitHub read and runs
+whatever the check setting is.
 
 **Nothing else is retried automatically.** A failed canary or server, an unresolved
 restart, an expired lease, and an `unknown` or `partial` attempt may all have changed a
@@ -473,7 +494,7 @@ attempts when Redis is down (`coordination` is then `unavailable`).
 | 0 | `recorded` | another deploy is running; this commit is recorded and runs next |
 | 0 | `replayed` | this `--idempotency-key` already made this attempt; nothing new started, so read its `status` |
 | 2 | | the call was wrong, or the key belongs to another commit; nothing changed |
-| 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded. With `--head` and no `deployment`, the branch or Redis (`coordination_unavailable`) could not be read, or something else was requested meanwhile (`newer_request`); nothing changed |
+| 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded. With `--head` and no `deployment`, the branch or Redis (`coordination_unavailable`) could not be read, or something else was requested meanwhile (`newer_request`); nothing changed. With `--sha`, `newer_request` means a later request took over before this one had a target; its attempt is `superseded` |
 
 Exit 0 means the request was accepted, not that the fleet runs the commit. Follow the
 printed `deployment` until its status is `converged`.

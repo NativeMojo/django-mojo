@@ -385,8 +385,9 @@ def test_lost_target_reply(opts):
 
     def lost(*args, **kwargs):
         original(*args, **kwargs)
-        # The deploy that was ending chained this target at once.
-        platform_deploy.transition(kwargs["deployment_id"], "canary")
+        # The deploy that was ending, on another server, chained this target at once.
+        _in_thread(lambda: platform_deploy.transition(
+            kwargs["deployment_id"], "canary"))[0].join(20)
         raise TimeoutError("no reply")
     with _configured(), _world(GitHub()) as world:
         with mock.patch.object(deploy, "set_target", lost):
@@ -412,7 +413,7 @@ def test_progressed_history_is_not_retried(opts):
 def test_push_during_request(opts):
     from mojo.apps.edge.services import deploy, platform_deploy
 
-    for moment in ((platform_deploy, "edge_roster"), (deploy, "replace_target")):
+    for moment in ((platform_deploy, "edge_roster"), (deploy, "set_target")):
         for path in ("branch check", "retry"):
             name = f"{path}, {moment[1]}"
             _reset()
@@ -565,13 +566,148 @@ def test_last_check_and_target_are_one_step(opts):
         started.extend(_in_thread(lambda: _push(SHA_B, "newer")[1].sha))
         started[0].join(1.5)
         early.extend(started[1])
-    with _configured(), _during(deploy, "replace_target", push):
+    with _configured(), _during(deploy, "set_target", push):
         world = _sweep(GitHub(sha=SHA_A))
         started[0].join(20)
     th.assert_eq((early, started[1]), ([], [SHA_B]),
                  f"the push waits for the write, then is recorded, got {world.said}")
     th.assert_eq(([row.sha for row in _rows()], deploy.get_target()["sha"]),
                  ([SHA_A, SHA_B], SHA_B), "and as the later request it stays the target")
+
+
+@contextlib.contextmanager
+def _after_accepting(action):
+    """Run ``action`` once the next request is recorded, before it has a target."""
+    from mojo.apps.edge.services import platform_deploy
+
+    original, pending = platform_deploy.create, [action]
+
+    def paused(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if pending:
+            pending.pop()()
+        return result
+    with mock.patch.object(platform_deploy, "create", paused):
+        yield
+
+
+@th.django_unit_test("a request paused before its target never replaces a later request")
+def test_paused_request_never_overtakes(opts):
+    from mojo.apps.edge.services import deploy
+
+    def by_sweep():
+        _sweep(GitHub(sha=SHA_B))
+
+    for source in ("github", "external_api", "operator_cli", "admin_retry"):
+        for name, later, status in (
+                ("a sweep", by_sweep, "requested"),
+                ("a webhook", lambda: _push(SHA_B, "later"), "requested"),
+                ("a webhook that fails", lambda: _push_without_roster(SHA_B, "later"), "failed")):
+            what = f"{source}, then {name}"
+            _reset()
+            with _configured():
+                with _world(GitHub()) as world, _after_accepting(later):
+                    started, row = deploy.request_deploy(
+                        SHA_A, source=source, idempotency_key="paused", return_deployment=True)
+                first, second = _rows()
+                th.assert_eq((first.sha, second.sha, second.status), (SHA_A, SHA_B, status),
+                             f"{what}: both are recorded, in order")
+                th.assert_eq((started, row.status, first.status), (False,) + ("superseded",) * 2,
+                             f"{what}: the paused one reports that it did not start")
+                th.assert_eq(first.transitions[-1]["detail"], {"reason": "newer_request"},
+                             f"{what}: and why")
+                th.assert_true(str(first.pk) not in [
+                    call["payload"]["deployment"] for call in world.publishes],
+                    f"{what}: SHA_A never publishes")
+                target = (deploy.get_target() or {}).get("deployment")
+                if status == "failed":
+                    th.assert_eq(target, None, f"{what}: SHA_A is not the target")
+                    _assert_only_retry(what)
+                else:
+                    th.assert_eq(target, str(second.pk), f"{what}: SHA_B stays the target")
+
+
+@th.django_unit_test("deploy_request --sha exits 3 when a later request took over before it had a target")
+def test_command_sha_overtaken(opts):
+    _reset()
+    with _configured(), _after_accepting(lambda: _push(SHA_B, "later")):
+        code, said, world = _command(GitHub(), "--sha", SHA_A)
+    th.assert_eq((code, said["result"], said["status"], said["reason"], len(world.publishes)),
+                 (3, "unavailable", "superseded", "newer_request", 1), f"got {said!r}")
+
+
+@th.django_unit_test("a target write that Redis executes late never replaces a later request's target")
+def test_late_target_write(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    client = deploy.get_client()
+    newer, older = uuid.uuid4(), uuid.uuid4()
+    th.assert_true(deploy.set_target(SHA_B, deployment_id=newer, order=2000001), "SHA_B lands")
+    th.assert_eq(deploy.set_target(SHA_A, deployment_id=older, order=2000000), None,
+                 "the late write is refused")
+    th.assert_eq((deploy.get_target()["sha"], deploy.get_target()["order"]), (SHA_B, 2000001),
+                 "and changes nothing")
+    th.assert_true(deploy.set_target(SHA_B, deployment_id=newer, order=2000001),
+                   "the same write again succeeds")
+    for name, stored in (("no order", json.dumps({"sha": SHA_B})), ("not JSON", "{"),
+                         ("not an object", "7"), ("a null order", '{"order": null}')):
+        client.set(deploy.TARGET_KEY, stored)
+        th.assert_true(deploy.set_target(SHA_A, deployment_id=older, order=1),
+                       f"{name}: it is replaced")
+    client.delete(deploy.TARGET_KEY)
+    client.rpush(deploy.TARGET_KEY, "a list")
+    th.assert_true(deploy.set_target(SHA_A, deployment_id=older, order=1), "a list: replaced")
+    client.delete(deploy.TARGET_KEY)
+
+
+@th.django_unit_test("a refused request that something already took up is kept")
+def test_taken_up_attempt_is_never_deleted(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    def queued(row):
+        platform_deploy.transition(row.pk, "requested", {"queue": deploy.QUEUE_PUBLISHING})
+
+    def canary(row):
+        platform_deploy.transition(row.pk, "canary")
+
+    for name, taken_up, status in (("queued", queued, "requested"), ("canary", canary, "canary")):
+        _reset()
+
+        def refused(*args, **kwargs):
+            taken_up(_rows()[-1])
+            return False
+        with _configured(), mock.patch.object(deploy, "claim_target", refused):
+            world = _sweep(GitHub(sha=SHA_A))
+        th.assert_eq(([(row.sha, row.status) for row in _rows()], world.publishes),
+                     ([(SHA_A, status)], []), f"{name}: got {world.said}")
+
+
+@th.django_unit_test("the order of requests is the database's, not that of the servers' clocks")
+def test_server_clock_behind(opts):
+    from django.utils import timezone
+
+    real = timezone.now
+    for behind in (timedelta(milliseconds=10), timedelta(hours=1), timedelta(hours=-1)):
+        _reset()
+        with _configured():
+            _push_without_roster(SHA_A, "a")
+            with mock.patch.object(timezone, "now", lambda: real() - behind):
+                _push_without_roster(SHA_B, "b")
+            th.assert_eq([row.sha for row in _rows()], [SHA_A, SHA_B], f"{behind}: the order")
+            _pass_time(hours=2)
+            world = _sweep(GitHub(sha=SHA_B))
+        row = _rows()[-1]
+        th.assert_eq((len(_rows()), row.sha, row.source, len(world.publishes)),
+                     (3, SHA_B, "reconcile_retry", 1), f"{behind}: got {world.said}")
+
+    _reset()
+    with _configured(), _world(GitHub()):
+        ahead = _row(SHA_A, "converged", age=-60)
+        _started, row = _push(SHA_B, "after")
+    row.refresh_from_db()
+    th.assert_eq(row.created - ahead.created, timedelta(microseconds=1),
+                 "a request is later even than an attempt from the future")
 
 
 @contextlib.contextmanager
@@ -605,26 +741,33 @@ def test_repeated_target_write(opts):
     def claimed():
         seen.append(deploy.resume_stranded_target())
 
-    for name, between, sha, status, rows in (
-            ("no claim", None, SHA_A, "requested", 1),
-            ("claimed in between", claimed, SHA_A, "canary", 1),
-            ("another target in between", lambda: _push(SHA_B, "newer"), SHA_B, "requested", 2)):
+    def claimed_then_lost():
+        claimed()
+        deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+
+    # In the last case the lock was lost while the client repeated its write.
+    for name, between, sha, status, outcome in (
+            ("no claim", None, SHA_A, "requested", f"requested:{SHA_A}"),
+            ("claimed in between", claimed, SHA_A, "canary", f"requested:{SHA_A}"),
+            ("claimed, then Redis lost it all", claimed_then_lost, SHA_A, "canary",
+             f"requested:{SHA_A}"),
+            ("another target in between", lambda: _push(SHA_B, "newer"), SHA_B, "requested",
+             "newer_request")):
         _reset()
         with _configured(), _world(
-                GitHub(), on_publish=begin if between is claimed else None) as world, \
-                _redis_repeats(deploy._REPLACE_TARGET_LUA, between) as pending:
+                GitHub(), on_publish=begin if status == "canary" else None) as world, \
+                _redis_repeats(deploy._SET_TARGET_LUA, between) as pending:
             said = deploy.reconcile_branch_head()
-        first = _rows()[0]
-        th.assert_eq((pending, said), ([], f"requested:{SHA_A}"), f"{name}: the outcome")
-        th.assert_eq((first.sha, first.status, len(_rows())), (SHA_A, status, rows),
-                     f"{name}: the attempt is kept")
+        th.assert_eq((pending, said), ([], outcome), f"{name}: the outcome")
+        th.assert_eq([(row.sha, row.status) for row in _rows()], [(sha, status)],
+                     f"{name}: one attempt is left")
         target = deploy.get_target()
-        row = _rows()[-1]
+        row = _rows()[0]
         th.assert_eq((target["sha"], target["deployment"]), (sha, str(row.pk)),
                      f"{name}: the target names a recorded attempt")
         th.assert_eq([call["payload"]["deployment"] for call in world.publishes], [str(row.pk)],
                      f"{name}: one deploy starts")
-    th.assert_eq(seen, [SHA_A], "the stranded-target sweep did claim it once")
+    th.assert_eq(seen, [SHA_A, SHA_A], "the stranded-target sweep did claim it each time")
 
 
 @th.django_unit_test("a lease claim that Redis repeats still belongs to the deploy that made it")
@@ -645,6 +788,28 @@ def test_repeated_lease_claim(opts):
     th.assert_true(not deploy.arm_status(SHA_C, deployment_id=uuid.uuid4()),
                    "a live lease is still never taken by another deploy")
     deploy.get_client().delete(deploy.STATUS_KEY)
+
+
+@th.django_unit_test("a receiver that lost the lease to the sweep never clears it, even in the same microsecond")
+def test_delayed_loser_keeps_the_lease(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy
+    from mojo.helpers import dates
+
+    _reset()
+    moment = dates.utcnow()
+
+    def begin(deployment):
+        platform_deploy.transition(deployment, "canary")
+
+    with _configured(), _world(GitHub(), on_publish=begin) as world, \
+            mock.patch.object(deploy.dates, "utcnow", lambda: moment), \
+            _during(deploy, "arm_status", deploy.resume_stranded_target):
+        started, row = _push(SHA_A, "slow")
+    row.refresh_from_db()
+    th.assert_eq((started, row.status, len(world.publishes)), (False, "canary", 1),
+                 "the sweep started it, once")
+    th.assert_eq((deploy.get_status() or {}).get("deployment"), str(row.pk),
+                 "and its lease survives")
 
 
 @th.django_unit_test("a commit whose request was refused is still recovered by the sweep or its webhook")
@@ -1106,7 +1271,7 @@ def test_command_head_unavailable(opts):
 def test_command_head_refused(opts):
     from mojo.apps.edge.services import deploy, platform_deploy
 
-    for moment in ((platform_deploy, "edge_roster"), (deploy, "replace_target")):
+    for moment in ((platform_deploy, "edge_roster"), (deploy, "set_target")):
         _reset()
         with _configured(), _during(*moment, lambda: _push(SHA_B, "newer")):
             code, said, world = _command(GitHub(sha=SHA_A), "--head")

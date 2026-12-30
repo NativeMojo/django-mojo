@@ -5,15 +5,17 @@ import hashlib
 import json
 import re
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 
 from django.db import IntegrityError, connection, transaction
+from django.db.models import Max
 from django.utils import timezone
 
 from mojo.apps.edge.models import PlatformDeployment
 from mojo.helpers import advisory_locks
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=datetime_timezone.utc)
 MAX_ROSTER = 128
 SPECIALIZED_DEPLOY_CHANNEL = "platform-deploy"
 MAX_TRANSITIONS = 64
@@ -179,8 +181,9 @@ def request_key(source, sha, supplied=None):
 def accepting():
     """One transaction that no other deploy request can be recorded during.
 
-    Every new attempt is inserted under this lock. Holding it, a caller can look
-    for a newer request and act on the answer before one can appear.
+    Every new attempt is inserted, and every request's target written, under this
+    lock. Holding it, a caller can look for a newer request and act on the answer
+    before one can appear.
     """
     with transaction.atomic():
         if connection.vendor == "postgresql":
@@ -189,6 +192,34 @@ def accepting():
                     "SELECT pg_advisory_xact_lock(%s, %s)",
                     [advisory_locks.DEPLOY_REQUEST, 1])
         yield
+
+
+def _acceptance_time():
+    """The ``created`` of an attempt accepted now. Call it while ``accepting``.
+
+    Later than every other attempt's, whatever the clocks say: one database clock
+    for all servers, and never at or before the newest attempt. It is read now, not
+    when the transaction began, because that was before the wait for the lock.
+    """
+    now = timezone.now()
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT clock_timestamp()")
+            now = cursor.fetchone()[0]
+    newest = PlatformDeployment.objects.aggregate(newest=Max("created"))["newest"]
+    if newest is not None and now <= newest:
+        return newest + timedelta(microseconds=1)
+    return now
+
+
+def acceptance_order(row):
+    """When ``row`` was accepted, as whole microseconds."""
+    return (row.created - EPOCH) // timedelta(microseconds=1)
+
+
+def accepted_after(row):
+    """Was any request accepted after ``row``?"""
+    return PlatformDeployment.objects.filter(created__gt=row.created).exists()
 
 
 def create(sha, actor="", source="external", created_by=None,
@@ -232,6 +263,7 @@ def create(sha, actor="", source="external", created_by=None,
                     return existing, True
                 if deploy.requested_since(unless_newer):
                     raise deploy.NewerDeployRequest(sha)
+            accepted = _acceptance_time()
             row = PlatformDeployment.objects.create(
                 sha=sha, actor=_safe(actor), source=_text(source, 32),
                 created_by=created_by, request_key=key,
@@ -242,6 +274,9 @@ def create(sha, actor="", source="external", created_by=None,
                 status=initial_status, detail=initial_detail,
                 transitions=[{"status": initial_status,
                               "at": now, "detail": initial_detail}])
+            # Not the server's clock, which auto_now_add reads.
+            row.created = accepted
+            PlatformDeployment.objects.filter(pk=row.pk).update(created=accepted)
             return row, False
     except IntegrityError:
         existing = PlatformDeployment.objects.filter(request_key=key).first()
@@ -323,6 +358,20 @@ def never_started(row):
         for item in row.transitions or [] if isinstance(item, dict))
 
 
+def overtaken(row):
+    """Did a later request take this one's place before it was ever a target?"""
+    return (row is not None and row.status == PlatformDeployment.STATUS_SUPERSEDED
+            and any((item.get("detail") or {}).get("reason") == "newer_request"
+                    for item in row.transitions or [] if isinstance(item, dict)))
+
+
+def untouched(row):
+    """Is there no sign that anything queued or started this attempt?"""
+    return row.status == PlatformDeployment.STATUS_REQUESTED and not any(
+        (item.get("detail") or {}).get("queue")
+        for item in row.transitions or [] if isinstance(item, dict))
+
+
 def describe(row):
     """One attempt in the few facts an operator needs, or None. No node detail."""
     if row is None:
@@ -333,7 +382,7 @@ def describe(row):
         "source": row.source, "actor": row.actor,
         "created": row.created.isoformat(), "changed": last.get("at"),
         "finished": row.finished.isoformat() if row.finished else None,
-        "reason": failure_reason(row),
+        "reason": failure_reason(row) or ("newer_request" if overtaken(row) else None),
     }
 
 
