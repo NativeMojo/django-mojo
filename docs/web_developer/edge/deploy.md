@@ -113,6 +113,12 @@ incident. **Retry same SHA** restarts it. After the canary, API nodes update
 one at a time; if one fails or never reports, the rollout stops there, the
 attempt ends `failed` with reason `fleet_node_failed`, and an `Edge deploy
 halted` incident lists the nodes on the new release and the nodes never told.
+A node that cannot be told at all ends the attempt the same way, with reason
+`dispatch_failed`. A push during a rollout stops it after the node being updated,
+and the newer deployment starts. A deployment also waits, still `requested`, for
+API nodes that an earlier one is still restarting. If such a restart never ends,
+it fails with reason `previous_restart_unresolved`, an `Edge deploy blocked by an
+earlier restart` incident names the server, and no node was told.
 A deployment that was requested but
 never picked up at all ends `unknown` with reason `coordination_lease_expired`
 and an `Edge deploy was never orchestrated` incident. A canary that never

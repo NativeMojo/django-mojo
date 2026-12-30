@@ -146,6 +146,14 @@ def webapp_onboarding_advance(job):
 # A module constant so tests can shrink it.
 DEPLOY_POLL_INTERVAL = 3.0
 
+# How far past deploy.SCRIPT_TIMEOUT a started node job may still be settling:
+# deploy._run's own rollback grace, plus room for clock skew between servers.
+RESTART_MARGIN = 120
+
+# A server's engine is stopped about two seconds after its node job ends, and
+# killed two seconds later (_recycle_command). This covers that window.
+ENGINE_RECYCLE_WINDOW = 15
+
 
 @acme_hub_deploy.guarded
 def _publish_deploy_node(runner_id, sha, framework, migrate, deployment_id,
@@ -193,7 +201,8 @@ def deploy_orchestrate(job):
     The target snapshot taken at the top is the deploy — decisions never
     re-read it. A webhook overwriting the target mid-deploy is picked up by
     the chain check at the terminal, which is what makes "converge on the
-    newest commit, once" true instead of aspirational.
+    newest commit, once" true instead of aspirational. Before every dispatch
+    the target is checked too, so a replaced release tells nobody else.
     """
     import time as _time
 
@@ -265,6 +274,18 @@ def deploy_orchestrate(job):
             sha, me, framework=None, released=False,
             deployment_id=deployment_id)
 
+    if len(api_runners) > 1:
+        # Before the framework is resolved and the row leaves `requested`:
+        # nothing about this release has started while it waits.
+        outcome, why = _await_earlier_restarts(
+            deployment_id, sha, me, api_runners, payload)
+        if outcome == HANDED_OVER:
+            return f"handed_over:{sha}"
+        if outcome != LEASE_HELD:
+            return _stop_rollout(
+                sha, me, None, deployment_id, outcome, why,
+                stage="before_start", not_told=runners)
+
     try:
         framework = deploy.resolve_framework_version()
     except deploy.FrameworkPinError as err:
@@ -307,9 +328,12 @@ def deploy_orchestrate(job):
         # Single-runner fleet: this node IS the canary. Fire-and-forget — the
         # script records terminal intent, this engine dies with the update,
         # and the replacement engine proves/finalizes the exact UUID lease.
-        _publish_deploy_node(
-            me, sha, framework, migrate=True, deployment_id=deployment_id,
-            api_cohort=True)
+        outcome, result = _dispatch_node(
+            me, sha, framework, True, deployment_id, True, "before_start")
+        if outcome != DISPATCHED:
+            return _stop_rollout(
+                sha, me, framework, deployment_id, outcome, result,
+                stage="before_start", runner=me)
         logit.info(f"edge deploy {sha}: single runner, updating locally")
         return f"single:{sha}"
 
@@ -319,14 +343,22 @@ def deploy_orchestrate(job):
         # block waiting on a job addressed to its own engine. Return, let that
         # job run, and let the replacement engine release the specialized
         # cohort from durable proof.
-        _publish_deploy_node(
-            me, sha, framework, migrate=True, deployment_id=deployment_id,
-            api_cohort=True)
+        outcome, result = _dispatch_node(
+            me, sha, framework, True, deployment_id, True, "before_start")
+        if outcome != DISPATCHED:
+            return _stop_rollout(
+                sha, me, framework, deployment_id, outcome, result,
+                stage="before_start", runner=me,
+                not_told=[runner for runner in runners if runner != me])
         logit.info(f"edge deploy {sha}: sole API canary queued locally")
         return f"single-api:{sha}"
-    canary_job = _publish_deploy_node(
-        canary, sha, framework, migrate=True, deployment_id=deployment_id,
-        api_cohort=True)
+    outcome, canary_job = _dispatch_node(
+        canary, sha, framework, True, deployment_id, True, "before_start")
+    if outcome != DISPATCHED:
+        return _stop_rollout(
+            sha, me, framework, deployment_id, outcome, canary_job,
+            stage="before_start", runner=canary,
+            not_told=[runner for runner in runners if runner != canary])
     logit.info(f"edge deploy {sha}: canary {canary} told to migrate")
 
     deadline = _time.time() + deploy.canary_timeout()
@@ -334,7 +366,7 @@ def deploy_orchestrate(job):
     lease_lost = False
     target_moved = False
     while _time.time() < deadline:
-        lease, status = _check_lease(deployment_id, sha, "canary")
+        lease, status = _check_lease(deployment_id, sha, "mid_canary")
         if lease == LEASE_MOVED:
             target_moved = True
             break
@@ -369,42 +401,31 @@ def deploy_orchestrate(job):
         waiting = [runner for runner in runners if runner not in (canary, me)]
         api_fleet = [runner for runner in waiting if runner in set(api_runners)]
         other_fleet = [runner for runner in waiting if runner not in set(api_runners)]
-        updated = [canary]
-        for index, runner_id in enumerate(api_fleet):
-            # Each restart takes that API node out of service, so the next one
-            # is not told until this one answers again.
-            node_job = _publish_deploy_node(
-                runner_id, sha, framework, migrate=False,
-                deployment_id=deployment_id, api_cohort=True)
-            outcome, diagnosis = _await_fleet_node(
-                deployment_id, sha, runner_id, node_job)
+        updated, updating = [canary], []
+        queue = api_fleet + other_fleet
+        for index, runner_id in enumerate(queue):
+            is_api = runner_id in set(api_runners)
+            outcome, result = _dispatch_node(
+                runner_id, sha, framework, False, deployment_id, is_api,
+                "mid_fleet")
+            if outcome == DISPATCHED and is_api:
+                # The restart takes that API node out of service, so nobody
+                # else is told until it answers again.
+                outcome, result = _await_fleet_node(
+                    deployment_id, sha, runner_id, result)
             if outcome == NODE_BACK:
                 updated.append(runner_id)
-                continue
-            if outcome == LEASE_TAKEN:
-                return f"superseded:{sha}"
-            # Everyone still on the old release stays there, self included.
-            not_told = api_fleet[index + 1:] + other_fleet
-            if me in runners:
-                not_told.append(me)
-            if outcome == LEASE_MOVED:
-                reason = "target_moved_mid_fleet"
-            elif outcome == LEASE_LOST:
-                reason = "lease_expired_mid_fleet"
-                diagnosis = _lease_expired(
-                    sha, deployment_id, waiting_on=runner_id,
-                    updated=updated, not_dispatched=not_told)
+            elif outcome == DISPATCHED:
+                updating.append(runner_id)
             else:
-                reason = "fleet_node_failed"
-                diagnosis = _fleet_halted(
-                    sha, deployment_id, runner_id, diagnosis, updated, not_told)
-            return _deploy_terminal(
-                sha, me, framework=framework, released=False,
-                deployment_id=deployment_id, reason=reason, diagnosis=diagnosis)
-        for runner_id in other_fleet:
-            _publish_deploy_node(
-                runner_id, sha, framework, migrate=False,
-                deployment_id=deployment_id, api_cohort=False)
+                # Everyone still on the old release stays there, self included.
+                not_told = queue[index + 1:]
+                if me in runners:
+                    not_told.append(me)
+                return _stop_rollout(
+                    sha, me, framework, deployment_id, outcome, result,
+                    stage="mid_fleet", runner=runner_id, updated=updated,
+                    updating=updating, not_told=not_told)
         logit.info(
             f"edge deploy {sha}: {len(api_fleet)} API node(s) updated one at a "
             f"time, then released to {len(other_fleet)} other node(s)")
@@ -441,16 +462,20 @@ LEASE_MOVED = "moved"
 LEASE_LOST = "lost"
 LEASE_TAKEN = "taken"
 
-# How waiting for one API fleet node ends, besides the lease answers above.
+# How telling a node, or waiting for one, ends besides the lease answers above.
+DISPATCHED = "dispatched"
+DISPATCH_FAILED = "dispatch_failed"
 NODE_BACK = "back"
 NODE_FAILED = "failed"
+RESTART_UNRESOLVED = "restart_unresolved"
+HANDED_OVER = "handed_over"
 
 
 def _check_lease(deployment_id, sha, stage):
     """Does this deploy still drive the fleet? Returns ``(answer, status)``.
 
-    One rule set for both waits, the canary's and each API fleet node's;
-    ``stage`` only names the wait in what gets recorded. A supersession is
+    One rule set for every wait; ``stage`` (``before_start``, ``mid_canary``
+    or ``mid_fleet``) only names it in what gets recorded. A supersession is
     written to the durable row here, while it is seen.
     """
     from mojo.apps.edge.services import deploy
@@ -468,7 +493,7 @@ def _check_lease(deployment_id, sha, stage):
             # the target.
             platform_deploy.transition(
                 deployment_id, "superseded",
-                {"reason": f"target_moved_mid_{stage}",
+                {"reason": f"target_moved_{stage}",
                  "next_deployment": newer.get("deployment")})
             return LEASE_MOVED, None
         # The lease expired (or was flushed) and NOBODY holds it: there is
@@ -487,9 +512,194 @@ def _check_lease(deployment_id, sha, stage):
         platform_deploy.transition(
             deployment_id, "superseded", {"reason": "lease_superseded"})
         logit.info(
-            f"edge deploy {sha}: lease superseded mid-{stage}, standing down")
+            f"edge deploy {sha}: lease superseded {stage}, standing down")
         return LEASE_TAKEN, status
     return LEASE_HELD, status
+
+
+def _target_moved(deployment_id, stage):
+    """Has a newer release been recorded? Writes the supersession if so.
+
+    A push during a rollout changes only the target; the lease stays with the
+    running deploy, whose terminal starts the newer one. This deploy must stop
+    telling nodes at that point: `check_dispatch` refuses them anyway.
+    """
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.edge.services import platform_deploy
+
+    newer = deploy.get_target()
+    if not newer or newer.get("deployment") == deployment_id:
+        return False
+    platform_deploy.transition(
+        deployment_id, "superseded",
+        {"reason": f"target_moved_{stage}",
+         "next_deployment": newer.get("deployment")})
+    return True
+
+
+def _dispatch_node(runner, sha, framework, migrate, deployment_id, api_cohort,
+                   stage):
+    """Tell one node, unless this release was replaced.
+
+    Returns ``(DISPATCHED, job id)``, ``(LEASE_MOVED, None)`` or
+    ``(DISPATCH_FAILED, why)``. It never raises for a refused or failed
+    publish: an exception here would leave the lease held with nobody driving.
+    """
+    from mojo.apps.account.services.setup_safety import failure_metadata
+
+    if _target_moved(deployment_id, stage):
+        return LEASE_MOVED, None
+    try:
+        return DISPATCHED, _publish_deploy_node(
+            runner, sha, framework, migrate=migrate,
+            deployment_id=deployment_id, api_cohort=api_cohort)
+    except Exception as err:
+        # The guard reads the target again; a push between the two reads is a
+        # replaced release, not a broken dispatch.
+        if _target_moved(deployment_id, stage):
+            return LEASE_MOVED, None
+        error = failure_metadata(err, "edge.deploy.dispatch")["exception_class"]
+        return DISPATCH_FAILED, {
+            "state": DISPATCH_FAILED, "error": error,
+            "summary": f"it could not be told to update (error={error})"}
+
+
+def _restart_deadline(job):
+    """When a node job can no longer be restarting its server."""
+    from datetime import timedelta
+
+    from mojo.apps.edge.services import deploy
+
+    return (job.started_at or job.created) + timedelta(
+        seconds=deploy.SCRIPT_TIMEOUT + RESTART_MARGIN)
+
+
+def _earlier_restarts(deployment_id, runners, since):
+    """Other releases' node jobs that may still restart one of ``runners``.
+
+    Read from the Job rows, not node evidence, which an Admin Verify can
+    overwrite. A finished job is settled, one that expired in the queue never
+    runs, and one already past its deadline at ``since`` is ignored so that a
+    job nobody will ever close cannot block every later release.
+    """
+    from django.utils import timezone
+
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.models import Job
+
+    now = timezone.now()
+    rows = Job.objects.filter(
+        func=deploy.DEPLOY_NODE_JOB, channel__in=list(runners),
+        status__in=("pending", "running")).order_by("created")
+    return [
+        job for job in rows
+        if (job.payload or {}).get("deployment") != deployment_id
+        and not (job.status == "pending" and job.expires_at
+                 and job.expires_at <= now)
+        and _restart_deadline(job) > since]
+
+
+def _recycling(runner):
+    """Has this server's engine a node job running, or only just finished?"""
+    from datetime import timedelta
+
+    from django.db.models import Q
+    from django.utils import timezone
+
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.models import Job
+
+    now = timezone.now()
+    recent = now - timedelta(seconds=ENGINE_RECYCLE_WINDOW)
+    oldest = now - timedelta(seconds=deploy.SCRIPT_TIMEOUT + RESTART_MARGIN)
+    return Job.objects.filter(
+        Q(status="running", started_at__gte=oldest)
+        | Q(finished_at__gte=recent, started_at__isnull=False),
+        func=deploy.DEPLOY_NODE_JOB, channel=runner).exists()
+
+
+def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
+    """Wait until no other release can still be restarting an API node.
+
+    An earlier release ends before its last restart does: it halts on a node
+    that is merely slow, and it tells its own server after giving up the lease.
+    Telling a canary then would take a second API node out.
+
+    Returns ``(LEASE_HELD, None)`` when the fleet is settled, a lease answer,
+    ``(RESTART_UNRESOLVED, why)``, ``(DISPATCH_FAILED, why)``, or
+    ``(HANDED_OVER, None)``. The last is for a server that is itself being
+    updated: its engine is killed seconds after its node job ends, taking this
+    job with it, so another API server's engine does the waiting.
+    """
+    import time as _time
+    from datetime import datetime, timezone as _timezone
+
+    from django.utils import timezone
+
+    from mojo.apps import jobs
+    from mojo.apps.account.services.setup_safety import failure_metadata
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.edge.services import platform_deploy
+
+    # A handed-over job keeps the original start: the deadline rule below is
+    # about when the RELEASE began to wait, not which engine is waiting.
+    try:
+        since = datetime.fromtimestamp(
+            float(payload["waiting_since"]), tz=_timezone.utc)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        since = timezone.now()
+    noted = False
+    while True:
+        lease, _status = _check_lease(deployment_id, sha, "before_start")
+        if lease != LEASE_HELD:
+            return lease, None
+        if _target_moved(deployment_id, "before_start"):
+            return LEASE_MOVED, None
+        if me in api_runners and _recycling(me):
+            peer = next((runner for runner in api_runners
+                         if runner != me and not _recycling(runner)), None)
+            if peer:
+                deploy.touch_status(deployment_id)
+                try:
+                    jobs.publish(
+                        func=deploy.DEPLOY_ORCHESTRATE_JOB,
+                        payload=dict(sha=sha, deployment=deployment_id,
+                                     waiting_since=since.timestamp()),
+                        channel=peer, max_retries=0,
+                        expires_in=deploy.canary_timeout())
+                except Exception as err:
+                    # The job may have been queued all the same. Waiting on
+                    # here could then drive the release twice; stopping cannot.
+                    error = failure_metadata(
+                        err, "edge.deploy.hand_over")["exception_class"]
+                    return DISPATCH_FAILED, {
+                        "state": DISPATCH_FAILED, "error": error,
+                        "summary": ("the release could not be handed to "
+                                    f"{peer} (error={error})")}
+                logit.info(
+                    f"edge deploy {sha}: {me} is restarting, {peer} takes over")
+                return HANDED_OVER, None
+        waiting = _earlier_restarts(deployment_id, api_runners, since)
+        if not waiting:
+            return LEASE_HELD, None
+        now = timezone.now()
+        for job in waiting:
+            if _restart_deadline(job) <= now:
+                return RESTART_UNRESOLVED, {
+                    "state": RESTART_UNRESOLVED, "runner": job.channel,
+                    "node_job": job.pk,
+                    "earlier_deployment": (job.payload or {}).get("deployment")}
+        if not noted:
+            noted = True
+            names = sorted({job.channel for job in waiting})
+            platform_deploy.transition(
+                deployment_id, "requested",
+                {"reason": "waiting_for_earlier_restart", "waiting_on": names})
+            logit.info(
+                f"edge deploy {sha}: waiting for an earlier restart of "
+                f"{', '.join(names)}")
+        deploy.touch_status(deployment_id)
+        _time.sleep(DEPLOY_POLL_INTERVAL)
 
 
 def _await_fleet_node(deployment_id, sha, runner, job_id):
@@ -499,10 +709,12 @@ def _await_fleet_node(deployment_id, sha, runner, job_id):
     after its update script returned, which for an API node means nginx took
     the candidate and the restarted API answered exactly HTTP 200.
 
-    A failure is read before the lease: a node that fails after its restart
-    writes its evidence and then clears the lease, and that is a failed node,
-    not a lost lease. A node that is back still needs the lease to be ours,
-    or the next node would be told by a deploy that no longer drives the fleet.
+    A recorded failure always wins over the lease: a node that fails after its
+    restart writes its evidence and then clears the lease, and that is a failed
+    node, not a lost lease. So it is read first, and once more when the lease
+    turns out not to be ours, in case both writes landed between the reads. A
+    node that is back still needs the lease to be ours, or the next node would
+    be told by a deploy that no longer drives the fleet.
     """
     import time as _time
 
@@ -511,17 +723,13 @@ def _await_fleet_node(deployment_id, sha, runner, job_id):
 
     deadline = _time.time() + deploy.canary_timeout()
     while True:
-        observed = platform_deploy.latest_evidence(deployment_id, runner) or {}
-        state = observed.get("state")
-        if state in platform_deploy.TERMINAL_EVIDENCE_STATES:
-            detail = observed.get("detail") or {}
-            phase = detail.get("phase") or detail.get("reason") or state
-            return NODE_FAILED, {
-                "state": state, "phase": phase,
-                "summary": f"its update failed (phase={phase})"}
-        lease, _status = _check_lease(deployment_id, sha, "fleet")
+        state, failed = _node_state(deployment_id, runner)
+        if failed:
+            return NODE_FAILED, failed
+        lease, _status = _check_lease(deployment_id, sha, "mid_fleet")
         if lease != LEASE_HELD:
-            return lease, None
+            _state, failed = _node_state(deployment_id, runner)
+            return (NODE_FAILED, failed) if failed else (lease, None)
         if state in platform_deploy.UPDATED_EVIDENCE_STATES:
             return NODE_BACK, None
         if _time.time() >= deadline:
@@ -533,25 +741,87 @@ def _await_fleet_node(deployment_id, sha, runner, job_id):
         _time.sleep(DEPLOY_POLL_INTERVAL)
 
 
-def _fleet_halted(sha, deployment_id, runner, why, updated, not_dispatched):
-    """Report a rollout stopped by one API node, and return its diagnosis.
+def _node_state(deployment_id, runner):
+    """A node's evidence state, and its failure diagnosis when it failed."""
+    from mojo.apps.edge.services import platform_deploy
 
-    The fleet is now mixed on purpose: the incident says who runs what, and
-    the Admin **Retry same SHA** converges it once the node is fixed.
+    observed = platform_deploy.latest_evidence(deployment_id, runner) or {}
+    state = observed.get("state")
+    if state not in platform_deploy.TERMINAL_EVIDENCE_STATES:
+        return state, None
+    detail = observed.get("detail") or {}
+    phase = detail.get("phase") or detail.get("reason") or state
+    return state, {"state": state, "phase": phase,
+                   "summary": f"its update failed (phase={phase})"}
+
+
+def _stop_rollout(sha, me, framework, deployment_id, outcome, why, stage,
+                  runner="", updated=(), updating=(), not_told=()):
+    """End a release that may not tell anyone else, through the terminal.
+
+    ``outcome`` is any answer other than "carry on". A replaced release is
+    quiet; everything else files one incident saying who runs what.
     """
     from mojo.apps.edge.services import platform_deploy
     from mojo.apps.incident import reporter
 
+    if outcome == LEASE_TAKEN:
+        return f"superseded:{sha}"
+    diagnosis = None
+    if outcome == LEASE_MOVED:
+        reason = f"target_moved_{stage}"
+    elif outcome == LEASE_LOST:
+        reason = f"lease_expired_{stage}"
+        diagnosis = _lease_expired(
+            sha, deployment_id, waiting_on=runner, updated=updated,
+            not_dispatched=not_told, earlier_restart=not runner)
+    elif outcome == RESTART_UNRESOLVED:
+        reason = "previous_restart_unresolved"
+        diagnosis = dict(why, summary=(
+            f"an earlier release's update of {why['runner']} never finished"))
+        event = reporter.report_event(
+            f"deploy {sha}: not started, because {diagnosis['summary']} "
+            f"(deployment {why['earlier_deployment']}). No node was told to "
+            f"update. Check that {why['runner']} is serving, then retry",
+            title="Edge deploy blocked by an earlier restart",
+            category="edge_deploy", level=7)
+        platform_deploy.add_link(deployment_id, "incident_events", event.pk)
+        logit.warn(f"edge deploy {sha}: {diagnosis['summary']}")
+    else:
+        reason = ("dispatch_failed" if outcome == DISPATCH_FAILED
+                  else "fleet_node_failed")
+        diagnosis = _rollout_halted(
+            sha, deployment_id, runner or me, why, updated, updating, not_told)
+    return _deploy_terminal(
+        sha, me, framework=framework, released=False,
+        deployment_id=deployment_id, reason=reason, diagnosis=diagnosis)
+
+
+def _rollout_halted(sha, deployment_id, runner, why, updated, updating,
+                    not_dispatched):
+    """Report a rollout stopped at one node, and return its diagnosis.
+
+    The fleet may now be mixed on purpose: the incident says who runs what,
+    and the Admin **Retry same SHA** converges it once the node is fixed.
+    ``updating`` are non-API nodes already told, whose result nobody awaits.
+    """
+    from mojo.apps.edge.services import platform_deploy
+    from mojo.apps.incident import reporter
+
+    told = f"Told and not awaited: {', '.join(updating)}. " if updating else ""
     event = reporter.report_event(
-        f"deploy {sha}: rollout stopped at API node {runner}: {why['summary']}. "
-        f"On the new release: {', '.join(updated)}. "
+        f"deploy {sha}: rollout stopped at node {runner}: {why['summary']}. "
+        f"On the new release: {', '.join(updated) or 'none'}. {told}"
         f"Never told, still on the old release: {', '.join(not_dispatched) or 'none'}. "
         f"Retry the deployment once {runner} is fixed",
         title="Edge deploy halted", category="edge_deploy", level=7)
     platform_deploy.add_link(deployment_id, "incident_events", event.pk)
-    logit.warn(f"edge deploy {sha}: halted at API node {runner}")
-    return dict(why, runner=runner, updated=list(updated),
-                not_dispatched=list(not_dispatched))
+    logit.warn(f"edge deploy {sha}: halted at node {runner}")
+    diagnosis = dict(why, runner=runner, updated=list(updated),
+                     not_dispatched=list(not_dispatched))
+    if updating:
+        diagnosis["updating"] = list(updating)
+    return diagnosis
 
 
 def _node_job_diagnosis(job_id, runner, role="canary"):
@@ -584,7 +854,7 @@ def _node_job_diagnosis(job_id, runner, role="canary"):
 
 
 def _lease_expired(sha, deployment_id, waiting_on=None, updated=None,
-                   not_dispatched=None):
+                   not_dispatched=None, earlier_restart=False):
     """Report a coordination lease that expired with no successor.
 
     An actionable incident, not a silent stand-down: nothing will retry on
@@ -593,6 +863,8 @@ def _lease_expired(sha, deployment_id, waiting_on=None, updated=None,
     on the previous release; after, the canary alone may still be updating.
     ``updated`` is given only while an API fleet node is awaited: the nodes
     already on the new release, with ``not_dispatched`` those never told.
+    ``earlier_restart`` means it expired while an earlier release's restart was
+    being waited out, before this release told anyone.
 
     The durable reasons are ``lease_expired_before_start``,
     ``lease_expired_mid_canary`` and ``lease_expired_mid_fleet`` (status
@@ -609,7 +881,9 @@ def _lease_expired(sha, deployment_id, waiting_on=None, updated=None,
     fleet = (f"canary {waiting_on} was told to update and may still be doing "
              f"so; no other node was released" if waiting_on
              else "no node was told to update")
-    if updated:
+    if earlier_restart:
+        stage = "while waiting for an earlier release's restart to finish"
+    elif updated:
         stage = f"while waiting for API node {waiting_on}"
         fleet = (f"{waiting_on} was told to update and may still be doing so; "
                  f"on the new release: {', '.join(updated)}; never told: "
@@ -683,10 +957,15 @@ def _deploy_terminal(sha, me, framework, released, deployment_id,
         raw_api = (record.detail or {}).get("api_roster") if record else None
         api_roster = list(raw_api) if isinstance(raw_api, list) else list(roster)
         if me in set(roster):
-            _publish_deploy_node(
-                me, sha, framework, migrate=False,
-                deployment_id=deployment_id,
-                api_cohort=me in set(api_roster))
+            outcome, why = _dispatch_node(
+                me, sha, framework, False, deployment_id,
+                me in set(api_roster), "mid_fleet")
+            if outcome != DISPATCHED:
+                return _stop_rollout(
+                    sha, me, framework, deployment_id, outcome, why,
+                    stage="mid_fleet", runner=me,
+                    updated=[r for r in roster if r != me and r in set(api_roster)],
+                    updating=[r for r in roster if r != me and r not in set(api_roster)])
         return f"released:{sha}"
     detail = {"reason": reason}
     if diagnosis:

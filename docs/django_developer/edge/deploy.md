@@ -30,6 +30,8 @@ Every node declares its lifecycle with file-only `EDGE_DEPLOY_NODE_TYPE`:
 The canary is selected only from the frozen API cohort, and only that canary
 receives `--migrate`. Each node job also carries its expected cohort; a mismatch
 between that route and the node's static type fails before the shell command.
+Before the canary is told, a fleet with more than one API node waits for any
+[earlier restart still running](#waiting-for-an-earlier-restart).
 After the API canary proves the candidate, the same commit and framework
 version go to the rest of the roster in this order:
 
@@ -49,7 +51,40 @@ API nodes, not the other node types, not the orchestrator. The attempt ends
 `failed` / `fleet_node_failed`, and an `Edge deploy halted` incident lists the
 nodes on the new release and the nodes never told. The failed node's own updater
 rolls that node back; nothing else is rolled back, so the fleet stays mixed until
-**Retry same SHA** converges it.
+**Retry same SHA** converges it. A node whose update fails also files its own
+`Edge deploy node failed` incident, so one failed node gives two: what broke, and
+what it stopped. A node that cannot be told at all stops the rollout the same way,
+with reason `dispatch_failed`, and the lease is released.
+
+**A push during a rollout stops it too.** The target is checked before every
+dispatch, and the dispatch guard checks it again. If a newer commit was recorded,
+the node being updated is waited for, nobody else is told, and the attempt ends
+`superseded` / `target_moved_mid_fleet`. The newer deployment then starts once and
+updates everyone.
+
+### Waiting for an earlier restart
+
+An attempt can end while one of its API nodes is still restarting: it halts on a
+node that is only slow, and it tells its own server after giving up the lease. So
+the next attempt first looks for `deploy_node` jobs of other deployments that are
+still open on its API nodes, and tells nobody until they end. It keeps its lease
+meanwhile, and its row stays `requested` with a `waiting_for_earlier_restart`
+entry naming the nodes.
+
+- Job rows decide, not node evidence. Finished jobs, and jobs that expired without
+  starting, are ignored.
+- A started job is given `deploy.SCRIPT_TIMEOUT` plus two minutes, about 48 minutes
+  in all. If it passes that while the attempt waits, the attempt ends `failed` /
+  `previous_restart_unresolved` with one `Edge deploy blocked by an earlier restart`
+  incident naming the server. Nobody was told.
+- A job already past that limit when an attempt starts is ignored, so **Retry same
+  SHA** always gets through. Check that the named server is serving first.
+- An engine is stopped about two seconds after its own node job ends and killed two
+  seconds later, with any other job it is running. An attempt picked up by a server
+  that is being updated therefore hands its orchestrate job to another API node's
+  direct channel, and that node drives the release. If every other API node is
+  restarting too, it waits where it is. Should that engine be stopped mid-wait, the
+  lease expires and the stale sweep closes the attempt with an incident.
 
 A specialized node must consume `platform-deploy` in `JOBS_CHANNELS`; an API
 node must consume `edge`. Actual jobs remain addressed to each runner's direct
@@ -200,8 +235,10 @@ The orchestrator now tells two things apart that used to share one branch:
 
 The same rules apply while the orchestrator waits for each later API node, with
 the reasons `target_moved_mid_fleet` and `lease_expired_mid_fleet`. That node's
-recorded failure is read before the lease, because a node that fails after its
-restart also clears the lease: it is reported as the failed node it is.
+recorded failure always wins over the lease, because a node that fails after its
+restart also clears the lease: it is reported as the failed node it is. While an
+earlier restart is waited out the reasons are `target_moved_before_start` and
+`lease_expired_before_start`.
 
 The same distinction applies before the canary is dispatched: coordination
 keys that expired while the orchestrate job sat in the queue fail the attempt
@@ -231,6 +268,8 @@ The three reasons are deliberately distinct:
 |---|---|---|---|
 | `lease_expired_before_start` | `failed` | orchestrator | it ran, and found the coordination keys gone |
 | `lease_expired_mid_canary` | `failed` | orchestrator | the lease vanished while it waited on the canary |
+| `previous_restart_unresolved` | `failed` | orchestrator | an earlier deployment's node job never ended, so nobody was told |
+| `dispatch_failed` | `failed` | orchestrator | a node could not be told to update; nobody after it was told |
 | `lease_expired_mid_fleet` | `failed` | orchestrator | the lease vanished while it waited on a later API node; the incident lists who was updated and who was never told |
 | `fleet_node_failed` | `failed` | orchestrator | a later API node failed or never reported, so the rollout stopped there |
 | `coordination_lease_expired` | `unknown` | stale sweep | nobody was driving the deployment when it aged out |
