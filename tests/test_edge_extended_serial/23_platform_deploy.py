@@ -259,6 +259,7 @@ def test_empty_roster_fails_closed(opts):
     assert not publish.called
     row.refresh_from_db()
     assert row.status == "failed"
+    _clean_deploy_state()
 
 
 @th.django_unit_test("publish failure is durable and contains no provider detail")
