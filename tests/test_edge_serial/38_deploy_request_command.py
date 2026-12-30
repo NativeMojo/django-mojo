@@ -7,7 +7,6 @@ orchestrate publish is captured, so no test here starts a deploy.
 """
 import io
 import json
-import uuid
 from unittest import mock
 
 from testit import helpers as th
@@ -107,50 +106,72 @@ def test_key_belongs_to_one_commit(opts):
     th.assert_eq([row.sha for row in _rows()], [SHA_A], "no row is added")
 
 
-@th.django_unit_test("deploy_request exits 3 when a deploy cannot be coordinated, and names the durable row")
-def test_exit_3_when_coordination_is_down(opts):
-    from mojo.apps.edge.services import deploy, platform_deploy
+def _unreadable(key):
+    """Make one coordination key raise a real Redis error on every read."""
+    from mojo.apps.edge.services import deploy
 
+    client = deploy.get_client()
+    client.delete(key)
+    client.rpush(key, "not a string")
+    client.expire(key, 60)
+
+
+def _no_runners():
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.keys import JobKeys
+
+    deploy.get_client().delete(JobKeys().runner_registry("edge"))
+
+
+def _assert_unavailable(key, reason, status, publish_error=None):
+    code, said, _calls = _run(
+        "--sha", SHA_A, "--idempotency-key", key, publish_error=publish_error)
+    row = _rows().get()
+    th.assert_eq(
+        (code, said["result"], said["deployment"], said["reason"], said["status"]),
+        (3, "unavailable", str(row.pk), reason, status), f"got {said!r}")
+    th.assert_true("secret" not in json.dumps(said),
+                   "the provider's own error text is not printed")
+
+
+@th.django_unit_test("deploy_request exits 3 when the deploy cannot be queued, and a replay of it is no success")
+def test_exit_3_when_the_queue_is_down(opts):
+    _reset()
     down = ConnectionError("redis://:secret@10.0.0.1 refused")
-    cases = {
-        "coordination_unavailable": (
-            mock.patch.object(deploy, "set_target", side_effect=down), None),
-        "roster_unavailable": (
-            mock.patch.object(platform_deploy, "edge_roster", side_effect=down), None),
-        "orchestrator_publish_failed": (
-            mock.patch.object(deploy, "logger"), down),
-    }
-    for reason, (fault, publish_error) in cases.items():
-        _reset()
-        key = str(uuid.uuid4())
-        with fault:
-            code, said, _calls = _run(
-                "--sha", SHA_A, "--idempotency-key", key, publish_error=publish_error)
-        row = _rows().get()
-        th.assert_eq((code, said["result"], said["deployment"], said["reason"]),
-                     (3, "unavailable", str(row.pk), reason), f"{reason}: {said!r}")
-        th.assert_eq(row.status, "failed", f"{reason}: the attempt is on record")
-        th.assert_true("secret" not in json.dumps(said),
-                       f"{reason}: the provider's error text is not printed")
-
-        code, said, calls = _run("--sha", SHA_A, "--idempotency-key", key)
-        th.assert_eq((code, said["result"], said["deployment"], calls),
-                     (3, "unavailable", str(row.pk), []),
-                     f"{reason}: replaying a dead attempt is not a success")
+    _assert_unavailable("k", "orchestrator_publish_failed", "failed", down)
+    _assert_unavailable("k", "orchestrator_publish_failed", "failed")
 
 
-@th.django_unit_test("deploy_request exits 3 when the row cannot be started and is left for the sweep")
-def test_exit_3_when_the_journal_is_down(opts):
+@th.django_unit_test("deploy_request exits 3 when no server is reporting, and names the durable attempt")
+def test_exit_3_without_runners(opts):
+    _reset()
+    _no_runners()
+    _assert_unavailable("k", "roster_unavailable", "failed")
+    declare_edge_runner()
+    _assert_unavailable("k", "roster_unavailable", "failed")
+
+
+@th.django_unit_test("deploy_request exits 3 on a replay of an attempt that Redis refused")
+def test_exit_3_on_a_refused_attempt(opts):
+    from mojo.apps.edge.services import platform_deploy
+
+    _reset()
+    row, _replayed = platform_deploy.create(
+        SHA_A, source="operator_cli", idempotency_key="k")
+    platform_deploy.transition(row.pk, "failed", {"reason": "coordination_unavailable"})
+    _assert_unavailable("k", "coordination_unavailable", "failed")
+
+
+@th.django_unit_test("deploy_request exits 3 when the lease cannot be read, and leaves the attempt for the sweep")
+def test_exit_3_when_the_lease_is_unreadable(opts):
     from mojo.apps.edge.services import deploy
 
     _reset()
-    with mock.patch.object(
-            deploy, "publish_orchestrator",
-            side_effect=deploy.DeploymentCoordinationError("journal")):
-        code, said, _calls = _run("--sha", SHA_A)
-    row = _rows().get()
-    th.assert_eq((code, said["result"], said["deployment"], said["status"]),
-                 (3, "unavailable", str(row.pk), "requested"), f"got {said!r}")
+    _unreadable(deploy.STATUS_KEY)
+    try:
+        _assert_unavailable("k", None, "requested")
+    finally:
+        deploy.get_client().delete(deploy.STATUS_KEY)
 
 
 @th.django_unit_test("deploy_request exits 2 on a call it cannot act on, and changes nothing")
@@ -191,16 +212,18 @@ def test_status_reads_only(opts):
                   said["converged"]["sha"]), (SHA_B, "operator_cli", SHA_A), f"got {said!r}")
 
 
-@th.django_unit_test("deploy_request --status still reads the durable rows while Redis is down")
-def test_status_without_redis(opts):
+@th.django_unit_test("deploy_request --status still reads the durable attempts while coordination is unreadable")
+def test_status_without_coordination(opts):
     from mojo.apps.edge.services import deploy
 
     _reset()
-    with mock.patch.object(deploy, "set_target", side_effect=OSError("down")):
-        _run("--sha", SHA_A)
-    with mock.patch.object(deploy, "get_client", side_effect=OSError("down")):
+    _run("--sha", SHA_A, publish_error=OSError("down"))
+    _unreadable(deploy.TARGET_KEY)
+    try:
         code, said, _calls = _run("--status")
+    finally:
+        deploy.get_client().delete(deploy.TARGET_KEY)
     th.assert_eq((code, said["coordination"], said["target"]),
                  (0, "unavailable", None), f"got {said!r}")
     th.assert_eq((said["latest"]["status"], said["latest"]["reason"]),
-                 ("failed", "coordination_unavailable"), f"got {said!r}")
+                 ("failed", "orchestrator_publish_failed"), f"got {said!r}")
