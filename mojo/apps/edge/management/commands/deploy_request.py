@@ -5,10 +5,12 @@
     manage.py deploy_request --head [--idempotency-key <key>]
 
 ``--head`` reads the deploy branch's newest commit now, whatever
-``EDGE_DEPLOY_HEAD_CHECK`` says, and requests that. Both forms enter through ``deploy.request_deploy``, the same path as the GitHub
-webhook and ``POST /api/edge/deploy``, so coordination, the canary and the
-migration lock all apply. It edits no file and takes no free-form argument, which
-makes it safe to run through ``aws ssm send-command``. ``--status`` only reads.
+``EDGE_DEPLOY_HEAD_CHECK`` says, and requests that, unless something else is
+requested meanwhile. Both forms enter through ``deploy.request_deploy``, the same
+path as the GitHub webhook and ``POST /api/edge/deploy``, so coordination, the
+canary and the migration lock all apply. It edits no file and takes no free-form
+argument, which makes it safe to run through ``aws ssm send-command``. ``--status``
+only reads.
 
 Prints one JSON object. Exit codes: 0 the request was started, recorded behind a
 running deploy, or replayed; 2 the call was wrong and nothing changed; 3 the
@@ -78,17 +80,16 @@ class Command(BaseCommand):
         self.stdout.write(json.dumps(result))
 
     def _request_head(self, key):
-        known = PlatformDeployment.objects.count()
+        try:
+            seen = deploy.requests_seen()
+        except (redis_lib.RedisError, OSError):
+            return self._unavailable(None, None, reason="coordination_unavailable")
         head = deploy_head.read_branch_head()
-        reason = head.reason
-        if head.ok and PlatformDeployment.objects.count() != known:
-            # Perhaps a newer push. The last request wins, so do not follow it.
-            reason = "newer_request"
-        if reason:
-            return self._unavailable(head.sha, None, reason=reason)
-        return self._request(head.sha, key)
+        if not head.ok:
+            return self._unavailable(None, None, reason=head.reason)
+        return self._request(head.sha, key, unless_newer=seen)
 
-    def _request(self, sha, key):
+    def _request(self, sha, key, unless_newer=None):
         if not deploy.is_valid_sha(sha):
             raise CommandError(
                 "--sha must be 7-40 hex characters", returncode=EXIT_USAGE)
@@ -101,7 +102,10 @@ class Command(BaseCommand):
                 returncode=EXIT_USAGE)
         try:
             started = deploy.request_deploy(
-                sha, actor=f"cli:{_account()}", source=SOURCE, idempotency_key=key)
+                sha, actor=f"cli:{_account()}", source=SOURCE, idempotency_key=key,
+                unless_newer=unless_newer)
+        except deploy.NewerDeployRequest:
+            return self._unavailable(sha, None, reason=deploy.NEWER_REQUEST)
         except deploy.COORDINATION_ERRORS:
             # The provider's own text can carry a connection string; the row's
             # reason says as much as an operator needs.

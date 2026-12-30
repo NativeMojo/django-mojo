@@ -287,7 +287,9 @@ things:
    is still `requested`. A caller that stalled until the deployment had already run
    finds the lease free but the row moved on; it releases the lease and publishes
    nothing. If the publish fails, the row ends `failed` /
-   `orchestrator_publish_failed` and the lease is released.
+   `orchestrator_publish_failed` and the lease is released. A publish can also raise
+   after the job was queued. If that job has already begun, the deployment goes on and
+   keeps its lease; if not, it finds the row `failed` and does nothing.
 
 Nothing here moves a row back to `requested`: each note is written only while the row
 is still there. The queue notes are `publishing`, then `orchestrator_published`
@@ -349,17 +351,25 @@ through `deploy.request_deploy`.
 reads the head of `EDGE_DEPLOY_BRANCH` and requests it if there is no attempt for that
 commit (source `github_reconcile`). It shares the webhook's request key, so a webhook that
 arrives late replays the same attempt. Only the newest commit is requested; commits pushed
-in between are skipped. If anything was requested while GitHub was answering, the sweep
-does nothing and reads again five minutes later, so an older answer does not replace a
-newer push.
+in between are skipped. If anything else is requested after the sweep began, up to the
+moment it would record its own commit, the sweep starts nothing, leaves no attempt behind
+and reads again five minutes later. An older answer therefore never replaces a newer push.
 
-`EDGE_DEPLOY_HEAD_CHECK` sets how often the branch is read:
+`EDGE_DEPLOY_HEAD_CHECK` sets how often the branch is read. When it is unset, the check is
+`hourly` where `GITHUB_WEBHOOK_SECRET` is configured and `off` where it is not. A value you
+set always wins.
 
 | Value | Branch read | A lost push is requested within |
 |---|---|---|
-| `hourly` (default) | once an hour | about 65 minutes |
+| `hourly` | once an hour | about 65 minutes |
 | `daily` | once a day | about 24 hours |
 | `off` | never | not recovered; use `deploy_request --head` or `POST /api/edge/deploy` |
+
+> **Before you upgrade.** With a webhook secret configured and this setting unset, the
+> first sweep after the upgrade reads the branch and deploys its newest commit if that
+> commit was never requested here. Set `EDGE_DEPLOY_HEAD_CHECK = "off"` first on a project
+> that has the secret but must not deploy its branch head by itself. Without a secret
+> nothing changes; set `hourly` or `daily` to turn the check on.
 
 A failed read counts as a read: the next one is a full interval later, or later still if
 GitHub asked for a longer pause.
@@ -369,7 +379,9 @@ the runner roster was unavailable. The attempt is `failed` with `coordination_un
 `orchestrator_publish_failed` or `roster_unavailable`, no server was told, and no migration
 ran. If it is still the newest attempt, the sweep requests the same commit again (source
 `reconcile_retry`, linked by `retry_of`) after 5, 10, 20, 40 and 80 minutes, up to
-`EDGE_DEPLOY_HEAD_RETRIES`. This needs no GitHub read and runs whatever the check setting is.
+`EDGE_DEPLOY_HEAD_RETRIES`. Each failed attempt gets one automatic retry at most, even when
+two sweeps overlap, and none once something newer was requested. An attempt that ever left
+`requested` is not retried, whatever its reason says. This needs no GitHub read and runs whatever the check setting is.
 
 **Nothing else is retried automatically.** A failed canary or server, an unresolved
 restart, an expired lease, and an `unknown` or `partial` attempt may all have changed a
@@ -432,7 +444,8 @@ manage.py deploy_request --sha <7-40 hex> [--idempotency-key <key>]
 manage.py deploy_request --head [--idempotency-key <key>]
 ```
 
-`--head` reads the newest commit of `EDGE_DEPLOY_BRANCH` now and requests it. It works
+`--head` reads the newest commit of `EDGE_DEPLOY_BRANCH` now and requests it, unless
+something else is requested before it is recorded. It works
 even when `EDGE_DEPLOY_HEAD_CHECK` is `off`, and uses the reader set up under
 [When a push is lost](#when-a-push-is-lost).
 
@@ -457,7 +470,7 @@ attempts when Redis is down (`coordination` is then `unavailable`).
 | 0 | `recorded` | another deploy is running; this commit is recorded and runs next |
 | 0 | `replayed` | this `--idempotency-key` already made this attempt; nothing new started, so read its `status` |
 | 2 | | the call was wrong, or the key belongs to another commit; nothing changed |
-| 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded. With `--head` and no `deployment`, the branch could not be read, or something else was requested meanwhile (`newer_request`); nothing changed |
+| 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded. With `--head` and no `deployment`, the branch or Redis (`coordination_unavailable`) could not be read, or something else was requested meanwhile (`newer_request`); nothing changed |
 
 Exit 0 means the request was accepted, not that the fleet runs the commit. Follow the
 printed `deployment` until its status is `converged`.

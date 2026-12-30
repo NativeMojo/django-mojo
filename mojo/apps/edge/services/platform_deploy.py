@@ -279,6 +279,18 @@ def failure_reason(row):
     return None
 
 
+def never_started(row):
+    """Did this request fail before any orchestrator took it?
+
+    The reason alone does not say so: an attempt that had already begun could once
+    be marked with one of these when the reply to its publish was lost.
+    """
+    return failure_reason(row) in COORDINATION_FAILURES and not any(
+        item.get("status") not in (
+            PlatformDeployment.STATUS_REQUESTED, PlatformDeployment.STATUS_FAILED)
+        for item in row.transitions or [] if isinstance(item, dict))
+
+
 def describe(row):
     """One attempt in the few facts an operator needs, or None. No node detail."""
     if row is None:

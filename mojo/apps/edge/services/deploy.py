@@ -53,6 +53,7 @@ from datetime import timedelta
 import redis as redis_lib
 import requests
 from django.utils import timezone
+from objict import objict
 
 from mojo import errors as me
 from mojo.helpers import dates
@@ -67,6 +68,10 @@ logger = logit.get_logger("edge", "edge.log")
 
 class DeploymentCoordinationError(RuntimeError):
     """A fixed, non-provider failure safe for endpoint classification."""
+
+
+class NewerDeployRequest(Exception):
+    """Something was requested after the caller looked up what to request."""
 
 
 class FrameworkPinError(ValueError):
@@ -151,6 +156,8 @@ VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._!+-]{0,63}$")
 HEAD_SOURCE = "github_reconcile"
 RETRY_SOURCE = "reconcile_retry"
 RECONCILE_ACTOR = "reconciler"
+# The outcome of a request that something newer overtook.
+NEWER_REQUEST = "newer_request"
 # How long after a failed request the next automatic one may be made, in
 # minutes. The last value repeats when EDGE_DEPLOY_HEAD_RETRIES is raised.
 RETRY_BACKOFF_MINUTES = (5, 10, 20, 40, 80)
@@ -223,6 +230,15 @@ if raw then
       and (ARGV[4] == '' or cur['deployment'] ~= ARGV[4]) then return 0 end
 end
 redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
+return 1
+"""
+
+# The sweep and ``deploy_request --head`` ask for a commit they looked up some
+# time ago, so they may write the target only while it is still the one that was
+# recorded when they began. ARGV[1] is empty when there was none.
+_REPLACE_TARGET_LUA = """
+if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
 return 1
 """
 
@@ -367,14 +383,45 @@ def _loads(raw):
     return value if isinstance(value, dict) else None
 
 
-def set_target(sha, actor=None, deployment_id=None):
-    """Record what the fleet should be on. Last writer wins (D3)."""
-    payload = dict(
+def _target_payload(sha, actor, deployment_id):
+    return dict(
         sha=sha, actor=actor or "unknown",
         deployment=str(deployment_id) if deployment_id else "",
         at=dates.utcnow().isoformat())
+
+
+def set_target(sha, actor=None, deployment_id=None):
+    """Record what the fleet should be on. Last writer wins (D3)."""
+    payload = _target_payload(sha, actor, deployment_id)
     get_client().set(TARGET_KEY, json.dumps(payload), ex=status_ttl())
     return payload
+
+
+def replace_target(seen, sha, actor=None, deployment_id=None):
+    """Record the target only if it is still the one ``seen``. Returns whether it is."""
+    payload = _target_payload(sha, actor, deployment_id)
+    return bool(get_client().eval(
+        _REPLACE_TARGET_LUA, 1, TARGET_KEY, seen.target, json.dumps(payload),
+        status_ttl()))
+
+
+def requests_seen():
+    """What has been requested so far, for ``request_deploy(unless_newer=...)``.
+
+    Take it before looking up what to request. Raises when Redis cannot be read.
+    """
+    from mojo.apps.edge.models import PlatformDeployment
+
+    return objict(
+        target=get_client().get(TARGET_KEY) or "",
+        attempts=PlatformDeployment.objects.count())
+
+
+def requested_since(seen, own=None):
+    """Was any attempt, other than ``own``, recorded after ``seen`` was taken?"""
+    from mojo.apps.edge.models import PlatformDeployment
+
+    return PlatformDeployment.objects.exclude(pk=own).count() != seen.attempts
 
 
 def get_target():
@@ -581,7 +628,10 @@ def publish_orchestrator(sha, deployment_id, queued, **note):
     Returns True when this call published the orchestrator, and False when the
     deploy had already started, after giving the lease back. Raises
     ``DeploymentCoordinationError`` when it could not be published: the row is
-    then ``failed`` and the lease is released.
+    then ``failed`` and the lease is released. A publish that raised can have
+    queued the job all the same. If that job has begun, this counts as published
+    and the deploy keeps its lease; if it has not, it finds the row ``failed``
+    and does nothing.
 
     ``queued`` names the note written on the row after the publish. No write
     here ever moves a row back to ``requested``: a fast orchestrator may have
@@ -616,9 +666,12 @@ def publish_orchestrator(sha, deployment_id, queued, **note):
             max_retries=0,
             expires_in=canary_timeout())
     except Exception:
+        if not platform_deploy.transition(
+                deployment_id, "failed", {"reason": "orchestrator_publish_failed"},
+                expected=["requested"]):
+            logger.warning(f"deploy {sha}: started, but its publish was not confirmed")
+            return True
         # Never leave a claimed lease with no orchestrator behind it.
-        platform_deploy.transition(
-            deployment_id, "failed", {"reason": "orchestrator_publish_failed"})
         _release_claim(deployment_id)
         raise DeploymentCoordinationError("deployment queue unavailable") from None
     platform_deploy.transition(
@@ -658,14 +711,30 @@ def _receiver_published(row):
     return False
 
 
+def _withdraw(row):
+    """Take back an attempt that lost to a newer request before it was a target.
+
+    It is deleted, not closed: a row for this commit would make the branch check
+    and a late webhook believe it had been requested, and as the newest attempt it
+    would stop the retry of the request it lost to.
+    """
+    row.delete()
+    logger.info(f"deploy {row.sha}: not requested, something newer was")
+    raise NewerDeployRequest(row.sha)
+
+
 @acme_hub_deploy.guarded
 def request_deploy(sha, actor=None, source="external", created_by=None,
                    idempotency_key=None, source_delivery="", retry_of=None,
-                   return_deployment=False, links=None):
+                   return_deployment=False, links=None, unless_newer=None):
     """The uniform receiver rule (D3), shared by the webhook and the manual
     endpoint: always record the target; publish an orchestrate job only when
     this call armed the status. Returns True when a deploy was started, False
     when the target was recorded onto a deploy already in flight.
+
+    ``unless_newer`` is for a caller that looked ``sha`` up: what ``requests_seen``
+    returned before it did. If anything else was requested since, this raises
+    ``NewerDeployRequest`` and leaves neither a target nor an attempt.
     """
     from mojo.apps.edge.services import platform_deploy
 
@@ -673,17 +742,33 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
         sha, actor=actor or "", source=source, created_by=created_by,
         idempotency_key=idempotency_key, source_delivery=source_delivery,
         retry_of=retry_of, links=links)
+    # Asked first, so that an attempt with no roster is not kept either: as the
+    # newest attempt it would be retried over the request it lost to.
+    if unless_newer and not replayed and requested_since(unless_newer, own=row.pk):
+        _withdraw(row)
     if row.status == "failed" and row.detail.get("reason") == "roster_unavailable":
         raise DeploymentCoordinationError("edge runner roster unavailable")
     if replayed:
         started = _receiver_published(row)
         return (started, row) if return_deployment else started
 
+    recorded = True
     try:
-        set_target(sha, actor=row.actor, deployment_id=row.pk)
+        if unless_newer:
+            recorded = replace_target(
+                unless_newer, sha, actor=row.actor, deployment_id=row.pk)
+        else:
+            set_target(sha, actor=row.actor, deployment_id=row.pk)
     except Exception:
-        platform_deploy.transition(row.pk, "failed", {"reason": "coordination_unavailable"})
+        # The write can have landed all the same, and an ending deploy started it.
+        if not platform_deploy.transition(
+                row.pk, "failed", {"reason": "coordination_unavailable"},
+                expected=["requested"]):
+            logger.warning(f"deploy {sha}: already started by the deploy before it")
+            return (False, row) if return_deployment else False
         raise DeploymentCoordinationError("deploy coordination unavailable") from None
+    if not recorded:
+        _withdraw(row)
     platform_deploy.transition(
         row.pk, "requested", {"coordination": "target_recorded"},
         # An ending deploy may have started this target already.
@@ -762,23 +847,22 @@ def reconcile_branch_head():
       requested. Any existing attempt for it is left alone: it is running, or it
       ended in a way a person has to look at first, or it is the retry's.
 
-    Nothing happens while Redis is unreadable: a request would only fail and use
-    up a retry. Returns a short outcome for the cron log.
+    Neither replaces anything requested after the sweep began. Nothing happens
+    while Redis is unreadable: a request would only fail and use up a retry.
+    Returns a short outcome for the cron log.
     """
-    from mojo.apps.edge.models import PlatformDeployment
     from mojo.apps.edge.services import deploy_head
 
     try:
-        state = deploy_head.load_state()
+        state, seen = deploy_head.load_state(), requests_seen()
     except (redis_lib.RedisError, OSError):
         return "coordination_unavailable"
-    retried = _retry_failed_request()
+    retried = _retry_failed_request(seen)
     if retried:
         return retried
     if not deploy_head.is_due(state):
         return "not_due"
 
-    known = PlatformDeployment.objects.count()
     head = deploy_head.read_branch_head(state)
     state = deploy_head.record(state, head)
     if not head.ok:
@@ -791,23 +875,31 @@ def reconcile_branch_head():
     if head.reader == deploy_head.READER_GITHUB_APP:
         links["github_commit"] = (
             f"https://github.com/{deploy_head.repository()}/commit/{head.sha}")
-    if PlatformDeployment.objects.count() != known:
-        # Something was requested while GitHub answered, perhaps a newer push.
-        # The last request wins, so this older answer must not follow it. Asked
-        # last, to leave as little time as possible before the request.
+    outcome = _reconcile_request(
+        "requested", head.sha, seen, source=HEAD_SOURCE, links=links)
+    if outcome == NEWER_REQUEST:
+        # Perhaps a newer push, perhaps not: read again on the next sweep.
         deploy_head.save_state(dict(state, checked_at=None))
-        return "newer_request"
-    return _reconcile_request("requested", head.sha, source=HEAD_SOURCE, links=links)
+    return outcome
 
 
-def _retry_failed_request():
-    """Retry the newest attempt if it never reached an orchestrator, or None."""
+def _retry_failed_request(seen):
+    """Retry the newest attempt if it never reached an orchestrator, or None.
+
+    ``seen`` was taken before the newest attempt is read here, so the retry is
+    made only while that attempt is still the newest.
+    """
     from mojo.apps.edge.models import PlatformDeployment
     from mojo.apps.edge.services import platform_deploy
 
     newest = PlatformDeployment.objects.select_related(
         "retry_of").order_by("-created").first()
-    if platform_deploy.failure_reason(newest) not in platform_deploy.COORDINATION_FAILURES:
+    if not platform_deploy.never_started(newest):
+        return None
+    target = _loads(seen.target) or {}
+    if (platform_deploy.failure_reason(newest) == "orchestrator_publish_failed"
+            and target.get("deployment") not in (None, "", str(newest.pk))):
+        # It was the target when its publish failed. Something was asked for since.
         return None
     limit, made, row = head_retries(), 0, newest
     while row is not None and row.source == RETRY_SOURCE and made < limit:
@@ -817,18 +909,17 @@ def _retry_failed_request():
     wait = RETRY_BACKOFF_MINUTES[min(made, len(RETRY_BACKOFF_MINUTES) - 1)]
     if timezone.now() < (newest.finished or newest.modified) + timedelta(minutes=wait):
         return None
-    # Numbered over the commit's whole history, so two sweeps holding the same
-    # row ask with one key, and a later failure never replays an old retry.
-    number = 1 + PlatformDeployment.objects.filter(
-        sha=newest.sha, source=RETRY_SOURCE).count()
+    # One retry per failed attempt, however many sweeps hold the same row.
     return _reconcile_request(
-        "retried", newest.sha, source=RETRY_SOURCE, retry_of=newest,
-        idempotency_key=f"reconcile:{newest.sha}:{number}")
+        "retried", newest.sha, seen, source=RETRY_SOURCE, retry_of=newest,
+        idempotency_key=f"retry_of:{newest.pk}")
 
 
-def _reconcile_request(outcome, sha, **kwargs):
+def _reconcile_request(outcome, sha, seen, **kwargs):
     try:
-        request_deploy(sha, actor=RECONCILE_ACTOR, **kwargs)
+        request_deploy(sha, actor=RECONCILE_ACTOR, unless_newer=seen, **kwargs)
+    except NewerDeployRequest:
+        return NEWER_REQUEST
     except COORDINATION_ERRORS as err:
         logger.error(
             f"deploy {sha}: the sweep could not request it (error={type(err).__name__})")

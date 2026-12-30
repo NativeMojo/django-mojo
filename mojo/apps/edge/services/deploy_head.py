@@ -42,6 +42,7 @@ STATE_KEY = "edge:deploy:head"
 CHECK_OFF = "off"
 CHECK_INTERVALS = {"hourly": timedelta(hours=1), "daily": timedelta(days=1)}
 DEFAULT_CHECK = "hourly"
+WEBHOOK_SECRET = "GITHUB_WEBHOOK_SECRET"
 
 READER_GITHUB_APP = "github_app"
 READER_GIT = "git"
@@ -79,6 +80,12 @@ def _choice(name, allowed, default):
 
 
 def check_setting():
+    """How often the branch is read. Unset, that follows the webhook: hourly where
+    its secret is configured, off where pushes were never meant to deploy."""
+    if settings.get_static("EDGE_DEPLOY_HEAD_CHECK", None) is None:
+        # Read the way the receiver reads it, so a secret kept in the database
+        # counts. It decides whether to look, never what is deployed.
+        return DEFAULT_CHECK if settings.get(WEBHOOK_SECRET, None) else CHECK_OFF
     return _choice(
         "EDGE_DEPLOY_HEAD_CHECK", (*CHECK_INTERVALS, CHECK_OFF), DEFAULT_CHECK)
 

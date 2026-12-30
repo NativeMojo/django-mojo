@@ -739,7 +739,7 @@ reasoning: [edge README](../edge/README.md#settings),
 - `EDGE_DEPLOY_BRANCH` — **file-only** (`settings.get_static`), default `main`.
   Only pushes to `refs/heads/<this>` start a deploy.
 - `EDGE_DEPLOY_HEAD_CHECK` — **file-only** (`settings.get_static`), default
-  `hourly`. How often the deploy sweep reads the head of `EDGE_DEPLOY_BRANCH` to
+  `hourly` where `GITHUB_WEBHOOK_SECRET` is configured, otherwise `off`. How often the deploy sweep reads the head of `EDGE_DEPLOY_BRANCH` to
   recover a push whose webhook was lost: `hourly`, `daily` or `off`. Any other
   value logs a warning and means `hourly`. See
   [When a push is lost](../edge/deploy.md#when-a-push-is-lost).
