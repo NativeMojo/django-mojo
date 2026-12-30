@@ -1,0 +1,657 @@
+"""
+Recovering a push that the webhook lost, through the five-minute sweep.
+
+Every test drives ``cronjobs.reconcile_platform_deployments``, the function the
+scheduler runs. Redis, the rows and the GitHub App installation are real; only
+GitHub's HTTP answer, the orchestrate publish and the incident sink are replaced.
+Time passes by moving stored times back, never by patching a clock.
+"""
+import contextlib
+import json
+import uuid
+from datetime import timedelta
+from unittest import mock
+
+from objict import objict
+
+from testit import helpers as th
+from tests.test_edge._helpers import declare_edge_runner
+
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+SHA_C = "c1" * 20
+STATE_KEY = "edge:deploy:head"
+INSTALL = 991868
+SECRET_BODY = "ghs_should_never_be_kept"
+SETTINGS = (
+    "EDGE_DEPLOY_HEAD_CHECK", "EDGE_DEPLOY_REPOSITORY", "EDGE_DEPLOY_HEAD_SOURCE",
+    "EDGE_DEPLOY_HEAD_RETRIES", "EDGE_DEPLOY_LAG_SLA", "EDGE_DEPLOY_BRANCH",
+    "GITHUB_REPO")
+
+
+@th.django_unit_setup()
+def setup_head(opts):
+    _reset()
+
+
+def _reset():
+    from django.utils import timezone
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.github.models import GitHubInstall
+
+    deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY, STATE_KEY)
+    PlatformDeployment.objects.all().delete()
+    GitHubInstall.objects.filter(group__isnull=True).delete()
+    install = GitHubInstall.objects.create(installation_id=INSTALL, account_name="acme")
+    install.set_secret("token", "ghs_test")
+    install.token_expires_at = timezone.now() + timedelta(hours=8)
+    install.save()
+    declare_edge_runner()
+
+
+@contextlib.contextmanager
+def _configured(**overrides):
+    """Static settings for one test, all others in SETTINGS removed."""
+    from django.conf import settings as dj_settings
+
+    missing = object()
+    saved = {name: getattr(dj_settings, name, missing) for name in SETTINGS}
+    values = {"EDGE_DEPLOY_REPOSITORY": "acme/api", **overrides}
+    try:
+        for name in SETTINGS:
+            if name in values:
+                setattr(dj_settings, name, values[name])
+            elif saved[name] is not missing:
+                delattr(dj_settings, name)
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is not missing:
+                setattr(dj_settings, name, value)
+            elif hasattr(dj_settings, name):
+                delattr(dj_settings, name)
+
+
+class GitHub:
+    """GitHub's answer to "what is the head", and every question asked."""
+
+    def __init__(self, sha=SHA_A, status=200, headers=None, body=None, before=None):
+        self.sha, self.status, self.headers = sha, status, headers or {}
+        self.body, self.before, self.calls = body, before, []
+
+    def get(self, url, **kwargs):
+        self.calls.append(objict(url=url, **kwargs))
+        if self.before:
+            self.before()
+        if isinstance(self.status, Exception):
+            raise self.status
+        body = self.body
+        if body is None:
+            body = {"ref": "refs/heads/main",
+                    "object": {"type": "commit", "sha": self.sha}}
+
+        def as_json():
+            if isinstance(body, str):
+                raise ValueError(body)
+            return body
+        return mock.Mock(status_code=self.status, headers=self.headers,
+                         text=SECRET_BODY, json=as_json)
+
+
+@contextlib.contextmanager
+def _world(github, publish_error=None):
+    from mojo.apps.edge.services import deploy
+
+    reports = mock.Mock(side_effect=lambda *a, **k: mock.Mock(pk=len(reports.mock_calls)))
+    with mock.patch("requests.get", github.get), \
+            mock.patch("mojo.apps.incident.reporter.report_event", reports), \
+            th.capture_publishes(
+                lambda call: call["func"] == deploy.DEPLOY_ORCHESTRATE_JOB,
+                side_effect=publish_error) as calls:
+        yield objict(publishes=calls, reports=reports)
+
+
+def _sweep(github=None, publish_error=None):
+    from mojo.apps.edge import cronjobs
+
+    declare_edge_runner()
+    github = github or GitHub()
+    with _world(github, publish_error) as world:
+        world.said = cronjobs.reconcile_platform_deployments()
+    return world
+
+
+def _rows():
+    from mojo.apps.edge.models import PlatformDeployment
+
+    return list(PlatformDeployment.objects.order_by("created"))
+
+
+def _row(sha, status, age=0, **kwargs):
+    """One attempt that was made ``age`` minutes ago and has ended."""
+    from django.utils import timezone
+    from mojo.apps.edge.models import PlatformDeployment
+
+    at = timezone.now() - timedelta(minutes=age)
+    row = PlatformDeployment.objects.create(
+        sha=sha, status=status, source=kwargs.pop("source", "github"),
+        request_key=kwargs.pop("request_key", str(uuid.uuid4())),
+        frozen_roster=[], finished=at, **kwargs)
+    PlatformDeployment.objects.filter(pk=row.pk).update(created=at, modified=at)
+    row.refresh_from_db()
+    return row
+
+
+def _failed(sha, reason, age=0, **kwargs):
+    return _row(sha, "failed", age, transitions=[
+        {"status": "requested", "detail": {}},
+        {"status": "failed", "detail": {"reason": reason}}], **kwargs)
+
+
+def _state():
+    from mojo.apps.edge.services import deploy
+
+    return json.loads(deploy.get_client().get(STATE_KEY) or "{}")
+
+
+def _pass_time(**delta):
+    """Let time pass: every stored time and row moves back."""
+    from datetime import datetime
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy
+
+    moved = timedelta(**delta)
+    state = _state()
+    for name, value in state.items():
+        if name.endswith(("_at", "_seen", "_since", "_until")) and value:
+            state[name] = (datetime.fromisoformat(value) - moved).isoformat()
+    if state:
+        deploy.get_client().set(STATE_KEY, json.dumps(state))
+    for row in PlatformDeployment.objects.all():
+        PlatformDeployment.objects.filter(pk=row.pk).update(
+            created=row.created - moved, modified=row.modified - moved,
+            finished=row.finished - moved if row.finished else None)
+
+
+def _finish(row, status):
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    platform_deploy.transition(row.pk, status)
+    deploy.clear_status(row.pk)
+    deploy.get_client().delete(deploy.TARGET_KEY)
+
+
+@th.django_unit_test("a push whose webhook never reached Django is requested by the next due sweep, once")
+def test_lost_webhook(opts):
+    _reset()
+    github = GitHub(headers={"ETag": '"v1"'})
+    with _configured():
+        world = _sweep(github)
+        th.assert_eq(len(_rows()), 1, f"the lost push gets one attempt, got {world.said}")
+        row = _rows()[0]
+        th.assert_eq((row.sha, row.source, row.actor, row.status),
+                     (SHA_A, "github_reconcile", "reconciler", "requested"), "the attempt")
+        th.assert_eq(row.links.get("github_commit"),
+                     f"https://github.com/acme/api/commit/{SHA_A}", "it links its commit")
+        th.assert_eq([call["payload"]["deployment"] for call in world.publishes],
+                     [str(row.pk)], "one orchestrator is published")
+        asked = github.calls[0]
+        th.assert_eq(asked.url, "https://api.github.com/repos/acme/api/git/ref/heads/main",
+                     "only the configured branch is read")
+        th.assert_eq((asked.timeout, asked.allow_redirects), ((5, 10), False),
+                     "the read is bounded and follows no redirect")
+
+        _pass_time(minutes=61)
+        again = _sweep(github)
+    th.assert_eq((len(github.calls), len(_rows()), again.publishes), (2, 1, []),
+                 "finding the same head again requests nothing")
+
+
+@th.django_unit_test("a webhook that arrives after the branch check replays its attempt")
+def test_late_webhook_replays(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    with _configured():
+        _sweep()
+        with _world(GitHub()) as world:
+            started, row = deploy.request_deploy(
+                SHA_A, source="github", source_delivery="late-1",
+                idempotency_key="github:late-1", return_deployment=True)
+    th.assert_eq((len(_rows()), row.source, started, world.publishes),
+                 (1, "github_reconcile", True, []),
+                 "the webhook reports the deploy that is already started")
+
+
+@th.django_unit_test("a commit the webhook already delivered is not requested again")
+def test_webhook_came_first(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    with _configured():
+        with _world(GitHub()):
+            deploy.request_deploy(SHA_A, source="github", source_delivery="d-1")
+        world = _sweep()
+    th.assert_eq(([row.source for row in _rows()], world.publishes), (["github"], []),
+                 f"one attempt per commit, got {world.said}")
+
+
+@th.django_unit_test("a deploy requested by its short commit id counts as that commit")
+def test_short_commit_id(opts):
+    for status in ("converged", "requested", "partial", "unknown", "superseded"):
+        _reset()
+        _row(SHA_C[:7], status, source="external_api")
+        with _configured():
+            world = _sweep(GitHub(sha=SHA_C))
+        th.assert_eq((len(_rows()), world.publishes), (1, []),
+                     f"{status}: {SHA_C[:7]} is {SHA_C}, got {world.said}")
+
+
+@th.django_unit_test("a push recorded while GitHub answers is never replaced by the older head")
+def test_newer_push_wins(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    with _configured():
+        racing = GitHub(sha=SHA_A, before=lambda: deploy.request_deploy(
+            SHA_B, source="github", source_delivery="d-2"))
+        world = _sweep(racing)
+        th.assert_eq([row.sha for row in _rows()], [SHA_B],
+                     f"the older head is not requested, got {world.said}")
+        th.assert_eq(deploy.get_target()["sha"], SHA_B, "the newer push stays the target")
+        after = GitHub(sha=SHA_B)
+        world = _sweep(after)
+    th.assert_eq((len(after.calls), [row.sha for row in _rows()]), (1, [SHA_B]),
+                 f"the next sweep reads again without waiting an hour, got {world.said}")
+
+
+@th.django_unit_test("several pushes with no webhook request only the newest")
+def test_rapid_pushes(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    with _configured():
+        _sweep(GitHub(sha=SHA_A))
+        _pass_time(minutes=61)
+        # Still rolling out when two more pushes are lost.
+        deploy.touch_status(_rows()[0].pk)
+        world = _sweep(GitHub(sha=SHA_C))
+    th.assert_eq([row.sha for row in _rows()], [SHA_A, SHA_C],
+                 f"the one in between is skipped, got {world.said}")
+    th.assert_eq((deploy.get_target()["sha"], world.publishes), (SHA_C, []),
+                 "it is recorded behind the running deploy, which chains it")
+
+
+@th.django_unit_test("a request that failed on Redis, the queue or the roster is retried without reading GitHub")
+def test_failed_request_is_retried(opts):
+    for reason in ("coordination_unavailable", "orchestrator_publish_failed",
+                   "roster_unavailable"):
+        _reset()
+        first = _failed(SHA_A, reason, age=6)
+        github = GitHub()
+        with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+            world = _sweep(github)
+        rows = _rows()
+        th.assert_eq(
+            [(row.sha, row.source, row.retry_of_id) for row in rows[1:]],
+            [(SHA_A, "reconcile_retry", first.pk)], f"{reason}: got {world.said}")
+        th.assert_eq((len(world.publishes), github.calls), (1, []),
+                     f"{reason}: started once, with no GitHub read")
+
+
+@th.django_unit_test("a real webhook lost to a dead queue is deployed once the queue is back")
+def test_queue_down_then_recovered(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    with _configured():
+        with _world(GitHub(), publish_error=ConnectionError("down")):
+            try:
+                deploy.request_deploy(SHA_A, source="github", source_delivery="d-3")
+            except deploy.DeploymentCoordinationError:
+                pass
+        _pass_time(minutes=6)
+        world = _sweep()
+    th.assert_eq([(row.source, row.status) for row in _rows()],
+                 [("github", "failed"), ("reconcile_retry", "requested")],
+                 f"the push is not lost, got {world.said}")
+    th.assert_eq(len(world.publishes), 1, "and it starts once")
+
+
+@th.django_unit_test("unreadable coordination requests nothing and uses up no retry")
+def test_redis_unreadable(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    _failed(SHA_A, "coordination_unavailable", age=600)
+    client = deploy.get_client()
+    client.rpush(STATE_KEY, "not a string")
+    github = GitHub(sha=SHA_B)
+    try:
+        with _configured():
+            world = _sweep(github)
+    finally:
+        client.delete(STATE_KEY)
+    th.assert_eq((len(_rows()), github.calls, world.publishes), (1, [], []),
+                 f"got {world.said}")
+
+
+@th.django_unit_test("automatic retries back off and stop at the limit")
+def test_retry_backoff_and_cap(opts):
+    _reset()
+    _failed(SHA_A, "orchestrator_publish_failed")
+    down = ConnectionError("down")
+    with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+        for made, minutes in enumerate((5, 10, 20, 40, 80)):
+            _pass_time(minutes=minutes - 1)
+            _sweep(publish_error=down)
+            th.assert_eq(len(_rows()), made + 1, f"too early for retry {made + 1}")
+            _pass_time(minutes=2)
+            _sweep(publish_error=down)
+            th.assert_eq(len(_rows()), made + 2, f"retry {made + 1} is made after {minutes} min")
+        _pass_time(days=2)
+        world = _sweep()
+        th.assert_eq((len(_rows()), world.publishes), (6, []),
+                     f"five retries, then a person decides, got {world.said}")
+
+        # A person asks again and that fails too: a new request, new retries.
+        _failed(SHA_A, "coordination_unavailable", age=6, source="operator_cli")
+        world = _sweep()
+    th.assert_eq((len(_rows()), len(world.publishes)), (8, 1),
+                 f"it neither replays an old retry nor counts them, got {world.said}")
+
+
+@th.django_unit_test("EDGE_DEPLOY_HEAD_RETRIES sets the limit, and 0 turns retries off")
+def test_retry_limit_setting(opts):
+    for limit, expected in ((0, 1), (1, 2)):
+        _reset()
+        _failed(SHA_A, "orchestrator_publish_failed", age=6)
+        with _configured(EDGE_DEPLOY_HEAD_CHECK="off", EDGE_DEPLOY_HEAD_RETRIES=limit):
+            _sweep(publish_error=ConnectionError("down"))
+            _pass_time(days=1)
+            _sweep(publish_error=ConnectionError("down"))
+        th.assert_eq(len(_rows()), expected, f"limit {limit}")
+
+
+@th.django_unit_test("an attempt that may have touched a server is never retried automatically")
+def test_other_failures_are_left_alone(opts):
+    for reason in ("node_reported_failed", "previous_restart_unresolved",
+                   "fleet_node_failed", "dispatch_failed", "target_moved_mid_fleet",
+                   "lease_expired_mid_canary"):
+        _reset()
+        _failed(SHA_A, reason, age=600)
+        with _configured():
+            world = _sweep()
+        th.assert_eq((len(_rows()), world.publishes), (1, []), f"{reason}: got {world.said}")
+
+
+@th.django_unit_test("a failed request is not retried once something newer was requested")
+def test_newer_attempt_ends_the_retry(opts):
+    _reset()
+    _failed(SHA_A, "coordination_unavailable", age=30)
+    _row(SHA_B, "converged", age=10)
+    with _configured():
+        world = _sweep(GitHub(sha=SHA_B))
+    th.assert_eq((len(_rows()), world.publishes), (2, []),
+                 f"an old commit must not follow a newer one, got {world.said}")
+
+
+@th.django_unit_test("after a scheduler restart the stranded target resumes first, and nothing is requested twice")
+def test_scheduler_restart(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    _reset()
+    row, _replayed = platform_deploy.create(SHA_A, source="github", source_delivery="d-4")
+    deploy.set_target(SHA_A, deployment_id=row.pk)
+    # No lease and no orchestrator: the process died in between. No state either.
+    with _configured():
+        world = _sweep()
+    th.assert_eq([call["payload"]["deployment"] for call in world.publishes], [str(row.pk)],
+                 f"the recorded attempt is what starts, got {world.said}")
+    th.assert_eq(len(_rows()), 1, "the branch check adds no second attempt")
+
+
+@th.django_unit_test("the branch check cannot stop the stale sweep")
+def test_failure_is_contained(opts):
+    _reset()
+    row = _row(SHA_B, "canary", age=60)
+    with _configured(EDGE_DEPLOY_HEAD_RETRIES="many"):
+        _failed(SHA_A, "coordination_unavailable", age=30)
+        world = _sweep()
+    row.refresh_from_db()
+    th.assert_eq(row.status, "unknown", f"the abandoned attempt is closed, got {world.said}")
+
+
+@th.django_unit_test("a branch that cannot be read starts nothing, and GitHub's words are not kept")
+def test_unreadable_head(opts):
+    import requests
+
+    commit = {"type": "commit", "sha": SHA_A}
+    for name, github, reason in (
+            ("server error", GitHub(status=500), "http_500"),
+            ("no such branch", GitHub(status=404), "http_404"),
+            ("moved repository", GitHub(status=301), "http_301"),
+            ("no access", GitHub(status=403), "http_403"),
+            ("rate limit", GitHub(status=429, headers={"retry-after": "60"}), "rate_limited"),
+            ("unasked 304", GitHub(status=304), "http_304"),
+            ("network", GitHub(status=requests.ConnectionError(SECRET_BODY)), "unreachable"),
+            ("not json", GitHub(body=SECRET_BODY), "invalid_response"),
+            ("a list", GitHub(body=[SECRET_BODY]), "invalid_response"),
+            ("short sha", GitHub(sha=SHA_A[:7]), "invalid_response"),
+            ("zero sha", GitHub(sha="0" * 40), "invalid_response"),
+            ("trailing newline", GitHub(sha=SHA_A + "\n"), "invalid_response"),
+            ("not text", GitHub(sha=7), "invalid_response"),
+            ("a tag", GitHub(body={"ref": "refs/heads/main", "object": {
+                **commit, "type": "tag"}}), "invalid_response"),
+            ("another branch", GitHub(body={
+                "ref": "refs/heads/mainline", "object": commit}), "invalid_response")):
+        _reset()
+        with _configured():
+            world = _sweep(github)
+        th.assert_eq((_rows(), world.publishes), ([], []), f"{name}: got {world.said}")
+        th.assert_eq(_state().get("error"), reason, f"{name}: the recorded reason")
+        th.assert_true(SECRET_BODY not in json.dumps(_state()) + world.said,
+                       f"{name}: the provider's own text is not stored")
+
+
+@th.django_unit_test("the check reports not_configured without a repository or a global installation")
+def test_not_configured(opts):
+    from mojo.apps.github.models import GitHubInstall
+
+    for name, settings in (("no repository", {"EDGE_DEPLOY_REPOSITORY": None}),
+                           ("bad repository", {"EDGE_DEPLOY_REPOSITORY": "acme/../x"}),
+                           ("no installation", {})):
+        _reset()
+        if name == "no installation":
+            GitHubInstall.objects.filter(group__isnull=True).delete()
+        github = GitHub()
+        with _configured(**settings):
+            _sweep(github)
+        th.assert_eq((_state().get("error"), github.calls, _rows()),
+                     ("not_configured", [], []), name)
+
+    _reset()
+    github = GitHub()
+    with _configured(EDGE_DEPLOY_REPOSITORY=None, GITHUB_REPO="acme/fallback"):
+        _sweep(github)
+    th.assert_true("/repos/acme/fallback/" in github.calls[0].url,
+                   f"GITHUB_REPO is the fallback, got {github.calls!r}")
+
+
+@th.django_unit_test("a 304 keeps the known head, and another branch forgets it")
+def test_conditional_read(opts):
+    _reset()
+    with _configured():
+        _sweep(GitHub(headers={"ETag": '"v1"'}))
+        _pass_time(minutes=61)
+        unchanged = GitHub(status=304)
+        world = _sweep(unchanged)
+        th.assert_eq(unchanged.calls[0].headers.get("If-None-Match"), '"v1"',
+                     "the second read is conditional")
+        th.assert_eq((_state()["sha"], _state()["error"], len(_rows())), (SHA_A, None, 1),
+                     f"a 304 is a good read, got {world.said}")
+    other = GitHub(sha=SHA_B, body={
+        "ref": "refs/heads/release/1", "object": {"type": "commit", "sha": SHA_B}})
+    with _configured(EDGE_DEPLOY_BRANCH="release/1"):
+        _sweep(other)
+    th.assert_true(other.calls[0].url.endswith("/git/ref/heads/release/1"),
+                   f"the new branch is read at once, got {other.calls!r}")
+    th.assert_true("If-None-Match" not in other.calls[0].headers,
+                   "main's tag says nothing about another branch")
+
+
+@th.django_unit_test("GitHub's own pause is honored when it is longer than the interval")
+def test_rate_limit_pause(opts):
+    import time
+
+    for headers in ({"retry-after": "7200"},
+                    {"x-ratelimit-remaining": "0",
+                     "x-ratelimit-reset": str(int(time.time()) + 7200)}):
+        _reset()
+        with _configured():
+            _sweep(GitHub(status=403, headers=headers))
+            _pass_time(minutes=61)
+            early = GitHub()
+            _sweep(early)
+            _pass_time(minutes=61)
+            later = GitHub()
+            _sweep(later)
+        th.assert_eq((len(early.calls), len(later.calls)), (0, 1), f"{headers!r}")
+
+
+@th.django_unit_test("EDGE_DEPLOY_HEAD_CHECK sets the interval; an unknown value warns once and means hourly")
+def test_interval(opts):
+    from mojo.apps.edge.services import deploy_head
+
+    for value, early, due in ((None, {"minutes": 59}, {"minutes": 2}),
+                              ("daily", {"hours": 23}, {"minutes": 61}),
+                              ("Hourly", {"minutes": 59}, {"minutes": 2}),
+                              ("weekly", {"minutes": 59}, {"minutes": 2})):
+        _reset()
+        github = GitHub()
+        settings = {} if value is None else {"EDGE_DEPLOY_HEAD_CHECK": value}
+        deploy_head._warned.clear()
+        with _configured(**settings), \
+                mock.patch.object(deploy_head.logger, "warning") as warned:
+            _sweep(github)
+            _pass_time(**early)
+            _sweep(github)
+            th.assert_eq(len(github.calls), 1, f"{value}: read once within the interval")
+            _pass_time(**due)
+            _sweep(github)
+            th.assert_eq(len(github.calls), 2, f"{value}: read again after it")
+        th.assert_eq(warned.call_count, int(value == "weekly"), f"{value}: warnings")
+
+    _reset()
+    github = GitHub()
+    with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+        _sweep(github)
+        _pass_time(days=3)
+        _sweep(github)
+    th.assert_eq((github.calls, _rows()), ([], []), "off never reads and requests nothing")
+
+
+@th.django_unit_test("a database Setting row cannot redirect the branch, the repository or the check")
+def test_database_settings_are_ignored(opts):
+    from mojo.apps.account.models import Setting
+
+    rows = {"EDGE_DEPLOY_BRANCH": "evil", "EDGE_DEPLOY_REPOSITORY": "evil/repo",
+            "GITHUB_REPO": "evil/repo", "EDGE_DEPLOY_HEAD_CHECK": "off",
+            "EDGE_DEPLOY_HEAD_SOURCE": "git"}
+    _reset()
+    github = GitHub()
+    try:
+        for name, value in rows.items():
+            Setting.set(name, value)
+        with _configured():
+            _sweep(github)
+    finally:
+        for name in rows:
+            setting = Setting.objects.filter(key=name, group=None).first()
+            if setting:
+                setting.remove_from_cache()
+                setting.delete()
+    th.assert_eq([call.url for call in github.calls],
+                 ["https://api.github.com/repos/acme/api/git/ref/heads/main"],
+                 "only the settings file decides")
+
+
+@th.django_unit_test("the git reader asks the checkout's origin for exactly one branch")
+def test_git_reader(opts):
+    import os
+    import subprocess
+    import tempfile
+
+    from django.conf import settings as dj_settings
+    from mojo.apps.edge.services import deploy_head
+
+    def git(*args, cwd):
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    root = dj_settings.PROJECT_ROOT
+    with tempfile.TemporaryDirectory() as base:
+        origin, checkout = os.path.join(base, "origin"), os.path.join(base, "checkout")
+        os.mkdir(origin)
+        git("init", "-q", "-b", "main", cwd=origin)
+        git("commit", "-q", "--allow-empty", "-m", "one", cwd=origin)
+        git("clone", "-q", origin, checkout, cwd=base)
+        git("commit", "-q", "--allow-empty", "-m", "two", cwd=origin)
+        newest = git("rev-parse", "HEAD", cwd=origin)
+        git("branch", "x/main", "HEAD~1", cwd=origin)
+        try:
+            dj_settings.PROJECT_ROOT = checkout
+            with _configured(EDGE_DEPLOY_HEAD_SOURCE="git"):
+                head = deploy_head.read_branch_head()
+                th.assert_eq((head.ok, head.sha, head.reader), (True, newest, "git"),
+                             f"the remote's head, not the checkout's, got {head!r}")
+            with _configured(EDGE_DEPLOY_HEAD_SOURCE="git", EDGE_DEPLOY_BRANCH="gone"):
+                head = deploy_head.read_branch_head()
+                th.assert_eq((head.ok, head.reason), (False, "git_failed"), f"got {head!r}")
+        finally:
+            dj_settings.PROJECT_ROOT = root
+
+
+def _command(github, *args):
+    """Run ``manage.py deploy_request``. Returns (exit code, printed JSON, world)."""
+    import io
+    from mojo.apps.edge.management.commands import deploy_request
+
+    out, code = io.StringIO(), 0
+    declare_edge_runner()
+    with _world(github) as world:
+        try:
+            deploy_request.Command(stdout=out, stderr=io.StringIO()).run_from_argv(
+                ["manage.py", "deploy_request", *args])
+        except SystemExit as err:
+            code = err.code or 0
+    return code, json.loads(out.getvalue()), world
+
+
+@th.django_unit_test("deploy_request --head deploys the newest commit even when the check is off")
+def test_command_head(opts):
+    _reset()
+    with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+        code, said, world = _command(GitHub(sha=SHA_B), "--head", "--idempotency-key", "k")
+        th.assert_eq((code, said["result"], said["sha"], said["source"], len(world.publishes)),
+                     (0, "started", SHA_B, "operator_cli", 1), f"got {said!r}")
+        code, said, world = _command(GitHub(sha=SHA_B), "--head", "--idempotency-key", "k")
+    th.assert_eq((code, said["result"], world.publishes), (0, "replayed", []), f"got {said!r}")
+
+
+@th.django_unit_test("deploy_request --head exits 3 and starts nothing when the head is unreadable or already overtaken")
+def test_command_head_unavailable(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    with _configured():
+        code, said, world = _command(GitHub(status=500), "--head")
+        th.assert_eq((code, said["result"], said["reason"], said["deployment"], _rows()),
+                     (3, "unavailable", "http_500", None, []), f"got {said!r}")
+        racing = GitHub(sha=SHA_A, before=lambda: deploy.request_deploy(
+            SHA_B, source="github", source_delivery="d-5"))
+        code, said, world = _command(racing, "--head")
+    th.assert_eq((code, said["reason"], [row.sha for row in _rows()]),
+                 (3, "newer_request", [SHA_B]), f"got {said!r}")
