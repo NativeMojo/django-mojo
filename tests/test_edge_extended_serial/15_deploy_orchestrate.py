@@ -206,19 +206,25 @@ def test_canary_failure(opts):
 @th.django_unit_test("canary success: fleet told the same pins, self told LAST, status cleared")
 def test_canary_success_flow(opts):
     import mojo.apps.jobs as jobs_module
+    from mojo.apps.edge import asyncjobs
     from mojo.apps.edge.services import deploy
 
     deployment = _arm(SHA_A, [CANARY_ID, opts.me, FLEET_ID])
     deploy.set_status(
         deploy.STATUS_DEPLOYING, SHA_A, deployment_id=deployment.pk)
     _publish_orchestrate(SHA_A, deployment)
+    fleet = FakeFleet(deployment, [CANARY_ID, FLEET_ID, opts.me])
 
     get_runners = mock.Mock(return_value=_runners(CANARY_ID, opts.me, FLEET_ID,
                                                   dead=(DEAD_ID,)))
     with th.capture_publishes(_deploy_publish) as calls, \
          mock.patch.object(jobs_module, "get_runners", get_runners), \
          mock.patch.object(deploy, "resolve_framework_version",
-                           return_value=FRAMEWORK):
+                           return_value=FRAMEWORK), \
+         mock.patch.object(deploy, "touch_status", side_effect=fleet.touch), \
+         mock.patch.object(asyncjobs, "DEPLOY_POLL_INTERVAL", 0), \
+         mock.patch.object(asyncjobs, "_publish_deploy_node",
+                           side_effect=fleet.publish):
         _drain(opts)
 
     node_calls = _node_calls(calls)

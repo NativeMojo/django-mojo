@@ -740,14 +740,14 @@ reasoning: [edge README](../edge/README.md#settings),
   Only pushes to `refs/heads/<this>` start a deploy.
 - `EDGE_DEPLOY_CANARY_TIMEOUT` — **file-only** (`settings.get_static`), int
   seconds, default `600`. How long the orchestrator waits for the canary node,
-  and the expiry on deploy jobs; keep it below `EDGE_DEPLOY_STATUS_TTL`.
+  then for each later API node, and the expiry on deploy jobs; keep it below `EDGE_DEPLOY_STATUS_TTL`.
 - `EDGE_DEPLOY_STATUS_TTL` — **file-only** (`settings.get_static`), int
   seconds, default `900`. Expiry on the Redis deploy target/status keys — the
   backstop that stops a canary dying hard from wedging every future deploy.
   The orchestrator renews the status lease while it drives the deploy, so
   this is a crash backstop, not a deadline; a lease that expires with no
-  successor fails the attempt (`lease_expired_before_start` or
-  `lease_expired_mid_canary`) with an incident.
+  successor fails the attempt (`lease_expired_before_start`,
+  `lease_expired_mid_canary` or `lease_expired_mid_fleet`) with an incident.
 - `EDGE_PYPI_VERSION_TTL` — **file-only** (`settings.get_static`), int seconds,
   default `21600` (6 hours). How long a successful PyPI lookup for the newest
   published `django-mojo` is cached by `edge.services.framework_version`. The

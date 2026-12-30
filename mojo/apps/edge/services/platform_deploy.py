@@ -27,6 +27,9 @@ FLEET_PROOF_GRACE = 120
 # observation per runner and a later probe (verify's `unavailable`) replaces
 # them (item 2225).
 TERMINAL_EVIDENCE_STATES = {"failed", "identity_mismatch"}
+# States that mean the node's update script finished: for an API node, that it
+# is serving again. "proven" is the later identity check on top of it.
+UPDATED_EVIDENCE_STATES = {"deploying", "identity_pending", "proven"}
 # Bounds for the lease-independent rollback-outcome sweep: only recently
 # failed attempts are worth asking the node about, and only a handful.
 ROLLBACK_OUTCOME_WINDOW = 48 * 3600
@@ -817,6 +820,12 @@ def _local_evidence(row, runner_id):
         if isinstance(entry, dict) and entry.get("runner") == runner_id:
             return entry
     return None
+
+
+def latest_evidence(value, runner_id):
+    """One runner's newest observation on a deployment row, or None."""
+    row = get(value)
+    return _local_evidence(row, runner_id) if row is not None else None
 
 
 @acme_hub_deploy.guarded

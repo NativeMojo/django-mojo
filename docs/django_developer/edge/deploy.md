@@ -31,7 +31,25 @@ The canary is selected only from the frozen API cohort, and only that canary
 receives `--migrate`. Each node job also carries its expected cohort; a mismatch
 between that route and the node's static type fails before the shell command.
 After the API canary proves the candidate, the same commit and framework
-version fan out to both cohorts.
+version go to the rest of the roster in this order:
+
+1. the other API nodes, **one at a time** in roster order. The next one is told
+   only after the previous one recorded that its update finished and its API
+   answers again (see [the node contract](#the-deliberately-small-node-contract));
+2. every other node type, together;
+3. the orchestrator itself, last.
+
+So no more than one API node is out of service at any point in a release. Each
+API node beyond the canary and the orchestrator adds about one update window,
+roughly 2-3 minutes.
+
+**A failed API node stops the rollout.** If one of them reports a failure, or
+nothing within `EDGE_DEPLOY_CANARY_TIMEOUT`, nobody else is told: not the later
+API nodes, not the other node types, not the orchestrator. The attempt ends
+`failed` / `fleet_node_failed`, and an `Edge deploy halted` incident lists the
+nodes on the new release and the nodes never told. The failed node's own updater
+rolls that node back; nothing else is rolled back, so the fleet stays mixed until
+**Retry same SHA** converges it.
 
 A specialized node must consume `platform-deploy` in `JOBS_CHANNELS`; an API
 node must consume `edge`. Actual jobs remain addressed to each runner's direct
@@ -180,6 +198,11 @@ The orchestrator now tells two things apart that used to share one branch:
 | **absent**, and the target names **another** deployment | `superseded` / `target_moved_mid_canary`, recorded when the newer target is seen — a newer push was recorded and this deploy's lease then expired. The terminal chains the newer target if it is still recorded; if that key is gone too, the row stays `superseded` and nothing is chained | none |
 | **absent** (expired or flushed, nobody armed) | `failed` / `lease_expired_mid_canary` — the canary was told to update and may still be doing so, no other node was released, and nothing will retry by itself | `Edge deploy lost its coordination lease`, naming the canary being waited on |
 
+The same rules apply while the orchestrator waits for each later API node, with
+the reasons `target_moved_mid_fleet` and `lease_expired_mid_fleet`. That node's
+recorded failure is read before the lease, because a node that fails after its
+restart also clears the lease: it is reported as the failed node it is.
+
 The same distinction applies before the canary is dispatched: coordination
 keys that expired while the orchestrate job sat in the queue fail the attempt
 with reason `lease_expired_before_start` and an incident saying the lease died
@@ -208,12 +231,14 @@ The three reasons are deliberately distinct:
 |---|---|---|---|
 | `lease_expired_before_start` | `failed` | orchestrator | it ran, and found the coordination keys gone |
 | `lease_expired_mid_canary` | `failed` | orchestrator | the lease vanished while it waited on the canary |
+| `lease_expired_mid_fleet` | `failed` | orchestrator | the lease vanished while it waited on a later API node; the incident lists who was updated and who was never told |
+| `fleet_node_failed` | `failed` | orchestrator | a later API node failed or never reported, so the rollout stopped there |
 | `coordination_lease_expired` | `unknown` | stale sweep | nobody was driving the deployment when it aged out |
 
-A canary that never reports is diagnosed from its own `Job` row and the
+A canary, or a later API node, that never reports is diagnosed from its own `Job` row and the
 verdict travels in both the incident and the row's failure detail
 (`diagnosis.state`): `never_started` — the job expired pending on the
-canary's box-direct channel because that engine had no free worker — or
+node's box-direct channel because that engine had no free worker — or
 `started`, meaning the node took the job and the update script is what went
 quiet. Recovery for every failed attempt is the Admin **Retry same SHA**
 action once the cause is cleared.

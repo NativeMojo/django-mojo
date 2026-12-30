@@ -141,7 +141,8 @@ def webapp_onboarding_advance(job):
 # deploy jobs remain non-retrying because repeating a host transaction is not a
 # safe generic job retry.
 
-# Seconds between DEPLOY_STATUS polls while the canary proves the release.
+# Seconds between polls while the canary proves the release, and while each
+# later API node comes back.
 # A module constant so tests can shrink it.
 DEPLOY_POLL_INTERVAL = 3.0
 
@@ -186,7 +187,8 @@ def _publish_deploy_node(runner_id, sha, framework, migrate, deployment_id,
 
 @acme_hub_deploy.guarded
 def deploy_orchestrate(job):
-    """Drive one fleet deploy: canary first, fleet on proof, self last (D4).
+    """Drive one fleet deploy: canary first, then the other API nodes one at a
+    time, then the other node types together, self last (D4).
 
     The target snapshot taken at the top is the deploy — decisions never
     re-read it. A webhook overwriting the target mid-deploy is picked up by
@@ -332,40 +334,14 @@ def deploy_orchestrate(job):
     lease_lost = False
     target_moved = False
     while _time.time() < deadline:
-        status = deploy.get_status()
-        if not status:
-            newer = deploy.get_target()
-            if newer and newer.get("deployment") != deployment_id:
-                # The lease is gone but a newer target is recorded: that is a
-                # successor, not a stall. Recorded here, while it is seen: the
-                # target key can be gone again by the terminal's own read, and
-                # a superseded row is not changed by the failure path. The
-                # terminal's chain check starts the newer one if it is still
-                # the target.
-                target_moved = True
-                platform_deploy.transition(
-                    deployment_id, "superseded",
-                    {"reason": "target_moved_mid_canary",
-                     "next_deployment": newer.get("deployment")})
-                break
-            # The lease expired (or was flushed) and NOBODY holds it: there is
-            # no newer deploy, so this is a stall to report, not a
-            # supersession to stand down from. Before #4857 this branch was
-            # folded into the one below and a 15-minute queue wait ended as
-            # "superseded" with no incident, no failure and no successor.
+        lease, status = _check_lease(deployment_id, sha, "canary")
+        if lease == LEASE_MOVED:
+            target_moved = True
+            break
+        if lease == LEASE_LOST:
             lease_lost = True
             break
-        if status.get("deployment") != deployment_id:
-            # The lease belongs to someone else: this deploy has been
-            # superseded and is no longer the one driving the fleet. Waiting
-            # out the canary timeout to then declare the canary "silent"
-            # would file a false incident and, worse, chain a fresh
-            # orchestrate on top of the deploy that took the lease. Leave
-            # quietly instead — no incident, no chain, no self-update.
-            platform_deploy.transition(
-                deployment_id, "superseded", {"reason": "lease_superseded"})
-            logit.info(
-                f"edge deploy {sha}: lease superseded mid-canary, standing down")
+        if lease == LEASE_TAKEN:
             return f"superseded:{sha}"
         if (status.get("sha") == sha
                 and status.get("state") in deploy.TERMINAL_STATES):
@@ -390,14 +366,48 @@ def deploy_orchestrate(job):
         # The release is proven. Tell the START-of-deploy snapshot, minus the
         # canary and me — a re-read here would miss nodes whose engines are
         # cycling and silently leave them on the old release.
-        for runner_id in runners:
-            if runner_id in (canary, me):
+        waiting = [runner for runner in runners if runner not in (canary, me)]
+        api_fleet = [runner for runner in waiting if runner in set(api_runners)]
+        other_fleet = [runner for runner in waiting if runner not in set(api_runners)]
+        updated = [canary]
+        for index, runner_id in enumerate(api_fleet):
+            # Each restart takes that API node out of service, so the next one
+            # is not told until this one answers again.
+            node_job = _publish_deploy_node(
+                runner_id, sha, framework, migrate=False,
+                deployment_id=deployment_id, api_cohort=True)
+            outcome, diagnosis = _await_fleet_node(
+                deployment_id, sha, runner_id, node_job)
+            if outcome == NODE_BACK:
+                updated.append(runner_id)
                 continue
+            if outcome == LEASE_TAKEN:
+                return f"superseded:{sha}"
+            # Everyone still on the old release stays there, self included.
+            not_told = api_fleet[index + 1:] + other_fleet
+            if me in runners:
+                not_told.append(me)
+            if outcome == LEASE_MOVED:
+                reason = "target_moved_mid_fleet"
+            elif outcome == LEASE_LOST:
+                reason = "lease_expired_mid_fleet"
+                diagnosis = _lease_expired(
+                    sha, deployment_id, waiting_on=runner_id,
+                    updated=updated, not_dispatched=not_told)
+            else:
+                reason = "fleet_node_failed"
+                diagnosis = _fleet_halted(
+                    sha, deployment_id, runner_id, diagnosis, updated, not_told)
+            return _deploy_terminal(
+                sha, me, framework=framework, released=False,
+                deployment_id=deployment_id, reason=reason, diagnosis=diagnosis)
+        for runner_id in other_fleet:
             _publish_deploy_node(
                 runner_id, sha, framework, migrate=False,
-                deployment_id=deployment_id,
-                api_cohort=runner_id in set(api_runners))
-        logit.info(f"edge deploy {sha}: released to {len(runners) - 2} fleet node(s)")
+                deployment_id=deployment_id, api_cohort=False)
+        logit.info(
+            f"edge deploy {sha}: {len(api_fleet)} API node(s) updated one at a "
+            f"time, then released to {len(other_fleet)} other node(s)")
     elif target_moved:
         reason = "target_moved_mid_canary"
     elif lease_lost:
@@ -411,7 +421,7 @@ def deploy_orchestrate(job):
             # that ran the script and died, or a job that never got a worker.
             # The Job row tells them apart, and the operator needs to know
             # which before deciding whether to retry or to free the engine.
-            diagnosis = _canary_job_diagnosis(canary_job, canary)
+            diagnosis = _node_job_diagnosis(canary_job, canary)
             detail = (f"canary did not report within "
                       f"{deploy.canary_timeout()}s ({diagnosis['summary']})")
         event = reporter.report_event(
@@ -425,43 +435,168 @@ def deploy_orchestrate(job):
         deployment_id=deployment_id, reason=reason, diagnosis=diagnosis)
 
 
-def _canary_job_diagnosis(job_id, canary):
-    """Why a canary never reported, from its own Job row.
+# What one look at the coordination lease means to the orchestrator.
+LEASE_HELD = "held"
+LEASE_MOVED = "moved"
+LEASE_LOST = "lost"
+LEASE_TAKEN = "taken"
+
+# How waiting for one API fleet node ends, besides the lease answers above.
+NODE_BACK = "back"
+NODE_FAILED = "failed"
+
+
+def _check_lease(deployment_id, sha, stage):
+    """Does this deploy still drive the fleet? Returns ``(answer, status)``.
+
+    One rule set for both waits, the canary's and each API fleet node's;
+    ``stage`` only names the wait in what gets recorded. A supersession is
+    written to the durable row here, while it is seen.
+    """
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.edge.services import platform_deploy
+
+    status = deploy.get_status()
+    if not status:
+        newer = deploy.get_target()
+        if newer and newer.get("deployment") != deployment_id:
+            # The lease is gone but a newer target is recorded: that is a
+            # successor, not a stall. Recorded here, while it is seen: the
+            # target key can be gone again by the terminal's own read, and
+            # a superseded row is not changed by the failure path. The
+            # terminal's chain check starts the newer one if it is still
+            # the target.
+            platform_deploy.transition(
+                deployment_id, "superseded",
+                {"reason": f"target_moved_mid_{stage}",
+                 "next_deployment": newer.get("deployment")})
+            return LEASE_MOVED, None
+        # The lease expired (or was flushed) and NOBODY holds it: there is
+        # no newer deploy, so this is a stall to report, not a
+        # supersession to stand down from. Before #4857 this branch was
+        # folded into the one below and a 15-minute queue wait ended as
+        # "superseded" with no incident, no failure and no successor.
+        return LEASE_LOST, None
+    if status.get("deployment") != deployment_id:
+        # The lease belongs to someone else: this deploy has been
+        # superseded and is no longer the one driving the fleet. Waiting
+        # out the timeout to then declare the node "silent" would file a
+        # false incident and, worse, chain a fresh orchestrate on top of the
+        # deploy that took the lease. Leave quietly instead — no incident,
+        # no chain, no self-update.
+        platform_deploy.transition(
+            deployment_id, "superseded", {"reason": "lease_superseded"})
+        logit.info(
+            f"edge deploy {sha}: lease superseded mid-{stage}, standing down")
+        return LEASE_TAKEN, status
+    return LEASE_HELD, status
+
+
+def _await_fleet_node(deployment_id, sha, runner, job_id):
+    """Wait until one API node is back in service. Returns ``(outcome, why)``.
+
+    The node's own durable evidence decides. ``deploying`` is written only
+    after its update script returned, which for an API node means nginx took
+    the candidate and the restarted API answered exactly HTTP 200.
+
+    A failure is read before the lease: a node that fails after its restart
+    writes its evidence and then clears the lease, and that is a failed node,
+    not a lost lease. A node that is back still needs the lease to be ours,
+    or the next node would be told by a deploy that no longer drives the fleet.
+    """
+    import time as _time
+
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.edge.services import platform_deploy
+
+    deadline = _time.time() + deploy.canary_timeout()
+    while True:
+        observed = platform_deploy.latest_evidence(deployment_id, runner) or {}
+        state = observed.get("state")
+        if state in platform_deploy.TERMINAL_EVIDENCE_STATES:
+            detail = observed.get("detail") or {}
+            phase = detail.get("phase") or detail.get("reason") or state
+            return NODE_FAILED, {
+                "state": state, "phase": phase,
+                "summary": f"its update failed (phase={phase})"}
+        lease, _status = _check_lease(deployment_id, sha, "fleet")
+        if lease != LEASE_HELD:
+            return lease, None
+        if state in platform_deploy.UPDATED_EVIDENCE_STATES:
+            return NODE_BACK, None
+        if _time.time() >= deadline:
+            why = _node_job_diagnosis(job_id, runner, role="node")
+            why["summary"] = (f"it did not report within "
+                              f"{deploy.canary_timeout()}s ({why['summary']})")
+            return NODE_FAILED, why
+        deploy.touch_status(deployment_id)
+        _time.sleep(DEPLOY_POLL_INTERVAL)
+
+
+def _fleet_halted(sha, deployment_id, runner, why, updated, not_dispatched):
+    """Report a rollout stopped by one API node, and return its diagnosis.
+
+    The fleet is now mixed on purpose: the incident says who runs what, and
+    the Admin **Retry same SHA** converges it once the node is fixed.
+    """
+    from mojo.apps.edge.services import platform_deploy
+    from mojo.apps.incident import reporter
+
+    event = reporter.report_event(
+        f"deploy {sha}: rollout stopped at API node {runner}: {why['summary']}. "
+        f"On the new release: {', '.join(updated)}. "
+        f"Never told, still on the old release: {', '.join(not_dispatched) or 'none'}. "
+        f"Retry the deployment once {runner} is fixed",
+        title="Edge deploy halted", category="edge_deploy", level=7)
+    platform_deploy.add_link(deployment_id, "incident_events", event.pk)
+    logit.warn(f"edge deploy {sha}: halted at API node {runner}")
+    return dict(why, runner=runner, updated=list(updated),
+                not_dispatched=list(not_dispatched))
+
+
+def _node_job_diagnosis(job_id, runner, role="canary"):
+    """Why a node never reported, from its own Job row.
 
     ``never_started`` is the queue-starvation signature (item #4857): the
-    job sat pending on the canary's box-direct channel until it expired,
+    job sat pending on the node's box-direct channel until it expired,
     because every worker there was busy. ``started`` means the node took
-    the job and the update script is what went quiet.
+    the job and the update script is what went quiet. ``role`` is ``canary``
+    or, for a later API node, ``node``.
     """
     from mojo.apps.jobs.models import Job
 
+    key = f"{role}_job"
     row = Job.objects.filter(pk=str(job_id or "")).first()
     if row is None:
-        return {"canary_job": str(job_id or ""), "state": "unknown",
-                "summary": "canary job record not found"}
+        return {key: str(job_id or ""), "state": "unknown",
+                "summary": f"{role} job record not found"}
     if row.started_at is None:
         return {
-            "canary_job": row.pk, "state": "never_started",
+            key: row.pk, "state": "never_started",
             "job_status": row.status,
-            "summary": (f"canary job never started on {canary} — job status "
+            "summary": (f"{role} job never started on {runner} — job status "
                         f"{row.status}; its engine had no free worker")}
     return {
-        "canary_job": row.pk, "state": "started", "job_status": row.status,
-        "summary": (f"canary job started on {canary} at "
+        key: row.pk, "state": "started", "job_status": row.status,
+        "summary": (f"{role} job started on {runner} at "
                     f"{row.started_at.isoformat()} but reported no result "
                     f"(job status {row.status})")}
 
 
-def _lease_expired(sha, deployment_id, waiting_on=None):
+def _lease_expired(sha, deployment_id, waiting_on=None, updated=None,
+                   not_dispatched=None):
     """Report a coordination lease that expired with no successor.
 
     An actionable incident, not a silent stand-down: nothing will retry on
     its own, and the cure is an Admin **Retry same SHA** once the reason for
     the stall is known. Before the canary was told anything the whole fleet is
     on the previous release; after, the canary alone may still be updating.
+    ``updated`` is given only while an API fleet node is awaited: the nodes
+    already on the new release, with ``not_dispatched`` those never told.
 
-    The durable reasons are ``lease_expired_before_start`` and
-    ``lease_expired_mid_canary`` (status ``failed``). They are deliberately not
+    The durable reasons are ``lease_expired_before_start``,
+    ``lease_expired_mid_canary`` and ``lease_expired_mid_fleet`` (status
+    ``failed``). They are deliberately not
     the sweep's ``coordination_lease_expired`` (status ``unknown``), which is
     a deployment nobody was driving at all.
     """
@@ -474,6 +609,11 @@ def _lease_expired(sha, deployment_id, waiting_on=None):
     fleet = (f"canary {waiting_on} was told to update and may still be doing "
              f"so; no other node was released" if waiting_on
              else "no node was told to update")
+    if updated:
+        stage = f"while waiting for API node {waiting_on}"
+        fleet = (f"{waiting_on} was told to update and may still be doing so; "
+                 f"on the new release: {', '.join(updated)}; never told: "
+                 f"{', '.join(not_dispatched or []) or 'none'}")
     event = reporter.report_event(
         f"deploy {sha}: coordination lease expired {stage} and no newer "
         f"deploy took over — {fleet}; "
