@@ -25,7 +25,8 @@ deployment journal's **Retry same SHA** action.
 
 ## `POST /api/edge/deploy`
 
-Manually deploy a named commit:
+Deploy a named commit. This is the recovery path when a push did not start a deploy, for
+example because GitHub's webhook got an error before it reached Django:
 
 ```json
 {"sha": "b3f2c81d9e..."}
@@ -39,6 +40,14 @@ returns `400`, while an unauthenticated or unauthorized request returns
 
 Responses use the same `202`/`503` shape as the webhook and do not expose
 the internal deployment UUID.
+
+Send an `Idempotency-Key` header to make a repeated call safe: the same key replays one
+attempt. Without it, every call is a new attempt, and one made while that commit is
+already rolling out replaces the running rollout and starts it over. Check the
+deployment journal first.
+
+When the API itself cannot be reached, an operator can make the same request from a
+shell with [`manage.py deploy_request`](../../django_developer/edge/deploy.md#requesting-a-deploy-without-http).
 
 ## What success means
 

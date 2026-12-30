@@ -30,6 +30,10 @@ TERMINAL_EVIDENCE_STATES = {"failed", "identity_mismatch"}
 # States that mean the node's update script finished: for an API node, that it
 # is serving again. "proven" is the later identity check on top of it.
 UPDATED_EVIDENCE_STATES = {"deploying", "identity_pending", "proven"}
+# Failures of the request itself: the deploy never reached an orchestrator, so no
+# node was told and no migration ran.
+COORDINATION_FAILURES = frozenset({
+    "coordination_unavailable", "orchestrator_publish_failed", "roster_unavailable"})
 # Bounds for the lease-independent rollback-outcome sweep: only recently
 # failed attempts are worth asking the node about, and only a handful.
 ROLLBACK_OUTCOME_WINDOW = 48 * 3600
@@ -256,6 +260,21 @@ def transition(value, status, detail=None, expected=None, finished=None):
             row.finished = timezone.now()
         row.save(update_fields=["status", "transitions", "finished", "modified"])
         return True
+
+
+def failure_reason(row):
+    """Why this attempt is ``failed``, or None when it is not.
+
+    Read from the transition that failed it: ``detail`` only carries the reason
+    of an attempt that was already failed when it was recorded.
+    """
+    if row is None or row.status != PlatformDeployment.STATUS_FAILED:
+        return None
+    for item in row.transitions or []:
+        if isinstance(item, dict) and item.get("status") == PlatformDeployment.STATUS_FAILED:
+            detail = item.get("detail") or {}
+            return detail.get("reason") or detail.get("phase") or None
+    return None
 
 
 def set_framework(value, framework):

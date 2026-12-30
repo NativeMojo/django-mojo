@@ -338,6 +338,51 @@ node's box-direct channel because that engine had no free worker — or
 quiet. Recovery for every failed attempt is the Admin **Retry same SHA**
 action once the cause is cleared.
 
+## Requesting a deploy without HTTP
+
+When GitHub's webhook was lost and the public API cannot be reached, request the
+deploy from a shell on any node that runs this project:
+
+```bash
+manage.py deploy_request --status
+manage.py deploy_request --sha <7-40 hex> [--idempotency-key <key>]
+```
+
+It enters through `deploy.request_deploy`, exactly like the webhook and
+`POST /api/edge/deploy`, so the lease, the canary and the migration lock all apply. The
+row's `source` is `operator_cli` and its `actor` is `cli:<shell account>`. No file or
+instance setting is edited. While the API is reachable, prefer
+[`POST /api/edge/deploy`](../../web_developer/edge/deploy.md#post-apiedgedeploy).
+
+**Run `--status` first.** A new request for a commit that is already rolling out does not
+join that rollout: it replaces it, so the running one stops at its next node and the
+rollout starts over. `active` in the output lists every attempt that is still running.
+A request made during another commit's deploy replaces it in the same way.
+
+Both forms print one JSON object. `--status` changes nothing, and still reads the durable
+attempts when Redis is down (`coordination` is then `unavailable`).
+
+| Exit | `result` | Meaning |
+|---|---|---|
+| 0 | `started` | this call started the deploy |
+| 0 | `recorded` | another deploy is ending; this commit is recorded and runs next |
+| 0 | `replayed` | this `--idempotency-key` already made this attempt; nothing new started, so read its `status` |
+| 2 | | the call was wrong, or the key belongs to another commit; nothing changed |
+| 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded |
+
+Exit 0 means the request was accepted, not that the fleet runs the commit. Follow the
+printed `deployment` until its status is `converged`. After exit 3, fix the cause and run
+the command again with a **new** key: the same key replays the failed attempt.
+
+Through SSM, with fixed arguments (adjust the path and account to the project):
+
+```bash
+aws ssm send-command --instance-ids <id> --document-name AWS-RunShellScript \
+  --parameters 'commands=["cd /opt/<project> && sudo -u <app account> python3 manage.py deploy_request --sha <sha> --idempotency-key <key>"]'
+```
+
+SSM can deliver a command more than once, so always pass a key there.
+
 ## Shared ACME hub upgrade boundary
 
 Hub installation state stays separate from generic Settings. An interactive
