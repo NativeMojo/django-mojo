@@ -131,6 +131,11 @@ DEPLOY_NODE_JOB = "mojo.apps.edge.asyncjobs.deploy_node"
 # fleet last converged onto" instead of naming a version.
 FRAMEWORK_HOLD = "hold"
 
+# The row's queue notes. The first is written before every publish, naming the
+# note that follows it; the second is the receiver's own.
+QUEUE_PUBLISHING = "publishing"
+QUEUED_BY_RECEIVER = "orchestrator_published"
+
 # A git commit id, abbreviated or full. The zero SHA of a branch deletion is
 # hex-valid, so callers must also refuse it explicitly (see is_valid_sha).
 SHA_PATTERN = re.compile(r"^[0-9a-f]{7,40}$")
@@ -545,6 +550,95 @@ def resolve_framework_version():
     return acme_hub_deploy.check_framework(version)
 
 
+def publish_orchestrator(sha, deployment_id, queued, **note):
+    """Start one deploy: the only step between a won lease and its publish.
+
+    Every starter comes through here once its atomic claim has landed: the
+    receiver, the stranded-target sweep and an ending deploy's terminal. A
+    claim alone does not prove the deploy is new. A starter that stalled
+    before claiming can find the lease free because that deploy has already
+    run and cleared it, so the row must still be ``requested``.
+
+    Returns True when this call published the orchestrator, and False when the
+    deploy had already started, after giving the lease back. Raises
+    ``DeploymentCoordinationError`` when it could not be published: the row is
+    then ``failed`` and the lease is released.
+
+    ``queued`` names the note written on the row after the publish. No write
+    here ever moves a row back to ``requested``: a fast orchestrator may have
+    moved it on already, and a running deploy set back would be refused its
+    next node and then started again by the sweep.
+    """
+    from mojo.apps import jobs
+    from mojo.apps.edge.services import platform_deploy
+
+    try:
+        fresh = platform_deploy.transition(
+            deployment_id, "requested",
+            {"queue": QUEUE_PUBLISHING, "next": queued}, expected=["requested"])
+    except Exception:
+        # Nothing was published. With the lease free and the row untouched,
+        # the sweep starts this target.
+        _release_claim(deployment_id)
+        raise DeploymentCoordinationError(
+            "deployment journal unavailable") from None
+    if not fresh:
+        _release_claim(deployment_id)
+        return False
+    # State first, publish second — a published job with no state would be a
+    # deploy with no coordination. max_retries=0: a redelivered orchestrator
+    # double-driving the protocol is worse than a bounded wedge (the status
+    # TTL). The atomic claim is what dedupes GitHub's own webhook retries.
+    try:
+        jobs.publish(
+            func=DEPLOY_ORCHESTRATE_JOB,
+            payload=dict(sha=sha, deployment=str(deployment_id)),
+            channel=orchestrate_channel(),
+            max_retries=0,
+            expires_in=canary_timeout())
+    except Exception:
+        # Never leave a claimed lease with no orchestrator behind it.
+        platform_deploy.transition(
+            deployment_id, "failed", {"reason": "orchestrator_publish_failed"})
+        _release_claim(deployment_id)
+        raise DeploymentCoordinationError("deployment queue unavailable") from None
+    platform_deploy.transition(
+        deployment_id, "requested", dict(note, queue=queued),
+        expected=["requested"])
+    return True
+
+
+def _release_claim(deployment_id):
+    try:
+        clear_status(deployment_id)
+    except Exception:
+        pass
+
+
+def _receiver_published(row):
+    """Did the push that created ``row`` publish its orchestrator itself?
+
+    Its note says so. A fast orchestrator can move the row on before the note
+    is written; then the row left ``requested`` straight after this receiver
+    began to publish. Two moves do not prove a publish: the failed publish
+    itself, and the stale sweep closing a row nobody drove.
+    """
+    publishing = False
+    entries = [item for item in row.transitions or [] if isinstance(item, dict)]
+    for index, item in enumerate(entries):
+        detail = item.get("detail") or {}
+        if detail.get("queue") == QUEUED_BY_RECEIVER:
+            return True
+        if detail.get("queue"):
+            publishing = (detail["queue"] == QUEUE_PUBLISHING
+                          and detail.get("next") == QUEUED_BY_RECEIVER)
+        elif publishing and item.get("status") != "requested":
+            return item.get("status") != "unknown" and not any(
+                (later.get("detail") or {}).get("reason")
+                == "orchestrator_publish_failed" for later in entries[index:])
+    return False
+
+
 @acme_hub_deploy.guarded
 def request_deploy(sha, actor=None, source="external", created_by=None,
                    idempotency_key=None, source_delivery="", retry_of=None,
@@ -554,7 +648,6 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
     this call armed the status. Returns True when a deploy was started, False
     when the target was recorded onto a deploy already in flight.
     """
-    from mojo.apps import jobs
     from mojo.apps.edge.services import platform_deploy
 
     row, replayed = platform_deploy.create(
@@ -564,9 +657,7 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
     if row.status == "failed" and row.detail.get("reason") == "roster_unavailable":
         raise DeploymentCoordinationError("edge runner roster unavailable")
     if replayed:
-        started = any(
-            (item.get("detail") or {}).get("queue") == "orchestrator_published"
-            for item in (row.transitions or []) if isinstance(item, dict))
+        started = _receiver_published(row)
         return (started, row) if return_deployment else started
 
     try:
@@ -575,31 +666,15 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
         platform_deploy.transition(row.pk, "failed", {"reason": "coordination_unavailable"})
         raise DeploymentCoordinationError("deploy coordination unavailable") from None
     platform_deploy.transition(
-        row.pk, "requested", {"coordination": "target_recorded"})
+        row.pk, "requested", {"coordination": "target_recorded"},
+        # An ending deploy may have started this target already.
+        expected=["requested"])
     if not arm_status(sha, deployment_id=row.pk):
         logger.info(f"deploy {sha}: recorded onto an in-flight deploy")
         return (False, row) if return_deployment else False
-    # State first, publish second — a published job with no state would be a
-    # deploy with no coordination. max_retries=0: a redelivered orchestrator
-    # double-driving the protocol is worse than a bounded wedge (the status
-    # TTL). The NX arm above is what dedupes GitHub's own webhook retries.
-    try:
-        jobs.publish(
-            func=DEPLOY_ORCHESTRATE_JOB,
-            payload=dict(sha=sha, deployment=str(row.pk)),
-            channel=orchestrate_channel(),
-            max_retries=0,
-            expires_in=canary_timeout())
-    except Exception:
-        platform_deploy.transition(
-            row.pk, "failed", {"reason": "orchestrator_publish_failed"})
-        try:
-            clear_status(row.pk)
-        except Exception:
-            pass
-        raise DeploymentCoordinationError("deployment queue unavailable") from None
-    platform_deploy.transition(
-        row.pk, "requested", {"queue": "orchestrator_published"})
+    if not publish_orchestrator(sha, row.pk, QUEUED_BY_RECEIVER):
+        logger.info(f"deploy {sha}: already started by the deploy before it")
+        return (False, row) if return_deployment else False
     logger.info(f"deploy {sha}: started by {row.actor or 'unknown'}")
     return (True, row) if return_deployment else True
 
@@ -623,11 +698,12 @@ def resume_stranded_target():
       ``requested`` — a row already at canary/fleet/terminal is not stranded;
     - ``arm_status`` must land. That is the atomic claim: two reconcilers on
       two nodes race here and exactly one wins, which is the same rule the
-      webhook receiver uses.
+      webhook receiver uses;
+    - the row must still be ``requested`` after that claim: this sweep may have
+      stalled while the release ran (``publish_orchestrator``).
 
     Returns the resumed sha, or None when nothing needed resuming.
     """
-    from mojo.apps import jobs
     from mojo.apps.edge.models import PlatformDeployment
     from mojo.apps.edge.services import platform_deploy
 
@@ -646,25 +722,11 @@ def resume_stranded_target():
     if not arm_status(sha, deployment_id=row.pk):
         return None
     try:
-        jobs.publish(
-            func=DEPLOY_ORCHESTRATE_JOB,
-            payload=dict(sha=sha, deployment=str(row.pk)),
-            channel=orchestrate_channel(),
-            max_retries=0,
-            expires_in=canary_timeout())
-    except Exception:
-        # Same rollback as request_deploy: never leave a claimed lease with
-        # no orchestrator behind it.
-        platform_deploy.transition(
-            row.pk, "failed", {"reason": "orchestrator_publish_failed"})
-        try:
-            clear_status(row.pk)
-        except Exception:
-            pass
+        if not publish_orchestrator(
+                sha, row.pk, "orchestrator_republished", reason="stranded_target"):
+            return None
+    except DeploymentCoordinationError:
         return None
-    platform_deploy.transition(
-        row.pk, "requested",
-        {"queue": "orchestrator_republished", "reason": "stranded_target"})
     logger.info(f"deploy {sha}: resumed a stranded target")
     return sha
 

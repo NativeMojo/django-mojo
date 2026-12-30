@@ -252,13 +252,25 @@ with reason `lease_expired_before_start` and an incident saying the lease died
 `target_moved_before_start` supersession. A genuinely moved target is still
 chained.
 
-Chaining takes the lease in one atomic step (`deploy.claim_successor`). It may
-replace the ending deploy's own lease, a `failed` one or none, never another live
-one, so the terminal, a receiver and the stranded-target sweep cannot each start the
-same deployment. The loser publishes nothing. A winner that finds the target's row
-already past `requested` releases the lease and starts nothing. If its publish
-fails, that row ends `failed` / `orchestrator_publish_failed` and the lease is
-released.
+**One orchestrator per deployment.** Three callers can start one: the receiver
+(`request_deploy`), the stranded-target sweep (`resume_stranded_target`) and the
+terminal of a deploy that ends with a newer target behind it. Each does the same two
+things:
+
+1. **Claim the lease in one atomic step.** The receiver and the sweep use
+   `deploy.arm_status`: only over a `failed` lease or none. The terminal uses
+   `deploy.claim_successor`, which may also replace the ending deploy's own lease.
+   Neither takes another live lease. The loser publishes nothing.
+2. **Publish through `deploy.publish_orchestrator`.** It goes ahead only while the row
+   is still `requested`. A caller that stalled until the deployment had already run
+   finds the lease free but the row moved on; it releases the lease and publishes
+   nothing. If the publish fails, the row ends `failed` /
+   `orchestrator_publish_failed` and the lease is released.
+
+Nothing here moves a row back to `requested`: each note is written only while the row
+is still there. The queue notes are `publishing`, then `orchestrator_published`
+(receiver), `orchestrator_republished` (sweep) or `orchestrator_chained` (terminal).
+The second is missing when the orchestrator was faster than its publisher.
 
 A successor is judged before an expiry, from whichever key is still there. One
 key can be gone while the other names the deploy that took over: this deploy's

@@ -713,7 +713,8 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
             names = sorted({job.channel for job in waiting})
             platform_deploy.transition(
                 deployment_id, "requested",
-                {"reason": "waiting_for_earlier_restart", "waiting_on": names})
+                {"reason": "waiting_for_earlier_restart", "waiting_on": names},
+                expected=["requested"])
             logit.info(
                 f"edge deploy {sha}: waiting for an earlier restart of "
                 f"{', '.join(names)}")
@@ -928,10 +929,7 @@ def _start_successor(sha, deployment_id, target):
     and only its winner publishes: two orchestrators for one deployment would
     each tell a different first server.
     """
-    from mojo.apps import jobs
-    from mojo.apps.edge.models import PlatformDeployment
     from mojo.apps.edge.services import deploy
-    from mojo.apps.edge.services import platform_deploy
 
     newer = target.get("deployment")
     if not deploy.claim_successor(
@@ -940,34 +938,15 @@ def _start_successor(sha, deployment_id, target):
             f"edge deploy {sha}: target {target['sha']} is already armed, "
             "leaving it to its own orchestrator")
         return
-    row = platform_deploy.get(newer)
-    if row is None or row.status != PlatformDeployment.STATUS_REQUESTED:
+    if not deploy.publish_orchestrator(
+            target["sha"], newer, "orchestrator_chained"):
         # The lease was free because that deployment has already run: this
         # terminal stalled past it. Starting it again would restart a server
         # beside its own last one.
-        deploy.clear_status(newer)
         logit.info(
             f"edge deploy {sha}: target {target['sha']} already ran, "
             "nothing to start")
         return
-    try:
-        jobs.publish(
-            func=deploy.DEPLOY_ORCHESTRATE_JOB,
-            payload=dict(sha=target["sha"], deployment=newer),
-            channel=deploy.orchestrate_channel(),
-            max_retries=0,
-            expires_in=deploy.canary_timeout())
-    except Exception:
-        # Same rollback as request_deploy: never leave a claimed lease with
-        # no orchestrator behind it.
-        platform_deploy.transition(
-            newer, "failed", {"reason": "orchestrator_publish_failed"})
-        try:
-            deploy.clear_status(newer)
-        except Exception:
-            pass
-        raise deploy.DeploymentCoordinationError(
-            "deployment queue unavailable") from None
     logit.info(f"edge deploy {sha}: target moved to {target['sha']}, chained")
 
 
