@@ -2211,3 +2211,48 @@ def test_failed_api_node_files_two_events(opts):
                  f"got {incidents.call_args_list!r}")
     th.assert_eq((deployment.links or {}).get("incident_events"),
                  ["14810", "14811"], f"got {deployment.links!r}")
+
+
+@th.django_unit_test("a release replaced, or losing its lease, while it waits for an earlier restart tells nobody")
+def test_release_ends_while_waiting_for_earlier_restart(opts):
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    for event, status, reason in (
+            ("push", "superseded", "target_moved_before_start"),
+            ("lease lost", "failed", "lease_expired_before_start")):
+        _clear_node_jobs(opts)
+        try:
+            previous = _arm(SHA_B, api, api_roster=api)
+            deploy.clear_status(previous.pk)
+            _node_job(API_A, previous)
+            current = _arm(SHA_A, api, api_roster=api)
+            fleet = WaitingFleet(current, api)
+            touch, pushed, polls = fleet.touch, [], []
+
+            def during_the_wait(*args, **kwargs):
+                renewed = touch(*args, **kwargs)
+                polls.append(1)
+                if len(polls) == 3 and event == "push":
+                    pushed.append(_push(SHA_B, api))
+                elif len(polls) == 3:
+                    deploy.get_client().delete(deploy.STATUS_KEY)
+                return renewed
+
+            fleet.touch = during_the_wait
+            incidents = mock.Mock(return_value=mock.Mock(pk=14812))
+            calls = _orchestrate_on(
+                opts, opts.me, {"deployment": str(current.pk)}, fleet, incidents)
+            th.assert_eq(fleet.told, [], f"{event}: got {fleet.told!r}")
+            reasons = [(item.get("detail") or {}).get("reason")
+                       for item in current.transitions]
+            th.assert_eq(current.status, status, f"{event}: got {reasons!r}")
+            th.assert_in(reason, reasons, f"{event}: got {reasons!r}")
+            th.assert_in("waiting_for_earlier_restart", reasons,
+                         f"{event}: the wait must be visible, got {reasons!r}")
+            th.assert_eq([c["payload"]["deployment"] for c in _chained(calls)],
+                         [str(row.pk) for row in pushed], f"{event}: got {calls!r}")
+            th.assert_eq(incidents.call_count, 0 if pushed else 1,
+                         f"{event}: got {incidents.call_args_list!r}")
+        finally:
+            _clear_node_jobs(opts)
