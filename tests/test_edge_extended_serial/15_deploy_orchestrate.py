@@ -2621,3 +2621,339 @@ def test_unclaimed_hand_over_is_reported_and_retried(opts):
         th.assert_eq(again.told, [CANARY_ID, API_A, opts.me], f"got {again.told!r}")
     finally:
         _clear_node_jobs(opts)
+
+
+# --- the other two starters: the receiver and the stranded-target sweep -----
+
+
+def _at_transition(detail_key, detail_value, before):
+    """Run `before(deployment)` once, just before a matching row note is written."""
+    from mojo.apps.edge.services import platform_deploy
+
+    real, done = platform_deploy.transition, []
+
+    def write(value, status, detail=None, **kwargs):
+        if not done and (detail or {}).get(detail_key) == detail_value:
+            done.append(1)
+            before(platform_deploy.get(value))
+        return real(value, status, detail, **kwargs)
+
+    return mock.patch.object(platform_deploy, "transition", write)
+
+
+def _at_claim(before):
+    """Run `before(deployment)` once, just before a starter claims the lease."""
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    real, done = deploy.arm_status, []
+
+    def arm(sha, force=False, deployment_id=None):
+        if not done:
+            done.append(1)
+            before(platform_deploy.get(deployment_id))
+        return real(sha, force=force, deployment_id=deployment_id)
+
+    return mock.patch.object(deploy, "arm_status", arm)
+
+
+def _receiving(api):
+    from mojo.apps.edge.services import platform_deploy
+
+    return mock.patch.object(
+        platform_deploy, "edge_roster", return_value=(list(api), list(api)))
+
+
+def _release_runs(opts, told):
+    """A `before` that runs the whole release, through its own last restart."""
+    def run(deployment):
+        fleet = WaitingFleet(deployment, deployment.frozen_roster)
+        _orchestrate_on(opts, opts.me, {"deployment": str(deployment.pk)}, fleet,
+                        mock.Mock(return_value=mock.Mock(pk=14819)))
+        told.append(list(fleet.told))
+    return run
+
+
+def _chained_then_runs(opts, told):
+    """The ending release starts this target, and it runs, while a starter stalls."""
+    from mojo.apps.edge.services import deploy
+
+    run = _release_runs(opts, told)
+
+    def before(deployment):
+        th.assert_true(deploy.claim_successor(
+            deployment.sha, deployment.pk, ending=None), "the ending release claims")
+        run(deployment)
+    return before
+
+
+@th.django_unit_test("a receiver that stalls until its release has run does not start it again")
+def test_stalled_receiver_does_not_restart_its_release(opts):
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    try:
+        for label, stall in (
+                ("before its claim", _at_claim),
+                ("before it notes the target", lambda before: _at_transition(
+                    "coordination", "target_recorded", before))):
+            _clear_node_jobs(opts)
+            told = []
+            with _receiving(api), stall(_chained_then_runs(opts, told)), \
+                 th.capture_publishes(_deploy_publish) as calls:
+                started = _push_received(None)
+            row = PlatformDeployment.objects.latest("created")
+            th.assert_eq(told, [api], f"{label}: every server is told once")
+            th.assert_eq(_chained(calls), [], f"{label}: it must not start again")
+            th.assert_eq(started, False, f"{label}: this call started nothing")
+            th.assert_eq(row.status, "fleet", f"{label}: got {row.status!r}")
+            th.assert_eq(deploy.get_status(), None, f"{label}: no lease is left behind")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a stranded-target sweep that stalls until the release has run does not start it again")
+def test_stalled_sweep_does_not_restart_the_release(opts):
+    from mojo.apps.edge.services import deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    try:
+        row, told = _push(SHA_B, api), []
+        with _at_claim(_chained_then_runs(opts, told)), \
+             th.capture_publishes(_deploy_publish) as calls:
+            resumed = deploy.resume_stranded_target()
+        row.refresh_from_db()
+        th.assert_eq(told, [api], "every server is told once")
+        th.assert_eq(_chained(calls), [], "it must not start again")
+        th.assert_eq((resumed, row.status, deploy.get_status()), (None, "fleet", None),
+                     "nothing is resumed, and no lease is left behind")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a receiver that finishes late never sets a running release back")
+def test_late_receiver_leaves_a_running_release_alone(opts):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import platform_deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, opts.me]
+
+    def reaches_its_canary(deployment):
+        platform_deploy.set_framework(deployment.pk, FRAMEWORK)
+        platform_deploy.transition(deployment.pk, "canary", {"runner": opts.me})
+
+    try:
+        with _receiving(api), \
+             _at_transition("queue", "orchestrator_published", reaches_its_canary), \
+             th.capture_publishes(_deploy_publish) as calls:
+            started = _push_received(None)
+            row = PlatformDeployment.objects.latest("created")
+            th.assert_eq(row.status, "canary", f"set back to {row.status!r}")
+            asyncjobs._publish_deploy_node(
+                API_A, SHA_B, FRAMEWORK, migrate=False,
+                deployment_id=str(row.pk), api_cohort=True)
+        th.assert_eq(started, True, "this call did start the release")
+        th.assert_eq([c["channel"] for c in _node_calls(calls)], [API_A],
+                     f"the next server can still be told, got {calls!r}")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("the sweep does not restart a release that finished before its receiver did")
+def test_sweep_leaves_a_release_that_outran_its_receiver(opts):
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    try:
+        told = []
+        with _receiving(api), \
+             _at_transition("queue", "orchestrator_published", _release_runs(opts, told)), \
+             th.capture_publishes(_deploy_publish) as calls:
+            started = _push_received(None)
+            resumed = deploy.resume_stranded_target()
+        row = PlatformDeployment.objects.latest("created")
+        th.assert_eq((started, told), (True, [api]), "the release ran once")
+        th.assert_eq((resumed, len(_chained(calls))), (None, 1),
+                     f"the sweep starts nothing, got {_chained(calls)!r}")
+        th.assert_eq(row.status, "fleet", f"got {row.status!r}")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a replayed push says started only when its own orchestrator was really published")
+def test_replayed_push_reports_what_happened(opts):
+    import contextlib
+    import datetime
+
+    from django.utils import timezone
+
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    api = [CANARY_ID, API_A, opts.me]
+
+    def push_twice(expected, label, broken=None, *patches):
+        key = str(uuid.uuid4())
+
+        def push():
+            return deploy.request_deploy(
+                SHA_B, actor="test", source="test", idempotency_key=key)
+
+        _clear_node_jobs(opts)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(_receiving(api))
+            stack.enter_context(th.capture_publishes(_deploy_publish, side_effect=broken))
+            for patch in patches:
+                stack.enter_context(patch)
+            try:
+                first = push()
+            except deploy.DeploymentCoordinationError:
+                first = "raised"
+        with _receiving(api), th.capture_publishes(_deploy_publish) as calls:
+            again = push()
+        th.assert_eq((first, again), expected, label)
+        th.assert_eq(calls, [], f"{label}: a replay publishes nothing")
+
+    def ran(deployment):
+        platform_deploy.transition(deployment.pk, "canary", {"runner": opts.me})
+
+    def replaced(deployment):
+        platform_deploy.transition(
+            deployment.pk, "superseded", {"reason": "target_moved_before_start"})
+
+    try:
+        push_twice((True, True), "started")
+        push_twice((True, True), "started, and at its canary before the note", None,
+                   _at_transition("queue", "orchestrator_published", ran))
+        push_twice((True, True), "started, and replaced before the note", None,
+                   _at_transition("queue", "orchestrator_published", replaced))
+        push_twice(("raised", False), "the publish failed", RuntimeError("queue down"))
+
+        # Recorded onto a live release, then started and run by that one.
+        key = str(uuid.uuid4())
+        _clear_node_jobs(opts)
+        ending = _arm(SHA_A, api, api_roster=api)
+        with _receiving(api), th.capture_publishes(_deploy_publish):
+            first = deploy.request_deploy(
+                SHA_B, actor="test", source="test", idempotency_key=key)
+            row = PlatformDeployment.objects.latest("created")
+            asyncjobs._start_successor(
+                SHA_A, str(ending.pk), {"sha": SHA_B, "deployment": str(row.pk)})
+            platform_deploy.transition(row.pk, "canary", {"runner": opts.me})
+            again = deploy.request_deploy(
+                SHA_B, actor="test", source="test", idempotency_key=key)
+        th.assert_eq((first, again), (False, False),
+                     "another release started it, not this push")
+
+        # Died between its claim and its publish; the stale sweep closed it.
+        class Died(BaseException):
+            pass
+
+        key = str(uuid.uuid4())
+        _clear_node_jobs(opts)
+        with _receiving(api), th.capture_publishes(_deploy_publish, side_effect=Died()):
+            try:
+                deploy.request_deploy(
+                    SHA_B, actor="test", source="test", idempotency_key=key)
+            except Died:
+                pass
+        row = PlatformDeployment.objects.latest("created")
+        deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+        PlatformDeployment.objects.filter(pk=row.pk).update(
+            modified=timezone.now() - datetime.timedelta(
+                seconds=deploy.status_ttl() + 600))
+        with mock.patch("mojo.apps.incident.reporter.report_event",
+                        return_value=mock.Mock(pk=14820)):
+            platform_deploy.reconcile_stale(verify_fleet=lambda *a, **k: None)
+        row.refresh_from_db()
+        th.assert_eq(row.status, "unknown", f"got {row.status!r}")
+        with _receiving(api):
+            again = deploy.request_deploy(
+                SHA_B, actor="test", source="test", idempotency_key=key)
+        th.assert_eq(again, False, "nothing was ever published for it")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a failed publish leaves the row failed and no lease, whoever was starting it")
+def test_every_starter_rolls_back_a_failed_publish(opts):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, opts.me]
+
+    def receiver():
+        with _receiving(api):
+            _push_received(None)
+
+    def sweep():
+        _push(SHA_B, api)
+        th.assert_eq(deploy.resume_stranded_target(), None, "the sweep stays quiet")
+
+    def terminal():
+        ending = _arm(SHA_A, api, api_roster=api)
+        row = _push(SHA_B, api)
+        asyncjobs._start_successor(
+            SHA_A, str(ending.pk), {"sha": SHA_B, "deployment": str(row.pk)})
+
+    try:
+        for starter, raises in ((receiver, True), (sweep, False), (terminal, True)):
+            _clear_node_jobs(opts)
+            raised = None
+            with th.capture_publishes(
+                    _deploy_publish,
+                    side_effect=RuntimeError("redis password=start-sentinel")) as calls:
+                try:
+                    starter()
+                except deploy.DeploymentCoordinationError as err:
+                    raised = err
+            who = starter.__name__
+            row = PlatformDeployment.objects.latest("created")
+            last = row.transitions[-1]
+            th.assert_eq(len(_chained(calls)), 1, f"{who}: got {calls!r}")
+            th.assert_eq(bool(raised), raises, f"{who}: got {raised!r}")
+            th.assert_eq((row.status, (last.get("detail") or {}).get("reason")),
+                         ("failed", "orchestrator_publish_failed"), f"{who}: got {last!r}")
+            th.assert_eq(deploy.get_status(), None, f"{who}: the lease was left held")
+            th.assert_true("sentinel" not in str(row.transitions) + str(raised),
+                           f"{who}: provider text must never be recorded")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a starter that cannot read its row gives the lease back, and the sweep starts the release")
+def test_unreadable_row_releases_the_claim(opts):
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, opts.me]
+
+    def database_gone(deployment):
+        raise RuntimeError("could not connect: password=row-sentinel")
+
+    raised = None
+    try:
+        with _receiving(api), _at_transition("queue", "publishing", database_gone), \
+             th.capture_publishes(_deploy_publish) as calls:
+            try:
+                _push_received(None)
+            except deploy.DeploymentCoordinationError as err:
+                raised = err
+        row = PlatformDeployment.objects.latest("created")
+        th.assert_true(raised is not None and "sentinel" not in str(raised),
+                       f"the caller is told, without provider text, got {raised!r}")
+        th.assert_eq((calls, row.status, deploy.get_status()), ([], "requested", None),
+                     "nothing is published and the lease is free")
+        with th.capture_publishes(_deploy_publish) as calls:
+            resumed = deploy.resume_stranded_target()
+        th.assert_eq((resumed, len(_chained(calls))), (SHA_B, 1), f"got {calls!r}")
+    finally:
+        _clear_node_jobs(opts)
