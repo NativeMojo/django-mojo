@@ -650,11 +650,14 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
         since = timezone.now()
     noted = False
     while True:
-        lease, _status = _check_lease(deployment_id, sha, "before_start")
-        if lease != LEASE_HELD:
-            return lease, None
-        if _target_moved(deployment_id, "before_start"):
-            return LEASE_MOVED, None
+        if noted:
+            # The first pass needs neither: the orchestrator checked both keys
+            # just before calling this.
+            lease, _status = _check_lease(deployment_id, sha, "before_start")
+            if lease != LEASE_HELD:
+                return lease, None
+            if _target_moved(deployment_id, "before_start"):
+                return LEASE_MOVED, None
         if me in api_runners and _recycling(me):
             peer = next((runner for runner in api_runners
                          if runner != me and not _recycling(runner)), None)
