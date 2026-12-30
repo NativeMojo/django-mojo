@@ -67,6 +67,9 @@ class MeshRenderer(ImageRenderer):
             _, ext = os.path.splitext(self.file.filename or "")
             mesh_path = self.get_temp_path(ext.lower() if ext.lower() in mesh_raster.MESH_EXTENSIONS else ".mesh")
             backend.download(self.file.storage_file_path, mesh_path)
+            # A staged copy that can't be read is a failure, not bad content:
+            # rasterize() would report it as a refusal.
+            os.path.getsize(mesh_path)
             self._raster_png = mesh_raster.rasterize(mesh_path)
             self._raster_state = "ok"
         except mesh_raster.MeshRasterError as e:

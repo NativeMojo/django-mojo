@@ -109,14 +109,14 @@ roles, such as `video_webm`, are required only when named.
 
 | Situation | Job | Return value or error |
 |---|---|---|
-| Every required role was made or already existed | `completed` | `completed:created=N,existing=M` |
+| Every required role was made or already existed, or another job made it meanwhile | `completed` | `completed:created=N,existing=M` |
 | Some or all required roles failed | `failed` | `RenditionBatchError` naming each failed role |
 | No renderer supports the file | `completed`, no rows | `completed:skipped=no-renderer` |
 | SVG or 3D model content was refused | `completed`, no rows | `completed:skipped=refused` |
 | The `svg` or `mesh` extra is not installed | `completed`, no rows | `completed:skipped=extra-missing` |
 | LibreOffice conversion does not cover the document's extension | `completed`, no rows | `completed:skipped=unsupported-format` |
 | A named role is not declared by the renderer | `completed`, no row | `completed:skipped=undeclared-role` |
-| Ghostscript could not shrink a PDF, so the unshrunk PDF was stored | `completed` | `completed:created=N,existing=M,fallback=<role>` |
+| Ghostscript could not shrink a PDF or wrote an empty file, so the unshrunk PDF was stored | `completed` | `completed:created=N,existing=M,fallback=<role>` |
 
 When some roles were made and others skipped, the string has both:
 `completed:created=1,existing=0,skipped=undeclared-role`. Several reasons or
@@ -124,6 +124,10 @@ fallback roles are joined with `+`.
 
 When a job fails, the roles that were made stay `completed`, and each role that
 was not made gets a `failed` row whose `error_message` says why, without paths.
+A failure never replaces a `completed` row. If another job made the role while
+this one was failing, the row is left alone, the role counts as `existing` and a
+warning is logged. Both writes lock the `File` row for a moment, so two
+overlapping jobs can't leave a `failed` row over a finished preview.
 To recover, retry the job or name the missing roles in `regenerate_renditions`.
 A retry of `process_file_renditions` makes only the roles that are missing or
 `failed`.
@@ -167,6 +171,11 @@ completion. Optional probes, such as ffprobe metadata and missing embedded
 audio artwork, may fall back without failing the requested rendition.
 Diagnostics name the converter and outcome but do not include media paths or
 converter output.
+
+Renderers get their working files from `BaseRenderer.get_temp_path(suffix)`.
+Each call returns a new path that doesn't exist yet, in `MOJO_TEMP_DIR` when
+that is set, so two jobs on one file never share one. A converter that fails
+can leave a partial file there.
 
 ## Storage layout
 
@@ -652,6 +661,7 @@ Existing files can be backfilled via the `regenerate_renditions` action (per-fil
 | Same file completed twice quickly | Idempotency key collapses to one job; even if executed, renderer skips existing roles. |
 | Converter times out or exits unsuccessfully | The failed role is recorded with a bounded diagnostic, remaining roles continue, and the job fails after the batch. Rerun via `regenerate_renditions`. |
 | Corrupt or unreadable image | Each role is recorded as failed and the job fails. |
+| The downloaded copy of an SVG or 3D file disappears before it is read | Each role is recorded as failed and the job fails. It is not a refusal. |
 | Storage backend unavailable during rendition | Each affected role is recorded as failed and the job fails. Rerun via `regenerate_renditions`. |
 
 ## Developer utilities

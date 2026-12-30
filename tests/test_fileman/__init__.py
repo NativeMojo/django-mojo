@@ -1,5 +1,5 @@
 
 TESTIT = {
     "default_core": True,
-    "cold_budget": 29,
+    "cold_budget": 31,
 }

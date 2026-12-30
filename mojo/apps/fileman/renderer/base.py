@@ -1,8 +1,10 @@
 import os
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Tuple, Any, Union
+from django.db import transaction
 from mojo.helpers.settings import settings
 from mojo.helpers import logit
+from mojo.apps.account.services.group_hierarchy import lock_rows
 from mojo.apps.fileman.models import File, FileRendition
 from mojo.apps.fileman.models.file import rendition_folder
 from mojo.apps.fileman.renderer.process import MAX_ERROR_LENGTH
@@ -216,9 +218,11 @@ class BaseRenderer(ABC):
         A role ends made, skipped (mark_skipped) or failed. An unexpected
         exception, or no rendition with no reason given, is recorded as a
         failure, so raise_for_failures() covers it. Only the exception's
-        class is kept: its message can hold a path or a secret.
+        class is kept or logged: its message can hold a path or a secret.
+        A role another job made in the meantime counts as existing.
         """
         self.failures.pop(role, None)
+        self.existing.discard(role)
         self.skipped.pop(role, None)
         self.fallbacks.pop(role, None)
         self._skip_reason = None
@@ -229,19 +233,19 @@ class BaseRenderer(ABC):
         try:
             rendition = self.create_rendition(role, options)
         except Exception as e:
-            logger.error("rendition '%s' failed for file %s: %s", role, self.file.pk, str(e)[:200])
+            logger.error("rendition '%s' failed for file %s: %s", role, self.file.pk, type(e).__name__)
             self.record_failure(role, type(e).__name__)
-            return None
+            return self.renditions[role] if role in self.existing else None
         if rendition:
             self.renditions[role] = rendition
             self.created.add(role)
             return rendition
-        if role not in self.failures:
+        if role not in self.failures and role not in self.existing:
             if self._skip_reason:
                 self.skipped[role] = self._skip_reason
             else:
                 self.record_failure(role, "renderer produced no output")
-        return None
+        return self.renditions[role] if role in self.existing else None
 
     def mark_skipped(self, reason):
         """Called inside create_rendition: this role is deliberately not made.
@@ -263,32 +267,51 @@ class BaseRenderer(ABC):
         self.raise_for_failures()
         return results
 
-    def record_failure(self, role, error):
-        """Persist a safe failed rendition result and remember it for the job."""
-        message = str(error).strip()[:MAX_ERROR_LENGTH] or "rendition failed"
-        self.failures[role] = message
+    def _lock_file(self):
+        """Lock this file's row until the transaction ends, so checking a
+        role's rows and writing them is one step between overlapping jobs."""
+        lock_rows(File.objects.filter(pk=self.file.pk)).values_list("pk", flat=True).first()
 
-        rendition = FileRendition.objects.filter(
-            original_file=self.file,
-            role=role,
-        ).order_by("-created").first()
-        if rendition is None:
-            name, _ = os.path.splitext(self.file.filename)
-            rendition = FileRendition(
-                original_file=self.file,
-                role=role,
-                # The column holds 255 characters; a long name must not turn
-                # the recorded failure into a database error.
-                filename=("%s_%s.failed" % (name, role))[-255:],
-                storage_path="",
-                content_type="application/octet-stream",
-                category=self.file.category or "unknown",
-            )
-        rendition.upload_status = FileRendition.FAILED
-        rendition.error_message = message
-        rendition.file_size = None
-        rendition.save()
+    def record_failure(self, role, error):
+        """Persist a safe failed rendition result and remember it for the job.
+
+        A completed row means another job made this role while this one was
+        failing. That row is kept and returned, and the role counts as
+        existing, not failed.
+        """
+        message = str(error).strip()[:MAX_ERROR_LENGTH] or "rendition failed"
+        with transaction.atomic():
+            self._lock_file()
+            rows = FileRendition.objects.filter(
+                original_file=self.file, role=role).order_by("-created")
+            rendition = rows.filter(upload_status=FileRendition.COMPLETED).first()
+            made_elsewhere = rendition is not None
+            if not made_elsewhere:
+                rendition = rows.first()
+                if rendition is None:
+                    name, _ = os.path.splitext(self.file.filename)
+                    rendition = FileRendition(
+                        original_file=self.file,
+                        role=role,
+                        # The column holds 255 characters; a long name must not
+                        # turn the recorded failure into a database error.
+                        filename=("%s_%s.failed" % (name, role))[-255:],
+                        storage_path="",
+                        content_type="application/octet-stream",
+                        category=self.file.category or "unknown",
+                    )
+                rendition.upload_status = FileRendition.FAILED
+                rendition.error_message = message
+                rendition.file_size = None
+                rendition.save()
         self.renditions[role] = rendition
+        if made_elsewhere:
+            self.failures.pop(role, None)
+            self.existing.add(role)
+            logger.warning("rendition '%s' failed for file %s, but another job made it: %s",
+                           role, self.file.pk, message)
+        else:
+            self.failures[role] = message
         return rendition
 
     def raise_for_failures(self):
@@ -348,11 +371,6 @@ class BaseRenderer(ABC):
         Returns:
             FileRendition: The created rendition object
         """
-        FileRendition.objects.filter(
-            original_file=self.file,
-            role=role,
-            upload_status=FileRendition.FAILED,
-        ).delete()
         rendition = FileRendition(
             original_file=self.file,
             role=role,
@@ -364,12 +382,23 @@ class BaseRenderer(ABC):
             upload_status=FileRendition.COMPLETED,
             error_message="",
         )
-        rendition.save()
+        with transaction.atomic():
+            self._lock_file()
+            FileRendition.objects.filter(
+                original_file=self.file,
+                role=role,
+                upload_status=FileRendition.FAILED,
+            ).delete()
+            rendition.save()
         return rendition
     
     def get_temp_path(self, suffix: str = '') -> str:
         """
         Get a temporary file path for processing
+
+        Every call returns a new path, also inside MOJO_TEMP_DIR: a
+        converter's input and output, or two jobs on one file, must never
+        share one. The file is not created.
         
         Args:
             suffix: Optional suffix for the temp file (e.g., '.jpg')
@@ -381,7 +410,7 @@ class BaseRenderer(ABC):
         temp_dir = getattr(settings, 'MOJO_TEMP_DIR', None)
         if temp_dir:
             os.makedirs(temp_dir, exist_ok=True)
-            return os.path.join(temp_dir, f"{self.file.id}_{suffix}")
+            return tempfile.mktemp(prefix=f"{self.file.id}_", suffix=suffix, dir=temp_dir)
         return tempfile.mktemp(suffix=suffix)
     
     @staticmethod

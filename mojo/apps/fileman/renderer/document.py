@@ -250,7 +250,7 @@ class DocumentRenderer(BaseRenderer):
 
         Returns:
             Tuple[str, int]: (Output path, file size). The output path is
-                pdf_path itself when Ghostscript failed.
+                pdf_path itself when Ghostscript failed or wrote nothing.
         """
         output_path = self.get_temp_path(".pdf")
 
@@ -280,8 +280,10 @@ class DocumentRenderer(BaseRenderer):
             
             run_process(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
-            if not os.path.exists(output_path):
-                logger.error("PDF optimization failed - output file not found")
+            if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+                logger.error("PDF optimization failed - output file missing or empty")
+                if os.path.exists(output_path):
+                    os.unlink(output_path)
                 return pdf_path, os.path.getsize(pdf_path)
             
             # Get file size

@@ -1,16 +1,20 @@
 """A rendition job's status tells the truth about its previews (maestro #4767).
 
-Every fault here is a real one (corrupt bytes, a missing original, a blocked
-output path), so nothing shared is patched. `_run` calls the job handler the
-way the engine does: a return value is a completed job, an exception is a
-failed one.
+Almost every fault here is a real one (corrupt bytes, a missing original, a
+blocked output path). Only Ghostscript and MOJO_TEMP_DIR are replaced, for the
+calling thread alone (`_ghostscript`). `_run` calls the job handler the way the
+engine does: a return value is a completed job, an exception is a failed one.
 """
 
 TESTIT_TIER = "bug"
+import contextlib
 import io
+import logging
 import os
 import shutil
 import tempfile
+import threading
+from unittest import mock
 
 from testit import helpers as th
 from testit.helpers import assert_eq, assert_true
@@ -65,6 +69,108 @@ def _run(f, roles=None, regenerate=False):
         return handler(Job(payload={"file_id": f.pk, "roles": roles}, channel="renditions")), None
     except RenditionBatchError as exc:
         return None, str(exc)
+
+
+def _batch_error(renderer):
+    """The error of a renderer's automatic batch, or None."""
+    from mojo.apps.fileman.renderer.base import RenditionBatchError
+    try:
+        renderer.create_all_renditions()
+    except RenditionBatchError as exc:
+        return str(exc)
+    return None
+
+
+@contextlib.contextmanager
+def _ghostscript(opts, outcome, configured=True):
+    """Stand in for Ghostscript, with MOJO_TEMP_DIR set when `configured`.
+
+    `outcome`: "fails" (leaves half a file), "shrinks" or "empty". Other
+    threads keep the real converter and setting.
+    """
+    from mojo.apps.fileman.renderer import base, document
+    from mojo.apps.fileman.renderer.process import RendererProcessFailed
+    me = threading.get_ident()
+    real_run, real_settings = document.run_process, base.settings
+
+    def run(command, **kwargs):
+        if threading.get_ident() != me or command[0] != "gs" or "--version" in command:
+            return real_run(command, **kwargs)
+        output = [arg for arg in command if arg.startswith("-sOutputFile=")][0].split("=", 1)[1]
+        with open(output, "wb") as fh:
+            fh.write({"fails": b"half", "shrinks": b"small", "empty": b""}[outcome])
+        if outcome == "fails":
+            raise RendererProcessFailed("gs failed with exit status 1")
+
+    class Settings:
+        def __getattr__(self, name):
+            if name == "MOJO_TEMP_DIR" and configured and threading.get_ident() == me:
+                return os.path.join(opts.tmpdir, "work")
+            return getattr(real_settings, name)
+
+    with mock.patch.object(document, "run_process", run), \
+            mock.patch.object(base, "settings", Settings()):
+        yield
+
+
+def _pdf_preview(opts, name, outcome, configured=True):
+    """(job outcome, stored bytes, original bytes) of one PDF preview."""
+    data = b"%PDF-1.4 the original " + name.encode()
+    f = _make_file(opts, name, "application/pdf", "pdf", data)
+    with _ghostscript(opts, outcome, configured):
+        outcome = _run(f, ["document_preview"], regenerate=True)
+    row = _rows(f, "completed").get("document_preview")
+    if row is None:
+        return outcome, None, data
+    with open(_stored_path(opts, row.storage_path), "rb") as fh:
+        return outcome, fh.read(), data
+
+
+def _while_file_is_locked(f, status, action):
+    """Run `action` while another transaction holds the file's lock and has
+    written, but not committed, a `status` thumbnail row. True if it waited."""
+    from django.db import connection, transaction
+    from mojo.apps.account.services.group_hierarchy import lock_rows
+    from mojo.apps.fileman.models import File, FileRendition
+    held, release, errors = threading.Event(), threading.Event(), []
+
+    def hold():
+        try:
+            with transaction.atomic():
+                lock_rows(File.objects.filter(pk=f.pk)).first()
+                FileRendition.objects.create(
+                    original_file=f, role="thumbnail", filename="t.png", storage_path="t.png",
+                    content_type="image/png", category="image", upload_status=status)
+                held.set()
+                release.wait(20)
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            held.set()
+            connection.close()
+
+    def act():
+        try:
+            action()
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            connection.close()
+
+    holder, actor = threading.Thread(target=hold), threading.Thread(target=act)
+    holder.start()
+    try:
+        assert_true(held.wait(20), "the other transaction must start")
+        actor.start()
+        actor.join(0.5)
+        waited = actor.is_alive()
+    finally:
+        release.set()
+        holder.join(20)
+        if actor.ident:
+            actor.join(20)
+    assert_eq(errors, [], "neither side may raise")
+    return waited
 
 
 def _rows(f, status):
@@ -182,6 +288,113 @@ def test_pdf_shrink_fallback(opts):
         assert_eq(fh.read(), data, "the fallback stores the original PDF")
 
 
+@th.django_unit_test("Rendition results: with MOJO_TEMP_DIR set, a failed shrink stores the original PDF")
+def test_pdf_shrink_fails_in_configured_directory(opts):
+    outcome, stored, original = _pdf_preview(opts, "dirfail.pdf", "fails")
+    assert_eq(outcome, ("completed:created=1,existing=0,fallback=document_preview", None),
+              "cleaning up a failed shrink must not remove its input")
+    assert_eq(stored, original, "the fallback stores the original PDF")
+
+
+@th.django_unit_test("Rendition results: with MOJO_TEMP_DIR set, a working shrink is stored and is no fallback")
+def test_pdf_shrink_works_in_configured_directory(opts):
+    outcome, stored, _ = _pdf_preview(opts, "dirgood.pdf", "shrinks")
+    assert_eq(outcome, ("completed:created=1,existing=0", None), "a shrink that worked is no fallback")
+    assert_eq(stored, b"small", "the shrunk PDF is stored")
+
+
+@th.django_unit_test("Rendition results: an empty shrunk PDF falls back to the original")
+def test_pdf_shrink_writes_nothing(opts):
+    for name, configured in (("empty.pdf", False), ("dirempty.pdf", True)):
+        outcome, stored, original = _pdf_preview(opts, name, "empty", configured)
+        assert_eq(outcome, ("completed:created=1,existing=0,fallback=document_preview", None),
+                  f"{name}: an empty output is a fallback")
+        assert_eq(stored, original, f"{name}: the fallback stores the original PDF")
+
+
+@th.django_unit_test("Rendition results: a late failure keeps the preview another job made")
+def test_late_failure_keeps_completed_row(opts):
+    from mojo.apps.fileman.renderer import get_renderer_for_file
+    f = _make_file(opts, "overlap.png", "image/png", "image", _png())
+    # The automatic job has read the file's rows and is about to download.
+    automatic = get_renderer_for_file(f)
+    assert_eq(_run(f, ["thumbnail"], regenerate=True), ("completed:created=1,existing=0", None),
+              "the named job makes the thumbnail meanwhile")
+    before = _rows(f, "completed")["thumbnail"]
+    original = _stored_path(opts, f.storage_file_path)
+    os.rename(original, original + ".away")
+
+    error = _batch_error(automatic)
+    others = [role for role in IMAGE_ROLES if role != "thumbnail"]
+    assert_eq(sorted(automatic.failures), others, "only the roles nobody made have failed")
+    assert_true(error is not None and "thumbnail:" not in error,
+                f"the error must not name the role the other job made: {error}")
+    assert_eq(sorted(_rows(f, "failed")), others, "the finished role gets no failed row")
+    after = _rows(f, "completed").get("thumbnail")
+    assert_true(after is not None, "the finished thumbnail must stay completed")
+    assert_eq((after.pk, after.file_size, after.storage_path),
+              (before.pk, before.file_size, before.storage_path), "its row is unchanged")
+    assert_true(os.path.getsize(_stored_path(opts, after.storage_path)) == before.file_size,
+                "its stored copy is unchanged")
+
+    os.rename(original + ".away", original)
+    assert_eq(_run(f), ("completed:created=4,existing=1", None), "the next run reuses it")
+
+
+@th.django_unit_test("Rendition results: a success after another job's failure replaces the failed row")
+def test_late_success_replaces_failed_row(opts):
+    from mojo.apps.fileman.models import FileRendition
+    from mojo.apps.fileman.renderer import get_renderer_for_file
+    f = _make_file(opts, "overlap2.png", "image/png", "image", _png())
+    slow, failing = get_renderer_for_file(f), get_renderer_for_file(f)
+    failing.record_failure("thumbnail", "download failed")
+    assert_eq(sorted(_rows(f, "failed")), ["thumbnail"], "the failure is recorded first")
+    assert_true(slow.render_role("thumbnail") is not None, "the other job makes the role")
+    rows = list(FileRendition.objects.filter(original_file=f).values_list("role", "upload_status"))
+    assert_eq(rows, [("thumbnail", "completed")], "one completed row is left")
+
+
+@th.django_unit_test("Rendition results: checking and writing a role's row is one step")
+def test_role_rows_are_written_under_the_file_lock(opts):
+    from mojo.apps.fileman.models import FileRendition
+    from mojo.apps.fileman.renderer import get_renderer_for_file
+
+    f = _make_file(opts, "lockfail.png", "image/png", "image", _png())
+    renderer = get_renderer_for_file(f)
+    waited = _while_file_is_locked(
+        f, "completed", lambda: renderer.record_failure("thumbnail", "download failed"))
+    assert_true(waited, "a failure must wait for a job that is writing the role")
+    rows = list(FileRendition.objects.filter(original_file=f).values_list("role", "upload_status"))
+    assert_eq(rows, [("thumbnail", "completed")], "the failure must see the finished row")
+
+    f = _make_file(opts, "lockgood.png", "image/png", "image", _png())
+    renderer = get_renderer_for_file(f)
+    waited = _while_file_is_locked(f, "failed", lambda: renderer.render_role("thumbnail"))
+    assert_true(waited, "a success must wait for a job that is recording a failure")
+    rows = list(FileRendition.objects.filter(original_file=f).values_list("role", "upload_status"))
+    assert_eq(rows, [("thumbnail", "completed")], "the success must replace that failed row")
+
+
+@th.django_unit_test("Rendition results: a staged SVG or 3D file that disappears is a failure")
+def test_missing_staged_file_fails(opts):
+    from mojo.apps.fileman.renderer import get_renderer_for_file
+
+    class VanishingBackend:
+        def download(self, source, target):
+            """Reports success, but the local copy is gone."""
+
+    for name, content_type, category in (
+        ("vanish.svg", "image/svg+xml", "image"),
+        ("vanish.stl", "model/stl", "other"),
+    ):
+        f = _make_file(opts, name, content_type, category, b"content")
+        f.file_manager._backend = VanishingBackend()
+        renderer = get_renderer_for_file(f)
+        error = _batch_error(renderer)
+        assert_true(error is not None, f"{name}: a missing copy is not refused content: {renderer.skipped}")
+        assert_eq(sorted(_rows(f, "failed")), IMAGE_ROLES, f"{name}: each role needs a failed row")
+
+
 @th.django_unit_test("Rendition results: a document format that can't be converted is a skip")
 def test_unsupported_document_format(opts):
     f = _make_file(opts, "notes.xyz", "application/x-xyz", "document", b"hello")
@@ -237,11 +450,19 @@ def test_unexpected_error_is_bounded(opts):
 
     f = _make_file(opts, "broken.png", "image/png", "image", _png())
     renderer = BrokenRenderer(f)
-    error = None
+    logged = []
+    handler = logging.Handler()
+    handler.emit = lambda record: logged.append(record.getMessage())
+    log = logging.getLogger("mojo.apps.fileman.renderer.base")
+    log.addHandler(handler)
     try:
-        renderer.create_all_renditions()
-    except RuntimeError as exc:
-        error = str(exc)
+        error = _batch_error(renderer)
+    finally:
+        log.removeHandler(handler)
+    mine = [line for line in logged if f"file {f.pk}:" in line]
+    assert_true(any("boom" in line and "OSError" in line for line in mine),
+                f"the log names the role and the exception class: {mine}")
+    assert_true(not any("secret" in line for line in mine), f"the log must not hold the message: {mine}")
     assert_true(error is not None and "secret" not in error, f"unexpected job error: {error}")
     failed = {role: row.error_message for role, row in _rows(f, "failed").items()}
     assert_eq(failed, {"boom": "OSError", "nothing": "renderer produced no output"},
