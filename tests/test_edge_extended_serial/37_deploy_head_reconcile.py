@@ -496,9 +496,9 @@ def test_overlapping_sweeps_retry_once(opts):
     with _configured(EDGE_DEPLOY_HEAD_CHECK="off", EDGE_DEPLOY_HEAD_RETRIES=1):
         # The other sweep runs in full after this one has read the failed attempt.
         with _during(deploy, "head_retries", lambda: _sweep(publish_error=down)):
-            world = _sweep()
-        th.assert_eq(([row.retry_of_id for row in _rows()], world.publishes),
-                     ([None, first.pk], []), f"one failed parent, one child, got {world.said}")
+            world = _sweep(publish_error=down)
+        th.assert_eq(([row.retry_of_id for row in _rows()], len(world.publishes)),
+                     ([None, first.pk], 1), f"one failed parent, one child, got {world.said}")
         _pass_time(days=1)
         _sweep()
         th.assert_eq(len(_rows()), 2, "and the limit of one holds")
