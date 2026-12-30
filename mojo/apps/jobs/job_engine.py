@@ -50,6 +50,7 @@ from . import (
     DEFAULT_CHANNELS,
     DEFAULT_CHANNEL_LIMITS,
     ENGINE_CHANNEL_SUFFIX,
+    REAPED_JOB_ERROR,
     get_startup_hooks,
     register_sched_channel,
 )
@@ -1324,7 +1325,7 @@ class JobEngine:
                                         # max_retries=0 and exceeded nothing; what
                                         # actually happened is that their in-flight
                                         # lease ran out with no retry available.
-                                        job.last_error = "in-flight lease expired and the job is not retryable"
+                                        job.last_error = REAPED_JOB_ERROR
                                         job.save(update_fields=['status', 'finished_at', 'last_error'])
                                         JobEvent.objects.create(
                                             job=job, channel=ch, event='failed',

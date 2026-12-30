@@ -555,6 +555,11 @@ UNCONFIRMED_PUBLISH_ERROR = "Redis publish not confirmed"
 
 UNCONFIRMED_PUBLISH_CATEGORY = "jobs:unconfirmed_publish"
 
+# Job.last_error on a job the engine's reaper closed because its in-flight lease
+# ran out with no retry left. Nobody saw how that job's work ended. Edge deploys
+# recognize such a job by this text.
+REAPED_JOB_ERROR = "in-flight lease expired and the job is not retryable"
+
 
 def _job_write_alias(job):
     """The database alias the Job row was actually written on.

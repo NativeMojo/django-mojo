@@ -76,11 +76,13 @@ its row stays `requested` with a `waiting_for_earlier_restart` entry naming the 
   roster; only that node's own earlier job is then not waited for.
 - **Not waited for:** jobs for non-API nodes, a capacity job for a node outside the
   roster (it is being added and serves nothing yet), and jobs that expired without
-  starting.
+  ever starting. A started job put back to `pending` by the Jobs admin's
+  `control/reset-failed` still counts.
 - **Job rows decide, not node evidence, with one exception.** When an engine comes back,
-  its job reaper closes the old node job as `failed` (event reason
-  `reaper_max_retries_exceeded`) or `expired` without knowing how the update went. Such
-  a job still counts as unfinished until that node's own evidence for that deployment is
+  its job reaper closes the old node job as `failed` or `expired` without knowing how
+  the update went. A started job that is `expired` is one of these. A `failed` one is
+  recognized by the reaper's text in the job's own `last_error` (`jobs.REAPED_JOB_ERROR`)
+  or by its event reason `reaper_max_retries_exceeded`; either is enough. Such a job still counts as unfinished until that node's own evidence for that deployment is
   `deploying`, `identity_pending`, `proven` or `failed`. `identity_mismatch` is not
   enough: Admin Verify can write it while the update is still running.
 - A finished job still holds the attempt for 15 seconds, until that server's engine
@@ -94,8 +96,10 @@ its row stays `requested` with a `waiting_for_earlier_restart` entry naming the 
 - **A server that is gone for good** holds every attempt until that limit. To go ahead
   sooner, cancel its `deploy_node` job in the Jobs admin while the job is still
   `running`: with the engine silent, it is closed as `canceled` at once, and the wait
-  ends 15 seconds later. A job the reaper already closed can no longer be canceled, so
-  wait out the limit. Cancel only when the server is really out of service: it tells
+  ends 15 seconds later. A job the reaper already closed can no longer be canceled. If
+  the server is back and runs that earlier release, Admin **Verify** on the earlier
+  deployment records it as `proven`, which ends the wait. Otherwise wait out the limit.
+  Cancel only when the server is really out of service: it tells
   the next attempt that this server is dealt with.
 - An engine is stopped about two seconds after its own node job ends and killed two
   seconds later, with any other job it is running. An attempt picked up by a server

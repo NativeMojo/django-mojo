@@ -603,11 +603,19 @@ def _lost_jobs(jobs):
     An engine that comes back closes its predecessor's jobs without knowing
     how they went. The update runs in its own systemd unit, so it may not have
     noticed that the engine died.
+
+    The reaper saves its reason on the job and adds the event separately, so
+    the event can be missing. The event still counts on its own: a server on
+    another django-mojo version may word the reason differently.
     """
+    from mojo.apps.jobs import REAPED_JOB_ERROR
     from mojo.apps.jobs.models import JobEvent
 
-    lost = {job.pk for job in jobs if job.status == "expired" and job.started_at}
-    failed = [job.pk for job in jobs if job.status == "failed"]
+    started = [job for job in jobs if job.started_at]
+    lost = {job.pk for job in started if job.status == "expired"
+            or (job.status == "failed" and job.last_error == REAPED_JOB_ERROR)}
+    failed = [job.pk for job in started
+              if job.status == "failed" and job.pk not in lost]
     if failed:
         lost.update(JobEvent.objects.filter(
             job_id__in=failed, event="failed",
@@ -643,7 +651,7 @@ def _earlier_restarts(deployment_id, api_runners, since):
     still be running. Read from the Job rows, not node evidence, which an Admin
     Verify can overwrite. The one exception is a lost job, see `_lost_jobs`.
 
-    One that expired in the queue never runs, and an unfinished one already
+    One that expired in the queue without ever starting never runs, and an unfinished one already
     past its deadline at ``since`` is ignored so that a job nobody will ever
     close cannot block every later release.
     """
@@ -682,8 +690,10 @@ def _earlier_restarts(deployment_id, api_runners, since):
     found = []
     for job in jobs:
         if job.status in OPEN_JOB_STATES:
-            unfinished = not (job.status == "pending" and job.expires_at
-                              and job.expires_at <= now)
+            # A pending job can have started: the Jobs admin can put a lost
+            # one back in the queue, and its update may still be running.
+            unfinished = not (job.status == "pending" and not job.started_at
+                              and job.expires_at and job.expires_at <= now)
         else:
             unfinished = job.pk in lost and not _update_reported_over(job)
         if unfinished and _restart_deadline(job) > since:
