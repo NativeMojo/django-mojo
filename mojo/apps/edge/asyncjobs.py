@@ -282,17 +282,17 @@ def deploy_orchestrate(job):
             sha, me, framework=None, released=False,
             deployment_id=deployment_id)
 
-    if len(api_runners) > 1:
-        # Before the framework is resolved and the row leaves `requested`:
-        # nothing about this release has started while it waits.
-        outcome, why = _await_earlier_restarts(
-            deployment_id, sha, me, api_runners, payload)
-        if outcome == HANDED_OVER:
-            return f"handed_over:{sha}"
-        if outcome != LEASE_HELD:
-            return _stop_rollout(
-                sha, me, None, deployment_id, outcome, why,
-                stage="before_start", not_told=runners)
+    # Before the framework is resolved and the row leaves `requested`: nothing
+    # about this release has started while it waits. Asked even with one API
+    # server on the roster: another may be missing because it is restarting.
+    outcome, why = _await_earlier_restarts(
+        deployment_id, sha, me, api_runners, payload)
+    if outcome == HANDED_OVER:
+        return f"handed_over:{sha}"
+    if outcome != LEASE_HELD:
+        return _stop_rollout(
+            sha, me, None, deployment_id, outcome, why,
+            stage="before_start", not_told=runners)
 
     try:
         framework = deploy.resolve_framework_version()
@@ -597,16 +597,58 @@ def _just_finished(now):
              finished_at__gte=now - timedelta(seconds=ENGINE_RECYCLE_WINDOW))
 
 
-def _earlier_restarts(deployment_id, runners, since):
-    """Other releases' node jobs that may still restart one of ``runners``.
+def _lost_jobs(jobs):
+    """Ids of node jobs closed by somebody other than the engine running them.
 
-    Read from the Job rows, not node evidence, which an Admin Verify can
-    overwrite. A finished job still counts until its engine has been killed: a
-    node job claimed in that window would lose the engine that reports it. One
-    that expired in the queue never runs, and an open one already past its
-    deadline at ``since`` is ignored so that a job nobody will ever close
-    cannot block every later release.
+    An engine that comes back closes its predecessor's jobs without knowing
+    how they went. The update runs in its own systemd unit, so it may not have
+    noticed that the engine died.
     """
+    from mojo.apps.jobs.models import JobEvent
+
+    lost = {job.pk for job in jobs if job.status == "expired" and job.started_at}
+    failed = [job.pk for job in jobs if job.status == "failed"]
+    if failed:
+        lost.update(JobEvent.objects.filter(
+            job_id__in=failed, event="failed",
+            details__reason="reaper_max_retries_exceeded",
+        ).values_list("job_id", flat=True))
+    return lost
+
+
+def _update_reported_over(job):
+    """Has the server itself said how a lost job's update ended?
+
+    `identity_mismatch` does not count: Admin Verify can write it while the
+    update is still running.
+    """
+    from mojo.apps.edge.services import platform_deploy
+
+    observed = platform_deploy.latest_evidence(
+        (job.payload or {}).get("deployment"), job.channel) or {}
+    state = observed.get("state")
+    return state in platform_deploy.UPDATED_EVIDENCE_STATES or state == "failed"
+
+
+def _earlier_restarts(deployment_id, api_runners, since):
+    """Other releases' node jobs that may still have an API server out.
+
+    Returns ``(job, unfinished)`` pairs. An unfinished job may still be
+    restarting its server; a finished one only counts until its engine has
+    been killed: a node job claimed in that window would lose the engine that
+    reports it.
+
+    Looks at every server, not just ``api_runners``: one whose engine stopped
+    reporting is missing from the new release's roster, but its update may
+    still be running. Read from the Job rows, not node evidence, which an Admin
+    Verify can overwrite. The one exception is a lost job, see `_lost_jobs`.
+
+    One that expired in the queue never runs, and an unfinished one already
+    past its deadline at ``since`` is ignored so that a job nobody will ever
+    close cannot block every later release.
+    """
+    from datetime import timedelta
+
     from django.db.models import Q
     from django.utils import timezone
 
@@ -614,17 +656,42 @@ def _earlier_restarts(deployment_id, runners, since):
     from mojo.apps.jobs.models import Job
 
     now = timezone.now()
+    oldest = since - timedelta(seconds=deploy.SCRIPT_TIMEOUT + RESTART_MARGIN)
+    recent = (Q(started_at__gt=oldest)
+              | Q(started_at__isnull=True, created__gt=oldest))
     rows = Job.objects.filter(
-        Q(status__in=OPEN_JOB_STATES) | _just_finished(now),
-        func=deploy.DEPLOY_NODE_JOB,
-        channel__in=list(runners)).order_by("created")
-    return [
-        job for job in rows
-        if (job.payload or {}).get("deployment") != deployment_id
-        and not (job.status == "pending" and job.expires_at
-                 and job.expires_at <= now)
-        and (job.status not in OPEN_JOB_STATES
-             or _restart_deadline(job) > since)]
+        (Q(status__in=OPEN_JOB_STATES) & recent)
+        | Q(status__in=("failed", "expired"), started_at__gt=oldest)
+        | _just_finished(now),
+        func=deploy.DEPLOY_NODE_JOB).order_by("created")
+    jobs = []
+    for job in rows:
+        payload = job.payload or {}
+        if (payload.get("deployment") == deployment_id
+                or not payload.get("api_cohort", True)):
+            continue
+        if payload.get("capacity_operation") and job.channel not in api_runners:
+            # A server being added is not serving yet.
+            continue
+        if list(api_runners) == [job.channel]:
+            # The only API server this release can tell: updating it again
+            # takes no second one out.
+            continue
+        jobs.append(job)
+    lost = _lost_jobs(jobs)
+    found = []
+    for job in jobs:
+        if job.status in OPEN_JOB_STATES:
+            unfinished = not (job.status == "pending" and job.expires_at
+                              and job.expires_at <= now)
+        else:
+            unfinished = job.pk in lost and not _update_reported_over(job)
+        if unfinished and _restart_deadline(job) > since:
+            found.append((job, True))
+        elif job.finished_at and job.finished_at >= now - timedelta(
+                seconds=ENGINE_RECYCLE_WINDOW):
+            found.append((job, False))
+    return found
 
 
 def _recycling(runner):
@@ -713,16 +780,16 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
         if not waiting:
             return LEASE_HELD, None
         now = timezone.now()
-        for job in waiting:
+        for job, unfinished in waiting:
             # A finished job is only waiting for its engine, never unresolved.
-            if job.status in OPEN_JOB_STATES and _restart_deadline(job) <= now:
+            if unfinished and _restart_deadline(job) <= now:
                 return RESTART_UNRESOLVED, {
                     "state": RESTART_UNRESOLVED, "runner": job.channel,
                     "node_job": job.pk,
                     "earlier_deployment": (job.payload or {}).get("deployment")}
         if not noted:
             noted = True
-            names = sorted({job.channel for job in waiting})
+            names = sorted({job.channel for job, _unfinished in waiting})
             platform_deploy.transition(
                 deployment_id, "requested",
                 {"reason": "waiting_for_earlier_restart", "waiting_on": names},

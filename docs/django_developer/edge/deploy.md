@@ -66,12 +66,23 @@ updates everyone.
 
 An attempt can end while one of its API nodes is still restarting: it halts on a
 node that is only slow, and it tells its own server after giving up the lease. So
-the next attempt first looks for `deploy_node` jobs of other deployments that are
-still open on its API nodes, and tells nobody until they end. It keeps its lease
-meanwhile, and its row stays `requested` with a `waiting_for_earlier_restart`
-entry naming the nodes.
+the next attempt first looks for unfinished `deploy_node` jobs of other deployments
+on any API node, and tells nobody until they end. It keeps its lease meanwhile, and
+its row stays `requested` with a `waiting_for_earlier_restart` entry naming the nodes.
 
-- Job rows decide, not node evidence. Jobs that expired without starting are ignored.
+- **Nodes missing from the roster count too.** A node whose engine stopped reporting
+  drops out of the new attempt's roster, but its update runs in its own systemd unit
+  and may still be going. This applies even when only one API node is left on the
+  roster; only that node's own earlier job is then not waited for.
+- **Not waited for:** jobs for non-API nodes, a capacity job for a node outside the
+  roster (it is being added and serves nothing yet), and jobs that expired without
+  starting.
+- **Job rows decide, not node evidence, with one exception.** When an engine comes back,
+  its job reaper closes the old node job as `failed` (event reason
+  `reaper_max_retries_exceeded`) or `expired` without knowing how the update went. Such
+  a job still counts as unfinished until that node's own evidence for that deployment is
+  `deploying`, `identity_pending`, `proven` or `failed`. `identity_mismatch` is not
+  enough: Admin Verify can write it while the update is still running.
 - A finished job still holds the attempt for 15 seconds, until that server's engine
   has been killed and restarted. It is never reported as unresolved.
 - A started job is given `deploy.SCRIPT_TIMEOUT` plus two minutes, about 48 minutes
@@ -80,6 +91,12 @@ entry naming the nodes.
   incident naming the server. Nobody was told.
 - A job already past that limit when an attempt starts is ignored, so **Retry same
   SHA** always gets through. Check that the named server is serving first.
+- **A server that is gone for good** holds every attempt until that limit. To go ahead
+  sooner, cancel its `deploy_node` job in the Jobs admin while the job is still
+  `running`: with the engine silent, it is closed as `canceled` at once, and the wait
+  ends 15 seconds later. A job the reaper already closed can no longer be canceled, so
+  wait out the limit. Cancel only when the server is really out of service: it tells
+  the next attempt that this server is dealt with.
 - An engine is stopped about two seconds after its own node job ends and killed two
   seconds later, with any other job it is running. An attempt picked up by a server
   that is being updated therefore hands its orchestrate job to another API node's
