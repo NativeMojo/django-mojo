@@ -416,3 +416,54 @@ def test_deploy_status_handoff_failure_is_swallowed(opts):
     finally:
         deploy.clear_status(row.pk)
 
+
+@th.django_unit_test("the successor claim takes a finished or own lease and never anyone else's live one")
+def test_claim_successor(opts):
+    import json
+
+    from mojo.apps.edge.services import deploy
+
+    ending, target, third = (str(uuid.uuid4()) for _ in range(3))
+    client = deploy.get_client()
+
+    def lease(owner, state):
+        return {"state": state, "sha": SHA_A, "deployment": owner}
+
+    cases = [
+        ("absent", None, True),
+        ("unreadable", "not json", True),
+        ("not an object", "7", True),
+        ("failed, ending release", lease(ending, "failed"), True),
+        ("failed, third release", lease(third, "failed"), True),
+        ("migrating, ending release", lease(ending, "migrating"), True),
+        ("deploying, ending release", lease(ending, "deploying"), True),
+        ("migrating, the target's own release", lease(target, "migrating"), False),
+        ("deploying, the target's own release", lease(target, "deploying"), False),
+        ("migrating, third release", lease(third, "migrating"), False),
+        ("deploying, no owner recorded", lease("", "deploying"), False),
+    ]
+    try:
+        for label, held, lands in cases:
+            client.delete(deploy.STATUS_KEY)
+            if held is not None:
+                raw = held if isinstance(held, str) else json.dumps(held)
+                client.set(deploy.STATUS_KEY, raw, ex=100)
+            th.assert_eq(
+                deploy.claim_successor(SHA_B, deployment_id=target, ending=ending),
+                lands, f"{label}: wrong answer")
+            now = deploy.get_status()
+            if lands:
+                th.assert_eq((now["state"], now["sha"], now["deployment"]),
+                             ("migrating", SHA_B, target), f"{label}: got {now!r}")
+                th.assert_true(client.ttl(deploy.STATUS_KEY) > 100,
+                               f"{label}: the lease starts with a full lifetime")
+            else:
+                th.assert_eq(now, held, f"{label}: the lease must not change")
+                th.assert_true(0 < client.ttl(deploy.STATUS_KEY) <= 100,
+                               f"{label}: nor its lifetime")
+        client.set(deploy.STATUS_KEY, json.dumps(lease("", "deploying")), ex=100)
+        th.assert_true(
+            not deploy.claim_successor(SHA_B, deployment_id=target, ending=None),
+            "an ending release with no id owns nothing")
+    finally:
+        client.delete(deploy.STATUS_KEY)

@@ -2347,3 +2347,269 @@ def test_finished_restart_is_never_unresolved(opts):
                      "it is waited out, then everyone is told once")
     finally:
         _clear_node_jobs(opts)
+
+
+# ----------------------------------------------------------------------
+# one orchestrator per release (second review of #14801)
+# ----------------------------------------------------------------------
+
+
+def _race_the_terminal(opts, receive, before_claim=None):
+    """The old release's final self-update against a real receiver.
+
+    The old release clears its lease; `receive` then records its target and
+    is held at its lease claim. The old release's own dispatch sees the new
+    target and re-enters the terminal. With `before_claim`, the receiver is
+    let through just before the terminal takes the lease, and `before_claim`
+    gets the new deployment; without it the terminal goes first.
+
+    Returns the old row, the new row, every publish, and what the receiver
+    answered.
+    """
+    import contextlib
+    import threading
+
+    from django.db import connection
+
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    old = _arm(SHA_A, api, api_roster=api)
+    fleet = FakeFleet(old, api)
+    at_claim, go = threading.Event(), threading.Event()
+    answers, errors, settled = [], [], []
+
+    def receiver():
+        try:
+            answers.append(receive(old))
+        except Exception as err:
+            errors.append(err)
+        finally:
+            at_claim.set()
+            connection.close()
+
+    thread = threading.Thread(target=receiver, daemon=True)
+    arm, clear = deploy.arm_status, deploy.clear_status
+
+    def finish_receiver():
+        go.set()
+        thread.join(20)
+        th.assert_true(not thread.is_alive(), "the receiver never finished")
+
+    def clear_then_receive(deployment_id=None):
+        cleared = clear(deployment_id)
+        if str(deployment_id) == str(old.pk) and thread.ident is None:
+            thread.start()
+            th.assert_true(at_claim.wait(20), "the receiver never got to its claim")
+        return cleared
+
+    def terminal_takes_the_lease(real):
+        def take(*args, **kwargs):
+            if before_claim is not None and not settled:
+                settled.append(1)
+                finish_receiver()
+                before_claim(platform_deploy.get(
+                    deploy.get_target()["deployment"]))
+            return real(*args, **kwargs)
+        return take
+
+    terminal_arm = terminal_takes_the_lease(arm)
+
+    def arm_or_wait(*args, **kwargs):
+        if threading.current_thread() is thread:
+            at_claim.set()
+            go.wait(20)
+            return arm(*args, **kwargs)
+        return terminal_arm(*args, **kwargs)
+
+    incidents = mock.Mock(return_value=mock.Mock(pk=14815))
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(deploy, "clear_status", clear_then_receive))
+        stack.enter_context(mock.patch.object(deploy, "arm_status", arm_or_wait))
+        if hasattr(deploy, "claim_successor"):
+            stack.enter_context(mock.patch.object(
+                deploy, "claim_successor",
+                terminal_takes_the_lease(deploy.claim_successor)))
+        stack.enter_context(mock.patch.object(
+            platform_deploy, "edge_roster", return_value=(list(api), list(api))))
+        stack.callback(go.set)
+        calls = stack.enter_context(th.capture_publishes(_deploy_publish))
+        _run_fleet(opts, old, fleet, incidents)
+        finish_receiver()
+    th.assert_eq(errors, [], f"the receiver raised {errors!r}")
+    th.assert_eq(fleet.told, [CANARY_ID, API_A, API_B],
+                 f"the old release told its fleet, not itself, got {fleet.told!r}")
+    th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+    return old, platform_deploy.get(deploy.get_target()["deployment"]), calls, answers
+
+
+def _push_received(old):
+    from mojo.apps.edge.services import deploy
+
+    return deploy.request_deploy(
+        SHA_B, actor="test", source="test", idempotency_key=str(uuid.uuid4()))
+
+
+def _retry_received(old):
+    from mojo.apps.edge.services import platform_deploy
+
+    return platform_deploy.same_sha_retry(
+        old, actor="test", idempotency_key=str(uuid.uuid4()))
+
+
+def _one_orchestrator(opts, receive, before_claim):
+    """Whoever claims first, the new release starts once and tells one canary."""
+    from mojo.apps.edge.services import deploy
+
+    try:
+        old, new, calls, _answers = _race_the_terminal(opts, receive, before_claim)
+        th.assert_true(new.pk != old.pk, "the receiver opens its own deployment")
+        chained = _chained(calls)
+        th.assert_eq([c["payload"]["deployment"] for c in chained], [str(new.pk)],
+                     f"one orchestrator for one release, got {chained!r}")
+        th.assert_eq(old.status, "superseded", f"got {old.status!r}")
+        th.assert_eq((deploy.get_status() or {}).get("deployment"), str(new.pk),
+                     "the new release holds the lease")
+
+        fleet = WaitingFleet(new, new.frozen_roster)
+        incidents = mock.Mock(return_value=mock.Mock(pk=14816))
+        told = _orchestrate_on(opts, opts.me, chained[0]["payload"], fleet, incidents)
+        th.assert_eq([c["channel"] for c in _node_calls(told) if c["payload"]["migrate"]],
+                     [CANARY_ID], f"one first server is told, got {told!r}")
+        th.assert_eq(fleet.told, [CANARY_ID, API_A, API_B, opts.me],
+                     f"every server is told once, got {fleet.told!r}")
+        th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a push that claims the lease before the ending release does starts one orchestrator")
+def test_push_claims_before_the_terminal(opts):
+    _one_orchestrator(opts, _push_received, before_claim=lambda new: None)
+
+
+@th.django_unit_test("Retry same SHA that claims the lease before the ending release does starts one orchestrator")
+def test_retry_claims_before_the_terminal(opts):
+    _one_orchestrator(opts, _retry_received, before_claim=lambda new: None)
+
+
+@th.django_unit_test("an ending release that claims the lease before the receiver does starts one orchestrator")
+def test_terminal_claims_before_the_receiver(opts):
+    for receive in (_push_received, _retry_received):
+        _one_orchestrator(opts, receive, before_claim=None)
+
+
+@th.django_unit_test("an ending release that stalls until the new one has run does not start it again")
+def test_stalled_terminal_does_not_restart_the_new_release(opts):
+    from mojo.apps.edge.services import deploy
+
+    ran = []
+
+    def run_it(new):
+        fleet = WaitingFleet(new, new.frozen_roster)
+        _orchestrate_on(opts, opts.me, {"deployment": str(new.pk)}, fleet,
+                        mock.Mock(return_value=mock.Mock(pk=14817)))
+        ran.append((new.status, list(fleet.told), deploy.get_status()))
+
+    try:
+        _old, new, calls, answers = _race_the_terminal(opts, _push_received, run_it)
+        th.assert_eq(answers, [True], "the receiver started the new release")
+        th.assert_eq(ran, [("fleet", [CANARY_ID, API_A, API_B, opts.me], None)],
+                     f"the new release ran to its own last restart, got {ran!r}")
+        th.assert_eq([c["payload"]["deployment"] for c in _chained(calls)],
+                     [str(new.pk)], f"it is not started again, got {_chained(calls)!r}")
+        th.assert_eq(new.status, "fleet", f"its row is left alone, got {new.status!r}")
+        th.assert_eq(deploy.get_status(), None, "no lease is left behind")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a new release the ending one cannot publish is failed and leaves no lease")
+def test_terminal_publish_failure_rolls_back(opts):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, opts.me]
+    try:
+        old = _arm(SHA_A, api, api_roster=api)
+        new = _push(SHA_B, api)
+        raised = None
+        with th.capture_publishes(
+                _deploy_publish,
+                side_effect=RuntimeError("redis password=chain-sentinel")) as calls:
+            try:
+                asyncjobs._deploy_terminal(
+                    SHA_A, opts.me, framework=None, released=False,
+                    deployment_id=str(old.pk))
+            except Exception as err:
+                raised = err
+        new.refresh_from_db()
+        th.assert_eq(len(_chained(calls)), 1, f"got {calls!r}")
+        last = (new.transitions or [{}])[-1]
+        th.assert_eq((new.status, (last.get("detail") or {}).get("reason")),
+                     ("failed", "orchestrator_publish_failed"), f"got {last!r}")
+        th.assert_eq(deploy.get_status(), None, "no lease is left behind")
+        th.assert_true(isinstance(raised, deploy.DeploymentCoordinationError)
+                       and "sentinel" not in str(raised),
+                       f"the job fails without provider text, got {raised!r}")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a hand-over nobody picks up tells nobody, is reported, and a retry goes through")
+def test_unclaimed_hand_over_is_reported_and_retried(opts):
+    import datetime
+
+    import mojo.apps.incident.reporter as reporter_module
+    from django.utils import timezone
+
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, opts.me]
+    try:
+        previous = _arm(SHA_B, api, api_roster=api)
+        deploy.clear_status(previous.pk)
+        node_job = _node_job(opts.me, previous)
+        current = _arm(SHA_A, api, api_roster=api)
+        fleet = WaitingFleet(current, api)
+        incidents = mock.Mock(return_value=mock.Mock(pk=14818))
+        calls = _orchestrate_on(
+            opts, opts.me, {"deployment": str(current.pk)}, fleet, incidents)
+        th.assert_eq([c["channel"] for c in _chained(calls)], [CANARY_ID],
+                     f"handed to a free API server, got {calls!r}")
+        th.assert_true(_chained(calls)[0].get("expires_in"), "the hand-over can expire")
+
+        # The chosen server never has a free worker: the job expires, and the
+        # lease and target, renewed together at the hand-over, expire after it.
+        th.assert_eq(deploy.resume_stranded_target(), None,
+                     "a live lease is not taken from whoever may still run")
+        deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+        _finish(node_job, ago=600)
+        PlatformDeployment.objects.filter(pk=current.pk).update(
+            modified=timezone.now() - datetime.timedelta(
+                seconds=deploy.status_ttl() + 600))
+        with mock.patch.object(reporter_module, "report_event", incidents), \
+             th.capture_publishes(_deploy_publish) as swept:
+            th.assert_eq(deploy.resume_stranded_target(), None, "nothing to resume")
+            platform_deploy.reconcile_stale(verify_fleet=lambda *a, **k: None)
+        current.refresh_from_db()
+        th.assert_eq((current.status, swept, fleet.told), ("unknown", [], []),
+                     "the release ends with nobody told")
+        th.assert_eq([c.kwargs.get("title") for c in incidents.call_args_list],
+                     ["Edge deploy was never orchestrated"],
+                     f"got {incidents.call_args_list!r}")
+
+        with mock.patch.object(platform_deploy, "edge_roster",
+                               return_value=(list(api), list(api))), \
+             th.capture_publishes(_deploy_publish) as retried:
+            retry = _retry_received(current)
+        th.assert_eq(len(_chained(retried)), 1, f"got {retried!r}")
+        again = WaitingFleet(retry, api)
+        _orchestrate_on(opts, opts.me, _chained(retried)[0]["payload"], again, incidents)
+        th.assert_eq(again.told, [CANARY_ID, API_A, opts.me], f"got {again.told!r}")
+    finally:
+        _clear_node_jobs(opts)
