@@ -7,11 +7,14 @@ import uuid
 import hashlib
 from urllib.parse import quote, urlparse
 import json
+import math
 import fnmatch
 import requests
 from collections import OrderedDict
+from decimal import Decimal, InvalidOperation
 from threading import RLock
 
+from mojo import errors as me
 from mojo.helpers.aws.client import get_session, get_assumed_session
 from mojo.helpers.aws.provider_call import safe_error_detail
 from mojo.helpers import logit
@@ -794,6 +797,41 @@ class S3StorageBackend(StorageBackend):
         return json.loads(
             policy_text, object_pairs_hook=unique_members, parse_constant=reject_constant)
 
+    def _read_policy_for_rewrite(self):
+        """The bucket policy and its text, or an empty policy when there is none.
+
+        Read as strictly as the audit: a repeated member would be lost when the
+        policy is written back.
+        """
+        try:
+            policy_text = self.client.get_bucket_policy(Bucket=self.bucket_name)["Policy"]
+        except self.client.exceptions.from_code('NoSuchBucketPolicy'):
+            return {"Version": "2012-10-17", "Statement": []}, None
+        try:
+            return self._decode_policy(policy_text), policy_text
+        except ValueError:
+            raise me.ValueException(
+                "The bucket policy can't be read safely, so it was not changed. "
+                "Edit the policy text and retry.") from None
+
+    @staticmethod
+    def _require_exact_numbers(policy_text):
+        """Refuse to rewrite a policy when json.dumps would change a number in it."""
+        def exact_float(text):
+            value = float(text)
+            try:
+                exact = math.isfinite(value) and Decimal(text) == Decimal(repr(value))
+            except InvalidOperation:
+                exact = False
+            if not exact:
+                raise me.ValueException(
+                    "The bucket policy has a number that can't be rewritten exactly, "
+                    "so it was not changed. Edit the policy text and retry.")
+            return value
+
+        if policy_text:
+            json.loads(policy_text, parse_float=exact_float)
+
     @classmethod
     def _statement_is_well_formed(cls, statement):
         """True when a decoded statement has the structure the policy grammar requires.
@@ -959,7 +997,9 @@ class S3StorageBackend(StorageBackend):
                 raise ValueError("bucket policy is not a JSON object")
             if not self._POLICY_KEYS.issuperset(policy) or "Statement" not in policy:
                 raise ValueError("bucket policy is not a policy document")
-            details["policy"] = policy
+            # The text as read: a decoded number can differ from the one in the
+            # policy, and infinity cannot be stored as JSON at all.
+            details["policy"] = policy_text
         except ClientError as exc:
             code = self._error_code(exc)
             if code in ("NoSuchBucketPolicy", "NoSuchPolicy", "404"):
@@ -1081,12 +1121,8 @@ class S3StorageBackend(StorageBackend):
 
     def make_path_public(self):
         # Get the current bucket policy (if any)
-        try:
-            current_policy = json.loads(self.client.get_bucket_policy(Bucket=self.bucket_name)["Policy"])
-            statements = current_policy.get("Statement", [])
-        except self.client.exceptions.from_code('NoSuchBucketPolicy'):
-            current_policy = {"Version": "2012-10-17", "Statement": []}
-            statements = []
+        current_policy, policy_text = self._read_policy_for_rewrite()
+        statements = current_policy.get("Statement", [])
 
         # Check if our public-read rule for the prefix already exists
         public_read_sid = f"AllowPublicReadForPrefix_{self.folder_path.replace('/', '_')}"
@@ -1094,6 +1130,8 @@ class S3StorageBackend(StorageBackend):
 
         if already_exists:
             return
+
+        self._require_exact_numbers(policy_text)
 
         # Construct the public read statement for the given prefix
         new_statement = {
@@ -1112,12 +1150,8 @@ class S3StorageBackend(StorageBackend):
 
     def make_path_private(self):
         # Get the current bucket policy (if any)
-        try:
-            current_policy = json.loads(self.client.get_bucket_policy(Bucket=self.bucket_name)["Policy"])
-            statements = current_policy.get("Statement", [])
-        except self.client.exceptions.from_code('NoSuchBucketPolicy'):
-            current_policy = {"Version": "2012-10-17", "Statement": []}
-            statements = []
+        current_policy, policy_text = self._read_policy_for_rewrite()
+        statements = current_policy.get("Statement", [])
 
         # Check if our public-read rule for the prefix exists
         public_read_sid = f"AllowPublicReadForPrefix_{self.folder_path.replace('/', '_')}"
@@ -1125,6 +1159,8 @@ class S3StorageBackend(StorageBackend):
 
         if not exists:
             return
+
+        self._require_exact_numbers(policy_text)
 
         # Remove the public read statement for the given prefix
         statements = [stmt for stmt in statements if stmt.get("Sid") != public_read_sid]

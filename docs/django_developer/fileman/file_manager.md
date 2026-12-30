@@ -342,9 +342,14 @@ nothing is stored (maestro #8460):
 - unreachable, timed out or throttled (a retryable provider error) →
   `RestErrorException`, HTTP **502**;
 - any other refusal (access denied, Block Public Access, missing bucket,
-  credentials) → `ValueException`, HTTP **400**.
+  credentials) → `ValueException`, HTTP **400**;
+- a policy the switch would damage by writing it back → `ValueException`, HTTP
+  **400**, and the bucket is not touched. This is a policy that repeats a
+  member or is not valid JSON, or one that has to be rewritten and holds a
+  number Python cannot keep exactly, such as `1e400` or `9007199254740993.0`
+  (maestro #7008). The message says to edit the policy text and retry.
 
-The message names only the bounded provider code, for example
+For a provider error the message names only the bounded provider code, for example
 `network_unavailable`; never the endpoint, the key or the raw AWS text. The
 caller can retry the same request. Policy applied but the row then refused is
 the one gap: a database error, or a concurrent save of another manager with
@@ -702,6 +707,10 @@ matching deny can override it, and effective bucket/account Public Access Block
 settings do not restrict the existing policy. Before any object exists, that
 same conservative policy evidence is used by itself. The audit never adds or
 broadens bucket policy statements.
+
+The evidence keeps the bucket policy as the exact text read from S3
+(`details["policy"]`, a string), so a number in it is never changed. Evidence
+saved before maestro #7008 holds the decoded object instead.
 
 The policy evidence reads the bucket policy and the bucket and account Public
 Access Block settings. It does not read object or bucket ACLs. These are the

@@ -1350,6 +1350,9 @@ class FileManager(MojoSecrets, MojoModel):
                 self.backend.make_path_public()
             else:
                 self.backend.make_path_private()
+        except me.ValueException:
+            # The backend's own refusal already says what to fix in the policy.
+            raise
         except Exception as exc:
             from mojo.helpers.aws.provider_call import map_error
             err = map_error(exc, "s3.bucket_policy", mutation=True)
