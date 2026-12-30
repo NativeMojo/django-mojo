@@ -373,7 +373,8 @@ def test_hold_uses_last_converged(opts):
 
 @th.django_unit_test("one pinned version per deploy: resolved once, carried in every payload")
 def test_pin_resolved_once_and_carried(opts):
-    from mojo.apps.edge.services import deploy
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy, platform_deploy
     from mojo.apps.jobs.models import Job
 
     _set_pin(PIN_VERSION)
@@ -382,7 +383,17 @@ def test_pin_resolved_once_and_carried(opts):
         deploy.set_status(deploy.STATUS_DEPLOYING, SHA_A,
                           deployment_id=deployment.pk)
         _publish_orchestrate(deployment)
+        touch = deploy.touch_status
+
+        def fleet_node_back(*args, **kwargs):
+            # The orchestrator waits for each API node before telling the
+            # next (#14801); it renews its lease on every poll.
+            platform_deploy.evidence(deployment.pk, FLEET_ID, "deploying")
+            return touch(*args, **kwargs)
+
         with th.capture_publishes(_deploy_publish) as calls, \
+             mock.patch.object(deploy, "touch_status", side_effect=fleet_node_back), \
+             mock.patch.object(asyncjobs, "DEPLOY_POLL_INTERVAL", 0), \
              mock.patch.object(deploy.requests, "get", _no_pypi()):
             _drain(opts)
 
