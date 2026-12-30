@@ -58,6 +58,7 @@ from objict import objict
 from mojo import errors as me
 from mojo.helpers import dates
 from mojo.helpers import logit
+from mojo.helpers.redis import get_bounded_connection
 from mojo.helpers.redis import get_client
 from mojo.helpers.settings import settings
 
@@ -156,6 +157,11 @@ VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._!+-]{0,63}$")
 HEAD_SOURCE = "github_reconcile"
 RETRY_SOURCE = "reconcile_retry"
 RECONCILE_ACTOR = "reconciler"
+# How far back requests_seen looks. A server whose clock is behind still records
+# attempts well inside it.
+REQUESTS_SEEN_WINDOW = timedelta(days=1)
+# Seconds Redis gets for a target write that other requests wait for.
+TARGET_WRITE_TIMEOUT = 2.0
 # The outcome of a request that something newer overtook.
 NEWER_REQUEST = "newer_request"
 # How long after a failed request the next automatic one may be made, in
@@ -207,9 +213,10 @@ return 1
 # is already terminal-failed. `migrating`/`deploying` are never stealable —
 # that is the "one live deploy" invariant. A lease that will not decode is
 # treated as absent: garbage in the key must not be able to wedge the plane.
+# The very payload being written means the client repeated a claim that landed.
 _ARM_STATUS_LUA = """
 local raw = redis.call('GET', KEYS[1])
-if raw then
+if raw and raw ~= ARGV[1] then
   local ok, cur = pcall(cjson.decode, raw)
   if ok and type(cur) == 'table' and cur['state'] ~= ARGV[3] then return 0 end
 end
@@ -221,10 +228,11 @@ return 1
 # may replace its OWN lease in any state, which plain arming may not, and
 # otherwise only what arming may. A live lease owned by anyone else stays,
 # including one the target's own deployment already holds: whoever took that
-# has published, or is about to publish, its orchestrator.
+# has published, or is about to publish, its orchestrator. A repeat of this very
+# claim is answered as in plain arming.
 _CLAIM_SUCCESSOR_LUA = """
 local raw = redis.call('GET', KEYS[1])
-if raw then
+if raw and raw ~= ARGV[1] then
   local ok, cur = pcall(cjson.decode, raw)
   if ok and type(cur) == 'table' and cur['state'] ~= ARGV[3]
       and (ARGV[4] == '' or cur['deployment'] ~= ARGV[4]) then return 0 end
@@ -235,10 +243,15 @@ return 1
 
 # The sweep and ``deploy_request --head`` ask for a commit they looked up some
 # time ago, so they may write the target only while it is still the one that was
-# recorded when they began. ARGV[1] is empty when there was none.
+# recorded when they began. ARGV[1] is empty when there was none. The Redis
+# client may send a command again when its reply is lost, so the write leaves a
+# marker of its own, KEYS[2]: a repeat then reports the success it repeats, even
+# if another target has landed since. A refusal means it was never written.
 _REPLACE_TARGET_LUA = """
+if redis.call('EXISTS', KEYS[2]) == 1 then return 1 end
 if (redis.call('GET', KEYS[1]) or '') ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
+redis.call('SET', KEYS[2], '1', 'EX', tonumber(ARGV[3]))
 return 1
 """
 
@@ -397,12 +410,28 @@ def set_target(sha, actor=None, deployment_id=None):
     return payload
 
 
-def replace_target(seen, sha, actor=None, deployment_id=None):
-    """Record the target only if it is still the one ``seen``. Returns whether it is."""
-    payload = _target_payload(sha, actor, deployment_id)
-    return bool(get_client().eval(
-        _REPLACE_TARGET_LUA, 1, TARGET_KEY, seen.target, json.dumps(payload),
-        status_ttl()))
+def replace_target(client, seen, row):
+    """Record ``row`` as the target if the target is still the one ``seen``."""
+    payload = _target_payload(row.sha, row.actor, row.pk)
+    # The braces keep both keys in one Redis Cluster slot.
+    written = f"{{{TARGET_KEY}}}:written:{row.pk}"
+    return bool(client.eval(
+        _REPLACE_TARGET_LUA, 2, TARGET_KEY, written, seen.target,
+        json.dumps(payload), status_ttl()))
+
+
+def claim_target(seen, row):
+    """Make ``row`` the target unless anything was requested after ``seen``.
+
+    The check and the write are one step for every other request: none can be
+    recorded in between. Redis is given little time, because they all wait for it.
+    """
+    from mojo.apps.edge.services import platform_deploy
+
+    with get_bounded_connection(timeout=TARGET_WRITE_TIMEOUT) as client:
+        with platform_deploy.accepting():
+            return (not requested_since(seen, own=row.pk)
+                    and replace_target(client, seen, row))
 
 
 def requests_seen():
@@ -412,16 +441,23 @@ def requests_seen():
     """
     from mojo.apps.edge.models import PlatformDeployment
 
-    return objict(
-        target=get_client().get(TARGET_KEY) or "",
-        attempts=PlatformDeployment.objects.count())
+    target = get_client().get(TARGET_KEY) or ""
+    since = timezone.now() - REQUESTS_SEEN_WINDOW
+    return objict(target=target, since=since, attempts=list(
+        PlatformDeployment.objects.filter(
+            created__gte=since).values_list("pk", flat=True)))
 
 
 def requested_since(seen, own=None):
-    """Was any attempt, other than ``own``, recorded after ``seen`` was taken?"""
+    """Was any attempt, other than ``own``, recorded after ``seen`` was taken?
+
+    The attempts themselves are compared, not how many there are: one that was
+    taken back must not hide one that was added.
+    """
     from mojo.apps.edge.models import PlatformDeployment
 
-    return PlatformDeployment.objects.exclude(pk=own).count() != seen.attempts
+    return PlatformDeployment.objects.filter(created__gte=seen.since).exclude(
+        pk__in=[*seen.attempts, own] if own else seen.attempts).exists()
 
 
 def get_target():
@@ -714,7 +750,8 @@ def _receiver_published(row):
 def _withdraw(row):
     """Take back an attempt that lost to a newer request before it was a target.
 
-    It is deleted, not closed: a row for this commit would make the branch check
+    No target ever named it, so nothing can have started it. It is deleted, not
+    closed: a row for this commit would make the branch check
     and a late webhook believe it had been requested, and as the newest attempt it
     would stop the retry of the request it lost to.
     """
@@ -741,11 +778,7 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
     row, replayed = platform_deploy.create(
         sha, actor=actor or "", source=source, created_by=created_by,
         idempotency_key=idempotency_key, source_delivery=source_delivery,
-        retry_of=retry_of, links=links)
-    # Asked first, so that an attempt with no roster is not kept either: as the
-    # newest attempt it would be retried over the request it lost to.
-    if unless_newer and not replayed and requested_since(unless_newer, own=row.pk):
-        _withdraw(row)
+        retry_of=retry_of, links=links, unless_newer=unless_newer)
     if row.status == "failed" and row.detail.get("reason") == "roster_unavailable":
         raise DeploymentCoordinationError("edge runner roster unavailable")
     if replayed:
@@ -755,8 +788,7 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
     recorded = True
     try:
         if unless_newer:
-            recorded = replace_target(
-                unless_newer, sha, actor=row.actor, deployment_id=row.pk)
+            recorded = claim_target(unless_newer, row)
         else:
             set_target(sha, actor=row.actor, deployment_id=row.pk)
     except Exception:

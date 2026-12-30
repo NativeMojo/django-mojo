@@ -354,6 +354,9 @@ arrives late replays the same attempt. Only the newest commit is requested; comm
 in between are skipped. If anything else is requested after the sweep began, up to the
 moment it would record its own commit, the sweep starts nothing, leaves no attempt behind
 and reads again five minutes later. An older answer therefore never replaces a newer push.
+This holds even when the newer request failed before it had a target; that one gets the
+retry described below. To make it so, new attempts are recorded one at a time, under a
+Postgres advisory lock (`advisory_locks.DEPLOY_REQUEST`).
 
 `EDGE_DEPLOY_HEAD_CHECK` sets how often the branch is read. When it is unset, the check is
 `hourly` where `GITHUB_WEBHOOK_SECRET` is configured and `off` where it is not. A value you

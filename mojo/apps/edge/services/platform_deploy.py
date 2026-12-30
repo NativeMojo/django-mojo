@@ -1,15 +1,17 @@
 """Durable truth and bounded evidence for platform deployment attempts."""
 
+import contextlib
 import hashlib
 import json
 import re
 import uuid
 from datetime import timedelta
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from mojo.apps.edge.models import PlatformDeployment
+from mojo.helpers import advisory_locks
 
 
 MAX_ROSTER = 128
@@ -173,8 +175,32 @@ def request_key(source, sha, supplied=None):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+@contextlib.contextmanager
+def accepting():
+    """One transaction that no other deploy request can be recorded during.
+
+    Every new attempt is inserted under this lock. Holding it, a caller can look
+    for a newer request and act on the answer before one can appear.
+    """
+    with transaction.atomic():
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(%s, %s)",
+                    [advisory_locks.DEPLOY_REQUEST, 1])
+        yield
+
+
 def create(sha, actor="", source="external", created_by=None,
-           idempotency_key=None, source_delivery="", retry_of=None, links=None):
+           idempotency_key=None, source_delivery="", retry_of=None, links=None,
+           unless_newer=None):
+    """Record one attempt. Returns (row, replayed).
+
+    With ``unless_newer`` (see ``deploy.requests_seen``) nothing is recorded once
+    something newer was: ``deploy.NewerDeployRequest`` is raised instead.
+    """
+    from mojo.apps.edge.services import deploy
+
     key = request_key(source, sha, idempotency_key)
     now = _at()
     try:
@@ -199,7 +225,13 @@ def create(sha, actor="", source="external", created_by=None,
     initial_detail = ({"api_roster": list(api_roster)} if roster_available
                       else {"reason": "roster_unavailable"})
     try:
-        with transaction.atomic():
+        with accepting():
+            if unless_newer:
+                existing = PlatformDeployment.objects.filter(request_key=key).first()
+                if existing:
+                    return existing, True
+                if deploy.requested_since(unless_newer):
+                    raise deploy.NewerDeployRequest(sha)
             row = PlatformDeployment.objects.create(
                 sha=sha, actor=_safe(actor), source=_text(source, 32),
                 created_by=created_by, request_key=key,
