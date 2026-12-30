@@ -3122,9 +3122,18 @@ def test_job_retried_before_the_release_started(opts):
 # --- an earlier restart on a server that went silent (review 336875) --------
 
 
-def _reap(job):
-    """One pass of the real job reaper, as that server's new engine runs it."""
+def _reap(job, lose_event=False):
+    """One pass of the real job reaper, as that server's new engine runs it.
+
+    `lose_event` fails only the insert of the event that follows the job's own
+    save, then runs a second, clean pass.
+    """
+    import contextlib
     import time
+
+    from django.db import OperationalError
+
+    from mojo.apps.jobs.models import JobEvent
 
     from mojo.apps.jobs.job_engine import JobEngine
 
@@ -3137,13 +3146,17 @@ def _reap(job):
         def wait(self, seconds):
             self.stopped = True
 
+    broken = mock.patch.object(
+        JobEvent.objects, "create", side_effect=OperationalError("connection lost"))
     engine = JobEngine(channels=[job.channel], max_workers=1)
     processing = engine.keys.processing(job.channel)
     try:
-        engine.redis.zadd(processing, {job.pk: int(time.time() * 1000) - 3600000})
-        engine.redis.delete(engine.keys.reaper_lock(job.channel))
-        engine.running, engine.stop_event = True, OnePass()
-        engine._reaper_loop()
+        for fault in ([broken] if lose_event else []) + [contextlib.nullcontext()]:
+            engine.redis.zadd(processing, {job.pk: int(time.time() * 1000) - 3600000})
+            engine.redis.delete(engine.keys.reaper_lock(job.channel))
+            engine.running, engine.stop_event = True, OnePass()
+            with fault:
+                engine._reaper_loop()
     finally:
         engine.running = False
         engine.executor.shutdown(wait=True)
@@ -3282,29 +3295,35 @@ def test_silent_server_never_ends_one_visible(opts):
     _silent_server_never_ends(opts, [opts.me])
 
 
-def _reaped(opts, status, age=605):
+def _reaped(opts, status, age=605, lose_event=False):
     """A halted release whose server is back, its update's job closed by the reaper."""
     from datetime import timedelta
 
     from django.utils import timezone
 
+    from mojo.apps.jobs.models import JobEvent
+
     # The node job's own expiry decides which of its two endings the reaper writes.
     expiry = timedelta(seconds=-5 if status == "expired" else 600)
     halted, node_job = _halted_with_one_out(
         opts, age=age, expires_at=timezone.now() + expiry)
-    _reap(node_job)
+    _reap(node_job, lose_event)
     th.assert_eq(node_job.status, status, "the reaper closes the lost job")
+    events = JobEvent.objects.filter(job=node_job, event=status).count()
+    th.assert_eq(events, 0 if lose_event else 1, "the reaper's own event")
     _age_finish(node_job)
     return halted, node_job
 
 
-def _reaped_job_holds_until_the_report(opts, status):
+def _reaped_job_holds_until_the_report(opts, status, lose_event=False, change=None):
     from mojo.apps.edge.services import platform_deploy
 
     api = [CANARY_ID, API_A, API_B, opts.me]
     for state in ("deploying", "identity_pending", "proven", "failed"):
         try:
-            halted, _job = _reaped(opts, status)
+            halted, node_job = _reaped(opts, status, lose_event=lose_event)
+            if change:
+                change(node_job)
             retry, payload = _retried_with(opts, halted, api)
             fleet, incidents = SilentServerFleet(retry, api), _incident_sink()
             told_at_report = []
@@ -3342,14 +3361,14 @@ def test_job_reaped_as_expired_holds(opts):
     _reaped_job_holds_until_the_report(opts, "expired")
 
 
-def _reaped_job_keeps_the_limit(opts, status):
+def _reaped_job_keeps_the_limit(opts, status, lose_event=False):
     from mojo.apps.edge import asyncjobs
     from mojo.apps.edge.services import deploy
 
     api = [CANARY_ID, API_A, API_B, opts.me]
     limit = deploy.SCRIPT_TIMEOUT + asyncjobs.RESTART_MARGIN
     try:
-        halted, _job = _reaped(opts, status, age=limit - 2)
+        halted, _job = _reaped(opts, status, age=limit - 2, lose_event=lose_event)
         retry, payload = _retried_with(opts, halted, api)
         fleet, incidents = SilentServerFleet(retry, api), _incident_sink()
         _orchestrate_on(opts, opts.me, payload, fleet, incidents)
@@ -3376,6 +3395,122 @@ def test_reaped_job_keeps_the_limit_failed(opts):
 @th.django_unit_test("a job reaped as expired that nobody reports on fails the release at the limit, and is ignored after it")
 def test_reaped_job_keeps_the_limit_expired(opts):
     _reaped_job_keeps_the_limit(opts, "expired")
+
+
+# --- a lost job is still recognized (review 336902) -------------------------
+
+
+@th.django_unit_test("a job reaped while its event could not be saved still holds the next release until the report")
+def test_job_reaped_without_its_event_holds(opts):
+    _reaped_job_holds_until_the_report(opts, "failed", lose_event=True)
+
+
+@th.django_unit_test("a job reaped without its event that nobody reports on fails the release at the limit, and is ignored after it")
+def test_reaped_job_keeps_the_limit_without_its_event(opts):
+    _reaped_job_keeps_the_limit(opts, "failed", lose_event=True)
+
+
+@th.django_unit_test("a job reaped by a server whose django-mojo words the reason differently still holds")
+def test_job_reaped_with_other_wording_holds(opts):
+    def reword(job):
+        type(job).objects.filter(pk=job.pk).update(last_error="max retries exceeded")
+
+    _reaped_job_holds_until_the_report(opts, "failed", change=reword)
+
+
+@th.django_unit_test("a reaped job put back in the queue after its expiry had started, so it still holds the next release")
+def test_reaped_job_reset_after_its_expiry_holds(opts):
+    import inspect
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from django.utils import timezone
+
+    from mojo.apps.edge.services import platform_deploy
+    from mojo.apps.jobs.job_engine import JobEngine
+    from mojo.apps.jobs.rest import control
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    engine = JobEngine(channels=[API_A], max_workers=1)
+    try:
+        halted, node_job = _reaped(opts, "failed")
+        began = node_job.started_at
+        type(node_job).objects.filter(pk=node_job.pk).update(
+            expires_at=timezone.now() - timedelta(seconds=5))
+        # The Jobs admin's bulk reset, without its permission wrapper.
+        inspect.unwrap(control.on_reset_failed_jobs)(
+            SimpleNamespace(DATA={"channel": API_A}))
+        node_job.refresh_from_db()
+        th.assert_eq((node_job.status, node_job.started_at, node_job.last_error),
+                     ("pending", began, ""), "the reset keeps only the start time")
+
+        retry, payload = _retried_with(opts, halted, api)
+        fleet, incidents = SilentServerFleet(retry, api), _incident_sink()
+        told_before = []
+
+        def report():
+            told_before.append(list(fleet.told))
+            platform_deploy.evidence(halted.pk, API_A, "deploying")
+
+        def engine_takes_it():
+            # The server's engine picks the job up and finds it expired.
+            told_before.append(list(fleet.told))
+            engine.execute_job(API_A, node_job.pk)
+            node_job.refresh_from_db()
+            _age_finish(node_job)
+            fleet.waited, fleet.settled_by = 0, report
+
+        fleet.settled_by = engine_takes_it
+        _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+        th.assert_eq(node_job.status, "expired", "the engine did not run it again")
+        th.assert_eq(told_before, [[], []], "nobody is told before the report")
+        th.assert_eq(fleet.told, api, "then everyone is, once")
+        th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+    finally:
+        engine.executor.shutdown(wait=True)
+        engine.redis.delete(engine.keys.queue(API_A), engine.keys.processing(API_A))
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("Admin Verify on the earlier release ends the wait once the lost server proves it runs that release")
+def test_verify_on_the_earlier_release_ends_the_wait(opts):
+    from mojo.apps.edge.services import platform_deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    try:
+        halted, _job = _reaped(opts, "failed")
+        retry, payload = _retried_with(opts, halted, api)
+        fleet, incidents = SilentServerFleet(retry, api), _incident_sink()
+        told_before = []
+
+        def verify_with(sha):
+            def answer(manager, runner, *args, **kwargs):
+                if runner != API_A:
+                    return None
+                return {"status": "success", "result": {
+                    "platform_sha": sha, "platform_deployment": str(halted.pk)}}
+
+            told_before.append(list(fleet.told))
+            with mock.patch("mojo.apps.jobs.manager.JobManager.execute_on_runner",
+                            autospec=True, side_effect=answer):
+                platform_deploy.verify(halted.pk)
+
+        def still_updating():
+            verify_with(SHA_B)
+            fleet.waited, fleet.settled_by = 0, lambda: verify_with(SHA_A)
+
+        fleet.settled_by = still_updating
+        _orchestrate_on(opts, opts.me, payload, fleet, incidents)
+        observed = platform_deploy.latest_evidence(halted.pk, API_A)
+        th.assert_eq(observed.get("state"), "proven", f"got {observed!r}")
+        th.assert_eq(told_before, [[], []],
+                     "a server not yet on that release keeps the wait")
+        th.assert_eq(fleet.told, api, "then everyone is told, once")
+        halted.refresh_from_db()
+        th.assert_eq(halted.status, "failed", "verify leaves the halted release alone")
+        th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+    finally:
+        _clear_node_jobs(opts)
 
 
 @th.django_unit_test("jobs that cannot take an API server out never hold a release back")
