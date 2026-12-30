@@ -137,6 +137,7 @@ class DocumentRenderer(BaseRenderer):
         # Check if we support converting this format
         if ext not in self.conversion_map:
             logger.warning(f"Unsupported document format for conversion: {ext}")
+            self.mark_skipped("unsupported-format")
             return None, False
         
         # Create a temporary directory for the conversion
@@ -248,7 +249,8 @@ class DocumentRenderer(BaseRenderer):
                 Ghostscript failure falls back to the untruncated PDF)
 
         Returns:
-            Tuple[str, int]: (Output path, file size)
+            Tuple[str, int]: (Output path, file size). The output path is
+                pdf_path itself when Ghostscript failed.
         """
         output_path = self.get_temp_path(".pdf")
 
@@ -287,8 +289,11 @@ class DocumentRenderer(BaseRenderer):
             
             return output_path, file_size
             
-        except subprocess.SubprocessError as e:
-            logger.error(f"Failed to optimize PDF: {str(e)}")
+        except (RendererProcessError, subprocess.SubprocessError) as e:
+            logger.warning(f"PDF optimization failed, keeping the original PDF: {str(e)}")
+            # Ghostscript can leave a half-written file behind.
+            if os.path.exists(output_path):
+                os.unlink(output_path)
             return pdf_path, os.path.getsize(pdf_path)
     
     def create_rendition(self, role: str, options: Dict = None) -> Optional[FileRendition]:
@@ -335,6 +340,8 @@ class DocumentRenderer(BaseRenderer):
                     optimized_pdf, file_size = self._optimize_pdf(
                         pdf_path, quality, settings.get('max_pages'))
                     temp_files.append(optimized_pdf)
+                    if optimized_pdf == pdf_path:
+                        self.fallbacks[role] = "pdf-optimize"
                     
                     # Set output details
                     temp_output = optimized_pdf

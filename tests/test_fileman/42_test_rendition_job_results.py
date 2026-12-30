@@ -212,6 +212,17 @@ def test_unreadable_svg_fails(opts):
     assert_eq(sorted(_rows(f, "failed")), IMAGE_ROLES, "each required role needs a failed row")
 
 
+@th.django_unit_test("Rendition results: a file name at the column's limit still gets its failed rows")
+def test_long_name_failure(opts):
+    from mojo.apps.fileman.models import File
+    f = _make_file(opts, "long.png", "image/png", "image", b"not an image")
+    File.objects.filter(pk=f.pk).update(filename="n" * 251 + ".png")
+    f.refresh_from_db()
+    result, error = _run(f)
+    assert_true(error is not None, f"the job must fail with the batch error, got {result}")
+    assert_eq(sorted(_rows(f, "failed")), IMAGE_ROLES, "each required role needs a failed row")
+
+
 @th.django_unit_test("Rendition results: an unexpected renderer error is recorded by class only")
 def test_unexpected_error_is_bounded(opts):
     from mojo.apps.fileman.renderer.base import BaseRenderer

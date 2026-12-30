@@ -84,6 +84,13 @@ class BaseRenderer(ABC):
         self.file = file
         self.renditions = {}
         self.failures = {}
+        # What render_role() did, for the job's result: roles made and roles
+        # found already made, then role -> reason for skips and fallbacks.
+        self.created = set()
+        self.existing = set()
+        self.skipped = {}
+        self.fallbacks = {}
+        self._skip_reason = None
         self._rendition_config = None
         self._load_existing_renditions()
 
@@ -194,17 +201,53 @@ class BaseRenderer(ABC):
         """
         existing = self.renditions.get(role)
         if existing and existing.upload_status == FileRendition.COMPLETED:
+            if role not in self.created:
+                self.existing.add(role)
             return existing
         
         if create_if_missing:
-            options = self.get_rendition_options(role)
-            rendition = self.create_rendition(role, options)
-            if rendition:
-                self.renditions[role] = rendition
-                return rendition
+            return self.render_role(role, self.get_rendition_options(role))
         
         return None
-    
+
+    def render_role(self, role, options=None):
+        """create_rendition(), with no silent outcome.
+
+        A role ends made, skipped (mark_skipped) or failed. An unexpected
+        exception, or no rendition with no reason given, is recorded as a
+        failure, so raise_for_failures() covers it. Only the exception's
+        class is kept: its message can hold a path or a secret.
+        """
+        self.failures.pop(role, None)
+        self.skipped.pop(role, None)
+        self.fallbacks.pop(role, None)
+        self._skip_reason = None
+        if not options and role not in self._merged_rendition_config()[0]:
+            logger.warning("rendition role %s is not declared for file %s", role, self.file.pk)
+            self.skipped[role] = "undeclared-role"
+            return None
+        try:
+            rendition = self.create_rendition(role, options)
+        except Exception as e:
+            logger.error("rendition '%s' failed for file %s: %s", role, self.file.pk, str(e)[:200])
+            self.record_failure(role, type(e).__name__)
+            return None
+        if rendition:
+            self.renditions[role] = rendition
+            self.created.add(role)
+            return rendition
+        if role not in self.failures:
+            if self._skip_reason:
+                self.skipped[role] = self._skip_reason
+            else:
+                self.record_failure(role, "renderer produced no output")
+        return None
+
+    def mark_skipped(self, reason):
+        """Called inside create_rendition: this role is deliberately not made.
+        It gets no row and doesn't fail the job."""
+        self._skip_reason = reason
+
     def create_all_renditions(self) -> List[FileRendition]:
         """
         Create all default renditions for this file
@@ -234,7 +277,9 @@ class BaseRenderer(ABC):
             rendition = FileRendition(
                 original_file=self.file,
                 role=role,
-                filename="%s_%s.failed" % (name, role),
+                # The column holds 255 characters; a long name must not turn
+                # the recorded failure into a database error.
+                filename=("%s_%s.failed" % (name, role))[-255:],
                 storage_path="",
                 content_type="application/octet-stream",
                 category=self.file.category or "unknown",

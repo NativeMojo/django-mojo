@@ -12,6 +12,7 @@ def process_file_renditions(job):
         file_id: int — the File primary key
 
     Idempotent: the renderer short-circuits roles that already exist.
+    Raises RenditionBatchError when a required role was not made.
     """
     from mojo.apps.fileman.models import File
     from mojo.apps.fileman import renderer
@@ -32,9 +33,29 @@ def process_file_renditions(job):
                     file_id, f.upload_status)
         return "completed:skipped=not-completed"
 
-    created = renderer.create_all_renditions(f)
-    logger.info("process_file_renditions: file %s created %d renditions", file_id, len(created))
-    return f"completed:created={len(created)}"
+    rndr = renderer.get_renderer_for_file(f)
+    if rndr is None:
+        logger.warning("process_file_renditions: no renderer for file %s (category=%s)",
+                       file_id, f.category)
+        return "completed:skipped=no-renderer"
+
+    rndr.create_all_renditions()
+    result = _rendition_result(rndr)
+    logger.info("process_file_renditions: file %s %s", file_id, result)
+    return result
+
+
+def _rendition_result(rndr):
+    """The result string of a rendition job that did not fail."""
+    skipped = "+".join(sorted(set(rndr.skipped.values())))
+    if skipped and not rndr.created and not rndr.existing:
+        return f"completed:skipped={skipped}"
+    result = f"completed:created={len(rndr.created)},existing={len(rndr.existing)}"
+    if skipped:
+        result += f",skipped={skipped}"
+    if rndr.fallbacks:
+        result += ",fallback=" + "+".join(sorted(rndr.fallbacks))
+    return result
 
 
 def regenerate_renditions(job):
@@ -43,6 +64,9 @@ def regenerate_renditions(job):
     Payload:
         file_id: int — the File primary key
         roles: list[str] | None — specific roles to regenerate (None = all defaults)
+
+    Raises RenditionBatchError when a requested role was not made. A role the
+    renderer does not declare is a skip.
     """
     from mojo.apps.fileman.models import File, FileRendition
     from mojo.apps.fileman import renderer
@@ -76,28 +100,23 @@ def regenerate_renditions(job):
         replaced = replaced.filter(role__in=roles)
     replaced = list(replaced.values_list("role", "storage_path", "id"))
 
-    created = []
     try:
         if roles:
             # Delete only the requested roles, then recreate each.
             FileRendition.objects.filter(original_file=f, role__in=roles).delete()
             for role in roles:
-                try:
-                    r = rndr.create_rendition(role)
-                    if r:
-                        created.append(r)
-                except Exception as e:
-                    logger.exception("regenerate_renditions: role=%s failed: %s", role, str(e))
+                rndr.render_role(role)
             rndr.raise_for_failures()
         else:
             # Wipe all existing renditions and recreate defaults.
             rndr.cleanup_renditions()
-            created = rndr.create_all_renditions()
+            rndr.create_all_renditions()
     finally:
         _remove_replaced_copies(f, replaced)
 
-    logger.info("regenerate_renditions: file %s recreated %d renditions", file_id, len(created))
-    return f"completed:created={len(created)}"
+    result = _rendition_result(rndr)
+    logger.info("regenerate_renditions: file %s %s", file_id, result)
+    return result
 
 
 def _remove_replaced_copies(f, replaced):

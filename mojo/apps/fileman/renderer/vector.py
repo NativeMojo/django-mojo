@@ -1,4 +1,7 @@
 import os
+from importlib import util as importlib_util
+
+from PIL import UnidentifiedImageError
 
 from mojo.apps.fileman.renderer.image import ImageRenderer
 from mojo.apps.fileman.renderer import svg_raster
@@ -47,6 +50,7 @@ class VectorRenderer(ImageRenderer):
         # pays the timeout once per file rather than once per requested role.
         self._raster_png = None
         self._raster_state = None
+        self._skip = None
 
     def _rasterize_once(self):
         """Populate `_raster_state` / `_raster_png`. Safe to call repeatedly."""
@@ -86,6 +90,8 @@ class VectorRenderer(ImageRenderer):
                 logger.info("file %s declared svg but is not svg (%s); "
                             "falling back to the image renderer", self.file.id, str(e))
             else:
+                self._skip = ("refused" if importlib_util.find_spec("resvg_py")
+                              else "extra-missing")
                 logger.warning("svg rasterization refused for file %s: %s",
                                self.file.id, str(e))
         except Exception as e:
@@ -107,10 +113,13 @@ class VectorRenderer(ImageRenderer):
         Overrides the parent's plain download so that everything downstream —
         `_process_image`, `_get_output_format`, `create_rendition` — sees an
         ordinary PNG. Returning None makes the inherited `create_rendition`
-        return None too: no rendition row, no exception out of the job, which is
-        exactly how a file with no usable renderer behaved before this existed.
+        return None too. A refusal is marked as a skip: no rendition row, no
+        exception out of the job, like a file with no renderer. Without the
+        mark (the original could not be read) the role fails.
         """
         self._rasterize_once()
+        if self._skip:
+            self.mark_skipped(self._skip)
 
         if self._raster_state == "not_svg":
             return super()._download_original()
@@ -129,3 +138,12 @@ class VectorRenderer(ImageRenderer):
                          self.file.id, str(e))
             return None
         return png_path
+
+    def _process_image(self, *args, **kwargs):
+        try:
+            return super()._process_image(*args, **kwargs)
+        except UnidentifiedImageError:
+            # Declared SVG, but neither an SVG nor an image: refused content.
+            if self._raster_state == "not_svg":
+                self.mark_skipped("refused")
+            raise

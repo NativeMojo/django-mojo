@@ -57,12 +57,13 @@ Payload: `{"file_id": <int>}`
   declared role that must be requested explicitly. The jobs engine runs at
   most one rendition job at a time per engine (`JOBS_CHANNEL_LIMITS`), which
   is what keeps the full transcode from crowding out ordinary jobs.
+- Fails when a required role was not made. See [Job results](#job-results).
 
 ### `regenerate_renditions(job)`
 
 Payload: `{"file_id": <int>, "roles": ["thumbnail", ...]?}`
 
-- If `roles` is present, deletes only the matching `FileRendition` rows then recreates those specific roles.
+- If `roles` is present, deletes only the matching `FileRendition` rows then recreates those specific roles. Every named role is required. One the renderer does not declare is a skip.
 - If `roles` is omitted, calls `cleanup_renditions()` (wipes all) then `create_all_renditions()` (recreates defaults).
 - Then deletes the old stored copies no row of this file points at any more,
   unless one is an old-layout copy another file wrote after this one (see
@@ -97,6 +98,41 @@ POST /api/fileman/file/123
 {"regenerate_renditions": true}
 ```
 
+### Job results
+
+The **job status** says whether the previews were made. The returned string is
+detail for the log; the jobs engine does not read it.
+
+**Required roles** are the renderer's automatic roles (after an admin's
+`_automatic` override), or the roles named in `regenerate_renditions`. Opt-in
+roles, such as `video_webm`, are required only when named.
+
+| Situation | Job | Return value or error |
+|---|---|---|
+| Every required role was made or already existed | `completed` | `completed:created=N,existing=M` |
+| Some or all required roles failed | `failed` | `RenditionBatchError` naming each failed role |
+| No renderer supports the file | `completed`, no rows | `completed:skipped=no-renderer` |
+| SVG or 3D model content was refused | `completed`, no rows | `completed:skipped=refused` |
+| The `svg` or `mesh` extra is not installed | `completed`, no rows | `completed:skipped=extra-missing` |
+| LibreOffice conversion does not cover the document's extension | `completed`, no rows | `completed:skipped=unsupported-format` |
+| A named role is not declared by the renderer | `completed`, no row | `completed:skipped=undeclared-role` |
+| Ghostscript could not shrink a PDF, so the unshrunk PDF was stored | `completed` | `completed:created=N,existing=M,fallback=<role>` |
+
+When some roles were made and others skipped, the string has both:
+`completed:created=1,existing=0,skipped=undeclared-role`. Several reasons or
+fallback roles are joined with `+`.
+
+When a job fails, the roles that were made stay `completed`, and each role that
+was not made gets a `failed` row whose `error_message` says why, without paths.
+To recover, retry the job or name the missing roles in `regenerate_renditions`.
+A retry of `process_file_renditions` makes only the roles that are missing or
+`failed`.
+
+A renderer reports through `BaseRenderer.render_role`, which wraps
+`create_rendition`: an exception, or `None` with no reason given, is a failure.
+Call `self.mark_skipped("<reason>")` before returning `None` for a role that is
+deliberately not made.
+
 ## Renderers
 
 `mojo/apps/fileman/renderer/`:
@@ -105,6 +141,7 @@ POST /api/fileman/file/123
   version allowed: older ones could write past a buffer while shrinking a
   crafted lossless JPEG (CVE-2026-112403). Pillow 13 refuses to shrink a large
   colour one that way, so its thumbnails fail; the square crop is still made.
+  The upload's rendition job then fails and names the missing thumbnails.
 - `vector.py` — SVG rasterized to PNG, then handed to the image path. See [SVG rasterization](#svg-rasterization) below.
 - `mesh.py` — STL, 3MF and OBJ 3D models drawn to PNG, then handed to the image path. See [3D model thumbnails](#3d-model-thumbnails-stl-3mf) below.
 - `video.py` — ffmpeg-based thumbnails and transcodes. The mp4 (H.265) runs
@@ -506,8 +543,8 @@ always the renderer's own `default_renditions` keys, so a role added in code
 is valid and visible without touching the validator.
 
 `max_pages` is applied by Ghostscript (`-dFirstPage=1 -dLastPage=N`) during
-the optimize step. It is best-effort: if Ghostscript fails, the existing
-fallback returns the untruncated PDF.
+the optimize step. It is best-effort: if Ghostscript fails or times out, the
+untruncated PDF is stored and the job result names the role in `fallback=`.
 
 ### Video codecs
 
@@ -577,7 +614,8 @@ letters, digits, `_` and `-`; never build it from request input.
 A custom role is never created on upload. `regenerate_renditions` deletes a
 custom role's rendition (when the role is named, and on a full regenerate) and
 cannot rebuild it, because it passes no options. The application gets no
-signal when that happens: the rendition is simply missing the next time it is
+signal when that happens (a named role only shows as `skipped=undeclared-role`
+in the job's log line): the rendition is simply missing the next time it is
 looked up. Code that
 depends on a custom rendition must check that it exists and create it again
 from application code when it does not. Before re-creating a role that already
@@ -594,7 +632,7 @@ or declare the role (below).
 
 1. Add the role constant to `RenditionRole` in `renderer/base.py`.
 2. Add an entry to the matching renderer's `default_renditions` mapping with its options (dimensions, bitrate, format, etc.). Every option you declare must be one the role kind's schema in `renderer/config.py` accepts, or an admin cannot override it; extend the schema there if the role needs a new option.
-3. Extend the renderer's `create_rendition` dispatch if the role needs custom handling. `create_rendition` gets its options from `self.resolve_rendition_options(role, options)`, which puts the caller's options on top of the role's merged ones; `self.get_rendition_options(role)` stays the accessor for the merged options alone. Never read `default_renditions` directly, or the admin override does not apply. Store the output at `self.rendition_storage_path(filename, role)`, passing the row's `filename`; never build a storage path from the display name alone, or same-named files share one copy (see [Storage layout](#storage-layout)).
+3. Extend the renderer's `create_rendition` dispatch if the role needs custom handling. Returning `None` fails the job unless the renderer called `mark_skipped` (see [Job results](#job-results)). `create_rendition` gets its options from `self.resolve_rendition_options(role, options)`, which puts the caller's options on top of the role's merged ones; `self.get_rendition_options(role)` stays the accessor for the merged options alone. Never read `default_renditions` directly, or the admin override does not apply. Store the output at `self.rendition_storage_path(filename, role)`, passing the row's `filename`; never build a storage path from the display name alone, or same-named files share one copy (see [Storage layout](#storage-layout)).
 4. No model migration is needed — `FileRendition.role` is a free-form string field.
 
 Existing files can be backfilled via the `regenerate_renditions` action (per-file) or a one-off management script that iterates `File.objects.filter(upload_status="completed")` and calls `file.publish_regenerate_renditions(roles=[NEW_ROLE])`.
@@ -604,16 +642,17 @@ Existing files can be backfilled via the `regenerate_renditions` action (per-fil
 | Scenario | Behavior |
 |---|---|
 | ffmpeg missing on worker | The dependency check logs a warning. Each attempted ffmpeg role is recorded as failed and the rendition job fails. |
-| `resvg-py` missing on worker | SVG renditions are skipped with a warning naming `django-mojo[svg]`. The job still completes; other files are unaffected. |
-| numpy missing on worker | STL/3MF/OBJ renditions are skipped with a warning naming `django-mojo[mesh]`. The job still completes. |
-| Malformed, truncated or oversized STL/3MF/OBJ | Refused in the parent or the child. No rendition row, no exception out of the job. |
-| Malicious or malformed SVG | Refused by one of the five caps. No rendition row, no exception out of the job — identical to a file with no renderer. |
+| `resvg-py` missing on worker | SVG renditions are skipped with a warning naming `django-mojo[svg]`. The job completes with `skipped=extra-missing`; other files are unaffected. |
+| numpy missing on worker | STL/3MF/OBJ renditions are skipped with a warning naming `django-mojo[mesh]`. The job completes with `skipped=extra-missing`. |
+| Malformed, truncated or oversized STL/3MF/OBJ | Refused in the parent or the child. No rendition row, no exception out of the job (`skipped=refused`). |
+| Malicious or malformed SVG | Refused by one of the five caps. No rendition row, no exception out of the job (`skipped=refused`). |
 | File deleted before job runs | Handler catches `DoesNotExist`, returns `"completed:skipped=file-missing"`. |
 | Client reads file before renditions ready | `renditions` map is empty `{}`. Client should poll or re-fetch. |
 | Two files with the same name in one location | Each has its own renditions under its storage name. Rows made before maestro #12694 may still share one copy; see [Finding and repairing affected files](#finding-and-repairing-affected-files). |
 | Same file completed twice quickly | Idempotency key collapses to one job; even if executed, renderer skips existing roles. |
 | Converter times out or exits unsuccessfully | The failed role is recorded with a bounded diagnostic, remaining roles continue, and the job fails after the batch. Rerun via `regenerate_renditions`. |
-| Storage backend unavailable during rendition | Renderer logs the failed role. Rerun via `regenerate_renditions`. |
+| Corrupt or unreadable image | Each role is recorded as failed and the job fails. |
+| Storage backend unavailable during rendition | Each affected role is recorded as failed and the job fails. Rerun via `regenerate_renditions`. |
 
 ## Developer utilities
 

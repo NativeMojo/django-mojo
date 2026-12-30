@@ -1,4 +1,5 @@
 import os
+from importlib import util as importlib_util
 
 from mojo.apps.fileman.renderer.image import ImageRenderer
 from mojo.apps.fileman.renderer import mesh_raster
@@ -48,6 +49,7 @@ class MeshRenderer(ImageRenderer):
         # refusal is memoized too, so a bad file costs the timeout once.
         self._raster_png = None
         self._raster_state = None
+        self._skip = None
 
     def _rasterize_once(self):
         if self._raster_state is not None:
@@ -69,6 +71,7 @@ class MeshRenderer(ImageRenderer):
             self._raster_state = "ok"
         except mesh_raster.MeshRasterError as e:
             self._raster_state = "failed"
+            self._skip = "refused" if importlib_util.find_spec("numpy") else "extra-missing"
             logger.warning("mesh rasterization refused for file %s: %s", self.file.id, str(e)[:200])
         except Exception as e:
             self._raster_state = "failed"
@@ -81,8 +84,11 @@ class MeshRenderer(ImageRenderer):
                     pass
 
     def _download_original(self):
-        """Return a path to the rendered PNG, or None (no rendition, no raise)."""
+        """Return a path to the rendered PNG, or None. A refusal is marked as a
+        skip; anything else that leaves no PNG fails the role."""
         self._rasterize_once()
+        if self._skip:
+            self.mark_skipped(self._skip)
         if self._raster_state != "ok" or not self._raster_png:
             return None
         png_path = self.get_temp_path(".png")
