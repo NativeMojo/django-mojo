@@ -809,12 +809,18 @@ class S3StorageBackend(StorageBackend):
     def _read_policy_for_rewrite(self):
         """The bucket policy and its text, or an empty policy when there is none.
 
+        Only NoSuchBucketPolicy means there is none. Any other failed read is
+        raised: taken as "no policy", it would replace the owner's policy or
+        leave a public rule in place (maestro #15726).
+
         Read as strictly as the audit: a repeated member would be lost when the
         policy is written back.
         """
         try:
             policy_text = self.client.get_bucket_policy(Bucket=self.bucket_name)["Policy"]
-        except self.client.exceptions.from_code('NoSuchBucketPolicy'):
+        except ClientError as exc:
+            if self._error_code(exc) != "NoSuchBucketPolicy":
+                raise
             return {"Version": "2012-10-17", "Statement": []}, None
         try:
             return self._decode_policy(policy_text), policy_text

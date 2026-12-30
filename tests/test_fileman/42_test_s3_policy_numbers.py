@@ -8,6 +8,7 @@ wrote the changed numbers back to the owner's bucket.
 The S3 client is a fake set on the instance. No patch of production code.
 """
 import json
+import sys
 
 from botocore.exceptions import ClientError
 
@@ -21,9 +22,11 @@ USERNAME = "fm_policy_numbers_user"
 
 LOSSY = ["1e400", "-1e400", "1e-400", "9007199254740993.0"]
 BIG_INTEGER = "123456789012345678901234567890"
-# int() refuses more than 4,300 digits by default; the JSON is still legal.
-LONGEST_INTEGER = "9" * 4300
-TOO_LONG = ["9" * 4301, "-" + "9" * 4301]
+# int() refuses integers over a limit, 4,300 digits by default; the JSON is
+# still legal. A limit of 0 means none, so no integer is too long.
+DIGIT_LIMIT = sys.get_int_max_str_digits()
+LONGEST_INTEGER = "9" * (DIGIT_LIMIT or 4300)
+TOO_LONG = ["9" * (DIGIT_LIMIT + 1), "-" + "9" * (DIGIT_LIMIT + 1)] if DIGIT_LIMIT else []
 NUMBERS = LOSSY + [BIG_INTEGER, LONGEST_INTEGER] + TOO_LONG
 # Written another way by json.dumps at most, never another value.
 EXACT = [BIG_INTEGER, LONGEST_INTEGER, '"10"', '"1e400"', "10", "0.5", "1.50", "1e2", "-0.0", "0e999"]
@@ -64,15 +67,7 @@ def _short(number):
     return number if len(number) < 40 else f"{number[:4]}... ({len(number)} characters)"
 
 
-class _Exceptions:
-    def from_code(self, code):
-        # What botocore answers: S3 models no exception for this code.
-        return ClientError
-
-
 class _Client:
-    exceptions = _Exceptions()
-
     def __init__(self, policy_text):
         self.policy_text = policy_text
         self.sent = []

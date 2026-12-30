@@ -337,17 +337,33 @@ changes `is_public`, writes the bucket policy for the manager's prefix
 row is written. The order is: checks, bucket policy, row (with the
 `is_default` switch), then the public-access audit in `on_rest_saved`. This
 mirrors the CDN tighten below. If the provider fails, the save is refused and
-nothing is stored (maestro #8460):
+nothing is stored (maestro #8460).
+
+The bucket's current policy is read first. Only S3's `NoSuchBucketPolicy`
+means the bucket has none. After any other failed read nothing is written to
+the bucket and nothing is saved, for a private manager too: without the read
+nobody can tell whether the folder is already public (maestro #15726). The
+manager's credentials need these permissions on the bucket:
+
+- `s3:GetBucketPolicy`: always, to create a manager or change `is_public`;
+- `s3:PutBucketPolicy`: only when the public rule has to be added or removed.
+
+A storage service with no bucket policies must answer `NoSuchBucketPolicy`,
+or its managers can't be created over REST.
+
+How a refusal is answered:
 
 - unreachable, timed out or throttled (a retryable provider error) →
   `RestErrorException`, HTTP **502**;
 - any other refusal (access denied, Block Public Access, missing bucket,
-  credentials) → `ValueException`, HTTP **400**;
+  credentials) → `ValueException`, HTTP **400**. When the policy read itself
+  is refused with `AccessDenied`, the message also names `s3:GetBucketPolicy`;
 - a policy the switch would damage by writing it back → `ValueException`, HTTP
   **400**, and the bucket is not touched. This is a policy that repeats a
   member or is not valid JSON, or one that has to be rewritten and holds a
   number Python cannot keep exactly, such as `1e400`, `9007199254740993.0`
-  or an integer of more than 4,300 digits (maestro #7008). The message says to edit the policy text and retry.
+  or an integer longer than Python's limit, 4,300 digits by default
+  (maestro #7008). The message says to edit the policy text and retry.
 
 For a provider error the message names only the bounded provider code, for example
 `network_unavailable`; never the endpoint, the key or the raw AWS text. The

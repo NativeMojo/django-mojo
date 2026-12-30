@@ -1355,7 +1355,8 @@ class FileManager(MojoSecrets, MojoModel):
             raise
         except Exception as exc:
             from mojo.helpers.aws.provider_call import map_error
-            err = map_error(exc, "s3.bucket_policy", mutation=True)
+            read_failed = getattr(exc, "operation_name", "") == "GetBucketPolicy"
+            err = map_error(exc, "s3.bucket_policy", mutation=not read_failed)
             logit.warning(
                 f"fileman: bucket policy not applied before save, manager not saved "
                 f"(provider_code={err.provider_code} retryable={err.retryable} "
@@ -1363,6 +1364,10 @@ class FileManager(MojoSecrets, MojoModel):
             what = "the manager was not saved" if created else "the change was not saved"
             reason = (f"The storage provider could not apply this manager's public/private "
                       f"setting ({err.provider_code}), so {what}.")
+            # Not `err.denied`: that is any 403, a wrong key included.
+            if read_failed and err.provider_code == "AccessDenied":
+                reason += (" The storage credentials need permission to read the "
+                           "bucket policy (s3:GetBucketPolicy).")
             if err.retryable:
                 raise me.RestErrorException(reason, code=502, status=502) from None
             raise me.ValueException(reason) from None

@@ -132,8 +132,8 @@ the principal and requires the external ID:
 
 The role's own permission policy grants whatever the workload needs
 (`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on the prefix, plus
-`s3:GetBucketPolicy` / `s3:PutBucketCors` if the manager should administer its
-own bucket policy and CORS).
+`s3:GetBucketPolicy` / `s3:PutBucketPolicy` / `s3:PutBucketCors` if the manager
+should administer its own bucket policy and CORS).
 
 **2. In your account** — the source identity must be allowed to assume it:
 

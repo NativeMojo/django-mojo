@@ -1896,42 +1896,6 @@ class S3Bucket:
             logger.error(f"Failed to enable versioning for bucket {self.name}: {e}")
             return False
 
-
-    def make_path_public(self, prefix: str):
-        # Get the current bucket policy (if any)
-        try:
-            current_policy = json.loads(S3.client.get_bucket_policy(Bucket=self.name)["Policy"])
-            statements = current_policy.get("Statement", [])
-        except S3.client.exceptions.from_code('NoSuchBucketPolicy'):
-            current_policy = {"Version": "2012-10-17", "Statement": []}
-            statements = []
-
-        # Check if our public-read rule for the prefix already exists
-        public_read_sid = f"AllowPublicReadForPrefix_{prefix.strip('/')}"
-        already_exists = any(
-            stmt.get("Sid") == public_read_sid for stmt in statements
-        )
-
-        if already_exists:
-            print(f"Policy for prefix '{prefix}' already exists.")
-            return
-
-        # Construct the public read statement for the given prefix
-        new_statement = {
-            "Sid": public_read_sid,
-            "Effect": "Allow",
-            "Principal": "*",
-            "Action": "s3:GetObject",
-            "Resource": f"arn:aws:s3:::{self.name}/{prefix}*"
-        }
-
-        # Add and apply the new policy
-        current_policy["Statement"].append(new_statement)
-        S3.client.put_bucket_policy(
-            Bucket=self.name,
-            Policy=json.dumps(current_policy)
-        )
-
     def make_private(self):
         try:
             self.set_public(False)

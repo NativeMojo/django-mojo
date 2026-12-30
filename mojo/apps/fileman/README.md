@@ -535,13 +535,20 @@ export KMS_KEY_ID="arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-123
         {
             "Effect": "Allow",
             "Action": [
-                "s3:ListBucket"
+                "s3:ListBucket",
+                "s3:GetBucketPolicy",
+                "s3:PutBucketPolicy"
             ],
             "Resource": "arn:aws:s3:::my-bucket"
         }
     ]
 }
 ```
+
+Creating a manager with no CDN in front, or switching one between public and
+private, always needs `s3:GetBucketPolicy`; without it the save is refused.
+`s3:PutBucketPolicy` is needed only when the public rule has to be added or
+removed.
 
 ### CORS Configuration for S3
 
