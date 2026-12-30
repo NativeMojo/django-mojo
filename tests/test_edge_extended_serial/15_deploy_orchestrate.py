@@ -3424,6 +3424,8 @@ def test_unrelated_node_jobs_do_not_hold_a_release(opts):
             settle(halted, node_job)
             retry, payload = _retried_with(opts, halted, visible)
             fleet, incidents = SilentServerFleet(retry, visible), _incident_sink()
+            # Ends a wrong wait, so it fails below instead of lasting until the limit.
+            fleet.settled_by = node_job.delete
             _orchestrate_on(opts, opts.me, payload, fleet, incidents)
             waits = [(item.get("detail") or {}).get("waiting_on")
                      for item in retry.transitions]
@@ -3461,12 +3463,16 @@ def test_single_server_is_not_held_by_its_own_job(opts):
         try:
             halted = _arm(SHA_B, [opts.me], api_roster=[opts.me])
             deploy.clear_status(halted.pk)
-            if own_job:
-                _node_job(opts.me, halted, age=605)
+            node_job = _node_job(opts.me, halted, age=605) if own_job else None
             row = _arm(SHA_A, [opts.me], api_roster=[opts.me])
             fleet, incidents = SilentServerFleet(row, [opts.me]), _incident_sink()
+            fleet.settled_by = node_job.delete if node_job else None
             _orchestrate_on(opts, opts.me, {"deployment": str(row.pk)}, fleet, incidents)
+            reasons = [(item.get("detail") or {}).get("reason")
+                       for item in row.transitions]
             th.assert_eq((fleet.told, row.status, incidents.called),
                          ([opts.me], "canary", False), f"own job {own_job}")
+            th.assert_true("waiting_for_earlier_restart" not in reasons,
+                           f"own job {own_job}: it starts at once, got {reasons!r}")
         finally:
             _clear_node_jobs(opts)
