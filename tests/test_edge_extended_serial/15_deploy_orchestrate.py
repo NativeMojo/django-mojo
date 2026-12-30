@@ -2686,30 +2686,34 @@ def _chained_then_runs(opts, told):
     return before
 
 
-@th.django_unit_test("a receiver that stalls until its release has run does not start it again")
-def test_stalled_receiver_does_not_restart_its_release(opts):
+def _stalled_receiver(opts, stall):
     from mojo.apps.edge.models import PlatformDeployment
     from mojo.apps.edge.services import deploy
 
-    api = [CANARY_ID, API_A, API_B, opts.me]
+    _clear_node_jobs(opts)
+    api, told = [CANARY_ID, API_A, API_B, opts.me], []
     try:
-        for label, stall in (
-                ("before its claim", _at_claim),
-                ("before it notes the target", lambda before: _at_transition(
-                    "coordination", "target_recorded", before))):
-            _clear_node_jobs(opts)
-            told = []
-            with _receiving(api), stall(_chained_then_runs(opts, told)), \
-                 th.capture_publishes(_deploy_publish) as calls:
-                started = _push_received(None)
-            row = PlatformDeployment.objects.latest("created")
-            th.assert_eq(told, [api], f"{label}: every server is told once")
-            th.assert_eq(_chained(calls), [], f"{label}: it must not start again")
-            th.assert_eq(started, False, f"{label}: this call started nothing")
-            th.assert_eq(row.status, "fleet", f"{label}: got {row.status!r}")
-            th.assert_eq(deploy.get_status(), None, f"{label}: no lease is left behind")
+        with _receiving(api), stall(_chained_then_runs(opts, told)), \
+             th.capture_publishes(_deploy_publish) as calls:
+            started = _push_received(None)
+        row = PlatformDeployment.objects.latest("created")
+        th.assert_eq(told, [api], "every server is told once")
+        th.assert_eq(_chained(calls), [], "it must not start again")
+        th.assert_eq((started, row.status, deploy.get_status()), (False, "fleet", None),
+                     "this call started nothing, and no lease is left behind")
     finally:
         _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a receiver that stalls before its claim until its release has run does not start it again")
+def test_receiver_stalled_before_its_claim(opts):
+    _stalled_receiver(opts, _at_claim)
+
+
+@th.django_unit_test("a receiver that stalls before noting its target until its release has run does not start it again")
+def test_receiver_stalled_before_its_note(opts):
+    _stalled_receiver(opts, lambda before: _at_transition(
+        "coordination", "target_recorded", before))
 
 
 @th.django_unit_test("a stranded-target sweep that stalls until the release has run does not start it again")
