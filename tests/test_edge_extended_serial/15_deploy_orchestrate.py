@@ -2961,3 +2961,159 @@ def test_unreadable_row_releases_the_claim(opts):
         th.assert_eq((resumed, len(_chained(calls))), (SHA_B, 1), f"got {calls!r}")
     finally:
         _clear_node_jobs(opts)
+
+
+# --- the orchestrator itself: one deployment begins once -------------------
+
+
+def _retried_by_hand(opts, deployment, fleet, incidents):
+    """Retry a dead orchestrator job as the Jobs admin does, and run the copy."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.models import Job
+    from mojo.apps.jobs.services.job_actions import JobActionsService
+
+    now = timezone.now()
+    dead = Job.objects.create(
+        id=uuid.uuid4().hex, channel=CHANNEL, func=deploy.DEPLOY_ORCHESTRATE_JOB,
+        payload={"sha": deployment.sha, "deployment": str(deployment.pk)},
+        status="failed", attempt=1, started_at=now - timedelta(seconds=60),
+        finished_at=now)
+    try:
+        answer = JobActionsService.retry_job(dead)
+        th.assert_true(answer.get("status"), f"the retry was refused: {answer!r}")
+        copy = Job.objects.get(pk=answer["new_job_id"])
+        th.assert_eq((copy.func, copy.payload), (dead.func, dead.payload),
+                     "the copy asks for the same release")
+        return _orchestrate_on(opts, opts.me, copy.payload, fleet, incidents)
+    finally:
+        Job.objects.filter(
+            channel=CHANNEL, func=deploy.DEPLOY_ORCHESTRATE_JOB).delete()
+
+
+def _retried_mid_release(opts, status, newer=False):
+    """A copy that starts after the release did changes nothing at all."""
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    try:
+        row = _arm(SHA_A, api, api_roster=api)
+        platform_deploy.set_framework(row.pk, FRAMEWORK)
+        platform_deploy.transition(
+            row.pk, "canary", {"runner": opts.me}, expected=["requested"])
+        if status == "fleet":
+            platform_deploy.transition(row.pk, "fleet", {"canary": CANARY_ID})
+        _node_job(API_A if status == "fleet" else CANARY_ID, row)
+        successor = _push(SHA_B, api) if newer else None
+        row.refresh_from_db()
+        before = (row.status, row.transitions, row.links,
+                  deploy.get_status(), deploy.get_target())
+        fleet = WaitingFleet(row, api)
+        incidents = mock.Mock(return_value=mock.Mock(pk=14821))
+        calls = _retried_by_hand(opts, row, fleet, incidents)
+        th.assert_eq((fleet.told, calls), ([], []),
+                     "the copy tells no server and starts no other release")
+        after = (row.status, row.transitions, row.links,
+                 deploy.get_status(), deploy.get_target())
+        th.assert_eq(after, before, "the row, the lease and the target are untouched")
+        th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+        if successor is not None:
+            successor.refresh_from_db()
+            th.assert_eq((successor.status, successor.transitions), ("requested", []),
+                         "the newer release still waits for the running one")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("an orchestrator job retried by hand while a later server restarts tells nobody")
+def test_job_retried_mid_fleet(opts):
+    _retried_mid_release(opts, "fleet")
+
+
+@th.django_unit_test("an orchestrator job retried by hand while the first server restarts tells nobody")
+def test_job_retried_mid_canary(opts):
+    _retried_mid_release(opts, "canary")
+
+
+@th.django_unit_test("an orchestrator job retried by hand with a newer push waiting supersedes and starts nothing")
+def test_job_retried_with_a_newer_target(opts):
+    for status in ("canary", "fleet"):
+        _retried_mid_release(opts, status, newer=True)
+
+
+@th.django_unit_test("two orchestrators of one release that both waited: one tells a first server, the other leaves")
+def test_two_waiting_copies_start_once(opts):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    class EngineDied(BaseException):
+        """Ends the winner just after it told its first server."""
+
+    class DiesAfterTelling(WaitingFleet):
+        def publish(self, *args, **kwargs):
+            super().publish(*args, **kwargs)
+            raise EngineDied()
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    claimed = []
+    try:
+        previous = _arm(SHA_B, api, api_roster=api)
+        deploy.clear_status(previous.pk)
+        earlier = _node_job(API_A, previous)
+        row = _arm(SHA_A, api, api_roster=api)
+        payload = {"deployment": str(row.pk)}
+        incidents = mock.Mock(return_value=mock.Mock(pk=14822))
+        winner = DiesAfterTelling(row, api)
+
+        class Overtaken(WaitingFleet):
+            """While this copy waits, the other one's wait ends and it starts."""
+
+            def touch(self, *args, **kwargs):
+                renewed = super().touch(*args, **kwargs)
+                row.refresh_from_db()
+                waiting = (row.transitions or [{}])[-1].get("detail") or {}
+                if not claimed and waiting.get("reason") == "waiting_for_earlier_restart":
+                    _finish(earlier, ago=asyncjobs.ENGINE_RECYCLE_WINDOW + 1)
+                    try:
+                        _orchestrate_on(opts, CANARY_ID, payload, winner, incidents)
+                    except EngineDied:
+                        pass
+                    row.refresh_from_db()
+                    claimed.append((row.status, row.transitions, deploy.get_status()))
+                return renewed
+
+        loser = Overtaken(row, api)
+        _orchestrate_on(opts, opts.me, payload, loser, incidents)
+        th.assert_eq((len(claimed), winner.told), (1, [API_A]),
+                     "the first to finish waiting tells the first server")
+        th.assert_eq(loser.told, [], "the other copy tells nobody")
+        th.assert_eq((row.status, row.transitions, deploy.get_status()), claimed[0],
+                     "it leaves the row and the lease as the winner left them")
+        th.assert_eq(row.status, "canary", f"got {row.status!r}")
+        th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+    finally:
+        _clear_node_jobs(opts)
+
+
+@th.django_unit_test("an orchestrator job retried by hand before its release started runs it once")
+def test_job_retried_before_the_release_started(opts):
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    try:
+        row = _arm(SHA_A, api, api_roster=api)
+        fleet = WaitingFleet(row, api)
+        incidents = mock.Mock(return_value=mock.Mock(pk=14823))
+        _retried_by_hand(opts, row, fleet, incidents)
+        th.assert_eq((fleet.told, row.status), (api, "fleet"),
+                     "every server is told once")
+        th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+        again = WaitingFleet(row, api)
+        _retried_by_hand(opts, row, again, incidents)
+        th.assert_eq(again.told, [], "a second retry tells nobody")
+    finally:
+        _clear_node_jobs(opts)
