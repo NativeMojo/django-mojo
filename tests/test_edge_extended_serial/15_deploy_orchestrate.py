@@ -2043,61 +2043,76 @@ def test_settled_node_jobs_do_not_hold_a_release(opts):
         _clear_node_jobs(opts)
 
 
-@th.django_unit_test("a push recorded mid-rollout stops it and starts the newer release exactly once")
-def test_push_mid_rollout_chains_once(opts):
+WHILE_A_IS_OUT = "while A is out"
+
+
+def _push_mid_rollout(opts, label, roster, told, moment):
+    """One rollout with a push landing at `moment`; the lease is not touched.
+
+    `moment` is WHILE_A_IS_OUT, or the runner whose dispatch check it lands in.
+    """
     from mojo.apps.edge.services import deploy
 
-    api = [CANARY_ID, API_A, API_B, opts.me]
-    cases = (
-        # label, roster, told before the stop, when the push lands
-        ("API servers left", api, [CANARY_ID, API_A], "while A is out"),
-        ("only other nodes left", [CANARY_ID, API_A, SITES_ID, opts.me],
-         [CANARY_ID, API_A], "while A is out"),
-        ("during the dispatch check, API", api, [CANARY_ID, API_A], API_B),
-        ("during the dispatch check, other", [CANARY_ID, API_A, SITES_ID, opts.me],
-         [CANARY_ID, API_A], SITES_ID),
-        ("during the orchestrator's own dispatch check",
-         [CANARY_ID, API_A, opts.me], [CANARY_ID, API_A], opts.me),
-    )
-    for label, roster, told, moment in cases:
-        deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
-        in_api = [runner for runner in roster if runner != SITES_ID]
-        deployment = _arm(SHA_A, roster, api_roster=in_api)
-        pushed = []
-
-        def back_after_push(fleet):
-            pushed.append(_push(SHA_B, roster))
-            fleet.report(fleet.out.pop(0), "deploying")
-
-        fleet = FakeFleet(
-            deployment, in_api,
-            on_poll=back_after_push if moment == "while A is out" else None)
-        publish = fleet._publish
-
-        def push_then_publish(runner_id, *args, **kwargs):
-            # Between the orchestrator's own look at the target and the guard.
-            if runner_id == moment:
-                pushed.append(_push(SHA_B, roster))
-            return publish(runner_id, *args, **kwargs)
-
-        fleet._publish = push_then_publish
-        incidents = mock.Mock(return_value=mock.Mock(pk=14807))
-        calls = _run_fleet(opts, deployment, fleet, incidents)
-
-        th.assert_eq(fleet.told, told, f"{label}: got {fleet.told!r}")
-        th.assert_eq(deployment.status, "superseded",
-                     f"{label}: the replaced release must end, got {deployment.status!r}")
-        reasons = [(item.get("detail") or {}).get("reason")
-                   for item in deployment.transitions]
-        th.assert_in("target_moved_mid_fleet", reasons, f"{label}: got {reasons!r}")
-        th.assert_eq([c["payload"]["deployment"] for c in _chained(calls)],
-                     [str(pushed[0].pk)],
-                     f"{label}: the newer release starts once, got {calls!r}")
-        th.assert_eq((deploy.get_status() or {}).get("deployment"),
-                     str(pushed[0].pk), f"{label}: the newer release owns the lease")
-        th.assert_true(not incidents.called,
-                       f"{label}: got {incidents.call_args_list!r}")
     deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+    in_api = [runner for runner in roster if runner != SITES_ID]
+    deployment = _arm(SHA_A, roster, api_roster=in_api)
+    pushed = []
+
+    def back_after_push(fleet):
+        pushed.append(_push(SHA_B, roster))
+        fleet.report(fleet.out.pop(0), "deploying")
+
+    fleet = FakeFleet(
+        deployment, in_api,
+        on_poll=back_after_push if moment == WHILE_A_IS_OUT else None)
+    publish = fleet._publish
+
+    def push_then_publish(runner_id, *args, **kwargs):
+        # Between the orchestrator's own look at the target and the guard.
+        if runner_id == moment:
+            pushed.append(_push(SHA_B, roster))
+        return publish(runner_id, *args, **kwargs)
+
+    fleet._publish = push_then_publish
+    incidents = mock.Mock(return_value=mock.Mock(pk=14807))
+    calls = _run_fleet(opts, deployment, fleet, incidents)
+
+    th.assert_eq(fleet.told, told, f"{label}: got {fleet.told!r}")
+    th.assert_eq(deployment.status, "superseded",
+                 f"{label}: the replaced release must end, got {deployment.status!r}")
+    reasons = [(item.get("detail") or {}).get("reason")
+               for item in deployment.transitions]
+    th.assert_in("target_moved_mid_fleet", reasons, f"{label}: got {reasons!r}")
+    th.assert_eq([c["payload"]["deployment"] for c in _chained(calls)],
+                 [str(pushed[0].pk)],
+                 f"{label}: the newer release starts once, got {calls!r}")
+    th.assert_eq((deploy.get_status() or {}).get("deployment"),
+                 str(pushed[0].pk), f"{label}: the newer release owns the lease")
+    th.assert_true(not incidents.called,
+                   f"{label}: got {incidents.call_args_list!r}")
+    deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+
+
+@th.django_unit_test("a push mid-rollout with API servers left stops it and starts the newer release once")
+def test_push_mid_rollout_api_left(opts):
+    _push_mid_rollout(opts, "API servers left", [CANARY_ID, API_A, API_B, opts.me],
+                      [CANARY_ID, API_A], WHILE_A_IS_OUT)
+
+
+@th.django_unit_test("a push mid-rollout with only other nodes left stops it and starts the newer release once")
+def test_push_mid_rollout_other_left(opts):
+    _push_mid_rollout(opts, "only other nodes left",
+                      [CANARY_ID, API_A, SITES_ID, opts.me],
+                      [CANARY_ID, API_A], WHILE_A_IS_OUT)
+
+
+@th.django_unit_test("a push landing inside the dispatch check is a replaced release, not a broken one")
+def test_push_during_dispatch_check(opts):
+    for label, roster, moment in (
+            ("API server", [CANARY_ID, API_A, API_B, opts.me], API_B),
+            ("other node", [CANARY_ID, API_A, SITES_ID, opts.me], SITES_ID),
+            ("the orchestrator itself", [CANARY_ID, API_A, opts.me], opts.me)):
+        _push_mid_rollout(opts, label, roster, [CANARY_ID, API_A], moment)
 
 
 @th.django_unit_test("a dispatch that fails halts the release and never strands the lease")
@@ -2109,6 +2124,7 @@ def test_dispatch_error_halts_and_releases_the_lease(opts):
     for broken, told in ((CANARY_ID, []), (API_A, [CANARY_ID]),
                          (SITES_ID, [CANARY_ID, API_A]),
                          (opts.me, [CANARY_ID, API_A, SITES_ID])):
+        _clear_node_jobs(opts)
         deployment = _arm(SHA_A, roster, api_roster=api)
         fleet = FakeFleet(deployment, api)
         publish = fleet._publish
@@ -2140,6 +2156,7 @@ def test_dispatch_error_halts_and_releases_the_lease(opts):
 def test_failure_between_evidence_and_lease_reads(opts):
     from mojo.apps.edge.services import deploy, platform_deploy
 
+    _clear_node_jobs(opts)
     api = [CANARY_ID, API_A, API_B, opts.me]
     deployment = _arm(SHA_A, api, api_roster=api)
     fleet = FakeFleet(deployment, api, results={API_A: "silent"})
@@ -2175,6 +2192,7 @@ def test_failure_between_evidence_and_lease_reads(opts):
 def test_failed_api_node_files_two_events(opts):
     from mojo.apps.edge import asyncjobs
 
+    _clear_node_jobs(opts)
     api = [CANARY_ID, API_A, API_B, opts.me]
     deployment = _arm(SHA_A, api, api_roster=api)
 
