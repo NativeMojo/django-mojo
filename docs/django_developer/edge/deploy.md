@@ -365,7 +365,7 @@ attempts when Redis is down (`coordination` is then `unavailable`).
 | Exit | `result` | Meaning |
 |---|---|---|
 | 0 | `started` | this call started the deploy |
-| 0 | `recorded` | another deploy is ending; this commit is recorded and runs next |
+| 0 | `recorded` | another deploy is running; this commit is recorded and runs next |
 | 0 | `replayed` | this `--idempotency-key` already made this attempt; nothing new started, so read its `status` |
 | 2 | | the call was wrong, or the key belongs to another commit; nothing changed |
 | 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded |
@@ -381,7 +381,7 @@ aws ssm send-command --instance-ids <id> --document-name AWS-RunShellScript \
   --parameters 'commands=["cd /opt/<project> && sudo -u <app account> python3 manage.py deploy_request --sha <sha> --idempotency-key <key>"]'
 ```
 
-SSM can deliver a command more than once, so always pass a key there.
+Pass a key there, so that sending the command again cannot start a second deploy.
 
 ## Shared ACME hub upgrade boundary
 
