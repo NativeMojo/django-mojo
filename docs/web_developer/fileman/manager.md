@@ -76,18 +76,22 @@ that member's grant in the group. Updates that change none of those fields
 
 Creating an S3 manager with no CDN in front, or switching one between public
 and private (`is_public`), sets the bucket's access for the manager's folder
-**before** the manager is saved. If that fails, nothing is saved and the
-request can be retried:
+**before** the manager is saved. If that fails, nothing is saved:
 
 | HTTP | When | Body |
 |---|---|---|
 | `502` | The storage provider could not be reached, timed out or throttled the request. | `{"status": false, "code": 502, "error": "The storage provider could not apply this manager's public/private setting (network_unavailable), so the manager was not saved."}` |
 | `400` | The provider refused (for example access denied or Block Public Access). | Same shape; the code in parentheses names the refusal, for example `AccessDenied`. |
-| `400` | The bucket's own policy can't be updated safely: it can't be read, or it holds a number the server can't write back exactly. The bucket is not changed. Someone must edit the policy first, so a plain retry fails again. | `{"status": false, "code": 400, "error": "The bucket policy has a number that can't be rewritten exactly, so it was not changed. Edit the policy text and retry."}` |
+| `400` | The bucket's own policy is not valid JSON, or names the same member twice. | `{"status": false, "code": 400, "error": "The bucket policy can't be read safely, so it was not changed. Edit the policy text and retry."}` |
+| `400` | The bucket's own policy has to be updated and holds a number the server can't write back exactly. | `{"status": false, "code": 400, "error": "The bucket policy has a number that can't be rewritten exactly, so it was not changed. Edit the policy text and retry."}` |
 
-On an update the message ends "so the change was not saved". Other updates (a
-rename, a description, a new `backend_url`) do not touch the bucket's access
-and answer as before. Managers delivered through a CDN are unaffected.
+For a provider error on an update, the message ends "so the change was not
+saved". The two bucket policy messages are the same on a create and an update:
+the bucket is not changed, and a plain retry fails again until someone edits
+the bucket's policy.
+
+Other updates (a rename, a description, a new `backend_url`) do not touch the
+bucket's access and answer as before. Managers delivered through a CDN are unaffected.
 
 ### S3 credential inputs and responses
 

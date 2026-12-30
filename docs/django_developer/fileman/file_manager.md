@@ -346,8 +346,8 @@ nothing is stored (maestro #8460):
 - a policy the switch would damage by writing it back → `ValueException`, HTTP
   **400**, and the bucket is not touched. This is a policy that repeats a
   member or is not valid JSON, or one that has to be rewritten and holds a
-  number Python cannot keep exactly, such as `1e400` or `9007199254740993.0`
-  (maestro #7008). The message says to edit the policy text and retry.
+  number Python cannot keep exactly, such as `1e400`, `9007199254740993.0`
+  or an integer of more than 4,300 digits (maestro #7008). The message says to edit the policy text and retry.
 
 For a provider error the message names only the bounded provider code, for example
 `network_unavailable`; never the endpoint, the key or the raw AWS text. The

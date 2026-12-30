@@ -794,8 +794,17 @@ class S3StorageBackend(StorageBackend):
         def reject_constant(name):
             raise ValueError("bucket policy has a value that is not JSON")
 
+        def any_integer(text):
+            try:
+                return int(text)
+            except ValueError:
+                # int() refuses very long digit strings, which are legal JSON.
+                # The audit needs only to know that this is a number.
+                return float(text)
+
         return json.loads(
-            policy_text, object_pairs_hook=unique_members, parse_constant=reject_constant)
+            policy_text, object_pairs_hook=unique_members,
+            parse_constant=reject_constant, parse_int=any_integer)
 
     def _read_policy_for_rewrite(self):
         """The bucket policy and its text, or an empty policy when there is none.
@@ -817,6 +826,10 @@ class S3StorageBackend(StorageBackend):
     @staticmethod
     def _require_exact_numbers(policy_text):
         """Refuse to rewrite a policy when json.dumps would change a number in it."""
+        inexact = me.ValueException(
+            "The bucket policy has a number that can't be rewritten exactly, "
+            "so it was not changed. Edit the policy text and retry.")
+
         def exact_float(text):
             value = float(text)
             try:
@@ -824,13 +837,17 @@ class S3StorageBackend(StorageBackend):
             except InvalidOperation:
                 exact = False
             if not exact:
-                raise me.ValueException(
-                    "The bucket policy has a number that can't be rewritten exactly, "
-                    "so it was not changed. Edit the policy text and retry.")
+                raise inexact
             return value
 
+        def exact_integer(text):
+            try:
+                return int(text)
+            except ValueError:
+                raise inexact from None
+
         if policy_text:
-            json.loads(policy_text, parse_float=exact_float)
+            json.loads(policy_text, parse_float=exact_float, parse_int=exact_integer)
 
     @classmethod
     def _statement_is_well_formed(cls, statement):

@@ -9,6 +9,8 @@ The S3 client is a fake set on the instance. No patch of production code.
 """
 import json
 
+from botocore.exceptions import ClientError
+
 from testit import helpers as th
 from testit.helpers import assert_eq, assert_true
 
@@ -19,9 +21,12 @@ USERNAME = "fm_policy_numbers_user"
 
 LOSSY = ["1e400", "-1e400", "1e-400", "9007199254740993.0"]
 BIG_INTEGER = "123456789012345678901234567890"
-NUMBERS = LOSSY + [BIG_INTEGER]
+# int() refuses more than 4,300 digits by default; the JSON is still legal.
+LONGEST_INTEGER = "9" * 4300
+TOO_LONG = ["9" * 4301, "-" + "9" * 4301]
+NUMBERS = LOSSY + [BIG_INTEGER, LONGEST_INTEGER] + TOO_LONG
 # Written another way by json.dumps at most, never another value.
-EXACT = [BIG_INTEGER, '"10"', '"1e400"', "10", "0.5", "1.50", "1e2", "-0.0", "0e999"]
+EXACT = [BIG_INTEGER, LONGEST_INTEGER, '"10"', '"1e400"', "10", "0.5", "1.50", "1e2", "-0.0", "0e999"]
 
 PUBLIC_ALLOW = {
     "Sid": PUBLIC_SID,
@@ -55,13 +60,14 @@ def _policy_text(statements, number):
     return text.replace(f'"{MARK}"', number)
 
 
-class _NoSuchBucketPolicy(Exception):
-    pass
+def _short(number):
+    return number if len(number) < 40 else f"{number[:4]}... ({len(number)} characters)"
 
 
 class _Exceptions:
     def from_code(self, code):
-        return _NoSuchBucketPolicy
+        # What botocore answers: S3 models no exception for this code.
+        return ClientError
 
 
 class _Client:
@@ -73,7 +79,8 @@ class _Client:
 
     def get_bucket_policy(self, **kwargs):
         if self.policy_text is None:
-            raise _NoSuchBucketPolicy()
+            raise ClientError(
+                {"Error": {"Code": "NoSuchBucketPolicy", "Message": "no policy"}}, "GetBucketPolicy")
         return {"Policy": self.policy_text}
 
     def get_public_access_block(self, **kwargs):
@@ -134,7 +141,7 @@ def test_policy_number_evidence_saves_as_written(opts):
     try:
         for answer, (statements, before, after) in PLACEMENTS.items():
             for number in NUMBERS:
-                label = f"{number} in a policy that answers {answer}"
+                label = f"{_short(number)} in a policy that answers {answer}"
                 text = _policy_text(statements, number)
                 FileManager.objects.filter(pk=manager.pk).update(
                     public_access_audit=None, is_public=before)
@@ -180,13 +187,13 @@ def test_direct_url_survives_policy_number(opts):
                     url = file_obj.get_direct_download_url()
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
-            assert_true(error is None, f"{number}: the file URL must not fail, got {error}")
+            assert_true(error is None, f"{_short(number)}: the file URL must not fail, got {error}")
             assert_true(url and url.endswith(f"{PREFIX}/a.png"),
-                        f"{number}: a public manager's file needs its plain URL, got {url}")
+                        f"{_short(number)}: a public manager's file needs its plain URL, got {url}")
             manager.refresh_from_db()
             evidence = manager.public_access_audit["details"]["policy_evidence"]
             assert_eq(evidence["policy"], text,
-                      f"{number}: the nested policy evidence must be the text as read")
+                      f"{_short(number)}: the nested policy evidence must be the text as read")
     finally:
         if file_obj is not None:
             file_obj.delete()
@@ -199,19 +206,19 @@ def test_make_path_refuses_lossy_policy_number(opts):
     from mojo import errors as me
 
     for method in ("make_path_public", "make_path_private"):
-        for number in LOSSY:
+        for number in LOSSY + TOO_LONG:
             sent, error = _switch(method, number)
-            assert_eq(sent, [], f"{method} with {number} must not write the bucket policy")
+            assert_eq(sent, [], f"{method} with {_short(number)} must not write the bucket policy")
             assert_true(isinstance(error, me.ValueException)
                         and "can't be rewritten exactly" in error.reason,
-                        f"{method} with {number} must say why it refused, got {error!r}")
+                        f"{method} with {_short(number)} must say why it refused, got {error!r}")
         for number in EXACT:
             sent, error = _switch(method, number)
-            assert_true(error is None, f"{method} with {number} must be allowed, got {error!r}")
-            assert_eq(len(sent), 1, f"{method} with {number} must write the policy once")
+            assert_true(error is None, f"{method} with {_short(number)} must be allowed, got {error!r}")
+            assert_eq(len(sent), 1, f"{method} with {_short(number)} must write the policy once")
             written = {row["Sid"]: row for row in json.loads(sent[0])["Statement"]}
             assert_eq(written["OtherAccount"]["Condition"]["NumericLessThanEquals"]["s3:max-keys"],
-                      json.loads(number), f"{method} must keep the value of {number}")
+                      json.loads(number), f"{method} must keep the value of {_short(number)}")
             assert_eq(PUBLIC_SID in written, method == "make_path_public",
                       f"{method} must add or remove its own statement")
 
@@ -220,9 +227,10 @@ def test_make_path_refuses_lossy_policy_number(opts):
 def test_make_path_without_a_write_is_allowed(opts):
     for method, statements in (("make_path_public", [PUBLIC_ALLOW, OTHER_ACCOUNT]),
                                ("make_path_private", [OTHER_ACCOUNT])):
-        backend = _backend(_policy_text(statements, "1e400"))
-        getattr(backend, method)()
-        assert_eq(backend._client.sent, [], f"{method} had nothing to change")
+        for number in ["1e400"] + TOO_LONG:
+            backend = _backend(_policy_text(statements, number))
+            getattr(backend, method)()
+            assert_eq(backend._client.sent, [], f"{method} had nothing to change")
 
     backend = _backend(None)
     backend.make_path_public()
@@ -244,9 +252,12 @@ def test_manager_save_keeps_the_refusal_message(opts):
             manager._apply_bucket_policy_before_save(["is_public"], created=False)
         except me.MojoException as exc:
             error = exc
-        assert_true(error is not None and error.status == 400
-                    and "can't be rewritten exactly" in error.reason,
-                    f"the save must be refused with the reason, got {error!r}")
+        assert_true(error is not None and error.status == 400,
+                    f"the save must be refused with a 400, got {error!r}")
+        assert_eq(error.reason,
+                  "The bucket policy has a number that can't be rewritten exactly, "
+                  "so it was not changed. Edit the policy text and retry.",
+                  "the save must pass the backend's message on unchanged")
         assert_eq(manager._backend._client.sent, [], "the bucket policy must not be written")
     finally:
         manager.delete()
