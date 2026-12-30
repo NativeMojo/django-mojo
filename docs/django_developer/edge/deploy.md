@@ -338,6 +338,58 @@ node's box-direct channel because that engine had no free worker — or
 quiet. Recovery for every failed attempt is the Admin **Retry same SHA**
 action once the cause is cleared.
 
+## When a push is lost
+
+GitHub's webhook is the fast path, but it is not the only one. The five-minute sweep
+(`reconcile_platform_deployments`) runs on the job scheduler, does not go through nginx,
+and covers two losses. It makes at most one request per sweep, and every request goes
+through `deploy.request_deploy`.
+
+**The webhook never reached Django**, so no attempt exists. When a check is due, the sweep
+reads the head of `EDGE_DEPLOY_BRANCH` and requests it if there is no attempt for that
+commit (source `github_reconcile`). It shares the webhook's request key, so a webhook that
+arrives late replays the same attempt. Only the newest commit is requested; commits pushed
+in between are skipped. If anything was requested while GitHub was answering, the sweep
+does nothing and reads again five minutes later, so an older answer does not replace a
+newer push.
+
+`EDGE_DEPLOY_HEAD_CHECK` sets how often the branch is read:
+
+| Value | Branch read | A lost push is requested within |
+|---|---|---|
+| `hourly` (default) | once an hour | about 65 minutes |
+| `daily` | once a day | about 24 hours |
+| `off` | never | not recovered; use `deploy_request --head` or `POST /api/edge/deploy` |
+
+A failed read counts as a read: the next one is a full interval later, or later still if
+GitHub asked for a longer pause.
+
+**The request failed before it reached an orchestrator**, because Redis, the job queue or
+the runner roster was unavailable. The attempt is `failed` with `coordination_unavailable`,
+`orchestrator_publish_failed` or `roster_unavailable`, no server was told, and no migration
+ran. If it is still the newest attempt, the sweep requests the same commit again (source
+`reconcile_retry`, linked by `retry_of`) after 5, 10, 20, 40 and 80 minutes, up to
+`EDGE_DEPLOY_HEAD_RETRIES`. This needs no GitHub read and runs whatever the check setting is.
+
+**Nothing else is retried automatically.** A failed canary or server, an unresolved
+restart, an expired lease, and an `unknown` or `partial` attempt may all have changed a
+server or run a migration. Check the server, then use **Retry same SHA**.
+
+### Reading the branch
+
+`EDGE_DEPLOY_HEAD_SOURCE` chooses the reader. Both read only, and a branch that cannot be
+read never starts a deploy.
+
+- **`github_app`** (default) uses the global [GitHub App installation](../github/README.md),
+  the one with no group. If there are several, it takes the one whose account owns the
+  repository. The repository is `EDGE_DEPLOY_REPOSITORY`, or `GITHUB_REPO` when that is
+  unset. The app needs read access to the repository's contents. Without a repository or
+  an installation the check reports `not_configured`.
+- **`git`** runs `git ls-remote origin` in the project checkout, for a project without a
+  GitHub App. It runs as the account of the job scheduler, so that account must own the
+  checkout (git refuses another account's) and must be able to use its deploy key without
+  a prompt. It reads the checkout's own `origin`, not `EDGE_DEPLOY_REPOSITORY`.
+
 ## Requesting a deploy without HTTP
 
 When GitHub's webhook was lost and the public API cannot be reached, request the
@@ -346,7 +398,12 @@ deploy from a shell on any node that runs this project:
 ```bash
 manage.py deploy_request --status
 manage.py deploy_request --sha <7-40 hex> [--idempotency-key <key>]
+manage.py deploy_request --head [--idempotency-key <key>]
 ```
+
+`--head` reads the newest commit of `EDGE_DEPLOY_BRANCH` now and requests it. It works
+even when `EDGE_DEPLOY_HEAD_CHECK` is `off`, and uses the reader set up under
+[When a push is lost](#when-a-push-is-lost).
 
 It enters through `deploy.request_deploy`, exactly like the webhook and
 `POST /api/edge/deploy`, so the lease, the canary and the migration lock all apply. The
@@ -356,7 +413,8 @@ instance setting is edited. While the API is reachable, prefer
 
 **Run `--status` first.** A new request for a commit that is already rolling out does not
 join that rollout: it replaces it, so the running one stops at its next node and the
-rollout starts over. `active` in the output lists every attempt that is still running.
+rollout starts over. `active` in the output lists the attempts that are still running,
+the newest 10 at most.
 A request made during another commit's deploy replaces it in the same way.
 
 Both forms print one JSON object. `--status` changes nothing, and still reads the durable
@@ -368,11 +426,16 @@ attempts when Redis is down (`coordination` is then `unavailable`).
 | 0 | `recorded` | another deploy is running; this commit is recorded and runs next |
 | 0 | `replayed` | this `--idempotency-key` already made this attempt; nothing new started, so read its `status` |
 | 2 | | the call was wrong, or the key belongs to another commit; nothing changed |
-| 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded |
+| 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded. With `--head` and no `deployment`, the branch could not be read, or something else was requested meanwhile (`newer_request`); nothing changed |
 
 Exit 0 means the request was accepted, not that the fleet runs the commit. Follow the
-printed `deployment` until its status is `converged`. After exit 3, fix the cause and run
-the command again with a **new** key: the same key replays the failed attempt.
+printed `deployment` until its status is `converged`.
+
+**After exit 3, fix the cause, then run `--status` before anything else.** An attempt that
+was recorded recovers by itself: a `requested` one is picked up by the five-minute sweep,
+and a `failed` one is [retried automatically](#when-a-push-is-lost) while it is the newest
+attempt. Run the command again only if you do not want to wait or no attempt was recorded,
+and then with a **new** key: the same key replays the failed attempt.
 
 Through SSM, with fixed arguments (adjust the path and account to the project):
 

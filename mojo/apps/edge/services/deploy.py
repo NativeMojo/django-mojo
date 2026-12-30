@@ -48,9 +48,13 @@ global ``manage_settings`` grant (same reasoning as ``installer.py``).
 import json
 import re
 import subprocess
+from datetime import timedelta
 
+import redis as redis_lib
 import requests
+from django.utils import timezone
 
+from mojo import errors as me
 from mojo.helpers import dates
 from mojo.helpers import logit
 from mojo.helpers.redis import get_client
@@ -142,6 +146,17 @@ SHA_PATTERN = re.compile(r"^[0-9a-f]{7,40}$")
 # PEP 440-shaped, loosely: enough to refuse shell metacharacters and whitespace
 # before a version string enters a subprocess argv.
 VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._!+-]{0,63}$")
+
+# The two ways the sweep asks for a deploy, as the row's source.
+HEAD_SOURCE = "github_reconcile"
+RETRY_SOURCE = "reconcile_retry"
+RECONCILE_ACTOR = "reconciler"
+# How long after a failed request the next automatic one may be made, in
+# minutes. The last value repeats when EDGE_DEPLOY_HEAD_RETRIES is raised.
+RETRY_BACKOFF_MINUTES = (5, 10, 20, 40, 80)
+# What request_deploy raises when a deploy could not be coordinated.
+COORDINATION_ERRORS = (
+    DeploymentCoordinationError, redis_lib.RedisError, OSError, me.ValueException)
 
 # How long one update-script run may take before the subprocess is killed.
 # pip installs and migrations are the slow parts; 15 minutes is generous.
@@ -245,6 +260,10 @@ def status_ttl():
 
 def canary_timeout():
     return int(settings.get_static("EDGE_DEPLOY_CANARY_TIMEOUT", 600))
+
+
+def head_retries():
+    return int(settings.get_static("EDGE_DEPLOY_HEAD_RETRIES", 5))
 
 
 def deploy_branch():
@@ -729,6 +748,92 @@ def resume_stranded_target():
         return None
     logger.info(f"deploy {sha}: resumed a stranded target")
     return sha
+
+
+def reconcile_branch_head():
+    """Request what a lost webhook or a failed request left undeployed.
+
+    At most one ``request_deploy`` per sweep:
+
+    - **Retry.** The newest attempt failed before it reached an orchestrator, so
+      the same commit is requested again, a bounded number of times. Needs no
+      GitHub read, so it does not wait for the interval.
+    - **Branch check.** When it is due, a head with no attempt at all is
+      requested. Any existing attempt for it is left alone: it is running, or it
+      ended in a way a person has to look at first, or it is the retry's.
+
+    Nothing happens while Redis is unreadable: a request would only fail and use
+    up a retry. Returns a short outcome for the cron log.
+    """
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy_head
+
+    try:
+        state = deploy_head.load_state()
+    except (redis_lib.RedisError, OSError):
+        return "coordination_unavailable"
+    retried = _retry_failed_request()
+    if retried:
+        return retried
+    if not deploy_head.is_due(state):
+        return "not_due"
+
+    known = PlatformDeployment.objects.count()
+    head = deploy_head.read_branch_head(state)
+    state = deploy_head.record(state, head)
+    if not head.ok:
+        deploy_head.save_state(state)
+        return f"unreadable:{head.reason}"
+    if PlatformDeployment.objects.count() != known:
+        # Something was requested while GitHub answered, perhaps a newer push.
+        # The last request wins, so this older answer must not follow it.
+        deploy_head.save_state(dict(state, checked_at=None))
+        return "newer_request"
+    deploy_head.save_state(state)
+    if deploy_head.rows_for(head.sha).exists():
+        return "known"
+    links = {}
+    if head.reader == deploy_head.READER_GITHUB_APP:
+        links["github_commit"] = (
+            f"https://github.com/{deploy_head.repository()}/commit/{head.sha}")
+    return _reconcile_request("requested", head.sha, source=HEAD_SOURCE, links=links)
+
+
+def _retry_failed_request():
+    """Retry the newest attempt if it never reached an orchestrator, or None."""
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import platform_deploy
+
+    newest = PlatformDeployment.objects.select_related(
+        "retry_of").order_by("-created").first()
+    if platform_deploy.failure_reason(newest) not in platform_deploy.COORDINATION_FAILURES:
+        return None
+    limit, made, row = head_retries(), 0, newest
+    while row is not None and row.source == RETRY_SOURCE and made < limit:
+        made, row = made + 1, row.retry_of
+    if made >= limit:
+        return None
+    wait = RETRY_BACKOFF_MINUTES[min(made, len(RETRY_BACKOFF_MINUTES) - 1)]
+    if timezone.now() < (newest.finished or newest.modified) + timedelta(minutes=wait):
+        return None
+    # Numbered over the commit's whole history, so two sweeps holding the same
+    # row ask with one key, and a later failure never replays an old retry.
+    number = 1 + PlatformDeployment.objects.filter(
+        sha=newest.sha, source=RETRY_SOURCE).count()
+    return _reconcile_request(
+        "retried", newest.sha, source=RETRY_SOURCE, retry_of=newest,
+        idempotency_key=f"reconcile:{newest.sha}:{number}")
+
+
+def _reconcile_request(outcome, sha, **kwargs):
+    try:
+        request_deploy(sha, actor=RECONCILE_ACTOR, **kwargs)
+    except COORDINATION_ERRORS as err:
+        logger.error(
+            f"deploy {sha}: the sweep could not request it (error={type(err).__name__})")
+        return f"failed:{sha}"
+    logger.info(f"deploy {sha}: {outcome} by the sweep")
+    return f"{outcome}:{sha}"
 
 
 def _run(argv, popen=None, kill_group=None, timeout=None):

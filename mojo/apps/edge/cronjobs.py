@@ -14,7 +14,10 @@ anyone maintaining a node inventory.
 
 from mojo.decorators.cron import schedule
 from mojo.apps import jobs
+from mojo.helpers import logit
 from mojo.helpers.settings import settings
+
+logger = logit.get_logger("edge", "edge.log")
 
 
 CONVERGE_JOB = "mojo.apps.edge.asyncjobs.converge"
@@ -70,15 +73,26 @@ def warm_framework_version():
 
 @schedule(minutes="*/5")
 def reconcile_platform_deployments():
-    """Resume a stranded target, then close abandoned coordination attempts.
+    """Resume a stranded target, request what was lost, close what was abandoned.
 
     Resume runs FIRST, deliberately: it is the only thing that can move a
     fleet whose deploy never started, and it reads the same rows the closer is
     about to age out. Reversed, the closer would mark the stranded attempt
-    `unknown` and resume would find nothing to resume.
+    `unknown` and resume would find nothing to resume. The branch check comes
+    between them: after resume, so a target that only lost its orchestrator is
+    not requested twice. Its failure never stops the closer.
     """
     from mojo.apps.edge.services import deploy
     from mojo.apps.edge.services import platform_deploy
     sha = deploy.resume_stranded_target()
+    head = _guarded("branch check", deploy.reconcile_branch_head)
     reconciled = platform_deploy.reconcile_stale()
-    return f"reconciled={reconciled} resumed={sha or 'none'}"
+    return f"reconciled={reconciled} resumed={sha or 'none'} head={head}"
+
+
+def _guarded(name, func):
+    try:
+        return func()
+    except Exception as err:
+        logger.error(f"deploy {name} failed (error={type(err).__name__})")
+        return "error"
