@@ -153,6 +153,7 @@ RESTART_MARGIN = 120
 # A server's engine is stopped about two seconds after its node job ends, and
 # killed two seconds later (_recycle_command). This covers that window.
 ENGINE_RECYCLE_WINDOW = 15
+OPEN_JOB_STATES = ("pending", "running")
 
 
 @acme_hub_deploy.guarded
@@ -574,14 +575,27 @@ def _restart_deadline(job):
         seconds=deploy.SCRIPT_TIMEOUT + RESTART_MARGIN)
 
 
+def _just_finished(now):
+    """Node jobs whose engine may not have been killed and restarted yet."""
+    from datetime import timedelta
+
+    from django.db.models import Q
+
+    return Q(started_at__isnull=False,
+             finished_at__gte=now - timedelta(seconds=ENGINE_RECYCLE_WINDOW))
+
+
 def _earlier_restarts(deployment_id, runners, since):
     """Other releases' node jobs that may still restart one of ``runners``.
 
     Read from the Job rows, not node evidence, which an Admin Verify can
-    overwrite. A finished job is settled, one that expired in the queue never
-    runs, and one already past its deadline at ``since`` is ignored so that a
-    job nobody will ever close cannot block every later release.
+    overwrite. A finished job still counts until its engine has been killed: a
+    node job claimed in that window would lose the engine that reports it. One
+    that expired in the queue never runs, and an open one already past its
+    deadline at ``since`` is ignored so that a job nobody will ever close
+    cannot block every later release.
     """
+    from django.db.models import Q
     from django.utils import timezone
 
     from mojo.apps.edge.services import deploy
@@ -589,14 +603,16 @@ def _earlier_restarts(deployment_id, runners, since):
 
     now = timezone.now()
     rows = Job.objects.filter(
-        func=deploy.DEPLOY_NODE_JOB, channel__in=list(runners),
-        status__in=("pending", "running")).order_by("created")
+        Q(status__in=OPEN_JOB_STATES) | _just_finished(now),
+        func=deploy.DEPLOY_NODE_JOB,
+        channel__in=list(runners)).order_by("created")
     return [
         job for job in rows
         if (job.payload or {}).get("deployment") != deployment_id
         and not (job.status == "pending" and job.expires_at
                  and job.expires_at <= now)
-        and _restart_deadline(job) > since]
+        and (job.status not in OPEN_JOB_STATES
+             or _restart_deadline(job) > since)]
 
 
 def _recycling(runner):
@@ -610,11 +626,10 @@ def _recycling(runner):
     from mojo.apps.jobs.models import Job
 
     now = timezone.now()
-    recent = now - timedelta(seconds=ENGINE_RECYCLE_WINDOW)
     oldest = now - timedelta(seconds=deploy.SCRIPT_TIMEOUT + RESTART_MARGIN)
     return Job.objects.filter(
         Q(status="running", started_at__gte=oldest)
-        | Q(finished_at__gte=recent, started_at__isnull=False),
+        | _just_finished(now),
         func=deploy.DEPLOY_NODE_JOB, channel=runner).exists()
 
 
@@ -687,7 +702,8 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
             return LEASE_HELD, None
         now = timezone.now()
         for job in waiting:
-            if _restart_deadline(job) <= now:
+            # A finished job is only waiting for its engine, never unresolved.
+            if job.status in OPEN_JOB_STATES and _restart_deadline(job) <= now:
                 return RESTART_UNRESOLVED, {
                     "state": RESTART_UNRESOLVED, "runner": job.channel,
                     "node_job": job.pk,

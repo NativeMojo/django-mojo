@@ -71,8 +71,9 @@ still open on its API nodes, and tells nobody until they end. It keeps its lease
 meanwhile, and its row stays `requested` with a `waiting_for_earlier_restart`
 entry naming the nodes.
 
-- Job rows decide, not node evidence. Finished jobs, and jobs that expired without
-  starting, are ignored.
+- Job rows decide, not node evidence. Jobs that expired without starting are ignored.
+- A finished job still holds the attempt for 15 seconds, until that server's engine
+  has been killed and restarted. It is never reported as unresolved.
 - A started job is given `deploy.SCRIPT_TIMEOUT` plus two minutes, about 48 minutes
   in all. If it passes that while the attempt waits, the attempt ends `failed` /
   `previous_restart_unresolved` with one `Edge deploy blocked by an earlier restart`
