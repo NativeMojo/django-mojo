@@ -2505,12 +2505,17 @@ def test_terminal_claims_before_the_receiver(opts):
 
 @th.django_unit_test("an ending release that stalls until the new one has run does not start it again")
 def test_stalled_terminal_does_not_restart_the_new_release(opts):
+    from mojo.apps.edge import asyncjobs
     from mojo.apps.edge.services import deploy
 
     ran = []
+    # Taken before the old release's fleet patches them: the new release runs
+    # nested inside the old one and must not report to its fleet.
+    publish, touch = asyncjobs._publish_deploy_node, deploy.touch_status
 
     def run_it(new):
         fleet = WaitingFleet(new, new.frozen_roster)
+        fleet._publish, fleet._touch = publish, touch
         _orchestrate_on(opts, opts.me, {"deployment": str(new.pk)}, fleet,
                         mock.Mock(return_value=mock.Mock(pk=14817)))
         ran.append((new.status, list(fleet.told), deploy.get_status()))
