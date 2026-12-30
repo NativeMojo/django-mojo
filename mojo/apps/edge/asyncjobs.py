@@ -920,6 +920,57 @@ def _lease_expired(sha, deployment_id, waiting_on=None, updated=None,
             "summary": f"coordination lease expired {stage}"}
 
 
+def _start_successor(sha, deployment_id, target):
+    """Publish the newer target's orchestrator, unless somebody else has it.
+
+    A receiver that recorded the target may be claiming the lease right now,
+    and so may the sweep that resumes a stranded target. The claim is atomic
+    and only its winner publishes: two orchestrators for one deployment would
+    each tell a different first server.
+    """
+    from mojo.apps import jobs
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.edge.services import platform_deploy
+
+    newer = target.get("deployment")
+    if not deploy.claim_successor(
+            target["sha"], deployment_id=newer, ending=deployment_id):
+        logit.info(
+            f"edge deploy {sha}: target {target['sha']} is already armed, "
+            "leaving it to its own orchestrator")
+        return
+    row = platform_deploy.get(newer)
+    if row is None or row.status != PlatformDeployment.STATUS_REQUESTED:
+        # The lease was free because that deployment has already run: this
+        # terminal stalled past it. Starting it again would restart a server
+        # beside its own last one.
+        deploy.clear_status(newer)
+        logit.info(
+            f"edge deploy {sha}: target {target['sha']} already ran, "
+            "nothing to start")
+        return
+    try:
+        jobs.publish(
+            func=deploy.DEPLOY_ORCHESTRATE_JOB,
+            payload=dict(sha=target["sha"], deployment=newer),
+            channel=deploy.orchestrate_channel(),
+            max_retries=0,
+            expires_in=deploy.canary_timeout())
+    except Exception:
+        # Same rollback as request_deploy: never leave a claimed lease with
+        # no orchestrator behind it.
+        platform_deploy.transition(
+            newer, "failed", {"reason": "orchestrator_publish_failed"})
+        try:
+            deploy.clear_status(newer)
+        except Exception:
+            pass
+        raise deploy.DeploymentCoordinationError(
+            "deployment queue unavailable") from None
+    logit.info(f"edge deploy {sha}: target moved to {target['sha']}, chained")
+
+
 def _deploy_terminal(sha, me, framework, released, deployment_id,
                      reason="canary_not_proven", diagnosis=None):
     """The orchestrator's terminal, in D4's order: chain check, clear status,
@@ -927,40 +978,19 @@ def _deploy_terminal(sha, me, framework, released, deployment_id,
 
     ``reason``/``diagnosis`` name why an unreleased deploy failed; the durable
     row carries them so the Admin shows a lease expiry as what it was."""
-    from mojo.apps import jobs
     from mojo.apps.edge.services import deploy
     from mojo.apps.edge.services import platform_deploy
 
     current = deploy.get_target()
     if (current and deploy.is_valid_sha(current.get("sha") or "")
             and current.get("deployment") != deployment_id):
-        # A push landed while this deploy ran. Re-arm and chain a fresh
-        # orchestrate — the new deploy moves everyone, including this node,
-        # so the stale self-update is skipped.
+        # A push landed while this deploy ran. Chain a fresh orchestrate — the
+        # new deploy moves everyone, including this node, so the stale
+        # self-update is skipped.
         platform_deploy.transition(
             deployment_id, "superseded",
             {"next_deployment": current.get("deployment")})
-        live = deploy.get_status()
-        if live and live.get("deployment") == current.get("deployment"):
-            # Somebody already claimed the new target's lease — the reconciler
-            # resuming a stranded target, or a receiver that armed it while
-            # this deploy was finishing. That deploy is running; a force re-arm
-            # and a second orchestrate would double-drive it.
-            logit.info(
-                f"edge deploy {sha}: target {current['sha']} is already armed, "
-                "leaving it to its own orchestrator")
-            return f"chained:{current['sha']}"
-        deploy.arm_status(
-            current["sha"], force=True,
-            deployment_id=current.get("deployment"))
-        jobs.publish(
-            func=deploy.DEPLOY_ORCHESTRATE_JOB,
-            payload=dict(
-                sha=current["sha"], deployment=current.get("deployment")),
-            channel=deploy.orchestrate_channel(),
-            max_retries=0,
-            expires_in=deploy.canary_timeout())
-        logit.info(f"edge deploy {sha}: target moved to {current['sha']}, chained")
+        _start_successor(sha, deployment_id, current)
         return f"chained:{current['sha']}"
 
     deploy.clear_status(deployment_id)

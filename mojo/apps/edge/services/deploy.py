@@ -190,6 +190,22 @@ redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
 return 1
 """
 
+# A deploy that is ending hands the plane to the target recorded behind it. It
+# may replace its OWN lease in any state, which plain arming may not, and
+# otherwise only what arming may. A live lease owned by anyone else stays,
+# including one the target's own deployment already holds: whoever took that
+# has published, or is about to publish, its orchestrator.
+_CLAIM_SUCCESSOR_LUA = """
+local raw = redis.call('GET', KEYS[1])
+if raw then
+  local ok, cur = pcall(cjson.decode, raw)
+  if ok and type(cur) == 'table' and cur['state'] ~= ARGV[3]
+      and (ARGV[4] == '' or cur['deployment'] ~= ARGV[4]) then return 0 end
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
+return 1
+"""
+
 # Renewing the lease is owner-gated like everything else: only the deploy the
 # lease names may push its expiry out. The orchestrator calls this while it
 # waits on the canary, so a lease armed at webhook time cannot expire under a
@@ -355,8 +371,9 @@ def arm_status(sha, force=False, deployment_id=None):
     never stolen: of two same-second webhooks exactly one still starts a
     deploy and the other has merely recorded its target.
 
-    ``force=True`` is the orchestrator's chain re-arm, where the old status is
-    deliberately replaced whatever it says. Returns whether the arm landed.
+    ``force=True`` replaces the lease whatever it says. Nothing in the deploy
+    plane uses it: an ending deploy hands over with ``claim_successor``, which
+    never takes a live lease from anyone else. Returns whether the arm landed.
     """
     payload = json.dumps(dict(
         state=STATUS_MIGRATING, sha=sha,
@@ -367,6 +384,22 @@ def arm_status(sha, force=False, deployment_id=None):
         return bool(client.set(STATUS_KEY, payload, ex=status_ttl()))
     return bool(client.eval(
         _ARM_STATUS_LUA, 1, STATUS_KEY, payload, status_ttl(), STATUS_FAILED))
+
+
+def claim_successor(sha, deployment_id, ending):
+    """Arm ``migrating`` for the target recorded behind the ``ending`` deploy.
+
+    One atomic step, because a receiver or the stranded-target sweep may be
+    arming the same target: exactly one of them lands, and only that one may
+    publish the orchestrator. Returns whether this claim landed.
+    """
+    payload = json.dumps(dict(
+        state=STATUS_MIGRATING, sha=sha,
+        deployment=str(deployment_id) if deployment_id else "",
+        at=dates.utcnow().isoformat()))
+    return bool(get_client().eval(
+        _CLAIM_SUCCESSOR_LUA, 1, STATUS_KEY, payload, status_ttl(),
+        STATUS_FAILED, str(ending) if ending else ""))
 
 
 def set_status(state, sha, detail=None, deployment_id=None):

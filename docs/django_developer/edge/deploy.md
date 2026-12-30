@@ -84,8 +84,12 @@ entry naming the nodes.
   seconds later, with any other job it is running. An attempt picked up by a server
   that is being updated therefore hands its orchestrate job to another API node's
   direct channel, and that node drives the release. If every other API node is
-  restarting too, it waits where it is. Should that engine be stopped mid-wait, the
-  lease expires and the stale sweep closes the attempt with an incident.
+  restarting too, it waits where it is.
+- Nothing recovers a hand-over by itself. If the chosen server has no free worker,
+  the job expires unclaimed; if the waiting engine is stopped, the job dies with it.
+  Either way the lease expires, nobody is told, and the stale sweep closes the
+  attempt as `unknown` with one `Edge deploy was never orchestrated` incident. Use
+  **Retry same SHA**.
 
 A specialized node must consume `platform-deploy` in `JOBS_CHANNELS`; an API
 node must consume `edge`. Actual jobs remain addressed to each runner's direct
@@ -247,6 +251,14 @@ with reason `lease_expired_before_start` and an incident saying the lease died
 *before the orchestrator ran* (no node was told to update), instead of the old
 `target_moved_before_start` supersession. A genuinely moved target is still
 chained.
+
+Chaining takes the lease in one atomic step (`deploy.claim_successor`). It may
+replace the ending deploy's own lease, a `failed` one or none, never another live
+one, so the terminal, a receiver and the stranded-target sweep cannot each start the
+same deployment. The loser publishes nothing. A winner that finds the target's row
+already past `requested` releases the lease and starts nothing. If its publish
+fails, that row ends `failed` / `orchestrator_publish_failed` and the lease is
+released.
 
 A successor is judged before an expiry, from whichever key is still there. One
 key can be gone while the other names the deploy that took over: this deploy's
