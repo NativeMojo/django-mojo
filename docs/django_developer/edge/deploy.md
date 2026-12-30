@@ -390,6 +390,37 @@ read never starts a deploy.
   checkout (git refuses another account's) and must be able to use its deploy key without
   a prompt. It reads the checkout's own `origin`, not `EDGE_DEPLOY_REPOSITORY`.
 
+### How far behind the servers are
+
+`deploy_head.lag_status()` compares what the servers should run with what they run. It
+appears as `lag` in `deploy_request --status`, in the Admin platform overview
+(`deployments.data.lag`) and in the Assistant's deployment read. It changes nothing.
+
+- `check`, `reader`, `repository`, `branch`, `next_check` and `sla_seconds` are the
+  settings in effect. `next_check` is null when the branch is due now, or never read.
+- `head` is the last branch read: its `sha`, when it was read, and `error` when the latest
+  read failed. It is null when the check is `off`.
+- `desired` is the commit the servers should run. It is the branch head, or the newest
+  recorded attempt when that is newer than the last read or the check is `off`
+  (`from` is `branch` or `recorded`).
+- `attempt` is the newest attempt for that commit, with its source, status and reason.
+  `serving` is the newest `converged` attempt.
+- `nodes` is what each live server says it runs now. A server that does not answer within
+  a second has `sha` null.
+- `lag_seconds` counts from the commit's first attempt, or from when its head was first
+  seen. A push the webhook lost therefore counts from the read that found it.
+
+When the servers are behind for longer than `EDGE_DEPLOY_LAG_SLA`, the sweep files one
+`Edge deploy is not advancing` incident for that commit (category `edge_deploy_lag`) and
+links it to the attempt. The default limit is the check interval plus an hour: two hours
+for `hourly`, 25 hours for `daily`, two hours when the check is `off`. With `off` only
+recorded attempts are covered. A deliberate rollback that stays in place is reported too,
+once, because the servers do not run the branch head.
+
+A branch that stays unreadable that long, or was never configured, gets one `Edge deploy
+branch cannot be read` incident per outage. A project with no deployment attempts at all
+gets none.
+
 ## Requesting a deploy without HTTP
 
 When GitHub's webhook was lost and the public API cannot be reached, request the

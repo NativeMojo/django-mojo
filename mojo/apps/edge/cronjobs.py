@@ -83,11 +83,15 @@ def reconcile_platform_deployments():
     not requested twice. Its failure never stops the closer.
     """
     from mojo.apps.edge.services import deploy
+    from mojo.apps.edge.services import deploy_head
     from mojo.apps.edge.services import platform_deploy
     sha = deploy.resume_stranded_target()
     head = _guarded("branch check", deploy.reconcile_branch_head)
     reconciled = platform_deploy.reconcile_stale()
-    return f"reconciled={reconciled} resumed={sha or 'none'} head={head}"
+    # Last, so it judges the attempts as this sweep leaves them.
+    late = _guarded("lag report", deploy_head.report_lag)
+    return (f"reconciled={reconciled} resumed={sha or 'none'} head={head} "
+            f"lag_incidents={late}")
 
 
 def _guarded(name, func):

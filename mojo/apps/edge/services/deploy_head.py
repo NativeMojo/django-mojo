@@ -3,7 +3,8 @@
 The webhook is the fast path. When it never reaches Django there is no
 deployment row, and nothing else knows the fleet is behind. This module asks
 GitHub for the branch head on an interval, so ``deploy.reconcile_branch_head``
-can request the commit.
+can request the commit. It also reports how far the fleet is behind, and files one
+incident when that lasts too long.
 
 What the last reads found lives in one Redis key, ``STATE_KEY``. It has no expiry
 and is safe to lose: the next sweep reads the branch once, early.
@@ -24,10 +25,12 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from objict import objict
+import redis as redis_lib
 
 from mojo.apps.edge import validators
 from mojo.apps.edge.models import PlatformDeployment
 from mojo.apps.edge.services import deploy
+from mojo.apps.edge.services import platform_deploy
 from mojo.helpers import logit
 from mojo.helpers.redis import get_client
 from mojo.helpers.settings import settings
@@ -48,6 +51,12 @@ NOT_CONFIGURED = "not_configured"
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 GITHUB_TIMEOUT = (5, 10)
 GIT_TIMEOUT = 20
+NODE_TIMEOUT = 1.0
+# Time for one rollout on top of the interval: how long a push may take to be live.
+ROLLOUT_ALLOWANCE = timedelta(hours=1)
+LAG_CATEGORY = "edge_deploy_lag"
+# The row link that says its commit's lag was reported.
+LAG_LINK = "lag_incident"
 # GitHub names its own wait. One longer than this is not believed.
 MAX_PAUSE = timedelta(days=1)
 
@@ -76,6 +85,18 @@ def check_setting():
 
 def reader_setting():
     return _choice("EDGE_DEPLOY_HEAD_SOURCE", READERS, READER_GITHUB_APP)
+
+
+def lag_sla():
+    """How long the fleet may be behind before an incident says so.
+
+    The check interval plus an hour, or two hours when the check is off.
+    """
+    default = CHECK_INTERVALS.get(check_setting(), timedelta(hours=1)) + ROLLOUT_ALLOWANCE
+    value = settings.get_static("EDGE_DEPLOY_LAG_SLA", None)
+    if value is None:
+        return default
+    return timedelta(seconds=int(value))
 
 
 def repository():
@@ -142,7 +163,8 @@ def record(state, head):
         return state
     if state.get("sha") != head.sha:
         state["first_seen"] = now
-    state.update(sha=head.sha, etag=head.etag, read_at=now, error_since=None)
+    state.update(sha=head.sha, etag=head.etag, read_at=now, error_since=None,
+                 unreadable_reported=False)
     return state
 
 
@@ -285,3 +307,164 @@ def _read_git():
         if name == ref and FULL_SHA.fullmatch(sha) and deploy.is_valid_sha(sha):
             return _head(READER_GIT, sha=sha)
     return _head(READER_GIT, reason="invalid_response")
+
+
+# ----------------------------------------------------------------------
+# lag
+# ----------------------------------------------------------------------
+
+def _lag(state):
+    """What the fleet should run, what it runs, and since when they differ.
+
+    The branch head is what it should run, unless a newer attempt was recorded
+    after the head was read: that attempt is then the newer fact. With the check
+    off only recorded attempts are known.
+    """
+    newest = PlatformDeployment.objects.order_by("-created").first()
+    serving = platform_deploy.last_converged_deployment()
+    sha, origin = None, None
+    read_at = stamp(state, "read_at")
+    if check_setting() != CHECK_OFF and state.get("sha") and read_at and (
+            newest is None or newest.created <= read_at
+            or same_commit(newest.sha, state["sha"])):
+        sha, origin = state["sha"], "branch"
+    elif newest is not None:
+        sha, origin = newest.sha, "recorded"
+    since = None
+    if sha and not same_commit(sha, serving.sha if serving else None):
+        since = _behind_since(
+            sha, serving, stamp(state, "first_seen") if origin == "branch" else None)
+    behind = timezone.now() - since if since else timedelta(0)
+    return objict(
+        sha=sha, origin=origin, serving=serving, since=since, behind=behind,
+        overdue=behind > lag_sla(),
+        attempt=rows_for(sha).order_by("-created").first() if sha else None)
+
+
+def _behind_since(sha, serving, first_seen):
+    """When the fleet fell behind ``sha``.
+
+    Its first attempt after the one that is serving, else when the head was first
+    seen. After a rollback the older commit is serving: count from the rollback.
+    """
+    rows = rows_for(sha)
+    if serving is not None:
+        rows = rows.filter(created__gt=serving.created)
+    first = rows.order_by("created").first()
+    if first is not None:
+        return first.created
+    return max(filter(None, (first_seen, serving.created if serving else None)),
+               default=None)
+
+
+def lag_status():
+    """How far the fleet is behind, for a person to read. Changes nothing."""
+    state, unreadable = {}, None
+    try:
+        state = load_state()
+    except (redis_lib.RedisError, OSError):
+        unreadable = "coordination_unavailable"
+    lag = _lag(state)
+    check = check_setting()
+    upcoming = next_check(state)
+    head = None
+    if check != CHECK_OFF:
+        head = {
+            "sha": state.get("sha"), "read_at": state.get("read_at"),
+            "checked_at": state.get("checked_at"),
+            "error": unreadable or state.get("error"),
+            "error_since": state.get("error_since"),
+        }
+    return {
+        "check": check, "reader": reader_setting(), "repository": repository(),
+        "branch": deploy.deploy_branch(),
+        "next_check": upcoming.isoformat() if upcoming else None,
+        "sla_seconds": int(lag_sla().total_seconds()),
+        "head": head,
+        "desired": {"sha": lag.sha, "from": lag.origin} if lag.sha else None,
+        "attempt": platform_deploy.describe(lag.attempt),
+        "serving": platform_deploy.describe(lag.serving),
+        "lag_seconds": int(lag.behind.total_seconds()),
+        "overdue": lag.overdue,
+        "nodes": _live_nodes(),
+    }
+
+
+def _live_nodes():
+    """The commit each live server says it runs. ``sha`` is None when it is silent."""
+    try:
+        roster = platform_deploy.edge_roster()
+        proofs = platform_deploy.collect_proofs(roster, timeout=NODE_TIMEOUT)
+    except Exception:
+        # No live runner, or the roster cannot be read.
+        return []
+    nodes = []
+    for runner in roster:
+        proof = proofs.get(runner) or {}
+        nodes.append({
+            "runner": runner, "sha": proof.get("platform_sha") or None,
+            "deployment": proof.get("platform_deployment") or None,
+        })
+    return nodes
+
+
+def report_lag():
+    """File one incident per commit the fleet is late for, and one per outage of
+    the branch check. Returns how many this call filed."""
+    state = load_state()
+    return int(_report_behind(state)) + int(_report_unreadable(state))
+
+
+def _report_behind(state):
+    lag = _lag(state)
+    if not lag.overdue or same_commit(state.get("reported_sha"), lag.sha):
+        return False
+    if rows_for(lag.sha).filter(links__has_key=LAG_LINK).exists():
+        return False
+    latest = "none"
+    if lag.attempt is not None:
+        reason = platform_deploy.failure_reason(lag.attempt)
+        latest = f"{lag.attempt.status}{f' ({reason})' if reason else ''}"
+    serving = lag.serving.sha if lag.serving else "no converged deployment"
+    event = _report(
+        f"deploy {lag.sha}: not live {_minutes(lag.behind)} minutes after it was first "
+        f"seen; serving: {serving}; latest attempt: {latest}. Check the servers with "
+        f"`manage.py deploy_request --status`; if no deploy is running, retry it",
+        title="Edge deploy is not advancing")
+    if lag.attempt is None:
+        save_state(dict(state, reported_sha=lag.sha))
+        return True
+    platform_deploy.add_link(lag.attempt.pk, "incident_events", event.pk)
+    platform_deploy.add_link(lag.attempt.pk, LAG_LINK, event.pk)
+    return True
+
+
+def _report_unreadable(state):
+    since = stamp(state, "error_since")
+    if (check_setting() == CHECK_OFF or since is None
+            or state.get("unreadable_reported")
+            or timezone.now() - since <= lag_sla()):
+        return False
+    if not PlatformDeployment.objects.exists():
+        # This project has never deployed through here: nothing can be lost.
+        return False
+    _report(
+        f"the deploy branch {deploy.deploy_branch()} has not been readable for "
+        f"{_minutes(timezone.now() - since)} minutes (reader={state.get('reader')} "
+        f"reason={state.get('error')}). A push whose webhook is lost is not recovered "
+        f"until it is; deploy it with `manage.py deploy_request --sha` or "
+        f"POST /api/edge/deploy. Set EDGE_DEPLOY_HEAD_CHECK to 'off' if this project "
+        f"does not need the check",
+        title="Edge deploy branch cannot be read")
+    save_state(dict(load_state(), unreadable_reported=True))
+    return True
+
+
+def _report(details, title):
+    from mojo.apps.incident import reporter
+
+    return reporter.report_event(details, title=title, category=LAG_CATEGORY, level=7)
+
+
+def _minutes(delta):
+    return int(delta.total_seconds() // 60)

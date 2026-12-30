@@ -751,6 +751,10 @@ reasoning: [edge README](../edge/README.md#settings),
 - `EDGE_DEPLOY_HEAD_RETRIES` — **file-only** (`settings.get_static`), int,
   default `5`. How many times the sweep repeats a request that failed before it
   reached an orchestrator. `0` turns the retries off.
+- `EDGE_DEPLOY_LAG_SLA` — **file-only** (`settings.get_static`), int seconds,
+  optional. How long the servers may be behind before an `edge_deploy_lag`
+  incident is filed. Default: the check interval plus one hour (`7200` for
+  `hourly`, `90000` for `daily`), and `7200` when the check is `off`.
 - `EDGE_DEPLOY_CANARY_TIMEOUT` — **file-only** (`settings.get_static`), int
   seconds, default `600`. How long the orchestrator waits for the canary node,
   then for each later API node, and the expiry on deploy jobs; keep it below `EDGE_DEPLOY_STATUS_TTL`.

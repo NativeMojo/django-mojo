@@ -279,6 +279,20 @@ def failure_reason(row):
     return None
 
 
+def describe(row):
+    """One attempt in the few facts an operator needs, or None. No node detail."""
+    if row is None:
+        return None
+    last = row.transitions[-1] if row.transitions else {}
+    return {
+        "deployment": str(row.pk), "sha": row.sha, "status": row.status,
+        "source": row.source, "actor": row.actor,
+        "created": row.created.isoformat(), "changed": last.get("at"),
+        "finished": row.finished.isoformat() if row.finished else None,
+        "reason": failure_reason(row),
+    }
+
+
 def set_framework(value, framework):
     with transaction.atomic():
         row = get(value, for_update=True)
@@ -764,21 +778,23 @@ def proof_matches(row, proof):
         and deploy.is_valid_sha(sha) and sha.startswith(row.sha))
 
 
-def verify(value, timeout=2.0):
-    """Collect bounded UUID/SHA proof from the frozen edge-channel roster."""
+def collect_proofs(roster, data=None, timeout=2.0):
+    """What each runner says it is running: ``{runner: proof or None}``.
+
+    Bounded, and read-only. A runner that does not answer in time is None or
+    absent.
+    """
     from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
     from mojo.apps.jobs.manager import get_manager
 
-    row = get(value)
-    if row is None:
-        return None
     manager = get_manager()
-    roster = list(row.frozen_roster or [])[:MAX_ROSTER]
 
     def collect(runner):
-        return manager.execute_on_runner(
+        response = manager.execute_on_runner(
             runner, "mojo.apps.edge.services.readiness.local_node_proof",
-            {"deployment": str(row.pk), "sha": row.sha}, timeout=timeout)
+            data or {}, timeout=timeout)
+        return response.get("result") if (
+            isinstance(response, dict) and response.get("status") == "success") else None
 
     results = {}
     pool = ThreadPoolExecutor(max_workers=min(8, max(1, len(roster))))
@@ -796,12 +812,21 @@ def verify(value, timeout=2.0):
         for future in futures:
             future.cancel()
         pool.shutdown(wait=False, cancel_futures=True)
+    return results
+
+
+def verify(value, timeout=2.0):
+    """Collect bounded UUID/SHA proof from the frozen edge-channel roster."""
+    row = get(value)
+    if row is None:
+        return None
+    roster = list(row.frozen_roster or [])[:MAX_ROSTER]
+    results = collect_proofs(
+        roster, {"deployment": str(row.pk), "sha": row.sha}, timeout=timeout)
 
     proven = 0
     for runner in roster:
-        response = results.get(runner)
-        proof = response.get("result") if (
-            isinstance(response, dict) and response.get("status") == "success") else None
+        proof = results.get(runner)
         good = proof_matches(row, proof)
         if good:
             proven += 1

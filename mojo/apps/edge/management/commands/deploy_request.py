@@ -43,18 +43,6 @@ def _account():
         return str(os.getuid())
 
 
-def _describe(row):
-    if row is None:
-        return None
-    return {
-        "deployment": str(row.pk), "sha": row.sha, "status": row.status,
-        "source": row.source, "actor": row.actor,
-        "created": row.created.isoformat(),
-        "finished": row.finished.isoformat() if row.finished else None,
-        "reason": platform_deploy.failure_reason(row),
-    }
-
-
 class Command(BaseCommand):
     help = (
         "Request a fleet deploy of one commit (--sha) or of the deploy branch's "
@@ -123,7 +111,7 @@ class Command(BaseCommand):
             return self._unavailable(sha, row)
         self._print(
             result="replayed" if earlier else "started" if started else "recorded",
-            **_describe(row))
+            **platform_deploy.describe(row))
 
     def _attempt(self, sha, key):
         return PlatformDeployment.objects.filter(
@@ -132,7 +120,7 @@ class Command(BaseCommand):
     def _unavailable(self, sha, row, reason=None):
         self._print(**{
             "result": "unavailable", "sha": sha, "deployment": None,
-            "status": None, "reason": reason, **(_describe(row) or {})})
+            "status": None, "reason": reason, **(platform_deploy.describe(row) or {})})
         sys.exit(EXIT_UNAVAILABLE)
 
     def _status(self):
@@ -146,6 +134,7 @@ class Command(BaseCommand):
         self._print(
             branch=deploy.deploy_branch(), coordination=coordination,
             target=target, lease=lease,
-            active=[_describe(row) for row in active[:MAX_ACTIVE]],
-            latest=_describe(rows.first()),
-            converged=_describe(platform_deploy.last_converged_deployment()))
+            active=[platform_deploy.describe(row) for row in active[:MAX_ACTIVE]],
+            latest=platform_deploy.describe(rows.first()),
+            converged=platform_deploy.describe(platform_deploy.last_converged_deployment()),
+            lag=deploy_head.lag_status())

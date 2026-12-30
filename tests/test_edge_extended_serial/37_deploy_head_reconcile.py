@@ -655,3 +655,238 @@ def test_command_head_unavailable(opts):
         code, said, world = _command(racing, "--head")
     th.assert_eq((code, said["reason"], [row.sha for row in _rows()]),
                  (3, "newer_request", [SHA_B]), f"got {said!r}")
+
+
+def _lag_reports(world):
+    return [call for call in world.reports.mock_calls
+            if call.kwargs.get("category") == "edge_deploy_lag"]
+
+
+@th.django_unit_test("one incident per commit once the fleet is late, linked to its attempt")
+def test_lag_incident(opts):
+    _reset()
+    _row(SHA_B, "converged", age=5000)
+    with _configured():
+        _sweep()
+        _finish(_rows()[-1], "failed")
+        _pass_time(minutes=119)
+        world = _sweep()
+        th.assert_eq(_lag_reports(world), [], f"not late yet, got {world.said}")
+        _pass_time(minutes=2)
+        world = _sweep()
+        filed = _lag_reports(world)
+        th.assert_eq(len(filed), 1, f"late now, got {world.said}")
+        text = filed[0].args[0]
+        th.assert_true(SHA_A in text and SHA_B in text and "failed" in text,
+                       f"it names the commit, what is serving and the last result, got {text}")
+        row = _rows()[-1]
+        th.assert_eq((row.sha, bool(row.links.get("lag_incident")),
+                      len(row.links.get("incident_events") or [])), (SHA_A, True, 1),
+                     "the attempt links the incident")
+        _pass_time(days=1)
+        world = _sweep()
+    th.assert_eq(_lag_reports(world), [], "and it is filed once")
+
+
+@th.django_unit_test("a dead canary is not retried, and its lag is reported")
+def test_dead_canary(opts):
+    _reset()
+    _row(SHA_B, "converged", age=5000)
+    _failed(SHA_A, "node_reported_failed", age=125, source="github")
+    with _configured():
+        world = _sweep()
+    th.assert_eq((len(_rows()), world.publishes, len(_lag_reports(world))), (2, [], 1),
+                 f"a person has to look, got {world.said}")
+
+
+@th.django_unit_test("a commit that is serving under its short id is not late")
+def test_no_lag_for_short_id(opts):
+    _reset()
+    _row(SHA_C[:7], "converged", age=5000)
+    with _configured():
+        world = _sweep(GitHub(sha=SHA_C))
+        _pass_time(days=2)
+        world = _sweep(GitHub(sha=SHA_C))
+        th.assert_eq((_lag_reports(world), _status()["lag_seconds"]), ([], 0),
+                     f"got {world.said}")
+
+
+@th.django_unit_test("a head read before the newest push is not used to call the fleet late")
+def test_older_read_is_not_late(opts):
+    _reset()
+    with _configured():
+        _sweep(GitHub(sha=SHA_A))
+        _finish(_rows()[-1], "converged")
+        _pass_time(minutes=30)
+        # The webhook delivers the next push, and it goes live.
+        _row(SHA_B, "converged")
+        said = _status()
+        th.assert_eq((said["desired"], said["lag_seconds"], said["overdue"]),
+                     ({"sha": SHA_B, "from": "recorded"}, 0, False),
+                     f"the fleet is ahead of the last read, got {said!r}")
+
+
+@th.django_unit_test("the lag clock starts at the commit's first attempt, not its latest retry")
+def test_lag_counts_from_first_attempt(opts):
+    _reset()
+    _row(SHA_A, "converged", age=9000)
+    _row(SHA_B, "converged", age=5000)
+    _failed(SHA_A, "node_reported_failed", age=90)
+    _failed(SHA_A, "node_reported_failed", age=10)
+    with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+        said = _status()
+    th.assert_eq(said["lag_seconds"] // 60, 90,
+                 f"nor at an attempt before the one that is serving, got {said!r}")
+
+
+@th.django_unit_test("the default lag limit follows the check, and EDGE_DEPLOY_LAG_SLA overrides it")
+def test_lag_limit(opts):
+    _reset()
+    for settings, seconds in (
+            ({}, 7200), ({"EDGE_DEPLOY_HEAD_CHECK": "daily"}, 90000),
+            ({"EDGE_DEPLOY_HEAD_CHECK": "off"}, 7200),
+            ({"EDGE_DEPLOY_HEAD_CHECK": "daily", "EDGE_DEPLOY_LAG_SLA": 600}, 600)):
+        with _configured(**settings):
+            th.assert_eq(_status()["sla_seconds"], seconds, f"{settings!r}")
+
+    _row(SHA_B, "converged", age=5000)
+    _failed(SHA_A, "node_reported_failed", age=11)
+    with _configured(EDGE_DEPLOY_LAG_SLA=600):
+        th.assert_eq(len(_lag_reports(_sweep())), 1, "the override is what the alert uses")
+
+
+@th.django_unit_test("with the check off, a recorded deploy that never converged is still reported")
+def test_lag_with_check_off(opts):
+    _reset()
+    _row(SHA_B, "converged", age=5000)
+    _failed(SHA_A, "fleet_node_failed", age=121)
+    github = GitHub()
+    with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+        said = _status()
+        world = _sweep(github)
+        again = _sweep(github)
+    th.assert_eq((said["check"], said["head"], said["next_check"], said["desired"]),
+                 ("off", None, None, {"sha": SHA_A, "from": "recorded"}), f"got {said!r}")
+    th.assert_eq((len(_lag_reports(world)), _lag_reports(again), github.calls), (1, [], []),
+                 "reported once, with no read")
+
+
+@th.django_unit_test("a branch that stays unreadable is reported once per outage")
+def test_unreadable_incident(opts):
+    _reset()
+    _row(SHA_A, "converged", age=5000)
+    broken = GitHub(status=500)
+    filed = []
+    with _configured():
+        for minutes in (0, 61, 58, 3, 61, 600):
+            _pass_time(minutes=minutes)
+            filed.append(len(_lag_reports(_sweep(broken))))
+        th.assert_eq(filed, [0, 0, 0, 1, 0, 0], "once, after two hours")
+        _pass_time(minutes=61)
+        world = _sweep(broken)
+        th.assert_eq(_lag_reports(world), [], "the same outage")
+        _pass_time(minutes=61)
+        _sweep(GitHub())
+        for minutes in (61, 121):
+            _pass_time(minutes=minutes)
+            world = _sweep(broken)
+        th.assert_eq(len(_lag_reports(world)), 1, "a new outage after a good read")
+    text = _lag_reports(world)[0].args[0]
+    th.assert_true("http_500" in text and SECRET_BODY not in text, f"got {text}")
+
+
+@th.django_unit_test("a project that never deployed here gets no incident for an unconfigured check")
+def test_unused_deploy_plane_is_quiet(opts):
+    _reset()
+    with _configured(EDGE_DEPLOY_REPOSITORY=None):
+        _sweep()
+        _pass_time(days=3)
+        world = _sweep()
+    th.assert_eq(_lag_reports(world), [], f"got {world.said}")
+
+
+def _status():
+    from mojo.apps.edge.services import deploy_head
+
+    return deploy_head.lag_status()
+
+
+@th.django_unit_test("the lag report says what should run, what each server runs, and when the branch is read next")
+def test_lag_report(opts):
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.manager import JobManager
+
+    _reset()
+    _row(SHA_B, "converged", age=5000)
+    asked = []
+
+    def answer(self, runner, func, data=None, timeout=None, **kwargs):
+        asked.append((runner, func, timeout))
+        return {"status": "success", "result": {
+            "platform_sha": SHA_B, "platform_deployment": "d", "pools": {"x": 1}}}
+
+    with _configured():
+        _sweep()
+        _pass_time(minutes=20)
+        before = [(row.pk, row.modified, row.node_evidence) for row in _rows()], _state()
+        with mock.patch.object(JobManager, "execute_on_runner", answer):
+            said = _status()
+            code, printed, _world_ = _command(GitHub(), "--status")
+        after = [(row.pk, row.modified, row.node_evidence) for row in _rows()], _state()
+    json.dumps(said)
+    th.assert_eq(
+        (said["check"], said["reader"], said["repository"], said["branch"], said["overdue"]),
+        ("hourly", "github_app", "acme/api", "main", False), f"got {said!r}")
+    th.assert_eq((said["head"]["sha"], said["head"]["error"], said["desired"]),
+                 (SHA_A, None, {"sha": SHA_A, "from": "branch"}), f"got {said!r}")
+    th.assert_eq((said["attempt"]["sha"], said["attempt"]["source"],
+                  said["attempt"]["status"], said["serving"]["sha"]),
+                 (SHA_A, "github_reconcile", "requested", SHA_B), f"got {said!r}")
+    th.assert_true(said["attempt"]["changed"], "the last transition is dated")
+    th.assert_eq(said["lag_seconds"] // 60, 20, "counted from the first attempt")
+    th.assert_eq(said["nodes"], [{"runner": "edge-test-engine", "sha": SHA_B,
+                                  "deployment": "d"}], "what each live server runs")
+    th.assert_true(asked and all(item[2] <= 1.0 for item in asked), "servers get a second")
+    th.assert_true(said["next_check"] > _state()["checked_at"], "the next read is dated")
+    th.assert_eq(after, before, "reading the report changes nothing")
+    th.assert_eq((code, printed["lag"]["head"]["sha"]), (0, SHA_A), "--status shows it")
+    deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+
+
+@th.django_unit_test("the lag report still answers when Redis cannot be read or no server is up")
+def test_lag_report_degraded(opts):
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.keys import JobKeys
+
+    _reset()
+    _failed(SHA_A, "node_reported_failed", age=30)
+    client = deploy.get_client()
+    client.rpush(STATE_KEY, "not a string")
+    client.delete(JobKeys().runner_registry("edge"))
+    try:
+        with _configured():
+            said = _status()
+    finally:
+        client.delete(STATE_KEY)
+    th.assert_eq((said["head"]["error"], said["nodes"], said["desired"]["sha"]),
+                 ("coordination_unavailable", [], SHA_A), f"got {said!r}")
+
+
+@th.django_unit_test("the Admin overview and the Assistant both carry the lag report")
+def test_lag_in_overview_and_assistant(opts):
+    from mojo.apps.account.models import User
+    from mojo.apps.assistant.services.tools.cloud import reads
+
+    _reset()
+    for index in range(20):
+        _row(f"{index:02d}" * 20, "converged", age=100 + index)
+    _failed(SHA_A, "node_reported_failed", age=30)
+    root = User(username="lag-root", is_superuser=True, is_active=True)
+    with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+        said = reads._tool_get_platform_overview({"sections": ["deployments"]}, root)
+    data = said["sections"]["deployments"]["data"]
+    lag = data["lag"]
+    th.assert_eq((lag["desired"]["sha"], lag["attempt"]["reason"], lag["node_count"],
+                  lag["nodes"][0]["runner"]),
+                 (SHA_A, "node_reported_failed", 1, "edge-test-engine"), f"got {lag!r}")
+    th.assert_eq(len(data["items"]), 20, "the report does not push attempts out")
