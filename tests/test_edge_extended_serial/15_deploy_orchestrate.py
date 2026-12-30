@@ -1435,3 +1435,321 @@ def test_overlapping_sweeps_report_once(opts):
     th.assert_eq(len(unknown), 1,
                  f"and record one transition to unknown, got {never.transitions!r}")
     PlatformDeployment.objects.filter(pk=never.pk).delete()
+
+
+# ----------------------------------------------------------------------
+# one API server at a time after the canary (maestro #14801)
+# ----------------------------------------------------------------------
+#
+# The released branch used to publish to every remaining runner back to back,
+# and the terminal then published the orchestrator's own update at once: with
+# four API servers, three were out of service together.
+
+API_A = "1111-api-engine"
+API_B = "2222-api-engine"
+SITES_ID = "3333-sites-engine"
+
+
+class FakeFleet:
+    """Nodes that come back only when the orchestrator polls for them.
+
+    ``deploy.touch_status`` is the hook: the orchestrator renews its lease on
+    every poll, just before it sleeps. Each renewal lets the OLDEST node still
+    out report its result, so an orchestrator that publishes without waiting
+    is caught with two API nodes out. The canary is proven by the lease the
+    test arms, so it reports as soon as it is told.
+    """
+
+    def __init__(self, deployment, api_roster, results=None, on_poll=None):
+        from mojo.apps.edge import asyncjobs
+        from mojo.apps.edge.services import deploy
+
+        self.deployment = deployment
+        self.api_roster = set(api_roster)
+        self.results = dict(results or {})
+        self.on_poll = on_poll
+        self.told = []
+        self.out = []
+        self.out_at_publish = []
+        self._publish = asyncjobs._publish_deploy_node
+        self._touch = deploy.touch_status
+
+    def report(self, runner, state):
+        from mojo.apps.edge.services import platform_deploy
+
+        detail = {"phase": "update_script"} if state == "failed" else {}
+        platform_deploy.evidence(
+            self.deployment.pk, runner, state, detail=detail)
+
+    def publish(self, runner_id, *args, **kwargs):
+        job_id = self._publish(runner_id, *args, **kwargs)
+        self.told.append(runner_id)
+        if runner_id == CANARY_ID:
+            self.report(runner_id, "deploying")
+        elif runner_id in self.api_roster:
+            self.out.append(runner_id)
+        self.out_at_publish.append((runner_id, list(self.out)))
+        return job_id
+
+    def touch(self, *args, **kwargs):
+        renewed = self._touch(*args, **kwargs)
+        if self.out:
+            if self.on_poll:
+                self.on_poll(self)
+            else:
+                runner = self.out[0]
+                state = self.results.get(runner, "deploying")
+                if state != "silent":
+                    self.out.pop(0)
+                    self.report(runner, state)
+        return renewed
+
+
+def _run_fleet(opts, deployment, fleet, incidents, **extra):
+    """Drive one orchestrate job against a FakeFleet, canary already proven."""
+    import contextlib
+
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    deploy.set_status(
+        deploy.STATUS_DEPLOYING, SHA_A, deployment_id=deployment.pk)
+    _publish_orchestrate(SHA_A, deployment)
+    with contextlib.ExitStack() as stack:
+        calls = stack.enter_context(th.capture_publishes(_deploy_publish))
+        for patch in _orchestrate_patches(
+                opts, incidents,
+                touch_status=dict(side_effect=fleet.touch), **extra):
+            stack.enter_context(patch)
+        stack.enter_context(mock.patch.object(
+            asyncjobs, "DEPLOY_POLL_INTERVAL", 0))
+        stack.enter_context(mock.patch.object(
+            asyncjobs, "_publish_deploy_node", side_effect=fleet.publish))
+        _drain(opts)
+    deployment.refresh_from_db()
+    return calls
+
+
+def _evidence_states(deployment):
+    return {item["runner"]: item["state"]
+            for item in (deployment.node_evidence or [])}
+
+
+@th.django_unit_test("four API servers: no two are ever out of service together")
+def test_api_fleet_updates_one_at_a_time(opts):
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    for label, roster, expected in (
+            ("API only", api, [CANARY_ID, API_A, API_B, opts.me]),
+            # The other node type sits FIRST in the roster: only the sequence,
+            # not roster order, can put it after the last API node.
+            ("mixed", [SITES_ID] + api,
+             [CANARY_ID, API_A, API_B, SITES_ID, opts.me])):
+        deployment = _arm(SHA_A, roster, api_roster=api)
+        fleet = FakeFleet(deployment, api)
+        incidents = mock.Mock(return_value=mock.Mock(pk=14801))
+        _run_fleet(opts, deployment, fleet, incidents)
+
+        for runner, out in fleet.out_at_publish:
+            th.assert_true(
+                len(out) <= 1,
+                f"{label}: telling {runner} left {len(out)} API servers out "
+                f"together: {out!r}")
+        th.assert_eq(fleet.told, expected,
+                     f"{label}: canary, API servers in roster order, other "
+                     f"nodes, then the orchestrator — got {fleet.told!r}")
+        th.assert_true(not incidents.called,
+                       f"{label}: a clean rollout files no incident, "
+                       f"got {incidents.call_args_list!r}")
+        th.assert_eq(deployment.status, "fleet",
+                     f"{label}: a released fleet awaits verification, "
+                     f"got {deployment.status!r}")
+        th.assert_eq(deploy.get_status(), None,
+                     f"{label}: the terminal must clear the lease")
+
+
+@th.django_unit_test("a failed API server stops the rollout and leaves the rest on the old release")
+def test_failed_api_node_stops_rollout(opts):
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    deployment = _arm(SHA_A, api + [SITES_ID], api_roster=api)
+    fleet = FakeFleet(deployment, api, results={API_A: "failed"})
+    incidents = mock.Mock(return_value=mock.Mock(pk=14801))
+    _run_fleet(opts, deployment, fleet, incidents)
+
+    th.assert_eq(fleet.told, [CANARY_ID, API_A],
+                 f"nobody may be told after {API_A} failed, got {fleet.told!r}")
+    states = _evidence_states(deployment)
+    for runner in (API_B, SITES_ID, opts.me):
+        th.assert_true(runner not in states,
+                       f"{runner} was never told, yet has evidence {states!r}")
+    th.assert_eq(deployment.status, "failed",
+                 f"a halted rollout is a failed attempt, got {deployment.status!r}")
+    last = _last_transition(deployment)
+    th.assert_eq(last["detail"].get("reason"), "fleet_node_failed",
+                 f"the row must say a fleet node stopped it, got {last!r}")
+    diagnosis = last["detail"].get("diagnosis") or {}
+    th.assert_eq(
+        (diagnosis.get("runner"), diagnosis.get("phase"),
+         diagnosis.get("updated"), diagnosis.get("not_dispatched")),
+        (API_A, "update_script", [CANARY_ID], [API_B, opts.me, SITES_ID]),
+        f"the diagnosis must split the fleet by release, got {diagnosis!r}")
+    th.assert_eq(incidents.call_count, 1,
+                 f"exactly one halt incident, got {incidents.call_args_list!r}")
+    message = incidents.call_args.args[0]
+    for runner in (CANARY_ID, API_A, API_B, SITES_ID, opts.me):
+        th.assert_in(runner, message,
+                     f"the incident must account for {runner}, got {message!r}")
+    th.assert_eq(
+        (incidents.call_args.kwargs.get("title"),
+         incidents.call_args.kwargs.get("category"),
+         incidents.call_args.kwargs.get("level")),
+        ("Edge deploy halted", "edge_deploy", 7),
+        f"got {incidents.call_args!r}")
+    th.assert_in("14801", (deployment.links or {}).get("incident_events") or [],
+                 f"the incident must be linked to the row, got {deployment.links!r}")
+    th.assert_eq(deploy.get_status(), None, "the halt must clear the lease")
+
+
+@th.django_unit_test("an API server that never reports stops the rollout, diagnosed from its job")
+def test_silent_api_node_stops_rollout(opts):
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.models import Job
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    deployment = _arm(SHA_A, api, api_roster=api)
+    fleet = FakeFleet(deployment, api, results={API_A: "silent"})
+    node_job = Job.objects.create(
+        id=uuid.uuid4().hex, channel=API_A, func=deploy.DEPLOY_NODE_JOB,
+        payload={"sha": SHA_A}, status="expired", attempt=0)
+    node_job_id = node_job.pk
+    publish = fleet._publish
+
+    def publish_as_expired_job(runner_id, *args, **kwargs):
+        publish(runner_id, *args, **kwargs)
+        return node_job_id
+
+    fleet._publish = publish_as_expired_job
+    incidents = mock.Mock(return_value=mock.Mock(pk=14801))
+    try:
+        _run_fleet(opts, deployment, fleet, incidents,
+                   canary_timeout=dict(return_value=1))
+    finally:
+        node_job.delete()
+
+    th.assert_eq(fleet.told, [CANARY_ID, API_A],
+                 f"a silent API server must stop the rollout, got {fleet.told!r}")
+    last = _last_transition(deployment)
+    th.assert_eq(last["detail"].get("reason"), "fleet_node_failed",
+                 f"got {last!r}")
+    diagnosis = last["detail"].get("diagnosis") or {}
+    th.assert_eq((diagnosis.get("state"), diagnosis.get("node_job")),
+                 ("never_started", node_job_id),
+                 f"the diagnosis must come from the node's own job, got {diagnosis!r}")
+    th.assert_eq(incidents.call_count, 1,
+                 f"exactly one halt incident, got {incidents.call_args_list!r}")
+    th.assert_in("never started", incidents.call_args.args[0],
+                 f"got {incidents.call_args!r}")
+    th.assert_eq(deploy.get_status(), None, "the halt must clear the lease")
+
+
+@th.django_unit_test("a newer deploy taking the lease mid-fleet stops this one quietly")
+def test_mid_fleet_lease_taken_stands_down(opts):
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    deployment = _arm(SHA_A, api, api_roster=api)
+    newer = _successor(opts)
+
+    def taken(fleet):
+        # A reports healthy in the same poll: being back is not enough to
+        # carry on once another deploy drives the fleet.
+        fleet.report(fleet.out.pop(0), "deploying")
+        deploy.set_target(SHA_B, actor="test", deployment_id=newer.pk)
+        deploy.arm_status(SHA_B, force=True, deployment_id=newer.pk)
+
+    fleet = FakeFleet(deployment, api, on_poll=taken)
+    incidents = mock.Mock(return_value=mock.Mock(pk=14801))
+    calls = _run_fleet(opts, deployment, fleet, incidents)
+
+    th.assert_eq(fleet.told, [CANARY_ID, API_A],
+                 f"nobody may be told after the lease moved, got {fleet.told!r}")
+    th.assert_true(not incidents.called,
+                   f"a supersession is not a failure, got {incidents.call_args_list!r}")
+    th.assert_eq(deployment.status, "superseded", f"got {deployment.status!r}")
+    chained = [c for c in calls if c.get("func") == deploy.DEPLOY_ORCHESTRATE_JOB]
+    th.assert_eq(chained, [],
+                 f"the newer deploy already runs; nothing to chain, got {chained!r}")
+    th.assert_eq((deploy.get_status() or {}).get("deployment"), str(newer.pk),
+                 "the newer deploy must keep its lease")
+    deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+
+
+@th.django_unit_test("a lease lost mid-fleet: chained when a newer target exists, reported when none does")
+def test_mid_fleet_lease_lost(opts):
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    for has_newer in (True, False):
+        deployment = _arm(SHA_A, api, api_roster=api)
+        newer = _successor(opts) if has_newer else None
+
+        def lost(fleet):
+            deploy.get_client().delete(deploy.STATUS_KEY)
+            if newer:
+                deploy.set_target(SHA_B, actor="test", deployment_id=newer.pk)
+
+        fleet = FakeFleet(deployment, api, on_poll=lost)
+        incidents = mock.Mock(return_value=mock.Mock(pk=14801))
+        calls = _run_fleet(opts, deployment, fleet, incidents)
+
+        th.assert_eq(fleet.told, [CANARY_ID, API_A],
+                     f"newer={has_newer}: the rollout must stop, got {fleet.told!r}")
+        chained = [c["payload"].get("deployment") for c in calls
+                   if c.get("func") == deploy.DEPLOY_ORCHESTRATE_JOB]
+        last = _last_transition(deployment)
+        if has_newer:
+            th.assert_eq(deployment.status, "superseded", f"got {last!r}")
+            th.assert_eq(chained, [str(newer.pk)],
+                         f"the newer target is started once, got {chained!r}")
+            th.assert_true(not incidents.called,
+                           f"got {incidents.call_args_list!r}")
+        else:
+            th.assert_eq(deployment.status, "failed", f"got {last!r}")
+            th.assert_eq(last["detail"].get("reason"), "lease_expired_mid_fleet",
+                         f"got {last!r}")
+            th.assert_eq((last["detail"].get("diagnosis") or {}).get("waiting_on"),
+                         API_A, f"got {last!r}")
+            th.assert_eq(chained, [], f"nothing to chain, got {chained!r}")
+            message = incidents.call_args.args[0]
+            for runner in (CANARY_ID, API_A, API_B, opts.me):
+                th.assert_in(runner, message,
+                             f"the incident must account for {runner}, got {message!r}")
+        deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+
+
+@th.django_unit_test("a node that failed and cleared the lease is a failed node, not a lost lease")
+def test_mid_fleet_failure_outranks_cleared_lease(opts):
+    from mojo.apps.edge.services import deploy
+
+    api = [CANARY_ID, API_A, API_B, opts.me]
+    deployment = _arm(SHA_A, api, api_roster=api)
+
+    def failed_after_restart(fleet):
+        # platform_deploy._finalize_local_outcome's order: evidence, then lease.
+        fleet.report(fleet.out.pop(0), "failed")
+        deploy.clear_status(deployment.pk)
+
+    fleet = FakeFleet(deployment, api, on_poll=failed_after_restart)
+    incidents = mock.Mock(return_value=mock.Mock(pk=14801))
+    _run_fleet(opts, deployment, fleet, incidents)
+
+    th.assert_eq(fleet.told, [CANARY_ID, API_A], f"got {fleet.told!r}")
+    last = _last_transition(deployment)
+    th.assert_eq(last["detail"].get("reason"), "fleet_node_failed",
+                 f"the node's own failure is the story, got {last!r}")
+    th.assert_eq([c.kwargs.get("title") for c in incidents.call_args_list],
+                 ["Edge deploy halted"],
+                 f"got {incidents.call_args_list!r}")
