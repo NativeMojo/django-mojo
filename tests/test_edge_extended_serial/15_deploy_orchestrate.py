@@ -1785,20 +1785,32 @@ def _node_job(runner, deployment, status="running", age=0, **fields):
         started_at=None if status in ("pending", "expired") else began, **fields)
 
 
-def _finish(job):
+def _finish(job, ago=0):
+    from datetime import timedelta
+
     from django.utils import timezone
 
     type(job).objects.filter(pk=job.pk).update(
-        status="completed", finished_at=timezone.now())
+        status="completed",
+        finished_at=timezone.now() - timedelta(seconds=ago))
 
 
-def _open_node_jobs(runners):
+def _restarting(runners):
+    """Servers with a node job running, or whose engine is about to be killed."""
+    from datetime import timedelta
+
+    from django.db.models import Q
+    from django.utils import timezone
+
+    from mojo.apps.edge import asyncjobs
     from mojo.apps.edge.services import deploy
     from mojo.apps.jobs.models import Job
 
+    killed = timezone.now() - timedelta(seconds=asyncjobs.ENGINE_RECYCLE_WINDOW)
     return sorted(Job.objects.filter(
-        func=deploy.DEPLOY_NODE_JOB, channel__in=list(runners),
-        status="running").values_list("channel", flat=True))
+        Q(status="running") | Q(finished_at__gt=killed),
+        func=deploy.DEPLOY_NODE_JOB,
+        channel__in=list(runners)).values_list("channel", flat=True))
 
 
 def _clear_node_jobs(opts):
@@ -1855,9 +1867,11 @@ def _chained(calls):
 class WaitingFleet(FakeFleet):
     """A fleet whose earlier restart ends after a few polls.
 
+    A few polls later that server's engine has been killed and is back: the
+    job's finish time is moved past the window, so no test sleeps through it.
     Proves the canary itself when told, since the lease this release arms is
-    not pre-set, and records which earlier restarts were still running at
-    every dispatch.
+    not pre-set, and records which servers were still restarting at every
+    dispatch.
     """
 
     def __init__(self, deployment, api_roster, earlier=None, polls=3, **kwargs):
@@ -1865,13 +1879,13 @@ class WaitingFleet(FakeFleet):
         self.earlier = earlier
         self.polls = polls
         self.waited = 0
-        self.running_at_publish = []
+        self.restarting_at_publish = []
 
     def publish(self, runner_id, *args, **kwargs):
         from mojo.apps.edge.services import deploy
 
-        self.running_at_publish.append(
-            (runner_id, _open_node_jobs(self.api_roster)))
+        self.restarting_at_publish.append(
+            (runner_id, _restarting(self.api_roster)))
         job_id = super().publish(runner_id, *args, **kwargs)
         if kwargs.get("migrate"):
             deploy.set_status(deploy.STATUS_DEPLOYING, self.deployment.sha,
@@ -1879,10 +1893,14 @@ class WaitingFleet(FakeFleet):
         return job_id
 
     def touch(self, *args, **kwargs):
+        from mojo.apps.edge import asyncjobs
+
         if self.earlier is not None and not self.told:
             self.waited += 1
-            if self.waited >= self.polls:
+            if self.waited == self.polls:
                 _finish(self.earlier)
+            elif self.waited == self.polls * 2:
+                _finish(self.earlier, ago=asyncjobs.ENGINE_RECYCLE_WINDOW + 1)
         return super().touch(*args, **kwargs)
 
 
@@ -1921,9 +1939,9 @@ def test_next_release_waits_for_a_timed_out_restart(opts):
         second = WaitingFleet(pushed[0], api, earlier=node_job)
         incidents = mock.Mock(return_value=mock.Mock(pk=14802))
         _orchestrate_on(opts, opts.me, chained[0]["payload"], second, incidents)
-        th.assert_eq(second.running_at_publish[0], (CANARY_ID, []),
+        th.assert_eq(second.restarting_at_publish[0], (CANARY_ID, []),
                      f"the next release told a server while {API_A} was still "
-                     f"restarting: {second.running_at_publish!r}")
+                     f"restarting: {second.restarting_at_publish!r}")
         th.assert_eq(second.told, [CANARY_ID, API_A, API_B, opts.me],
                      f"once {API_A}'s job ends the release runs, got {second.told!r}")
         th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
@@ -1993,7 +2011,7 @@ def test_next_release_waits_for_the_previous_orchestrator(opts):
                 # the wait has to move to a server that is not restarting.
                 th.assert_eq(fleet.told, [],
                              f"told a server while {opts.me} was restarting: "
-                             f"{fleet.running_at_publish!r}")
+                             f"{fleet.restarting_at_publish!r}")
                 moved = _chained(calls)
                 th.assert_eq([c["channel"] for c in moved], [CANARY_ID],
                              f"one hand-over to a free API server, got {moved!r}")
@@ -2003,9 +2021,9 @@ def test_next_release_waits_for_the_previous_orchestrator(opts):
                 calls = _orchestrate_on(opts, CANARY_ID, moved[0]["payload"],
                                         fleet, incidents)
                 th.assert_eq(_chained(calls), [], "it is handed over only once")
-            th.assert_eq(fleet.running_at_publish[0][1], [],
+            th.assert_eq(fleet.restarting_at_publish[0][1], [],
                          f"told a server while {opts.me} was restarting: "
-                         f"{fleet.running_at_publish!r}")
+                         f"{fleet.restarting_at_publish!r}")
             th.assert_eq(sorted(fleet.told), sorted(api),
                          f"every server is updated once, got {fleet.told!r}")
             th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
@@ -2256,3 +2274,67 @@ def test_release_ends_while_waiting_for_earlier_restart(opts):
                          f"{event}: got {incidents.call_args_list!r}")
         finally:
             _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a server whose update just ended is not told until its engine has been killed")
+def test_just_restarted_server_is_not_told(opts):
+    from mojo.apps.edge.services import deploy
+
+    # Two API servers, and a push during the previous release's last step: the
+    # server that just restarted is always the next canary.
+    api = [CANARY_ID, opts.me]
+    for runner in (opts.me, CANARY_ID):
+        _clear_node_jobs(opts)
+        try:
+            previous = _arm(SHA_B, api, api_roster=api)
+            deploy.clear_status(previous.pk)
+            node_job = _node_job(CANARY_ID, previous)
+            _finish(node_job)
+            current = _arm(SHA_A, api, api_roster=api)
+            fleet = WaitingFleet(current, api, earlier=node_job)
+            incidents = mock.Mock(return_value=mock.Mock(pk=14813))
+            calls = _orchestrate_on(
+                opts, runner, {"deployment": str(current.pk)}, fleet, incidents)
+            if runner == CANARY_ID:
+                th.assert_eq(fleet.told, [], f"got {fleet.told!r}")
+                moved = _chained(calls)
+                th.assert_eq([c["channel"] for c in moved], [opts.me],
+                             f"the restarting server hands over, got {moved!r}")
+                fleet.waited = 0
+                _orchestrate_on(opts, opts.me, moved[0]["payload"], fleet,
+                                incidents)
+            th.assert_eq(fleet.restarting_at_publish,
+                         [(CANARY_ID, []), (opts.me, [])],
+                         f"picked up by {runner}: a server was told while an "
+                         f"engine was about to be killed")
+            th.assert_true(not incidents.called, f"got {incidents.call_args_list!r}")
+        finally:
+            _clear_node_jobs(opts)
+
+
+@th.django_unit_test("a finished restart is waited out, never unresolved, however long ago it started")
+def test_finished_restart_is_never_unresolved(opts):
+    from mojo.apps.edge.services import deploy
+
+    _clear_node_jobs(opts)
+    api = [CANARY_ID, API_A, opts.me]
+    try:
+        previous = _arm(SHA_B, api, api_roster=api)
+        deploy.clear_status(previous.pk)
+        node_job = _node_job(API_A, previous, age=deploy.SCRIPT_TIMEOUT + 3600)
+        _finish(node_job)
+        current = _arm(SHA_A, api, api_roster=api)
+        fleet = WaitingFleet(current, api, earlier=node_job)
+        incidents = mock.Mock(return_value=mock.Mock(pk=14814))
+        _orchestrate_on(opts, opts.me, {"deployment": str(current.pk)},
+                        fleet, incidents)
+        reasons = [(item.get("detail") or {}).get("reason")
+                   for item in current.transitions]
+        th.assert_true("previous_restart_unresolved" not in reasons
+                       and not incidents.called,
+                       f"got {reasons!r}, {incidents.call_args_list!r}")
+        th.assert_eq(fleet.restarting_at_publish,
+                     [(runner, []) for runner in (CANARY_ID, API_A, opts.me)],
+                     "it is waited out, then everyone is told once")
+    finally:
+        _clear_node_jobs(opts)
