@@ -651,9 +651,9 @@ def _earlier_restarts(deployment_id, api_runners, since):
     still be running. Read from the Job rows, not node evidence, which an Admin
     Verify can overwrite. The one exception is a lost job, see `_lost_jobs`.
 
-    One that expired in the queue without ever starting never runs, and an unfinished one already
-    past its deadline at ``since`` is ignored so that a job nobody will ever
-    close cannot block every later release.
+    One that expired in the queue without ever starting never runs, and an
+    unfinished one already past its deadline at ``since`` is ignored so that a
+    job nobody will ever close cannot block every later release.
     """
     from datetime import timedelta
 
