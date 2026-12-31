@@ -63,6 +63,8 @@ When a request returns `401`, exchange the refresh token for a fresh pair rather
 
 The response carries a new `access_token` and `refresh_token`. The refresh token has its own longer TTL (default 7 days, `JWT_REFRESH_TOKEN_EXPIRY`); once that expires, the user must log in again.
 
+A `503` on a request that carries a token says nothing about the token: the server was too busy to check it. Keep the token, wait `Retry-After` seconds and retry. Do not sign the user out or refresh.
+
 Each sign-in is a session with its own id, the `sid` claim on both tokens; a refresh keeps it. A session signed out with `POST /api/auth/session/revoke` gets `401` on every request and on refresh — send the user to sign in, do not retry. See [Sign out this session on the server](../account/authentication.md#sign-out-this-session-on-the-server).
 
 See [Account Authentication](../account/authentication.md) for the full token lifecycle, storage guidance, and MFA flows.

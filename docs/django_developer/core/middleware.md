@@ -134,6 +134,11 @@ webhook validation key like Coinflow's `Authorization: <key>`) is exposed on
 `request.auth_token` (prefix `"raw"`, `request.auth_token.token` = the value) for a
 downstream/public endpoint to validate; an empty or 3+-part value is ignored.
 
+**A busy database is a 503, not a 500 or a 401.** When the handler fails because
+there is no free database connection, the middleware answers 503 with
+`Retry-After`. Any other exception from a handler still propagates. See
+[A busy database](error_pages.md#a-busy-database-503-with-retry-after).
+
 **Custom bearer handlers** can be registered via settings to support API keys, service tokens, etc.
 
 **`request.user` is never `None`.** When no bearer token resolves, `request.user`

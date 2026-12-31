@@ -13,6 +13,10 @@ These are read while URL/module bootstrap happens, so changes require a process 
   independent pool, so enable this only after sizing every process and proving
   that non-request worker paths return connections. Set `OPTIONS["pool"]` on
   an alias for per-alias control. A database-backed `Setting` row is ignored.
+- `MOJO_DB_BUSY_RETRY_AFTER` — **file-only** seconds a client is asked to wait
+  when the database has no free connection and the request is answered 503.
+  Default `3`, kept between 1 and 60. A database-backed `Setting` row is
+  ignored. See [A busy database](../core/error_pages.md#a-busy-database-503-with-retry-after).
 - `DATABASE_CONN_MAX_AGE` — **file-only** compatibility default for
   `CONN_MAX_AGE` (seconds), default `0`. An explicit per-alias value always
   wins. Native psycopg pooling always uses

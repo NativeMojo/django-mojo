@@ -267,6 +267,9 @@ When a hard limit is exceeded, both rate limiting decorators:
 {"error": "Rate limit exceeded", "code": 429, "status": false}
 ```
 
+A busy database answers in the same shape, as a 503 with `Retry-After`. See
+[A busy database](error_pages.md#a-busy-database-503-with-retry-after).
+
 **Metric + incident event are deduped to first-engagement per bucket identity
 per minute (DM-042)** — ApiKey blocks dedupe by key id; consumer blocks dedupe
 by IP. A client stuck retrying against a live limit no longer

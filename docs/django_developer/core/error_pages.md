@@ -21,7 +21,7 @@ see [Content negotiation](#content-negotiation).
 | 403 | You don't have access to this | `PermissionDeniedException`, `PermissionError` |
 | 404 | That page doesn't exist | Unknown endpoint, unresolved path |
 | 500 | Something went wrong on our end | Any unhandled exception |
-| 503 | Back in a few minutes | Maintenance windows (rendered by the caller) |
+| 503 | Back in a few minutes | A database with no free connection; maintenance windows (rendered by the caller) |
 | root | Nothing is published here yet | A project with no public site at `/` |
 
 The pages are rendered in the framework's own auth identity — the same palette,
@@ -104,6 +104,43 @@ MOJO_APP_STATUS_200_ON_ERROR = True
   curl  -H 'Accept: */*'        →  HTTP 200, {"error": ..., "code": 403, ...}
   browser                       →  HTTP 403, the styled 403 page
 ```
+
+---
+
+## A busy database: 503 with `Retry-After`
+
+When a request fails because the database has no free connection, the framework
+answers 503 instead of 500, so a client can tell "try again" from a fault:
+
+```json
+{"error": "Service is busy, retry shortly", "code": 503, "status": false, "retry_after": 3}
+```
+
+- The wait is also in the `Retry-After` header. It comes from the static setting
+  `MOJO_DB_BUSY_RETRY_AFTER` (default 3 seconds, kept between 1 and 60).
+- A browser gets the 503 page with the same header.
+- It is never folded to 200 by `MOJO_APP_STATUS_200_ON_ERROR`, same as the 429.
+
+It covers the login check in `AuthenticationMiddleware`, the dispatcher's own
+work before the view (throttle and `group` lookup), and any exception that
+leaves a mojo REST view. Django admin, plain Django views and WebSocket sign-in
+are not covered.
+
+**What counts as busy** (`mojo.helpers.db_unavailable.is_database_unavailable`):
+psycopg_pool's `PoolTimeout`, `TooManyRequests` or `PoolClosed`, or a Postgres
+error with SQLSTATE `53300` or `57P03`, anywhere in the exception's cause chain.
+A query timeout, lock timeout, serialization failure, constraint error or a
+refused connection is still a 500.
+
+**In practice this needs the connection pool** (`DATABASE_POOL_OPTIONS`). With a
+pool, a full or unreachable server ends as a `PoolTimeout`. Without one, psycopg
+reports "too many connections" as a refused connection with no SQLSTATE, so the
+request is still a 500.
+
+**No incident is filed**, because that is one more write to a full database.
+Watch the `api_db_unavailable` metric (category `mojo_api`, recorded when
+`API_METRICS` is on) and `error.log`, which gets at most one line a minute per
+process.
 
 ---
 

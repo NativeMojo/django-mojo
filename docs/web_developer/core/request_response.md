@@ -109,6 +109,18 @@ A nested object sent for a related record that does not exist yet on the reverse
 | 403 | Authenticated but permission denied |
 | 404 | Resource not found |
 | 500 | Server error |
+| 503 | The database is busy — wait `Retry-After` seconds, then retry |
+
+**503 means "try again".** Any API call can answer it when the database has no free connection. Wait the number of seconds in the `Retry-After` header (also `retry_after` in the body), then send the request again. It is always a real 503, even on a deployment that folds other errors to HTTP 200.
+
+```json
+{
+  "status": false,
+  "code": 503,
+  "error": "Service is busy, retry shortly",
+  "retry_after": 3
+}
+```
 
 **401 vs 403:** Permission-gated endpoints return **401** for unauthenticated requests and **403** for authenticated requests that lack the required permission. Both include `"is_authenticated": false` or `true` respectively in the error envelope. Clients should redirect to login on 401 and show a "not authorized" message on 403.
 
