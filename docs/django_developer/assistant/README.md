@@ -63,6 +63,14 @@ When the run wrote no text at all, a fixed message per `stop_reason`
 (`max_tokens`, `refusal`, otherwise a generic one) is stored and returned, like
 the max-turns message. `stop_reason` is on the result and in the final log line.
 
+**A tool call cut off at the length limit.** When the last turn stops at
+`max_tokens` inside a `tool_use` block, that call never ran, so it is not
+stored: the final `Message` keeps its text and `tool_calls` stays `null`.
+Anthropic refuses a `tool_use` with no `tool_result` right after it, and older
+versions did store such calls. `_build_conversation_messages` therefore drops
+any `tool_use` that the next row does not answer, and sends that row's text
+once. Answered calls are replayed unchanged.
+
 > **Chat mutations use approval cards, apart from owner-state calls.** Explicit
 > MCP execution consent additionally permits eligible ordinary tools; protected
 > tools retain their cards. See
