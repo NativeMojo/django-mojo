@@ -74,10 +74,7 @@ def test_customer(opts):
 @th.django_unit_test("customer change: while it waits for payment, every page and list has it, and until when")
 def test_unpaid(opts):
     from mojo.apps.billing.models import Subscription
-    from mojo.helpers import dates
-    # It ends with the business's day, so take one whose day is not nearly over.
-    zone = "America/New_York" if dates.utcnow().hour in (13, 14, 15) else "Asia/Tokyo"
-    w, _ = _world(opts, "pr-unpaid", timezone=zone)
+    w, _ = _world(opts, "pr-unpaid")
     basic, pro = _plan(w, "Basic", 9900), _plan(w, "Pro", 14900)
     group = w.group()
     account, row = _started(w, basic, w.account(group, mode="test"))

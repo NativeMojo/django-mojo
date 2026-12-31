@@ -1,15 +1,23 @@
 """A customer's dearer plan is an offer: it starts when its bill is paid.
 
-These use real days, because an offer has hours to be paid in."""
+These use real days, because an offer has hours to be paid in. It is about noon at the
+business, because nobody can pay an offer in the last 30 minutes of its last day."""
 import datetime
 
 from testit import helpers as th
 from tests.test_billing import _helpers as bt
 
 
+def _noon():
+    """A time zone where it is between 12:00 and 13:00 now. The sign in these names is reversed: Etc/GMT-9 is UTC+9."""
+    from mojo.helpers import dates
+    return f"Etc/GMT{dates.utcnow().hour - 12:+d}"
+
+
 def _world(opts, name, **issuer):
     w = bt.World(opts, name, **{
-        "auto_issue_days": 0, "terms_days": 10, "customer_can_change": True, "customer_can_cancel": True, **issuer})
+        "timezone": _noon(), "auto_issue_days": 0, "terms_days": 10, "customer_can_change": True,
+        "customer_can_cancel": True, **issuer})
     return w, w.provider()
 
 
@@ -181,6 +189,21 @@ def test_late(opts):
     bt.assert_books(account)
 
 
+@th.django_unit_test("offer: a payment starts at least 30 minutes before the end, or not at all")
+def test_last_half_hour(opts):
+    from mojo.apps.billing.services import attempts
+    from mojo.helpers import dates
+    w, _ = _world(opts, "po-last")
+    account, row = _started(w, _plan(w, "Basic", 9900))
+    change = _ask(account, {"subscription": row.uuid, "plan": _plan(w, "Pro", 14900).slug})
+    for minutes, ways in ((32, ["card"]), (29, [])):
+        type(change.invoice).objects.filter(pk=change.invoice.pk).update(
+            pay_by=dates.utcnow() + datetime.timedelta(minutes=minutes))
+        bill = bt.fresh(change.invoice)
+        assert attempts.allowed(bill, bill.total_amount) == ways, f"{minutes} minutes before"
+    assert bt.refusal(w.start, bill) is not None and bt.fresh(change).state == "unpaid", "too late, and not over yet"
+
+
 @th.django_unit_test("offer: a change that waits stays until the offer is paid")
 def test_replaces_when_paid(opts):
     from mojo.apps.billing.services import plan_changes
@@ -257,7 +280,7 @@ def test_preview(opts):
 @th.django_unit_test("offer: its tax is worked out before anybody agrees, and in an outage nothing is saved")
 def test_tax(opts):
     from mojo.apps.billing.models import SubscriptionChange
-    w = bt.World(opts, "po-tax", tax="fake", auto_issue_days=0, customer_can_change=True)
+    w = bt.World(opts, "po-tax", tax="fake", timezone=_noon(), auto_issue_days=0, customer_can_change=True)
     basic, pro = _plan(w, "Basic", 10000), _plan(w, "Pro", 20000)
     account, row = _started(w, basic, w.account(mode="test", billing_address={"country": "XB"}))
     asked = {"subscription": row.uuid, "plan": pro.slug}
