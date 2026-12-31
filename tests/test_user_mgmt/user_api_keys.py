@@ -480,6 +480,76 @@ def test_admin_key_guard_cleanup(opts):
 
 
 # ===========================================================================
+# A superuser's per-user key is refused on every shared-validation route
+# ===========================================================================
+
+SHARED_USER = "uak_shared_admin"
+SHARED_EMAIL = "uak_shared_admin@example.com"
+SHARED_ROOT = "/api/account/admin/fleet/shared-validation"
+SHARED_ROUTES = [(method, SHARED_ROOT + tail)
+                 for tail in ("", "/hub", "/recipient") for method in ("get", "post")]
+
+
+def _shared_cleanup():
+    from mojo.apps.account.models import User, UserAPIKey
+    UserAPIKey.objects.filter(user__username=SHARED_USER).delete()
+    User.objects.filter(username=SHARED_USER).delete()
+
+
+def _shared_statuses(opts):
+    """Call each route with an invalid body and the site's own origin, so a
+    caller who gets past the credential guard still changes nothing."""
+    origin = {"Origin": opts.client.host.rstrip("/")}
+    found = {}
+    for method, path in SHARED_ROUTES:
+        if method == "get":
+            resp = opts.client.get(path)
+        else:
+            resp = opts.client.post(path, {"unexpected": "field"}, headers=origin)
+        found[f"{method} {path[len(SHARED_ROOT):] or '/'}"] = resp.status_code
+    return found
+
+
+@th.django_unit_test("user_api_key: a superuser's per-user key is refused on every shared-validation route")
+def test_shared_validation_refuses_per_user_key(opts):
+    from mojo.apps.account.models import User, UserAPIKey
+    from mojo.decorators.limits import clear_rate_limits
+    clear_rate_limits(ip="127.0.0.1")
+    _shared_cleanup()
+    user = User(username=SHARED_USER, email=SHARED_EMAIL)
+    user.is_active = True
+    user.is_superuser = True
+    user.is_email_verified = True
+    user.requires_mfa = False
+    user.save()
+    user.save_password(TEST_PWORD)
+    try:
+        token = UserAPIKey.create_for_user(user, expire_days=1, label="shared validation").token
+        _use_key(opts, token)
+        # The key itself is good: an operator route that admits per-user keys lets it in.
+        admitted = opts.client.get("/api/account/admin/people/permission-bundles", params={"user": user.pk})
+        by_key = _shared_statuses(opts)
+        opts.client.logout()
+
+        opts.client.login(SHARED_USER, TEST_PWORD)
+        assert_true(opts.client.is_authenticated, "superuser login failed")
+        by_session = _shared_statuses(opts)
+        opts.client.logout()
+    finally:
+        opts.client.logout()
+        _shared_cleanup()
+
+    assert_eq(admitted.status_code, 200,
+              f"control: the same key must reach a route that admits it, got "
+              f"{admitted.status_code}: {admitted.response}")
+
+    let_in = {route: status for route, status in by_key.items() if status != 403}
+    assert_eq(let_in, {}, f"a per-user key must be refused on every shared-validation route: {by_key}")
+    refused = {route: status for route, status in by_session.items() if status in (401, 403, 440)}
+    assert_eq(refused, {}, f"control: the signed-in superuser must get past the guard: {by_session}")
+
+
+# ===========================================================================
 # Cleanup
 # ===========================================================================
 

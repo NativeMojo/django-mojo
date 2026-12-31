@@ -857,7 +857,10 @@ username changes, the sign-in hand-off, session revoke, sign-out telemetry,
 OAuth connection writes and OAuth consent approval. An administrator's per-user
 key is also refused on three operator routes that hand out a sign-in or a key
 secret: `account/admin/user/password/reset`, `account/admin/user/password/temporary`
-and `account/admin/apikey/action`. Those need a signed-in
+and `account/admin/apikey/action`. It is refused too on every shared-validation
+route, reads and writes: `account/admin/fleet/shared-validation` and its `/hub`
+and `/recipient`, which choose the hub, enable sharing and issue the recipient
+credential. All of these need a signed-in
 session. Otherwise revoking a leaked key would not end the access: the holder
 could mint a replacement first. These routes carry
 `@md.denies_key_backed_session(deny_user_api_keys=True)`; the other operator routes

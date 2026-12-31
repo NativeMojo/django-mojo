@@ -1005,8 +1005,9 @@ def test_signin_reaches_the_feed(opts):
 # API key may use it. A new guarded route fails here until it is classified.
 # ---------------------------------------------------------------------------
 
-# Routes that change how the caller signs in, and the three operator routes
-# that issue sign-in or key secrets: a per-user key is refused.
+# Routes that change how the caller signs in, and the operator routes that
+# issue or change sign-in, key or shared-validation secrets: a per-user key is
+# refused.
 REFUSES_USER_API_KEYS = {
     "mojo.apps.account.rest.user_api_key.on_user_api_keys",
     "mojo.apps.account.rest.user_api_key.generate_api_key",
@@ -1038,6 +1039,14 @@ REFUSES_USER_API_KEYS = {
     "mojo.apps.account.rest.admin_people.on_admin_user_password_reset",
     "mojo.apps.account.rest.admin_people.on_admin_user_password_temporary",
     "mojo.apps.account.rest.admin_people.on_admin_apikey_action",
+    # The shared-validation topic: chooses the approved hub, enables sharing and
+    # issues the recipient credential. Reads and writes both refuse.
+    "mojo.apps.account.rest.admin_shared_validation.on_shared_validation",
+    "mojo.apps.account.rest.admin_shared_validation.on_shared_validation_mutate",
+    "mojo.apps.account.rest.admin_shared_validation_hub.on_shared_validation_hub",
+    "mojo.apps.account.rest.admin_shared_validation_hub.on_shared_validation_hub_enable",
+    "mojo.apps.account.rest.admin_shared_validation_recipient.on_shared_validation_recipient",
+    "mojo.apps.account.rest.admin_shared_validation_recipient.on_shared_validation_recipient_issue",
 }
 
 # Operator routes, and the assistant approvals documented as open to a
