@@ -5,7 +5,7 @@ from mojo.helpers.settings import settings
 from mojo.helpers import modules as jm
 from mojo.helpers import logit
 from mojo.helpers.request import restricted_identity, is_host_sensitive
-from mojo.helpers import error_pages
+from mojo.helpers import db_unavailable, error_pages
 from mojo.helpers.safe_text import is_too_deep
 import mojo.errors
 from django.urls import path, re_path
@@ -153,6 +153,23 @@ def dispatcher(request, *args, **kwargs):
     """
     key = kwargs.pop('__mojo_rest_root_key__', None)
     view = _route_view(key, request.method)
+    try:
+        refused = _before_view(request, view)
+    except Exception as err:
+        if not db_unavailable.is_database_unavailable(err):
+            raise
+        db_unavailable.note(err)
+        return db_unavailable.response(request)
+    if refused is not None:
+        return refused
+    if view is not None:
+        return dispatch_error_handler(view)(request, *args, **kwargs)
+    return error_pages.error_response(
+        request, {"error": "Endpoint not found", "code": 404}, 404)
+
+
+def _before_view(request, view):
+    """Throttle and resolve ``request.group``. A response means "stop here"."""
     # Global per-identity throttle + traffic accounting (DM-042). Runs BEFORE
     # group resolution so a rejected request never touches the DB beyond the
     # auth SELECT already spent in middleware. Anonymous requests are a no-op.
@@ -188,11 +205,12 @@ def dispatcher(request, *args, **kwargs):
             # TypeError: int() on a non-scalar (client sent a list/dict/null).
             # OverflowError: int() on a JSON float infinity (1e309).
             # This block runs BEFORE dispatch_error_handler wraps the view, so
-            # anything uncaught here escapes as a bare Django 500.
+            # anything uncaught here escapes as a bare Django 500 (the
+            # dispatcher answers only a busy database).
             if getattr(view, "_mojo_handles_invalid_group", False):
                 # The route refuses it inside its own limiter, with no Event.
                 request.invalid_group = True
-                return dispatch_error_handler(view)(request, *args, **kwargs)
+                return None
             if isinstance(err, OverflowError):
                 # Unmarked routes keep their existing behaviour for now.
                 raise
@@ -232,10 +250,7 @@ def dispatcher(request, *args, **kwargs):
                     return JsonResponse({"error": "Group not accessible with this API key", "code": 403}, status=403)
                 request.group = grp
                 grp.touch()
-    if view is not None:
-        return dispatch_error_handler(view)(request, *args, **kwargs)
-    return error_pages.error_response(
-        request, {"error": "Endpoint not found", "code": 404}, 404)
+    return None
 
 
 def dispatch_error_handler(func):
@@ -346,6 +361,10 @@ def dispatch_error_handler(func):
             return error_pages.error_response(
                 request, {"error": str(err), "code": 400, "status": False  }, 400)
         except Exception as err:
+            if db_unavailable.is_database_unavailable(err):
+                # No incident: it is one more write to a full database.
+                db_unavailable.note(err)
+                return db_unavailable.response(request)
             if _api_metrics_enabled():
                 metrics.record("api_errors", category="mojo_api", min_granularity=_api_metrics_granularity())
             # logger.exception(f"Unhandled REST Exception: {request.path}")

@@ -7,7 +7,7 @@ from mojo.apps.account.models.api_key import ApiKey
 from mojo.helpers.settings import settings
 from mojo.helpers import modules
 from objict import objict
-from mojo.helpers import logit
+from mojo.helpers import db_unavailable, logit
 from mojo.db import use_primary
 
 AUTH_BEARER_HANDLER_PATHS = settings.get_static("AUTH_BEARER_HANDLERS", {})
@@ -53,8 +53,14 @@ class AuthenticationMiddleware(MiddlewareMixin):
         request.auth_token = objict(prefix=prefix, token=token)
 
         # decode data to find the instance
-        with use_primary():
-            instance, error = handler(token, request)
+        try:
+            with use_primary():
+                instance, error = handler(token, request)
+        except Exception as err:
+            if not db_unavailable.is_database_unavailable(err):
+                raise
+            db_unavailable.note(err)
+            return db_unavailable.response(request)
         if error is not None:
             response = JsonResponse({'error': error}, status=401)
             # A bad bearer never reaches a view, so this is the ONLY place a
