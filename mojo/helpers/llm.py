@@ -524,6 +524,40 @@ def stream(messages, system=None, tools=None, model=None, max_tokens=4096, *,
     return LLMStream(guarded)
 
 
+_THINKING_TYPES = ("thinking", "redacted_thinking")
+
+
+def reply_content_for_request(content, keep_thinking=True):
+    """Return a model reply's content blocks in a form Anthropic accepts back.
+
+    The reply is sent back on the next turn of the tool loop, and stored
+    tool calls are replayed from history. Anthropic refuses a request whose
+    text block is empty or whitespace-only (``text content blocks must
+    contain non-whitespace text``), and the SDK's ``model_dump`` adds
+    ``None`` fields such as ``citations`` and ``caller`` that are not part
+    of the request format. Drop both; every other block passes unchanged.
+
+    With ``keep_thinking=False`` thinking blocks are dropped too. Anthropic
+    signs a thinking block against the system prompt, the tools and every
+    earlier message, so a block replayed from stored history can be
+    refused (``provider_rejected``).
+    """
+    cleaned = []
+    for block in content or []:
+        if not isinstance(block, dict):
+            cleaned.append(block)
+            continue
+        kind = block.get("type")
+        if kind == "text" and not (block.get("text") or "").strip():
+            continue
+        if not keep_thinking and kind in _THINKING_TYPES:
+            continue
+        if kind in ("text", "tool_use"):
+            block = {k: v for k, v in block.items() if v is not None}
+        cleaned.append(block)
+    return cleaned
+
+
 def _warn_zero_cache(result, resolved_model, cache_enabled):
     global _zero_cache_warned
     if cache_enabled and not _zero_cache_warned:

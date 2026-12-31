@@ -1527,7 +1527,10 @@ def _run_agent_loop(messages, system_prompt, max_iterations=15, tools=None,
         stop_reason = result.get("stop_reason")
 
         # Add assistant response to messages
-        messages.append({"role": "assistant", "content": result["content"]})
+        messages.append({
+            "role": "assistant",
+            "content": llm.reply_content_for_request(result["content"]),
+        })
 
         if stop_reason != "tool_use":
             # Agent is done
