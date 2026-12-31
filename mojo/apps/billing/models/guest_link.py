@@ -19,7 +19,8 @@ class GuestLink(models.Model):
     revoked_at = models.DateTimeField(null=True, blank=True)
     user = models.ForeignKey("account.User", null=True, blank=True,
                              on_delete=models.SET_NULL, related_name="+")
-    actor = models.JSONField(blank=True, default=dict)
+    # A server that is not updated yet makes links without it.
+    actor = models.JSONField(blank=True, default=dict, db_default={})
 
     def __str__(self):
         return f"GuestLink({self.pk})"

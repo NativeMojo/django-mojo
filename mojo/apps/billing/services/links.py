@@ -111,7 +111,7 @@ def create(invoice, key=None, expected_revision=None, request=None, page=None):
     row = Invoice.objects.select_related("issuer").get(pk=invoice.pk)
     if event is None:
         ledger.check(row, expected_revision)
-    link, url = make(row, page=page)
+    link, url = make(row, page=page, request=request)
     if event is None:
         ledger.finish(account, "link.created", fingerprint, key, request, invoice=row, link=link.pk)
     return link, url

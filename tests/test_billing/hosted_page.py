@@ -75,7 +75,8 @@ def test_refresh(opts):
             ("opened", _press(opts), [False]),
             ("opened while a transfer is awaited", _press(opts, payment=waiting), [False, True]),
             ("the bill changed when Pay was pressed", _press_pay(opts, 409, "record_changed"), [False, True])):
-        assert shown["read"] == [{"refresh": refresh} for refresh in expected], f"{name}: {shown['read']}"
+        assert shown["read"] == [{"refresh": True} if refresh else {} for refresh in expected], \
+            f"{name}: {shown['read']}"
 
 
 @th.django_unit_test("pay page: the way back stays, also when the link stops working")

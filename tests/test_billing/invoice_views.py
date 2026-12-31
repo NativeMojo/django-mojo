@@ -10,7 +10,8 @@ BROWSER = "Mozilla/5.0 (Test) Billing/1.0"
 IP = "203.0.113.9"
 # Longer than the column, so the database refuses it.
 BAD_IP = "fe80::1%" + "a" * 60
-SHOWN = {"id", "created", "invoice_id", "way", "user_id", "recipient", "ip", "user_agent", "actor_name"}
+SHOWN = {"id", "created", "invoice_id", "way", "user_id", "recipient", "ip", "user_agent", "actor_name",
+         "actor"}
 
 
 def _from(caller, ip=IP):
@@ -70,10 +71,24 @@ def test_four_ways(opts):
         ("print", person.display_name, person.pk, ""), ("print", None, None, ""),
         ("staff", clerk.display_name, clerk.pk, ""), ("staff", key, None, "")], f"{rows}"
     assert key.startswith("API key "), f"a key is named as in the history: {key}"
+    assert rows[1]["actor"] == {} and rows[-1]["actor"]["api_key_id"], f"and how they signed in: {rows}"
     for row in rows:
         assert set(row) == SHOWN, f"only these: {set(row) ^ SHOWN}"
         assert (row["ip"], row["user_agent"], row["invoice_id"]) == (IP, BROWSER, bill.pk), f"{row}"
         assert row["created"], "and when"
+
+
+@th.django_unit_test("invoice views: a key that is linked to a person can be told from that person")
+def test_linked_key(opts):
+    w = bt.World(opts, "view-key")
+    group = w.group()
+    bill, person = w.issued(w.account(group)), w.member(group, "view_billing")
+    for caller in (w.signed_in(person), w.key(group, "view_billing", user=person)):
+        assert caller.get(f"invoice/{bill.pk}").status_code == 200, "both see it"
+    key, session = w.staff("view_billing").get("invoice_view", invoice=bill.pk).json["data"]
+    assert key["actor_name"] == session["actor_name"] == person.display_name, f"named alike: {key} {session}"
+    assert key["actor"].get("api_key_id") and not session["actor"].get("api_key_id"), \
+        f"but only one of them was a key: {key} {session}"
 
 
 @th.django_unit_test("invoice views: every look is a row, unless an open page only reads it again")
@@ -102,7 +117,12 @@ def test_every_look(opts):
             assert len(_views(bill)) == count, f"{who} {said}: {len(_views(bill))} rows, not {count}"
     see.get(f"my/invoice/{other.uuid}", refresh=1)
     assert len(_views(other)) == 1, "another invoice is another look"
-    InvoiceView.objects.filter(invoice=bill).update(created=dates.utcnow() - datetime.timedelta(hours=25))
+    seen = InvoiceView.objects.filter(invoice=bill)
+    seen.update(created=dates.utcnow() - datetime.timedelta(hours=23))
+    for who, look in looks.items():
+        look(refresh=True)
+        assert len(_views(bill)) == count, f"{who}: a page that stays open all day is one look"
+    seen.update(created=dates.utcnow() - datetime.timedelta(hours=25))
     for who, look in looks.items():
         look(refresh=True)
         count += 1
@@ -197,7 +217,8 @@ def test_own_page(opts):
         f"{[view.__dict__ for view in _views(bill)]}"
     views.record(bill, objict(_asks(person), user_agent="x" * 5000))
     assert len(_views(bill)[-1].user_agent) == 500, "a long browser text is cut, not lost"
-    link, _ = links.make(bill, page=bt.PAGE, request=_asks(person))
+    link, _ = links.create(bill, page=bt.PAGE, request=_asks(person))
+    assert link.user_id == person.pk, f"the link says who made it: {link.__dict__}"
     views.record(bill, _asks(None), link=link)
     view = _views(bill)[-1]
     assert (view.way, view.user_id, view.done_by()) == ("link", None, None), \

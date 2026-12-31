@@ -198,7 +198,7 @@ An unknown field is refused.
 
 1. If `redirect_url` is set, send the customer there. They type their card or bank details on the provider's page. If it is `null` and `form` is too, there is nothing for them to do on a page.
 2. Keep `payment.uuid`. Coming back to `return_url` proves nothing, so ask `my/payment/<uuid>` until `status` is no longer `waiting`.
-3. Read the invoice again.
+3. Read the invoice again, with `refresh=1` if your page stayed open.
 
 `my/payment` returns the same fields as `payment` above. It asks the provider at most once every 3 seconds, and otherwise answers what is stored. Its `uuid` is not the `uuid` of a payment on the invoice.
 
@@ -236,7 +236,7 @@ The business sets this up first: [its public key, https, the page's content poli
 <button id="pay-close" hidden>Close</button>
 ```
 
-`call` is your own function that sends the request with the customer's login and returns the JSON, also of a refusal. `done` shows the result and reads the invoice again.
+`call` is your own function that sends the request with the customer's login and returns the JSON, also of a refusal. `done` shows the result and reads the invoice again with `refresh=1`.
 
 ```javascript
 const at = id => document.getElementById(id);
@@ -356,7 +356,7 @@ GET /api/billing/my/transfer/<invoice uuid>
 ```
 
 - Show all five. A bank asks for the `account_holder`, and the `reference` is how the money finds this invoice. One that the provider does not say is empty.
-- `data` is `null` when the provider has only its own page, or when the money arrived a moment ago. Read the invoice again, and show the link if it still has a `transfer`.
+- `data` is `null` when the provider has only its own page, or when the money arrived a moment ago. Read the invoice again with `refresh=1`, and show the link if it still has a `transfer`.
 - 409 `wrong_state`: the invoice waits for no transfer. 503 `provider_unavailable`: show the link, or try again.
 - Only somebody who may pay the invoice gets them. Billing asks the provider each time and stores nothing, so they are in no other answer, list or export. Do not store or log them either.
 - Staff who can read the invoice use `GET /api/billing/transfer/<invoice id>`, with the same answer. A [pay link](#pay-by-link) gives only the link.
@@ -1310,6 +1310,7 @@ GET /api/billing/invoice_view?invoice=812
 | `way` | `customer`: signed in. `link`: with a link from an email, or one that was passed on. `print`: the page to print from. `staff`: on the staff side, by a person or an integration. |
 | `actor_name` | Who: the person's name, `API key <id>`, or the address the link was emailed to. On `print` it is whoever asked for the page. `null` when nobody knows, such as a link that was passed on by hand, or when the person was erased. Not a filter. |
 | `user_id` | The person, or `null`. As a filter it is `user`. |
+| `actor` | How they signed in, as on an [event](#events). A key that is linked to a person shows that person's name, and `api_key_id` here says that it was the key. Empty on a `link`. Not a filter. |
 | `recipient` | The address the link was emailed to, or empty. Whoever got the email may have forwarded it. |
 | `ip`, `user_agent` | Where from, and the text the browser sends about itself. `ip` can be `null`. |
 | `invoice_id` | As a filter it is `invoice` |

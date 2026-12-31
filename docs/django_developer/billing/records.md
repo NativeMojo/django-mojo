@@ -410,7 +410,7 @@ The money is off the payment in every status but `failed`.
 - Every look is a row of its own. Nothing is counted together or changed later.
 - `actor` says how the caller signed in, as on an event. It is empty on a `link`, because nobody signs in to one.
 - `recipient` is the address the link was emailed to, so a forwarded email still shows the first one. It is empty on a link that someone passed on by hand.
-- Staff see `actor_name`: the person, `API key <id>`, or else the `recipient`. It is empty when nobody knows.
+- Staff see `actor_name`: the person, `API key <id>`, or else the `recipient`. It is empty when nobody knows. A key that is linked to a person shows that person, and the key is in `actor`.
 - `user_agent` is the text the browser sends about itself, up to 500 characters. `link` is never returned or searchable.
 
 **Notice**, one email about one event to one address: `event`, `account`, `invoice`, `recipient`, `sent_at`. Unique on event and recipient. Written before the [email](calls.md#customer-emails) goes out, and only by billing.

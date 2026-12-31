@@ -42,7 +42,8 @@ class InvoiceView(models.Model, MojoModel):
                           "user_agent"]
         GRAPHS = {
             "default": {
-                "fields": ["id", "created", "invoice_id", "way", "user_id", "recipient", "ip", "user_agent"],
+                "fields": ["id", "created", "invoice_id", "way", "user_id", "actor", "recipient", "ip",
+                           "user_agent"],
                 "extra": [("done_by", "actor_name")]},
         }
 
