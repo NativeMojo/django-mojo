@@ -1073,6 +1073,7 @@ def test_dead_request_is_started(opts):
                     th.assert_eq(_started(world), [] if leased else [str(row.pk)],
                                  f"{what}: after five minutes, got {said}")
                     if leased:
+                        th.assert_true("recovered=none" in said, f"{what}: left alone, got {said}")
                         _outage(minutes=11)
                         said = cronjobs.reconcile_platform_deployments()
                         th.assert_eq(_started(world), [str(row.pk)],
@@ -1354,8 +1355,11 @@ def test_recovery_publish_fails(opts):
 @th.django_unit_test("the wait before a retry is the database's time, whatever the servers' clocks say")
 def test_retry_wait_ignores_server_clocks(opts):
     from django.utils import timezone
+    from mojo.apps.edge.services import deploy, platform_deploy
 
     real = timezone.now
+    # A server with a wrong clock would not see the test's runner as alive.
+    roster = mock.patch.object(platform_deploy, "edge_roster", return_value=(["one"], ["one"]))
 
     def clock(offset):
         return mock.patch.object(timezone, "now", lambda: real() + offset)
@@ -1372,21 +1376,23 @@ def test_retry_wait_ignores_server_clocks(opts):
                     if how == "roster":
                         _push_without_roster(SHA_A, "a")
                     else:
-                        from mojo.apps.edge.services import deploy
                         try:
-                            with _world(GitHub(), publish_error=ConnectionError("down")):
+                            with roster, _world(
+                                    GitHub(), publish_error=ConnectionError("down")):
                                 _push(SHA_A, "a")
                         except deploy.DeploymentCoordinationError:
                             pass
+                failure = platform_deploy.failure_reason(_rows()[0])
+                th.assert_eq(failure, "roster_unavailable" if how == "roster"
+                             else "orchestrator_publish_failed", f"{what}: how it failed")
                 _pass_time(minutes=4)
                 with clock(checking):
                     early = _sweep()
                 th.assert_eq(len(_rows()), 1, f"{what}: not after 4 minutes, got {early.said}")
                 _pass_time(minutes=2)
-                with clock(checking):
+                with clock(checking), roster:
                     due = _sweep()
-                # Whether it then starts is the roster's to say, on the server's clock.
-                th.assert_eq(len(_rows()), 2, f"{what}: after 6 minutes, got {due.said}")
+                th.assert_eq(len(_started(due)), 1, f"{what}: after 6 minutes, got {due.said}")
 
 
 @th.django_unit_test("the branch check cannot stop the stale sweep")
