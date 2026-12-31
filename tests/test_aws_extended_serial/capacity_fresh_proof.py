@@ -73,9 +73,13 @@ def _drop_connection():
     other = connection.copy()
     try:
         with other.cursor() as cursor:
-            cursor.execute("SELECT pg_terminate_backend(%s)", [pid])
+            # The timeout (ms) waits for the exit. Without one, true only means
+            # the signal was sent.
+            cursor.execute("SELECT pg_terminate_backend(%s, 5000)", [pid])
+            ended = cursor.fetchone()[0]
     finally:
         other.close()
+    assert ended is True, f"database session {pid} did not end within 5 seconds"
 
 
 def _add(job_status, job_runner=CLONE_RUNNER, job_operation=None,

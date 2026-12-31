@@ -260,9 +260,12 @@ also requires the deploy job it published (`detail.deploy_job`) to be completed
 by this runner for this operation. That is a database row, which no image can
 carry.
 
-A database connection dropped while the node boots or deploys is reopened, and
-the add goes on. An outage that lasts past the deploy wait's deadline still ends
-as `proof_timeout`.
+With the framework's default database settings, a connection dropped while the
+node boots or deploys is reopened and the add goes on. A project that sets a
+longer `CONN_MAX_AGE` must keep `CONN_HEALTH_CHECKS` on, or a drop during the
+boot wait still fails the add. So does a database that is down when the boot
+wait ends, because that read is not retried; an outage that lasts past the
+deploy wait's deadline ends as `proof_timeout`.
 
 The node runs the image's framework until its deploy finishes. An image
 captured before this check existed cannot complete the job, so an add that
