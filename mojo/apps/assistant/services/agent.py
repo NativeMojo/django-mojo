@@ -1693,6 +1693,8 @@ def run_assistant(
                     stored_blocks = (stored_blocks or []) + [context_block]
                     blocks = (blocks or []) + [context_block]
 
+                # A tool call in this turn was cut off (max_tokens) and never
+                # ran. Storing it would leave it unanswered in history.
                 Message.objects.create(
                     conversation=conversation,
                     role="assistant",
@@ -1700,9 +1702,6 @@ def run_assistant(
                     blocks=stored_blocks or None,
                     duration_ms=duration_ms,
                     usage=usage_totals or None,
-                    tool_calls=result["content"] if any(
-                        b.get("type") == "tool_use" for b in result["content"]
-                    ) else None,
                 )
                 logger.info(
                     f"assistant done conv={conversation.pk} stop_reason={stop_reason} "
