@@ -6,7 +6,7 @@ from mojo.apps.billing.models import (
     BillingAccount, Invoice, PaymentAttempt, PaymentMethod, Subscription, SubscriptionChange)
 from mojo.apps.billing.services import (
     attempts, autopay, inputs, keys, methods, payments, plan_changes, plans, providers,
-    subscriptions, taxes)
+    subscriptions, taxes, views)
 from mojo.apps.billing.services.customer import (
     CHANGE, PAY, VIEW, accounts, chosen, find, invoices, overview)
 from .bill_lines import paging, texts
@@ -79,7 +79,10 @@ def on_my_invoices(request):
 @md.requires_auth()
 @billing_errors
 def on_my_invoice(request, uuid):
-    return find(invoices(request, VIEW), uuid).to_dict("customer_detail")
+    row = find(invoices(request, VIEW), uuid)
+    data = row.to_dict("customer_detail")
+    views.record(row, request, refresh=request.DATA.get_typed("refresh", False, bool))
+    return data
 
 
 @md.POST('my/pay/<str:uuid>')

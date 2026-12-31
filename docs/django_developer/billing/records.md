@@ -7,7 +7,7 @@
 - Every record except `NumberSequence` has `id`, `created` and `modified`. Accounts, subscriptions, invoices, credit notes, payments, refunds, disputes, payouts, events, providers, attempts and saved methods also have a random `uuid`. Staff endpoints use `id`. Customers, guests and providers only ever see the `uuid`.
 - `mode` is `test` or `live`. Test and live rows never mix in one account, invoice, payment or number sequence.
 - Issuers, accounts, plans, subscriptions, invoices, payments, discounts, waiting charges, shipping options, tax exemptions, approval requests, refunds, credits with a refund, disputes, providers, attempts and accounting connections have a `revision`. It goes up on every change. A write that sends an old revision is refused. Creating or issuing an invoice does not change the account's revision, so it does not get in the way of someone recording a payment.
-- Foreign keys use `PROTECT`, and nothing is ever deleted except a line taken off a draft. Only links to the person who acted do not protect: `BillingEvent.user`, `AutopayConsent.user`, and `requested_by` and `decided_by` on an approval request. Deleting that person empties them. The stored `actor` still holds the id, for a consent the one on its event. A group or user that has a billing account cannot be deleted either.
+- Foreign keys use `PROTECT`, and nothing is ever deleted except a line taken off a draft. Only links to the person who acted do not protect: `BillingEvent.user`, `InvoiceView.user`, `GuestLink.user`, `AutopayConsent.user`, and `requested_by` and `decided_by` on an approval request. Deleting that person empties them. The stored `actor` still holds the id, for a consent the one on its event. A group or user that has a billing account cannot be deleted either.
 - Provider keys use `MojoSecrets`, and no card or bank number is ever stored.
 - A unique rule over a field that can be empty uses a partial constraint or `nulls_distinct=False`, because PostgreSQL otherwise allows duplicates.
 
@@ -399,10 +399,19 @@ The money is off the payment in every status but `failed`.
 - `sent_at` is when every handler finished: the project's own, and billing's [email](calls.md#customer-emails) when it is on. It is set at once when nobody listens for that kind.
 - [Events for projects](calls.md#events-for-projects) lists every kind.
 
-**GuestLink**, a [pay link](calls.md#pay-links-and-printed-bills) to one invoice: `invoice`, `recipient`, `token_hash`, `can_pay`, `expires_at`, `revoked_at`. No REST access.
+**GuestLink**, a [pay link](calls.md#pay-links-and-printed-bills) to one invoice: `invoice`, `recipient`, `token_hash`, `can_pay`, `expires_at`, `revoked_at`, `user`, `actor`. No REST access.
 
 - `recipient` is the address the link was sent to, and empty when someone passed it on by hand.
 - `can_pay` is off on a link that is only for printing.
+- `user` and `actor` are who asked for it, when the call was told. The view of a printed page takes its name from them.
+
+**InvoiceView**, one time that someone [opened an invoice](calls.md#who-opened-an-invoice): `invoice`, `way` (`customer`, `link`, `print`, `staff`), `user`, `actor`, `link`, `recipient`, `ip`, `user_agent`. `created` is when. It is not an event: a `BillingEvent` is about a change.
+
+- Every look is a row of its own. Nothing is counted together or changed later.
+- `actor` says how the caller signed in, as on an event. It is empty on a `link`, because nobody signs in to one.
+- `recipient` is the address the link was emailed to, so a forwarded email still shows the first one. It is empty on a link that someone passed on by hand.
+- Staff see `actor_name`: the person, `API key <id>`, or else the `recipient`. It is empty when nobody knows.
+- `user_agent` is the text the browser sends about itself, up to 500 characters. `link` is never returned or searchable.
 
 **Notice**, one email about one event to one address: `event`, `account`, `invoice`, `recipient`, `sent_at`. Unique on event and recipient. Written before the [email](calls.md#customer-emails) goes out, and only by billing.
 

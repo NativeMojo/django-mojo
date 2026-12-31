@@ -12,6 +12,7 @@ from mojo.apps.account.utils import webapp_url
 from mojo.helpers import dates
 from mojo.helpers.crypto.hash import hash_to_hex
 from mojo.helpers.request import API_ROOT
+from mojo.models.rest import _resolve_stamp_actor
 from mojo.apps.billing.errors import BillingError
 from mojo.apps.billing.models import GuestLink, Invoice, PaymentAttempt
 from mojo.apps.billing.models.payment_attempt import GUEST
@@ -31,11 +32,12 @@ def own_page():
     return f"{base}{API_ROOT}/billing/pay" if base else ""
 
 
-def make(invoice, recipient="", can_pay=True, minutes=None, page=None):
+def make(invoice, recipient="", can_pay=True, minutes=None, page=None, request=None):
     """A new link and its address. The token is in this answer and nowhere else.
 
     `recipient` is the address it is emailed to. Without `minutes` it lasts 30 days
-    from now, or from the due date when that is later."""
+    from now, or from the due date when that is later. `request` is who asked for a link
+    to print, so that staff see who opened the page."""
     ledger.check(invoice, None, "issued")
     page = page or own_page()
     if not page:
@@ -49,7 +51,8 @@ def make(invoice, recipient="", can_pay=True, minutes=None, page=None):
     token = secrets.token_urlsafe(32)
     link = GuestLink.objects.create(
         invoice=invoice, recipient=recipient, can_pay=can_pay, token_hash=hash_to_hex(token),
-        expires_at=dates.utcnow() + lasts)
+        expires_at=dates.utcnow() + lasts, user=_resolve_stamp_actor(request),
+        actor=ledger.actor_of(request))
     return link, f"{page}#{token}"
 
 

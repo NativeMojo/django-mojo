@@ -13,7 +13,7 @@ const page = require("node:fs").readFileSync(0, "utf8");
 const script = page.match(/<script nonce="[^"]*">([\s\S]*?)<\/script>/)[1];
 const {press, reply, payment, bill: more, gone, lines = [], lost = 0} = JSON.parse(process.argv[2]);
 
-const found = {}, sent = [], went = [], asked = [], heard = {};
+const found = {}, sent = [], went = [], asked = [], read = [], heard = {};
 let link = null, focus = null, missed = 0;
 const paper = {getAttribute: () => "Invoice 1", style: {getPropertyValue: () => ""}};
 const PATHS = '{"invoice": "invoice", "pay": "pay", "payment": "payment", "lines": "lines"}';
@@ -67,6 +67,7 @@ vm.runInNewContext(script, {
     const {token, ...values} = JSON.parse(body);
     if (path === "pay") sent.push(JSON.parse(body));
     if (path === "lines") asked.push(values);
+    if (path === "invoice") read.push(values);
     if (path === "pay" || (gone && pressed)) return answer(...reply);
     if (path === "invoice") return answer(200, {status: true, data: bill});
     if (path === "lines") return listed(values);
@@ -97,7 +98,7 @@ vm.runInNewContext(script, {
     range: at("turn").hidden ? "" : seen("range"),
     buttons: at("turn").hidden ? [] : ["previous", "next"].filter((id) => !at(id).disabled)};
   const result = JSON.stringify({
-    says: seen("say"), link, sent, went, list, asked, focus,
+    says: seen("say"), link, sent, went, list, asked, read, focus,
     buttons: ["pay", "transfer"].filter((id) => !at(id).hidden).map((id) => id + (at(id).disabled ? " off" : "")),
     back: back ? [at("back").href, at("back_label").textContent] : null});
   process.stdout.write(result, () => process.exit());     // a download leaves a timer

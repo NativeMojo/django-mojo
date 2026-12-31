@@ -29,6 +29,7 @@ from .credit_refund import CreditRefund
 from .approval import ApprovalRequest
 from .event import BillingEvent
 from .guest_link import GuestLink
+from .invoice_view import InvoiceView
 from .notice import Notice
 from .accounting_connection import AccountingConnection
 from .accounting_link import AccountingLink

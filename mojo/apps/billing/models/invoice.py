@@ -354,6 +354,15 @@ class Invoice(Revisioned, MojoModel):
         queryset = cls.objects.all() if queryset is None else queryset
         return super().on_rest_list(request, queryset.select_related("account"))
 
+    @classmethod
+    def on_rest_handle_get(cls, request, instance):
+        """One invoice, opened by staff. A list, an edit and an action do not come here."""
+        from mojo.apps.billing.services import views
+        answer = super().on_rest_handle_get(request, instance)
+        views.record(instance, request, way="staff",
+                     refresh=request.DATA.get_typed("refresh", False, bool))
+        return answer
+
     def on_rest_pre_save(self, changed_fields, created):
         if changed_fields and self.state != "draft":
             raise BillingError("wrong_state", "An issued invoice cannot be edited")

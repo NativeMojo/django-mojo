@@ -184,7 +184,8 @@ main{max-width:none;padding:0}
 
   async function load(text) {
     try {
-      bill = await post(paths.invoice);
+      // Once it is open, this page reads the bill again by itself. That is no new view.
+      bill = await post(paths.invoice, {refresh: Boolean(bill)});
     } catch (problem) {
       // The way back stays, once this page knows it.
       for (const id of ["views", "print", "pay", "transfer"]) at(id).hidden = true;

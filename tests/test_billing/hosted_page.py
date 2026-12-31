@@ -68,6 +68,16 @@ def test_in_progress(opts):
         f"the button came back without a word: {shown}"
 
 
+@th.django_unit_test("pay page: reading the bill again by itself is said, so it is no new view")
+def test_refresh(opts):
+    waiting = {"status": "awaiting_transfer", "transfer": {"url": "https://pay.example.com", "missing_text": "$1.00"}}
+    for name, shown, expected in (
+            ("opened", _press(opts), [False]),
+            ("opened while a transfer is awaited", _press(opts, payment=waiting), [False, True]),
+            ("the bill changed when Pay was pressed", _press_pay(opts, 409, "record_changed"), [False, True])):
+        assert shown["read"] == [{"refresh": refresh} for refresh in expected], f"{name}: {shown['read']}"
+
+
 @th.django_unit_test("pay page: the way back stays, also when the link stops working")
 def test_back(opts):
     back = {"url": "https://shop.example.com/?group=1#/orders/27", "label": "Back to <Shop>"}

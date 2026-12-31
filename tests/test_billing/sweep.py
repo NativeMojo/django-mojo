@@ -58,6 +58,7 @@ PERMS = {   # who may read, who may write, and who may create when that differs
     "ApprovalRequest": (MONEY | {"approve_money"}, {"approve_money"}),
     "BillingEvent": (OFFICE, {"manage_billing"}),
     "Notice": (OFFICE, {"manage_billing"}),
+    "InvoiceView": (OFFICE, {"manage_billing"}),
     "AccountingConnection": (SETUP, {"configure_billing"}),
     "AccountingLink": (OFFICE, {"manage_billing"}),
     "TaxExemption": (OFFICE, {"manage_billing"}),
@@ -148,7 +149,7 @@ def test_list_queries(opts):
     from django.test import Client
     from django.test.utils import CaptureQueriesContext
     from mojo.apps.billing.models import (
-        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, CreditRefund, Dispute, Notice,
+        AccountingLink, ApprovalRequest, BillingEvent, BillingProvider, CreditRefund, Dispute, InvoiceView, Notice,
         PaymentAttempt, PaymentMethod, Payout, PayoutItem, ProviderEvent, Refund, ShippingOption, TaxExemption, TaxRecord)
     from mojo.apps.billing.services import credits, discounts, pending, plan_changes
     from mojo.helpers import dates
@@ -172,6 +173,7 @@ def test_list_queries(opts):
         BillingEvent.objects.filter(account=account).update(user=person)
         Notice.objects.create(account=account, invoice=bill, recipient="ap@example.com",
                               event=BillingEvent.objects.get(invoice=bill, kind="invoice.issued"))
+        InvoiceView.objects.create(invoice=bill, way="staff", user=person)
         provider = BillingProvider.objects.create(issuer=account.issuer, kind="fake", mode="test")
         method = PaymentMethod.objects.create(
             account=account, provider=provider, provider_ref=bt.new_key(), kind="card")
@@ -206,7 +208,7 @@ def test_list_queries(opts):
     for path in ("issuer", "account", "invoice", "payment", "event", "discount", "pending_item",
                  "plan", "subscription", "subscription_change", "shipping_option", "credit_note", "approval", "provider", "attempt", "provider_event",
                  "notice", "accounting", "accounting_link", "refund", "credit_refund", "dispute", "payout",
-                 "payout_item", "tax_exemption", "tax_record"):
+                 "payout_item", "tax_exemption", "tax_record", "invoice_view"):
         one, twenty = count(path, 1), count(path, 20)
         assert one == twenty, f"{path}: 1 row takes {one} queries and 20 rows take {twenty}"
     account = w.account(w.group())

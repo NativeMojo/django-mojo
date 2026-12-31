@@ -8,13 +8,14 @@ PAGE = f"{BASE}/api/billing/pay"
 
 @th.django_unit_test("pay by link: staff link, page, payment, receipt, print and revoke")
 def test_whole_way(opts):
-    from mojo.apps.billing.models import IssuerProfile, PaymentAttempt
+    from mojo.apps.billing.models import InvoiceView, IssuerProfile, PaymentAttempt
     w = bt.World(opts, "way")
     sandbox, group = w.provider(), w.group()
     IssuerProfile.objects.filter(pk=w.issuer.pk).update(return_origins=[])      # it needs no portal
     bill = w.issued(w.account(group, mode="test"), 12000)
     staff = w.key(group, "manage_billing")
-    customer = w.signed_in(w.member(group, "view_account_billing", "pay_account_billing"))
+    person = w.member(group, "view_account_billing", "pay_account_billing")
+    customer = w.signed_in(person)
 
     def guest(name, url, **body):
         return opts.client.post(f"/api/billing/guest/{name}", {"token": url.split("#")[1], **body},
@@ -52,6 +53,9 @@ def test_whole_way(opts):
             f"a customer's own link is shorter: {printed}"
         assert guest("invoice", printed["url"]).json["data"]["html"] == shown["html"], "it shows the same pages"
         assert bt.answer(try_to_pay(printed["url"])) == (409, "wrong_state"), "and never pays"
+        views = InvoiceView.objects.filter(invoice=bill).order_by("pk")
+        assert [(view.way, view.user_id) for view in views] == [
+            ("link", None), ("link", None), ("print", person.pk)], "staff see each look, and who printed it"
 
         other = w.issued(bill.account)
         for back, expected in ((PAGE, 200), (f"{PAGE}/x", 400), (f"{BASE}/", 400)):
