@@ -164,7 +164,8 @@ RECONCILE_ACTOR = "reconciler"
 # How far back requests_seen looks. A server whose clock is behind still records
 # attempts well inside it.
 REQUESTS_SEEN_WINDOW = timedelta(days=1)
-# Seconds Redis gets per try for a target write that other requests wait for.
+# Seconds Redis gets per try for the target write, which other requests wait for, and
+# for the last check before a publish, which holds the row.
 TARGET_WRITE_TIMEOUT = 2.0
 # The outcome of a request that something newer overtook.
 NEWER_REQUEST = "newer_request"
@@ -277,6 +278,29 @@ redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
 -- lives only there; left alone it would expire under a long canary wait and
 -- the terminal's chain check would find nothing to chain.
 redis.call('EXPIRE', KEYS[2], tonumber(ARGV[2]))
+return 1
+"""
+
+# The last look before a job is queued: is the lease still this very claim, and is
+# there a target that this attempt may be queued for? An attempt that was queued
+# before (ARGV[5]) needs its own. One that never was may find a newer attempt's: its
+# job then hands over. Both keys get their full time in the same step, so that they
+# outlive the wait for a worker.
+_CONFIRM_PUBLISH_LUA = """
+local function read(key)
+  local raw = redis.call('GET', key)
+  if not raw then return nil end
+  local ok, value = pcall(cjson.decode, raw)
+  if ok and type(value) == 'table' then return value end
+  return nil
+end
+local lease, target = read(KEYS[1]), read(KEYS[2])
+if not lease or not target then return 0 end
+if lease['deployment'] ~= ARGV[1] or lease['claim'] ~= ARGV[3] then return 0 end
+local own = target['deployment'] == ARGV[1] and target['sha'] == ARGV[2]
+if not own and ARGV[5] == '1' then return 0 end
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+redis.call('EXPIRE', KEYS[2], tonumber(ARGV[4]))
 return 1
 """
 
@@ -559,6 +583,23 @@ def touch_status(deployment_id=None):
         _TOUCH_STATUS_LUA, 2, STATUS_KEY, TARGET_KEY, deployment_id, status_ttl()))
 
 
+def touch_unstarted(deployment_id):
+    """``touch_status`` for a job that has not begun its release yet.
+
+    Another copy of the job may have begun or ended the release, and the keys are
+    then not this one's to renew. The row stays locked until they are renewed, so
+    that cannot happen in between. Returns whether the attempt is still ``requested``.
+    """
+    from mojo.apps.edge.services import platform_deploy
+
+    with transaction.atomic():
+        row = platform_deploy.get(deployment_id, for_update=True)
+        if row is None or row.status != "requested":
+            return False
+        touch_status(deployment_id)
+        return True
+
+
 def orchestrate_channel():
     """The channel a deploy orchestration is published on, decided per publish.
 
@@ -684,8 +725,14 @@ def publish_orchestrator(sha, deployment_id, queued, claim, seen, **note):
     queue note must still be ``seen``, which the starter read before it looked at
     the lease.
 
-    Returns True when this call published the orchestrator, and False when the
-    deploy had already been queued or started, after giving the lease back. Raises
+    The lease and the target can also have run out or changed while the starter
+    stalled. So both are checked in one step, with the row locked and before anything
+    is written on it (``_CONFIRM_PUBLISH_LUA``). A job queued without them could only
+    fail, and an attempt with a queue note is not started again by itself.
+
+    Returns True when this call published the orchestrator. Returns False when it may
+    not: the row is then as it was, and only this starter's own claim is given back.
+    An attempt that was never queued is started by a later sweep. Raises
     ``DeploymentCoordinationError`` when it could not be published: the row is
     then ``failed`` and the lease is released. A publish that raised can have
     queued the job all the same. If that job has begun, this counts as published
@@ -705,16 +752,24 @@ def publish_orchestrator(sha, deployment_id, queued, claim, seen, **note):
     from mojo.apps.edge.services import platform_deploy
 
     try:
-        fresh = platform_deploy.transition(
-            deployment_id, "requested",
-            {"queue": QUEUE_PUBLISHING, "next": queued, "claim": claim},
-            expected=["requested"], seen=seen)
+        with get_bounded_connection(timeout=TARGET_WRITE_TIMEOUT) as client:
+            with transaction.atomic():
+                fresh = (
+                    platform_deploy.still_to_start(deployment_id, seen)
+                    and client.eval(
+                        _CONFIRM_PUBLISH_LUA, 2, STATUS_KEY, TARGET_KEY,
+                        str(deployment_id), sha, claim, status_ttl(),
+                        "1" if seen else "")
+                    and platform_deploy.transition(
+                        deployment_id, "requested",
+                        {"queue": QUEUE_PUBLISHING, "next": queued, "claim": claim},
+                        expected=["requested"], seen=seen))
     except Exception:
         # Nothing was published. With the lease free and the row untouched,
         # the sweep starts this target.
         _release_claim(deployment_id, claim)
         raise DeploymentCoordinationError(
-            "deployment journal unavailable") from None
+            "deployment coordination unavailable") from None
     if not fresh:
         _release_claim(deployment_id, claim)
         return False
@@ -860,7 +915,8 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
         logger.info(f"deploy {sha}: recorded onto an in-flight deploy")
         return (False, row) if return_deployment else False
     if not publish_orchestrator(sha, row.pk, QUEUED_BY_RECEIVER, claim, seen=None):
-        logger.info(f"deploy {sha}: somebody else has queued or started it")
+        logger.info(f"deploy {sha}: not queued here, it was already or its target "
+                    "or lease is gone")
         return (False, row) if return_deployment else False
     logger.info(f"deploy {sha}: started by {row.actor or 'unknown'}")
     return (True, row) if return_deployment else True
@@ -933,8 +989,9 @@ def resume_stranded_target():
     - after that claim the row must still be ``requested``, with the queue note it
       had before the lease was read: this sweep may have stalled while the release
       ran, or while another one queued it (``publish_orchestrator``);
-    - the target must still be recorded. With the target and the lease both gone, an
-      attempt that was queued is for a person (``recover_lost_target``).
+    - the claim and a target must still be there at that moment. An attempt that was
+      queued before needs its own target: with that gone or replaced, it is for a
+      person (``recover_lost_target``).
 
     Returns the resumed sha, or None when nothing needed resuming.
     """
@@ -958,14 +1015,6 @@ def resume_stranded_target():
         return None
     claim = arm_status(sha, deployment_id=row.pk)
     if not claim:
-        return None
-    try:
-        recorded = get_target()
-    except Exception:
-        _release_claim(row.pk, claim)
-        raise
-    if not recorded:
-        _release_claim(row.pk, claim)
         return None
     try:
         if not publish_orchestrator(

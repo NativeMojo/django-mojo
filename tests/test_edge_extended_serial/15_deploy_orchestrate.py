@@ -3431,6 +3431,7 @@ def test_reaped_job_reset_after_its_expiry_holds(opts):
     from datetime import timedelta
     from types import SimpleNamespace
 
+    from django.db import transaction
     from django.utils import timezone
 
     from mojo.apps.edge.services import platform_deploy
@@ -3467,7 +3468,9 @@ def test_reaped_job_reset_after_its_expiry_holds(opts):
             _age_finish(node_job)
             fleet.waited, fleet.settled_by = 0, report
 
-        fleet.settled_by = engine_takes_it
+        # The renewal that this fleet acts on can hold the attempt's row. Another
+        # server's engine works beside it, on a connection of its own.
+        fleet.settled_by = lambda: transaction.on_commit(engine_takes_it)
         _orchestrate_on(opts, opts.me, payload, fleet, incidents)
         th.assert_eq(node_job.status, "expired", "the engine did not run it again")
         th.assert_eq(told_before, [[], []], "nobody is told before the report")
@@ -3655,7 +3658,7 @@ def _leave_before_start(opts, case, other_began):
     _clear_node_jobs(opts)
     api = [CANARY_ID, API_A, API_B, opts.me]
     waits = case.startswith("waiting")
-    hands_over = case == "hand-over failed"
+    hands_over = case.startswith("hand-over")
     previous = _arm(SHA_B, api, api_roster=api)
     deploy.clear_status(previous.pk)
     earlier = None
@@ -3671,6 +3674,10 @@ def _leave_before_start(opts, case, other_began):
         row.refresh_from_db()
         return (row.status, row.transitions, row.links, row.framework_version,
                 deploy.get_status(), deploy.get_target(), incidents.call_count)
+
+    def remaining():
+        return [deploy.get_client().ttl(key)
+                for key in (deploy.STATUS_KEY, deploy.TARGET_KEY)]
 
     def lose_keys(*keys):
         deploy.get_client().delete(*keys)
@@ -3706,7 +3713,10 @@ def _leave_before_start(opts, case, other_began):
                 pass
         if event:
             event()
-        seen["state"] = state()
+        # Little is left, so a renewal by the late copy shows.
+        for key in (deploy.STATUS_KEY, deploy.TARGET_KEY):
+            deploy.get_client().expire(key, 60)
+        seen["state"], seen["remaining"] = state(), remaining()
 
     def at_call(number, name, event=None, module=deploy, after=False):
         """Pause at one call of a function: before it reads, or with its answer."""
@@ -3739,8 +3749,15 @@ def _leave_before_start(opts, case, other_began):
         extra["resolve_framework_version"] = dict(side_effect=resolve)
 
     def hand_over_fails():
-        patches.enter_context(mock.patch.object(
-            jobs_module, "publish", side_effect=ConnectionError("down")))
+        real, published = jobs_module.publish, []
+
+        def publish(*args, **kwargs):
+            published.append(1)
+            if len(published) > 1:
+                return real(*args, **kwargs)
+            paused()
+            raise ConnectionError("down")
+        patches.enter_context(mock.patch.object(jobs_module, "publish", publish))
 
     def touches():
         real, touched = late.touch, []
@@ -3748,7 +3765,7 @@ def _leave_before_start(opts, case, other_began):
         def touch(*args, **kwargs):
             touched.append(1)
             if len(touched) == 2:
-                paused(hand_over_fails)
+                hand_over_fails()
             return real(*args, **kwargs)
         late.touch = touch
 
@@ -3776,6 +3793,14 @@ def _leave_before_start(opts, case, other_began):
                 1, "_earlier_restarts", overdue, module=asyncjobs, after=True))
         elif case == "hand-over failed":
             touches()
+        elif case == "first renewal":
+            patches.enter_context(at_call(1, "get_status", after=True))
+        elif case == "hand-over renewal":
+            patches.enter_context(at_call(
+                2, "_recycling", module=asyncjobs, after=True))
+        elif case == "waiting renewal":
+            patches.enter_context(at_call(
+                1, "transition", module=platform_deploy, after=True))
         elif case == "framework pin unusable":
             resolves(deploy.FrameworkPinError("bad pin"))
         elif case == "framework lookup failed":
@@ -3789,13 +3814,18 @@ def _leave_before_start(opts, case, other_began):
             raise AssertionError(case)
         calls = _orchestrate_on(
             opts, opts.me, {"deployment": str(row.pk)}, late, incidents, **extra)
-        left = state()
+        left, lifetimes = state(), remaining()
     th.assert_true("state" in seen, f"{case}: the job never came to that exit")
     return mock.Mock(
-        left=left, before=seen["state"], late_told=late.told, migrated=winner.told,
+        left=left, before=seen["state"],
+        renewed=any(now > was for now, was in zip(lifetimes, seen["remaining"])),
+        late_told=late.told, migrated=winner.told,
         chained=[call["payload"]["deployment"] for call in _chained(calls)],
         pushed=[str(one.pk) for one in pushed], row=row)
 
+
+# Where a job renews the lease and the target before the canary.
+RENEWALS = ("first renewal", "hand-over renewal", "waiting renewal")
 
 # How each exit ends an attempt that nobody else has begun: status, reason, incidents.
 EXITS = {
@@ -3819,7 +3849,7 @@ EXITS = {
 def test_late_copy_leaves_the_running_release_alone(opts):
     wrong = []
     try:
-        for case in [*EXITS, "another framework found", "about to begin"]:
+        for case in [*EXITS, *RENEWALS, "another framework found", "about to begin"]:
             try:
                 end = _leave_before_start(opts, case, other_began=True)
             except Exception as err:
@@ -3827,6 +3857,8 @@ def test_late_copy_leaves_the_running_release_alone(opts):
                 continue
             if end.left != end.before:
                 wrong.append(f"{case}: left {end.left!r}, was {end.before!r}")
+            if end.renewed:
+                wrong.append(f"{case}: it renewed the other copy's keys")
             if (end.late_told, end.chained) != ([], []):
                 wrong.append(f"{case}: told {end.late_told!r}, chained {end.chained!r}")
             # The other copy ran on the first server, so it told the second one.
@@ -3838,6 +3870,58 @@ def test_late_copy_leaves_the_running_release_alone(opts):
     finally:
         _clear_node_jobs(opts)
     th.assert_eq(wrong, [], "the row, lease, target, incidents and framework stay")
+
+
+@th.django_unit_test("a renewal before the canary holds the attempt's row, so nobody can begin it in between")
+def test_early_renewals_hold_the_row(opts):
+    import threading
+
+    from django.db import DatabaseError, connection, transaction
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy
+
+    def is_locked(row):
+        found = []
+
+        def look():
+            try:
+                with transaction.atomic():
+                    PlatformDeployment.objects.select_for_update(nowait=True).get(pk=row.pk)
+                found.append(False)
+            except DatabaseError:
+                found.append(True)
+            finally:
+                connection.close()
+        thread = threading.Thread(target=look)
+        thread.start()
+        thread.join(10)
+        return found[0]
+
+    _clear_node_jobs(opts)
+    try:
+        api = [CANARY_ID, API_A, opts.me]
+        for label, mine in (("waiting", False), ("handing over", True)):
+            previous = _arm(SHA_B, api, api_roster=api)
+            deploy.clear_status(previous.pk)
+            _node_job(opts.me if mine else API_A, previous)
+            row = _arm(SHA_A, api, api_roster=api)
+            late, held = WaitingFleet(row, api), []
+            real = late.touch
+
+            def touch(*args, **kwargs):
+                held.append(is_locked(row))
+                if len(held) == 2 and not mine:
+                    # Enough: the wait ends here.
+                    PlatformDeployment.objects.filter(pk=row.pk).update(status="canary")
+                return real(*args, **kwargs)
+            late.touch = touch
+            _orchestrate_on(opts, opts.me, {"deployment": str(row.pk)}, late,
+                            mock.Mock(return_value=mock.Mock(pk=1868)))
+            th.assert_eq(held, [True, True], f"{label}: locked at each renewal")
+            _clear_node_jobs(opts)
+            deploy.get_client().delete(deploy.STATUS_KEY, deploy.TARGET_KEY)
+    finally:
+        _clear_node_jobs(opts)
 
 
 @th.django_unit_test("every exit before the canary still ends an attempt that nobody else has begun")

@@ -247,10 +247,12 @@ The Redis status lease (`EDGE_DEPLOY_STATUS_TTL`) is a crash backstop, not a
 deadline on a deploy that is being driven. The orchestrator renews its own
 lease when it starts and on every canary poll (`deploy.touch_status`, an
 owner-gated Lua `EXPIRE`), so time the orchestrate job spent queued never
-counts against the canary window. The lease then only expires for an
-orchestrator that stopped touching it — exactly the crash it exists for. The
-same touch extends the target key, so a push recorded onto a long-running
-deploy is still there to be chained when that deploy ends.
+counts against the canary window. Before the canary it renews only while its row
+is still `requested`, with the row locked (`deploy.touch_unstarted`): a late copy
+of the job must not renew the keys of the copy that began the release. The lease
+then only expires for an orchestrator that stopped touching it — exactly the
+crash it exists for. The same touch extends the target key, so a push recorded
+onto a long-running deploy is still there to be chained when that deploy ends.
 
 The orchestrator now tells two things apart that used to share one branch:
 
@@ -285,11 +287,22 @@ things:
    `deploy.arm_status`: only over a `failed` lease or none. The terminal uses
    `deploy.claim_successor`, which may also replace the ending deploy's own lease.
    Neither takes another live lease. The loser publishes nothing.
-2. **Publish through `deploy.publish_orchestrator`.** It goes ahead only while the row
-   is still `requested` and its last queue note is the one the caller saw before it
-   looked at the lease. A caller that stalled finds the lease free in two cases: the
-   deployment has already run, or somebody else queued it and nobody took up the job.
-   Either way it releases its own claim and publishes nothing. If the publish fails, the row ends `failed` /
+2. **Publish through `deploy.publish_orchestrator`.** Its first step locks the row and
+   checks everything a caller that stalled may have missed, before it writes a note:
+   - The row is still `requested`, and its last queue note is the one the caller saw
+     before it looked at the lease. Otherwise the deployment has already run, or somebody
+     else queued it.
+   - The lease is still this caller's own claim, and a target is recorded. A job queued
+     without them could only fail.
+   - An attempt that was queued before is still the target itself. One that was never
+     queued may find a newer target: its job ends it as `superseded` and starts the newer
+     one.
+
+   The lease and the target are read in one Redis call, which also gives both their full
+   time again. If a check fails, the caller releases its own claim, writes nothing and
+   publishes nothing. The sweep can then still start an attempt that was never queued. A
+   resume that stops this way may have held the lease while a newer push arrived; that
+   push starts at the next sweep. If the publish fails, the row ends `failed` /
    `orchestrator_publish_failed` and the lease is released. A publish can also raise
    after the job was queued. If that job has already begun, the deployment goes on and
    keeps its lease; if not, it finds the row `failed` and does nothing.
@@ -298,8 +311,8 @@ things:
 expects no queue note at all, because it made the attempt. An ending deploy also accepts
 a `publishing` note whose job has expired: that is a [recovered
 request](#when-a-push-is-lost). The sweep resumes an attempt that was queued before only
-while its target is still recorded. When both keys have expired, the attempt ends
-`unknown` with one incident.
+while that attempt is still the target. When both keys have expired, it ends `unknown`
+with one incident.
 
 Nothing here moves a row back to `requested`: each note is written only while the row
 is still there. The queue notes are `publishing`, then `orchestrator_published`
@@ -441,6 +454,13 @@ starts nothing, even when that job was never taken up. A process that comes back
 middle of its own publish can still queue a second job. That job cannot start the deploy
 again or end it: see
 [One orchestrator per deployment](#one-orchestrator-per-deployment).
+
+A process whose target or lease ran out before that note also queues nothing, and the
+attempt is started by a later sweep. One gap is left. A process can freeze inside the
+publish itself, after the note is saved, for longer than `EDGE_DEPLOY_STATUS_TTL` (15
+minutes) with no sweep in the meantime. Its job then ends the attempt `failed` /
+`lease_expired_before_start` with one incident. No server was told. That is not retried
+automatically: use **Retry same SHA**.
 
 **Nothing else is started again automatically.** An attempt that *was* queued but never
 began is closed as `unknown` with an `Edge deploy was never orchestrated` incident. A

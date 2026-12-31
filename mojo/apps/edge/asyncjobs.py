@@ -261,7 +261,8 @@ def deploy_orchestrate(job):
             diagnosis=diagnosis, report=report, unstarted=True)
     # The lease was armed when the push arrived; every second this job spent
     # queued has already been taken off it. Start the canary window fresh.
-    deploy.touch_status(deployment_id)
+    if not deploy.touch_unstarted(deployment_id):
+        return _not_started(sha)
 
     if not runners:
         return _deploy_terminal(
@@ -795,9 +796,8 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
             peer = next((runner for runner in api_runners
                          if runner != me and not _recycling(runner)), None)
             if peer:
-                if not _still_requested(deployment_id):
+                if not deploy.touch_unstarted(deployment_id):
                     return NOT_OURS, None
-                deploy.touch_status(deployment_id)
                 try:
                     jobs.publish(
                         func=deploy.DEPLOY_ORCHESTRATE_JOB,
@@ -839,7 +839,8 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
             logit.info(
                 f"edge deploy {sha}: waiting for an earlier restart of "
                 f"{', '.join(names)}")
-        deploy.touch_status(deployment_id)
+        if not deploy.touch_unstarted(deployment_id):
+            return NOT_OURS, None
         _time.sleep(DEPLOY_POLL_INTERVAL)
 
 
@@ -1075,12 +1076,12 @@ def _start_successor(sha, deployment_id, target):
         return
     if not deploy.publish_orchestrator(
             target["sha"], newer, "orchestrator_chained", claim, seen):
-        # The lease was free because that deployment has already run: this
-        # terminal stalled past it. Starting it again would restart a server
-        # beside its own last one.
+        # This terminal stalled. That deployment has already been queued or has
+        # run, and starting it again would restart a server beside its own last
+        # one. Or its target or this claim is gone, and the sweep starts it.
         logit.info(
-            f"edge deploy {sha}: target {target['sha']} already ran, "
-            "nothing to start")
+            f"edge deploy {sha}: target {target['sha']} is not started here, "
+            "it already was or its target or lease is gone")
         return
     logit.info(f"edge deploy {sha}: target moved to {target['sha']}, chained")
 
