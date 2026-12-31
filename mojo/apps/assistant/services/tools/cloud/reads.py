@@ -72,6 +72,9 @@ METRIC_NODE_BUDGET = 1200
 # item -> node_summary -> counts. It is ALREADY a named allowlist projection
 # (project_deployment), so the extra depth adds no new surface.
 DEPLOYMENTS_DEPTH = 6
+# Twenty attempts, plus the lag report with its servers.
+DEPLOYMENTS_NODE_BUDGET = 700
+MAX_LAG_NODES = 20
 SECTION_DEPTH = 4
 
 
@@ -95,6 +98,11 @@ def _project_deployments_section(envelope):
         data["items"] = [project_deployment(row) for row in items[:20]]
         envelope = dict(envelope)
         envelope["data"] = data
+    lag = data.get("lag")
+    if isinstance(lag, dict):
+        nodes = lag.get("nodes") or []
+        lag = dict(lag, nodes=nodes[:MAX_LAG_NODES], node_count=len(nodes))
+        envelope = dict(envelope, data=dict(data, lag=lag))
     return envelope
 
 
@@ -298,8 +306,9 @@ def _tool_get_platform_health(params, user):
     description=(
         "The Admin Platform page's section envelopes. You MUST name the "
         "sections you need (at most 4) — a bare call would collect all ten, "
-        "including per-app HTTPS probes. Use 'deployments' for deploy history "
-        "and the ids the deploy tools take, 'api' for what the public origin "
+        "including per-app HTTPS probes. Use 'deployments' for deploy history, "
+        "the ids the deploy tools take, and `lag` (how far the servers are behind "
+        "the deploy branch), 'api' for what the public origin "
         "is serving, 'fleet' for edge runners, 'sanity' for node checks. "
         "Read-only."),
     input_schema={
@@ -335,11 +344,11 @@ def _tool_get_platform_overview(params, user):
     envelope = admin_platform.platform_overview(request)
     sections = {}
     for name, value in (envelope.get("sections") or {}).items():
-        depth = SECTION_DEPTH
+        limits = {"depth": SECTION_DEPTH}
         if name == "deployments":
             value = _project_deployments_section(value)
-            depth = DEPLOYMENTS_DEPTH
-        sections[name] = bounded(value, depth=depth)
+            limits = {"depth": DEPLOYMENTS_DEPTH, "max_nodes": DEPLOYMENTS_NODE_BUDGET}
+        sections[name] = bounded(value, **limits)
     return {"requested": wanted, "sections": sections}
 
 

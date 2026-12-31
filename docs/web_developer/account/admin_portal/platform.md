@@ -104,6 +104,28 @@ actually runs; it is `null` on a fleet with no converged attempt.
 lease's own `sha` and `at` (all `null` when no lease is live). Existing
 fields are unchanged.
 
+`deployments.data.lag` says how far the servers are behind the deploy branch:
+
+```json
+{"check": "hourly", "reader": "github_app", "repository": "acme/api", "branch": "main",
+ "next_check": "2026-08-19T01:00:00+00:00", "sla_seconds": 7200,
+ "head": {"sha": "<40-hex>", "read_at": "...", "checked_at": "...",
+          "error": null, "error_since": null},
+ "desired": {"sha": "<40-hex>", "from": "branch"},
+ "attempt": {"deployment": "<uuid>", "sha": "<40-hex>", "status": "failed",
+             "source": "github", "actor": "github:sam", "created": "...",
+             "changed": "...", "finished": "...", "reason": "fleet_node_failed"},
+ "serving": {"deployment": "<uuid>", "sha": "<40-hex>", "status": "converged"},
+ "lag_seconds": 5400, "overdue": false,
+ "nodes": [{"runner": "<runner id>", "sha": "<40-hex>", "deployment": "<uuid>"}]}
+```
+
+`serving` has the same fields as `attempt`. `head` is `null` when the branch check is
+`off`; `desired`, `attempt` and `serving` are `null` when there is nothing to name. A
+commit id may be abbreviated when the deploy was requested that way, so compare by prefix.
+`nodes[].sha` is `null` for a server that did not answer. See
+[the deploy guide](../../../django_developer/edge/deploy.md#how-far-behind-the-servers-are).
+
 The three deployment actions accept `{"deployment":"<uuid>"}`. Retry returns
 `{"schema_version":1,"queued":true|false,"deployment":{...}}`; verify and
 converge return the same version plus the serialized `deployment`. A deployment

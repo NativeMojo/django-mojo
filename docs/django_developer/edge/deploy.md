@@ -247,10 +247,13 @@ The Redis status lease (`EDGE_DEPLOY_STATUS_TTL`) is a crash backstop, not a
 deadline on a deploy that is being driven. The orchestrator renews its own
 lease when it starts and on every canary poll (`deploy.touch_status`, an
 owner-gated Lua `EXPIRE`), so time the orchestrate job spent queued never
-counts against the canary window. The lease then only expires for an
-orchestrator that stopped touching it — exactly the crash it exists for. The
-same touch extends the target key, so a push recorded onto a long-running
-deploy is still there to be chained when that deploy ends.
+counts against the canary window. Before the canary it renews only while its row
+is still `requested`, with the row locked (`deploy.touch_unstarted`): a late copy
+of the job must not renew the keys of the copy that began the release. The lease
+then only expires for an orchestrator that stopped touching it — exactly the
+crash it exists for. A touch that renewed the lease then extends the target key, so a
+push recorded onto a long-running deploy is still there to be chained when that deploy
+ends.
 
 The orchestrator now tells two things apart that used to share one branch:
 
@@ -274,7 +277,9 @@ with reason `lease_expired_before_start` and an incident saying the lease died
 `target_moved_before_start` supersession. A genuinely moved target is still
 chained.
 
-**One orchestrator per deployment.** Three callers can start one: the receiver
+### One orchestrator per deployment
+
+Three callers can start one: the receiver
 (`request_deploy`), the stranded-target sweep (`resume_stranded_target`) and the
 terminal of a deploy that ends with a newer target behind it. Each does the same two
 things:
@@ -283,11 +288,34 @@ things:
    `deploy.arm_status`: only over a `failed` lease or none. The terminal uses
    `deploy.claim_successor`, which may also replace the ending deploy's own lease.
    Neither takes another live lease. The loser publishes nothing.
-2. **Publish through `deploy.publish_orchestrator`.** It goes ahead only while the row
-   is still `requested`. A caller that stalled until the deployment had already run
-   finds the lease free but the row moved on; it releases the lease and publishes
-   nothing. If the publish fails, the row ends `failed` /
-   `orchestrator_publish_failed` and the lease is released.
+2. **Publish through `deploy.publish_orchestrator`.** Its first step locks the row and
+   checks everything a caller that stalled may have missed, before it writes a note:
+   - The row is still `requested`, and its last queue note is the one the caller saw
+     before it looked at the lease. Otherwise the deployment has already run, or somebody
+     else queued it.
+   - The lease is still this caller's own claim, and a target is recorded. A job queued
+     without them could only fail.
+   - An attempt that was queued before is still the target itself. One that was never
+     queued may find a newer target: its job ends it as `superseded` and starts the newer
+     one.
+
+   The target is checked first and the lease last, in two Redis calls. Each call also
+   gives its key its full time again. If a check fails, the caller releases its own claim,
+   writes no queue note and publishes nothing. It may have extended the target by then,
+   even a newer attempt's. The sweep can still start an attempt that was never queued. A
+   resume that stops this way may have held the lease while a newer push arrived; that
+   push starts at the next sweep. If the publish fails, the row ends `failed` /
+   `orchestrator_publish_failed` and the lease is released. A publish can also raise
+   after the job was queued. If that job has already begun, the deployment goes on and
+   keeps its lease; if not, it finds the row `failed` and does nothing.
+
+`deploy.claim_target` makes the same check before it writes the target. The receiver
+expects no queue note at all, because it made the attempt. An ending deploy also accepts
+a `publishing` note whose job has expired: that is a [recovered
+request](#when-a-push-is-lost). The sweep has the same rule. It never resumes an attempt
+whose job was certainly queued, even while that attempt is still the target: an older
+deployment that stalled can renew the target for longer than the attempt's own lease. If
+the job never begins, the attempt ends `unknown` with one incident.
 
 Nothing here moves a row back to `requested`: each note is written only while the row
 is still there. The queue notes are `publishing`, then `orchestrator_published`
@@ -298,8 +326,12 @@ The second is missing when the orchestrator was faster than its publisher.
 callers: the Jobs admin can retry a failed, canceled or expired one. So
 `deploy_orchestrate` starts only while the row is `requested`, and its move to `canary`
 is the claim: of two copies that both waited for an earlier restart, one tells the
-first server. The other returns `not_started:<sha>` and changes neither the row nor the
-lease. Retrying the orchestrator job from the Jobs admin therefore works only while the
+first server. The framework version is written in that same step. Until a job has made
+that move, it can end the attempt only while the row is still `requested`, and it does so
+before anything else. This covers every exit before the canary: a moved target, a lost
+lease, an unusable roster, an unresolved restart and a failed framework lookup. A copy
+that is too late returns `not_started:<sha>`. It leaves the row, the lease and the
+incidents alone and starts no successor. Retrying the orchestrator job from the Jobs admin therefore works only while the
 release has not started. After that, recover with **Retry same SHA**, which opens a new
 deployment.
 
@@ -313,8 +345,8 @@ deployment.
 
 A third case never reaches the orchestrator at all: an orchestrate job that
 waited in the queue past its own lifetime is expired by the engine and never
-runs. The stale sweep (`platform_deploy.reconcile_stale`) closes that
-deployment as `unknown` / `coordination_lease_expired` and, when it had never
+runs. If its row says it was queued, the stale sweep (`platform_deploy.reconcile_stale`)
+closes that deployment as `unknown` / `coordination_lease_expired` and, when it had never
 left `requested`, files one `Edge deploy was never orchestrated` incident. Only
 the sweep that moves the row out of the status it saw reports: two sweeps
 holding the same snapshot (the cron claim fails open) still file one incident.
@@ -328,7 +360,7 @@ The three reasons are deliberately distinct:
 | `dispatch_failed` | `failed` | orchestrator | a node could not be told to update; nobody after it was told |
 | `lease_expired_mid_fleet` | `failed` | orchestrator | the lease vanished while it waited on a later API node; the incident lists who was updated and who was never told |
 | `fleet_node_failed` | `failed` | orchestrator | a later API node failed or never reported, so the rollout stopped there |
-| `coordination_lease_expired` | `unknown` | stale sweep | nobody was driving the deployment when it aged out |
+| `coordination_lease_expired` | `unknown` | stale sweep | nobody was driving the deployment when it aged out, and the sweep could not [start it again](#when-a-push-is-lost) |
 
 A canary, or a later API node, that never reports is diagnosed from its own `Job` row and the
 verdict travels in both the incident and the row's failure detail
@@ -337,6 +369,217 @@ node's box-direct channel because that engine had no free worker — or
 `started`, meaning the node took the job and the update script is what went
 quiet. Recovery for every failed attempt is the Admin **Retry same SHA**
 action once the cause is cleared.
+
+## When a push is lost
+
+GitHub's webhook is the fast path, but it is not the only one. The five-minute sweep
+(`reconcile_platform_deployments`) runs on the job scheduler, does not go through nginx,
+and covers three losses. It makes at most one request per sweep, and every request goes
+through `deploy.request_deploy`.
+
+**The webhook never reached Django**, so no attempt exists. When a check is due, the sweep
+reads the head of `EDGE_DEPLOY_BRANCH` and requests it if there is no attempt for that
+commit (source `github_reconcile`). It shares the webhook's request key, so a webhook that
+arrives late replays the same attempt. Only the newest commit is requested; commits pushed
+in between are skipped. If anything else is requested after the sweep began, up to the
+moment it would record its own commit, the sweep starts nothing, leaves no attempt behind
+and reads again five minutes later. An older answer therefore never replaces a newer push.
+This holds even when the newer request failed before it had a target; that one gets the
+retry described below.
+
+**The request accepted last wins, whoever made it.** Webhooks, `POST /api/edge/deploy`,
+`deploy_request`, the Admin retry and the sweep all follow one rule:
+
+- Attempts are accepted one at a time, under a Postgres advisory lock
+  (`advisory_locks.DEPLOY_REQUEST`). `created` holds the order. It comes from the database
+  clock and is always later than every other attempt's, so the servers' own clocks don't
+  matter.
+- The target is written under the same lock, by `deploy.claim_target`. A request that was
+  delayed between the two steps, while a later one was accepted, writes no target and starts
+  nothing. Its attempt ends `superseded` / `newer_request`. An attempt of the sweep or of
+  `--head` is deleted instead, unless something has already queued or started it.
+- The target in Redis carries the same order, so a write that Redis executes late cannot
+  replace the target of a later request.
+
+If Redis hangs, other requests wait for the target write that holds the lock: two seconds
+per try, and longer on a Redis Cluster. In a project with `ATOMIC_REQUESTS` on, a deploy
+requested over HTTP holds the lock until its whole web request ends.
+
+A webhook that GitHub *delivers* late, after a newer commit was requested, is accepted later
+and so still wins. The sweep leaves the newer commit alone, because it has an attempt, and
+the [lag alert](#how-far-behind-the-servers-are) reports it.
+
+`EDGE_DEPLOY_HEAD_CHECK` sets how often the branch is read. When it is unset, the check is
+`hourly` where `GITHUB_WEBHOOK_SECRET` is configured and `off` where it is not. A value you
+set always wins.
+
+| Value | Branch read | A lost push is requested within |
+|---|---|---|
+| `hourly` | once an hour | about 65 minutes |
+| `daily` | once a day | about 24 hours |
+| `off` | never | not recovered; use `deploy_request --head` or `POST /api/edge/deploy` |
+
+> **Before you upgrade.** With a webhook secret configured and this setting unset, the
+> first sweep after the upgrade reads the branch and deploys its newest commit if that
+> commit was never requested here. Set `EDGE_DEPLOY_HEAD_CHECK = "off"` first on a project
+> that has the secret but must not deploy its branch head by itself. Without a secret
+> nothing changes; set `hourly` or `daily` to turn the check on.
+
+A failed read counts as a read: the next one is a full interval later, or later still if
+GitHub asked for a longer pause.
+
+**The request failed before it reached an orchestrator**, because Redis, the job queue or
+the runner roster was unavailable. The attempt is `failed` with `coordination_unavailable`,
+`orchestrator_publish_failed` or `roster_unavailable`, no server was told, and no migration
+ran. If it is still the newest attempt, the sweep requests the same commit again (source
+`reconcile_retry`, linked by `retry_of`) after 5, 10, 20, 40 and 80 minutes, up to
+`EDGE_DEPLOY_HEAD_RETRIES`. Each failed attempt gets one automatic retry at most, even when
+two sweeps overlap, and none once something newer was requested. An attempt that ever left
+`requested` is not retried, whatever its reason says. This needs no GitHub read and runs
+whatever the check setting is. The wait is measured on the database clock, from the
+failure to the check, so the servers' own clocks don't change it.
+
+**The process that made the request died before it queued the job**: a restart, a crash or
+a kill between recording the attempt and publishing its orchestrator. The attempt still
+says `requested` and nobody is left to start it. If it is the newest attempt, the sweep
+makes it the target again (`deploy.recover_lost_target`) and starts it. It is the same
+attempt, not a new one, and it does not matter how long the outage was. If another deploy
+is running, the attempt runs after it.
+
+| It died | The sweep starts it |
+|---|---|
+| before it held the lease | on the first sweep at least a minute after the request |
+| holding the lease, before the note `queue: publishing` | when the lease has expired (`EDGE_DEPLOY_STATUS_TTL`, 15 minutes) |
+| after that note | when the lease and any job it may have queued have expired (`EDGE_DEPLOY_CANARY_TIMEOUT` after the note) |
+
+If the process was only slow and comes back, it finds the attempt queued or started and
+starts nothing, even when that job was never taken up. A process that comes back in the
+middle of its own publish can still queue a second job. That job cannot start the deploy
+again or end it: see
+[One orchestrator per deployment](#one-orchestrator-per-deployment).
+
+Just before that note, the process asks Redis whether its target and its lease are still
+there, and gives both their full time again. If either is gone, it queues nothing, and a
+later sweep starts the attempt. One gap is left, and it begins at that successful check,
+not at the note. A process can freeze after the check for longer than
+`EDGE_DEPLOY_STATUS_TTL` (15 minutes) with no sweep in the meantime. When it comes back it
+still queues its job, and the job ends the attempt `failed` / `lease_expired_before_start`
+with one incident. No server was told. That is not retried automatically: use
+**Retry same SHA**. A freeze between the two checks and the job's wait in the queue count
+towards the same 15 minutes, so together they can end the attempt the same way.
+
+The target and the lease are always checked and renewed in separate Redis calls, one key
+each. On a Redis Cluster the two keys are on different slots, and one call that names both
+is refused.
+
+**Nothing else is started again automatically.** An attempt that *was* queued but never
+began is closed as `unknown` with an `Edge deploy was never orchestrated` incident. A
+failed canary or server, an unresolved restart, an expired lease, and an `unknown` or
+`partial` attempt may all have changed a server or run a migration. Check the server, then
+use **Retry same SHA**.
+
+### Reading the branch
+
+`EDGE_DEPLOY_HEAD_SOURCE` chooses the reader. Both read only, and a branch that cannot be
+read never starts a deploy.
+
+- **`github_app`** (default) uses the global [GitHub App installation](../github/README.md),
+  the one with no group. If there are several, it takes the one whose account owns the
+  repository. The repository is `EDGE_DEPLOY_REPOSITORY`, or `GITHUB_REPO` when that is
+  unset. The app needs read access to the repository's contents. Without a repository or
+  an installation the check reports `not_configured`.
+- **`git`** runs `git ls-remote origin` in the project checkout, for a project without a
+  GitHub App. It runs as the account of the job scheduler, so that account must own the
+  checkout (git refuses another account's) and must be able to use its deploy key without
+  a prompt. It reads the checkout's own `origin`, not `EDGE_DEPLOY_REPOSITORY`.
+
+### How far behind the servers are
+
+`deploy_head.lag_status()` compares what the servers should run with what they run. It
+appears as `lag` in `deploy_request --status`, in the Admin platform overview
+(`deployments.data.lag`) and in the Assistant's deployment read. It changes nothing.
+
+- `check`, `reader`, `repository`, `branch`, `next_check` and `sla_seconds` are the
+  settings in effect. `next_check` is null when the branch is due now, or never read.
+- `head` is the last branch read: its `sha`, when it was read, and `error` when the latest
+  read failed. It is null when the check is `off`.
+- `desired` is the commit the servers should run. It is the branch head, or the newest
+  recorded attempt when that is newer than the last read or the check is `off`
+  (`from` is `branch` or `recorded`).
+- `attempt` is the newest attempt for that commit, with its source, status and reason.
+  `serving` is the newest `converged` attempt.
+- `nodes` is what each live server says it runs now. A server that does not answer within
+  a second has `sha` null.
+- `lag_seconds` counts from the commit's first attempt, or from when its head was first
+  seen. A push the webhook lost therefore counts from the read that found it.
+
+When the servers are behind for longer than `EDGE_DEPLOY_LAG_SLA`, the sweep files one
+`Edge deploy is not advancing` incident for that commit (category `edge_deploy_lag`) and
+links it to the attempt. The default limit is the check interval plus an hour: two hours
+for `hourly`, 25 hours for `daily`, two hours when the check is `off`. With `off` only
+recorded attempts are covered. A deliberate rollback that stays in place is reported too,
+once, because the servers do not run the branch head.
+
+A branch that stays unreadable that long, or was never configured, gets one `Edge deploy
+branch cannot be read` incident per outage. A project with no deployment attempts at all
+gets none.
+
+## Requesting a deploy without HTTP
+
+When GitHub's webhook was lost and the public API cannot be reached, request the
+deploy from a shell on any node that runs this project:
+
+```bash
+manage.py deploy_request --status
+manage.py deploy_request --sha <7-40 hex> [--idempotency-key <key>]
+manage.py deploy_request --head [--idempotency-key <key>]
+```
+
+`--head` reads the newest commit of `EDGE_DEPLOY_BRANCH` now and requests it, unless
+something else is requested before it is recorded. It works
+even when `EDGE_DEPLOY_HEAD_CHECK` is `off`, and uses the reader set up under
+[When a push is lost](#when-a-push-is-lost).
+
+It enters through `deploy.request_deploy`, exactly like the webhook and
+`POST /api/edge/deploy`, so the lease, the canary and the migration lock all apply. The
+row's `source` is `operator_cli` and its `actor` is `cli:<shell account>`. No file or
+instance setting is edited. While the API is reachable, prefer
+[`POST /api/edge/deploy`](../../web_developer/edge/deploy.md#post-apiedgedeploy).
+
+**Run `--status` first.** A new request for a commit that is already rolling out does not
+join that rollout: it replaces it, so the running one stops at its next node and the
+rollout starts over. `active` in the output lists the attempts that are still running,
+the newest 10 at most.
+A request made during another commit's deploy replaces it in the same way.
+
+Both forms print one JSON object. `--status` changes nothing, and still reads the durable
+attempts when Redis is down (`coordination` is then `unavailable`).
+
+| Exit | `result` | Meaning |
+|---|---|---|
+| 0 | `started` | this call started the deploy |
+| 0 | `recorded` | another deploy is running; this commit is recorded and runs next |
+| 0 | `replayed` | this `--idempotency-key` already made this attempt; nothing new started, so read its `status` |
+| 2 | | the call was wrong, or the key belongs to another commit; nothing changed |
+| 3 | `unavailable` | the deploy could not be coordinated; `deployment` and `reason` name the durable attempt when one was recorded. With `--head` and no `deployment`, the branch or Redis (`coordination_unavailable`) could not be read, or something else was requested meanwhile (`newer_request`); nothing changed. With `--sha`, `newer_request` means a later request took over before this one had a target; its attempt is `superseded` |
+
+Exit 0 means the request was accepted, not that the fleet runs the commit. Follow the
+printed `deployment` until its status is `converged`.
+
+**After exit 3, fix the cause, then run `--status` before anything else.** An attempt that
+was recorded recovers by itself: a `requested` one is picked up by the five-minute sweep,
+and a `failed` one is [retried automatically](#when-a-push-is-lost) while it is the newest
+attempt. Run the command again only if you do not want to wait or no attempt was recorded,
+and then with a **new** key: the same key replays the failed attempt.
+
+Through SSM, with fixed arguments (adjust the path and account to the project):
+
+```bash
+aws ssm send-command --instance-ids <id> --document-name AWS-RunShellScript \
+  --parameters 'commands=["cd /opt/<project> && sudo -u <app account> python3 manage.py deploy_request --sha <sha> --idempotency-key <key>"]'
+```
+
+Pass a key there, so that sending the command again cannot start a second deploy.
 
 ## Shared ACME hub upgrade boundary
 

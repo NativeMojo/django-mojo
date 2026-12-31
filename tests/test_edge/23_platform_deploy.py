@@ -255,8 +255,8 @@ def test_reconcile_lease_ownership(opts):
     # 3. The requested row named by the live target is the fleet's desired
     #    state, not an abandoned attempt — an unrelated stale row still closes.
     _clean_deploy_state()
-    stranded = _attempt("requested")
     orphan = _attempt("requested")
+    stranded = _attempt("requested")
     deploy.set_target(SHA, actor="test", deployment_id=stranded.pk)
     for row in (stranded, orphan):
         _aged(row.pk, max(60, deploy.status_ttl()) + 60)

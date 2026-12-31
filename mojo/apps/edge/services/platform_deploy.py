@@ -1,17 +1,21 @@
 """Durable truth and bounded evidence for platform deployment attempts."""
 
+import contextlib
 import hashlib
 import json
 import re
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
+from django.db.models import Max
 from django.utils import timezone
 
 from mojo.apps.edge.models import PlatformDeployment
+from mojo.helpers import advisory_locks
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=datetime_timezone.utc)
 MAX_ROSTER = 128
 SPECIALIZED_DEPLOY_CHANNEL = "platform-deploy"
 MAX_TRANSITIONS = 64
@@ -22,6 +26,10 @@ MAX_DIAGNOSIS = 16
 MAX_TEXT = 320
 EVIDENCE_TTL = 600
 FLEET_PROOF_GRACE = 120
+# How long a request may take to record its target before the sweep does it.
+RECOVERY_GRACE = timedelta(seconds=60)
+# "Whatever its queue note says", for ``transition``. None means "no note at all".
+ANY_NOTE = object()
 # Evidence states that end an attempt on a node. These are copied into the
 # immutable diagnosis journal, because node_evidence keeps only the LATEST
 # observation per runner and a later probe (verify's `unavailable`) replaces
@@ -30,6 +38,10 @@ TERMINAL_EVIDENCE_STATES = {"failed", "identity_mismatch"}
 # States that mean the node's update script finished: for an API node, that it
 # is serving again. "proven" is the later identity check on top of it.
 UPDATED_EVIDENCE_STATES = {"deploying", "identity_pending", "proven"}
+# Failures of the request itself: the deploy never reached an orchestrator, so no
+# node was told and no migration ran.
+COORDINATION_FAILURES = frozenset({
+    "coordination_unavailable", "orchestrator_publish_failed", "roster_unavailable"})
 # Bounds for the lease-independent rollback-outcome sweep: only recently
 # failed attempts are worth asking the node about, and only a handful.
 ROLLBACK_OUTCOME_WINDOW = 48 * 3600
@@ -150,11 +162,13 @@ def edge_roster(with_api=False):
 
 
 def request_key(source, sha, supplied=None):
-    if source == "github":
+    if source in ("github", "github_reconcile"):
         # A commit is the logical GitHub deployment. Separate webhook
         # deliveries for that unchanged commit must not recycle the fleet
         # twice; an intentional same-SHA retry uses the admin_retry source.
-        raw = f"{source}:{sha}"
+        # The branch check shares the key: whichever of it and the webhook
+        # comes second replays the first one's row.
+        raw = f"github:{sha}"
         return hashlib.sha256(raw.encode()).hexdigest()
     if supplied:
         supplied = _text(supplied, 128)
@@ -167,10 +181,70 @@ def request_key(source, sha, supplied=None):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+@contextlib.contextmanager
+def accepting():
+    """One transaction that no other deploy request can be recorded during.
+
+    Every new attempt is inserted, and every request's target written, under this
+    lock. Holding it, a caller can look for a newer request and act on the answer
+    before one can appear.
+    """
+    with transaction.atomic():
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(%s, %s)",
+                    [advisory_locks.DEPLOY_REQUEST, 1])
+        yield
+
+
+def database_now():
+    """The current time on the one clock that all servers share.
+
+    Not the time the transaction began, which is what the database's ``now()`` says.
+    """
+    if connection.vendor != "postgresql":
+        return timezone.now()
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT clock_timestamp()")
+        return cursor.fetchone()[0]
+
+
+def _acceptance_time():
+    """The ``created`` of an attempt accepted now. Call it while ``accepting``.
+
+    Later than every other attempt's, whatever the clocks say: one database clock
+    for all servers, and never at or before the newest attempt. It is read now, not
+    when the transaction began, because that was before the wait for the lock.
+    """
+    now = database_now()
+    newest = PlatformDeployment.objects.aggregate(newest=Max("created"))["newest"]
+    if newest is not None and now <= newest:
+        return newest + timedelta(microseconds=1)
+    return now
+
+
+def acceptance_order(row):
+    """When ``row`` was accepted, as whole microseconds."""
+    return (row.created - EPOCH) // timedelta(microseconds=1)
+
+
+def accepted_after(row):
+    """Was any request accepted after ``row``?"""
+    return PlatformDeployment.objects.filter(created__gt=row.created).exists()
+
+
 def create(sha, actor="", source="external", created_by=None,
-           idempotency_key=None, source_delivery="", retry_of=None, links=None):
+           idempotency_key=None, source_delivery="", retry_of=None, links=None,
+           unless_newer=None):
+    """Record one attempt. Returns (row, replayed).
+
+    With ``unless_newer`` (see ``deploy.requests_seen``) nothing is recorded once
+    something newer was: ``deploy.NewerDeployRequest`` is raised instead.
+    """
+    from mojo.apps.edge.services import deploy
+
     key = request_key(source, sha, idempotency_key)
-    now = _at()
     try:
         roster_result = edge_roster(with_api=True)
         # Test and third-party compatibility for a patched legacy roster
@@ -193,17 +267,27 @@ def create(sha, actor="", source="external", created_by=None,
     initial_detail = ({"api_roster": list(api_roster)} if roster_available
                       else {"reason": "roster_unavailable"})
     try:
-        with transaction.atomic():
+        with accepting():
+            if unless_newer:
+                existing = PlatformDeployment.objects.filter(request_key=key).first()
+                if existing:
+                    return existing, True
+                if deploy.requested_since(unless_newer):
+                    raise deploy.NewerDeployRequest(sha)
+            accepted = _acceptance_time()
             row = PlatformDeployment.objects.create(
                 sha=sha, actor=_safe(actor), source=_text(source, 32),
                 created_by=created_by, request_key=key,
                 source_delivery=_text(source_delivery, 128), retry_of=retry_of,
                 links=_safe(links or {}),
-                frozen_roster=roster, started=timezone.now(),
-                finished=None if roster_available else timezone.now(),
+                frozen_roster=roster, started=accepted,
+                finished=None if roster_available else accepted,
                 status=initial_status, detail=initial_detail,
                 transitions=[{"status": initial_status,
-                              "at": now, "detail": initial_detail}])
+                              "at": accepted.isoformat(), "detail": initial_detail}])
+            # Not the server's clock, which auto_now_add reads.
+            row.created = accepted
+            PlatformDeployment.objects.filter(pk=row.pk).update(created=accepted)
             return row, False
     except IntegrityError:
         existing = PlatformDeployment.objects.filter(request_key=key).first()
@@ -226,7 +310,14 @@ def get(value, for_update=False):
     return qs.filter(pk=value).first()
 
 
-def transition(value, status, detail=None, expected=None, finished=None):
+def transition(value, status, detail=None, expected=None, finished=None,
+               seen=ANY_NOTE, framework=None):
+    """Move one attempt and record it. Returns whether that happened.
+
+    Refused when the attempt has ended, when its status is not in ``expected``, or
+    when its queue note is no longer ``seen`` (see ``queue_note``). ``framework`` is
+    written in the same step, so only the caller that made the move writes it.
+    """
     allowed = {
         PlatformDeployment.STATUS_REQUESTED,
         PlatformDeployment.STATUS_CANARY,
@@ -241,6 +332,8 @@ def transition(value, status, detail=None, expected=None, finished=None):
             return False
         if expected is not None and row.status not in set(expected):
             return False
+        if seen is not ANY_NOTE and queue_note(row) != seen:
+            return False
         immutable = {
             PlatformDeployment.STATUS_FAILED,
             PlatformDeployment.STATUS_SUPERSEDED,
@@ -248,23 +341,128 @@ def transition(value, status, detail=None, expected=None, finished=None):
         }
         if row.status in immutable and row.status != status:
             return False
+        # Another server may measure a wait from this.
+        now = database_now()
         entries = list(row.transitions or [])[-(MAX_TRANSITIONS - 1):]
-        entries.append({"status": status, "at": _at(), "detail": _safe(detail or {})})
+        entries.append({
+            "status": status, "at": now.isoformat(), "detail": _safe(detail or {})})
         row.status = status
         row.transitions = entries
         if status in PlatformDeployment.TERMINAL_STATUSES or finished:
-            row.finished = timezone.now()
-        row.save(update_fields=["status", "transitions", "finished", "modified"])
+            row.finished = now
+        if framework is not None:
+            row.framework_version = _text(framework, 64)
+        row.save(update_fields=[
+            "status", "transitions", "finished", "framework_version", "modified"])
         return True
 
 
-def set_framework(value, framework):
-    with transaction.atomic():
-        row = get(value, for_update=True)
-        if row is None or (row.framework_version and row.framework_version != framework):
-            raise ValueError("deployment_framework_conflict")
-        row.framework_version = _text(framework, 64)
-        row.save(update_fields=["framework_version", "modified"])
+def failure_reason(row):
+    """Why this attempt is ``failed``, or None when it is not.
+
+    Read from the transition that failed it: ``detail`` only carries the reason
+    of an attempt that was already failed when it was recorded.
+    """
+    if row is None or row.status != PlatformDeployment.STATUS_FAILED:
+        return None
+    for item in row.transitions or []:
+        if isinstance(item, dict) and item.get("status") == PlatformDeployment.STATUS_FAILED:
+            detail = item.get("detail") or {}
+            return detail.get("reason") or detail.get("phase") or None
+    return None
+
+
+def never_started(row):
+    """Did this request fail before any orchestrator took it?
+
+    The reason alone does not say so: an attempt that had already begun could once
+    be marked with one of these when the reply to its publish was lost.
+    """
+    return failure_reason(row) in COORDINATION_FAILURES and not any(
+        item.get("status") not in (
+            PlatformDeployment.STATUS_REQUESTED, PlatformDeployment.STATUS_FAILED)
+        for item in row.transitions or [] if isinstance(item, dict))
+
+
+def overtaken(row):
+    """Did a later request take this one's place before it was ever a target?"""
+    return (row is not None and row.status == PlatformDeployment.STATUS_SUPERSEDED
+            and any((item.get("detail") or {}).get("reason") == "newer_request"
+                    for item in row.transitions or [] if isinstance(item, dict)))
+
+
+def queue_note(row):
+    """The last transition that says something about this attempt's job, or None.
+
+    Whoever wants to start an attempt reads this before looking at the lease. If it
+    is different later, somebody else has queued the attempt since (``still_to_start``).
+    """
+    notes = [item for item in row.transitions or [] if isinstance(item, dict)
+             and (item.get("detail") or {}).get("queue")]
+    return notes[-1] if notes else None
+
+
+def untouched(row):
+    """Is there no sign that anything queued or started this attempt?"""
+    return row.status == PlatformDeployment.STATUS_REQUESTED and queue_note(row) is None
+
+
+def still_to_start(value, seen):
+    """Lock an attempt: has nobody begun, ended or queued it since ``seen`` was read?
+
+    ``seen`` is its ``queue_note`` at that time. A lease or a target that is free
+    does not say so: the job may have been queued and both have expired since.
+    """
+    row = get(value, for_update=True)
+    return (row is not None and row.status == PlatformDeployment.STATUS_REQUESTED
+            and queue_note(row) == seen)
+
+
+def interrupted(row):
+    """Is there no proof that this attempt's job was queued?
+
+    Then the process that requested it is still at work, or it died. Its last note
+    can be the one written just before the publish, so a job may exist all the same.
+    """
+    from mojo.apps.edge.services import deploy
+
+    if row is None or row.status != PlatformDeployment.STATUS_REQUESTED:
+        return False
+    note = queue_note(row)
+    return note is None or note["detail"]["queue"] == deploy.QUEUE_PUBLISHING
+
+
+def recovery_due(row):
+    """When an ``interrupted`` attempt may be started by somebody else.
+
+    Without a queue note, once its own process has had time to go on. With one, once
+    the job that it may have queued has expired.
+    """
+    from mojo.apps.edge.services import deploy
+
+    note = queue_note(row)
+    if note is None:
+        return row.created + RECOVERY_GRACE
+    return datetime.fromisoformat(note["at"]) + timedelta(seconds=deploy.canary_timeout())
+
+
+def recoverable(row):
+    """May somebody other than its own process start this attempt now?"""
+    return interrupted(row) and database_now() >= recovery_due(row)
+
+
+def describe(row):
+    """One attempt in the few facts an operator needs, or None. No node detail."""
+    if row is None:
+        return None
+    last = row.transitions[-1] if row.transitions else {}
+    return {
+        "deployment": str(row.pk), "sha": row.sha, "status": row.status,
+        "source": row.source, "actor": row.actor,
+        "created": row.created.isoformat(), "changed": last.get("at"),
+        "finished": row.finished.isoformat() if row.finished else None,
+        "reason": failure_reason(row) or ("newer_request" if overtaken(row) else None),
+    }
 
 
 def add_link(value, kind, target):
@@ -448,7 +646,7 @@ def record_engine_restart(value):
             started = parse_datetime(at) if at else None
             if started is None:
                 return False
-            elapsed = (timezone.now() - started).total_seconds()
+            elapsed = (database_now() - started).total_seconds()
             if elapsed < 0:
                 return False
             detail = dict(row.detail or {})
@@ -657,7 +855,7 @@ def _node_summary(row):
 def serialize(row, desired_commit=_DESIRED_UNSET, include_stderr=False):
     duration = None
     if row.started:
-        duration = ((row.finished or timezone.now()) - row.started).total_seconds()
+        duration = ((row.finished or database_now()) - row.started).total_seconds()
     desired = desired_commit
     if desired_commit is _DESIRED_UNSET:
         desired = None
@@ -743,21 +941,23 @@ def proof_matches(row, proof):
         and deploy.is_valid_sha(sha) and sha.startswith(row.sha))
 
 
-def verify(value, timeout=2.0):
-    """Collect bounded UUID/SHA proof from the frozen edge-channel roster."""
+def collect_proofs(roster, data=None, timeout=2.0):
+    """What each runner says it is running: ``{runner: proof or None}``.
+
+    Bounded, and read-only. A runner that does not answer in time is None or
+    absent.
+    """
     from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError
     from mojo.apps.jobs.manager import get_manager
 
-    row = get(value)
-    if row is None:
-        return None
     manager = get_manager()
-    roster = list(row.frozen_roster or [])[:MAX_ROSTER]
 
     def collect(runner):
-        return manager.execute_on_runner(
+        response = manager.execute_on_runner(
             runner, "mojo.apps.edge.services.readiness.local_node_proof",
-            {"deployment": str(row.pk), "sha": row.sha}, timeout=timeout)
+            data or {}, timeout=timeout)
+        return response.get("result") if (
+            isinstance(response, dict) and response.get("status") == "success") else None
 
     results = {}
     pool = ThreadPoolExecutor(max_workers=min(8, max(1, len(roster))))
@@ -775,12 +975,21 @@ def verify(value, timeout=2.0):
         for future in futures:
             future.cancel()
         pool.shutdown(wait=False, cancel_futures=True)
+    return results
+
+
+def verify(value, timeout=2.0):
+    """Collect bounded UUID/SHA proof from the frozen edge-channel roster."""
+    row = get(value)
+    if row is None:
+        return None
+    roster = list(row.frozen_roster or [])[:MAX_ROSTER]
+    results = collect_proofs(
+        roster, {"deployment": str(row.pk), "sha": row.sha}, timeout=timeout)
 
     proven = 0
     for runner in roster:
-        response = results.get(runner)
-        proof = response.get("result") if (
-            isinstance(response, dict) and response.get("status") == "success") else None
+        proof = results.get(runner)
         good = proof_matches(row, proof)
         if good:
             proven += 1
@@ -1090,12 +1299,16 @@ def reconcile_stale(verify_fleet=None):
                 PlatformDeployment.STATUS_UNKNOWN,
             })
         elif row.modified < cutoff:
-            if (row.status == PlatformDeployment.STATUS_REQUESTED
-                    and target.get("deployment") == str(row.pk)):
+            if interrupted(row) and target.get("deployment") == str(row.pk):
                 # The live target names this row: it is the fleet's desired
                 # state, not an abandoned attempt. resume_stranded_target owns
                 # it — closing it `unknown` here would erase the only record
-                # of what the fleet is supposed to converge onto.
+                # of what the fleet is supposed to converge onto. One that was
+                # certainly queued is resumed by nobody, so it is closed below.
+                continue
+            if interrupted(row) and not accepted_after(row):
+                # The process that requested it died, and the target is lost too.
+                # recover_lost_target owns it, whatever kept that from acting yet.
                 continue
             never_orchestrated = row.status == PlatformDeployment.STATUS_REQUESTED
             # expected: only the caller that moves the row out of the status

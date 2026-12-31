@@ -17,6 +17,7 @@ ACME_HUB_ALLOCATION = 1422              # dnsman ACME delegation; id = allocatio
 ACME_HUB_ADMISSION = 1423               # dnsman shared-ACME admission; id = 1
 MIGRATE = 1424                          # edge migrate_locked; id = 1
 OS_PYTHON_REPORT = 1425                 # incident report_os_python; id = fingerprint, session lock
+DEPLOY_REQUEST = 1426                   # edge deploy requests; id = 1, transaction lock
 DNSMAN_CONNECTION_CONFIG = 0x444e534d   # "DNSM"; id = 8986, transaction lock
 
 NAMESPACES = {
@@ -25,6 +26,7 @@ NAMESPACES = {
     "ACME_HUB_ADMISSION": ACME_HUB_ADMISSION,
     "MIGRATE": MIGRATE,
     "OS_PYTHON_REPORT": OS_PYTHON_REPORT,
+    "DEPLOY_REQUEST": DEPLOY_REQUEST,
     "DNSMAN_CONNECTION_CONFIG": DNSMAN_CONNECTION_CONFIG,
 }
 

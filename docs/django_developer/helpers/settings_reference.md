@@ -738,6 +738,23 @@ reasoning: [edge README](../edge/README.md#settings),
   the `edge` job channel; non-API nodes consume `platform-deploy`.
 - `EDGE_DEPLOY_BRANCH` — **file-only** (`settings.get_static`), default `main`.
   Only pushes to `refs/heads/<this>` start a deploy.
+- `EDGE_DEPLOY_HEAD_CHECK` — **file-only** (`settings.get_static`), default
+  `hourly` where `GITHUB_WEBHOOK_SECRET` is configured, otherwise `off`. How often the deploy sweep reads the head of `EDGE_DEPLOY_BRANCH` to
+  recover a push whose webhook was lost: `hourly`, `daily` or `off`. Any other
+  value logs a warning and means `hourly`. See
+  [When a push is lost](../edge/deploy.md#when-a-push-is-lost).
+- `EDGE_DEPLOY_HEAD_SOURCE` — **file-only** (`settings.get_static`), default
+  `github_app`. What reads the branch: the global GitHub App installation, or
+  `git` for `git ls-remote` in the project checkout.
+- `EDGE_DEPLOY_REPOSITORY` — **file-only** (`settings.get_static`), optional.
+  The `owner/name` that `github_app` reads. Falls back to `GITHUB_REPO`.
+- `EDGE_DEPLOY_HEAD_RETRIES` — **file-only** (`settings.get_static`), int,
+  default `5`. How many times the sweep repeats a request that failed before it
+  reached an orchestrator. `0` turns the retries off.
+- `EDGE_DEPLOY_LAG_SLA` — **file-only** (`settings.get_static`), int seconds,
+  optional. How long the servers may be behind before an `edge_deploy_lag`
+  incident is filed. Default: the check interval plus one hour (`7200` for
+  `hourly`, `90000` for `daily`), and `7200` when the check is `off`.
 - `EDGE_DEPLOY_CANARY_TIMEOUT` — **file-only** (`settings.get_static`), int
   seconds, default `600`. How long the orchestrator waits for the canary node,
   then for each later API node, and the expiry on deploy jobs; keep it below `EDGE_DEPLOY_STATUS_TTL`.

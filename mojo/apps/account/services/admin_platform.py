@@ -223,7 +223,7 @@ def _sanity(redis_client=None):
 
 def _deployments(include_stderr=False):
     from mojo.apps.edge.models import PlatformDeployment
-    from mojo.apps.edge.services import deploy, platform_deploy
+    from mojo.apps.edge.services import deploy, deploy_head, platform_deploy
     with _redis_client() as redis:
         pipe = redis.pipeline(transaction=False)
         try:
@@ -270,6 +270,7 @@ def _deployments(include_stderr=False):
         "desired_commit": (target or {}).get("sha"),
         "desired_deployment": (target or {}).get("deployment"),
         "currently_serving": currently_serving,
+        "lag": deploy_head.lag_status(),
         "framework_pin": {"configured": bool(pin), "value": pin or None,
                           "mode": mode, "resolved": resolved},
         "coordination": {
