@@ -1381,11 +1381,12 @@ def test_retry_wait_ignores_server_clocks(opts):
                 _pass_time(minutes=4)
                 with clock(checking):
                     early = _sweep()
-                th.assert_eq(_started(early), [], f"{what}: not after 4 minutes, got {early.said}")
+                th.assert_eq(len(_rows()), 1, f"{what}: not after 4 minutes, got {early.said}")
                 _pass_time(minutes=2)
                 with clock(checking):
                     due = _sweep()
-                th.assert_eq(len(_started(due)), 1, f"{what}: after 6 minutes, got {due.said}")
+                # Whether it then starts is the roster's to say, on the server's clock.
+                th.assert_eq(len(_rows()), 2, f"{what}: after 6 minutes, got {due.said}")
 
 
 @th.django_unit_test("the branch check cannot stop the stale sweep")

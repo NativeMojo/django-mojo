@@ -449,7 +449,7 @@ def test_claim_successor(opts):
                 raw = held if isinstance(held, str) else json.dumps(held)
                 client.set(deploy.STATUS_KEY, raw, ex=100)
             th.assert_eq(
-                deploy.claim_successor(SHA_B, deployment_id=target, ending=ending),
+                bool(deploy.claim_successor(SHA_B, deployment_id=target, ending=ending)),
                 lands, f"{label}: wrong answer")
             now = deploy.get_status()
             if lands:

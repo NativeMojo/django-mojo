@@ -315,8 +315,8 @@ deployment.
 
 A third case never reaches the orchestrator at all: an orchestrate job that
 waited in the queue past its own lifetime is expired by the engine and never
-runs. The stale sweep (`platform_deploy.reconcile_stale`) closes that
-deployment as `unknown` / `coordination_lease_expired` and, when it had never
+runs. If its row says it was queued, the stale sweep (`platform_deploy.reconcile_stale`)
+closes that deployment as `unknown` / `coordination_lease_expired` and, when it had never
 left `requested`, files one `Edge deploy was never orchestrated` incident. Only
 the sweep that moves the row out of the status it saw reports: two sweeps
 holding the same snapshot (the cron claim fails open) still file one incident.
@@ -330,7 +330,7 @@ The three reasons are deliberately distinct:
 | `dispatch_failed` | `failed` | orchestrator | a node could not be told to update; nobody after it was told |
 | `lease_expired_mid_fleet` | `failed` | orchestrator | the lease vanished while it waited on a later API node; the incident lists who was updated and who was never told |
 | `fleet_node_failed` | `failed` | orchestrator | a later API node failed or never reported, so the rollout stopped there |
-| `coordination_lease_expired` | `unknown` | stale sweep | nobody was driving the deployment when it aged out |
+| `coordination_lease_expired` | `unknown` | stale sweep | nobody was driving the deployment when it aged out, and the sweep could not [start it again](#when-a-push-is-lost) |
 
 A canary, or a later API node, that never reports is diagnosed from its own `Job` row and the
 verdict travels in both the incident and the row's failure detail
@@ -344,7 +344,7 @@ action once the cause is cleared.
 
 GitHub's webhook is the fast path, but it is not the only one. The five-minute sweep
 (`reconcile_platform_deployments`) runs on the job scheduler, does not go through nginx,
-and covers two losses. It makes at most one request per sweep, and every request goes
+and covers three losses. It makes at most one request per sweep, and every request goes
 through `deploy.request_deploy`.
 
 **The webhook never reached Django**, so no attempt exists. When a check is due, the sweep
@@ -372,7 +372,8 @@ retry described below.
   replace the target of a later request.
 
 If Redis hangs, other requests wait for the target write that holds the lock: two seconds
-per try, and longer on a Redis Cluster.
+per try, and longer on a Redis Cluster. In a project with `ATOMIC_REQUESTS` on, a deploy
+requested over HTTP holds the lock until its whole web request ends.
 
 A webhook that GitHub *delivers* late, after a newer commit was requested, is accepted later
 and so still wins. The sweep leaves the newer commit alone, because it has an attempt, and
@@ -405,11 +406,31 @@ ran. If it is still the newest attempt, the sweep requests the same commit again
 `EDGE_DEPLOY_HEAD_RETRIES`. Each failed attempt gets one automatic retry at most, even when
 two sweeps overlap, and none once something newer was requested. An attempt that ever left
 `requested` is not retried, whatever its reason says. This needs no GitHub read and runs
-whatever the check setting is.
+whatever the check setting is. The wait is measured on the database clock, from the
+failure to the check, so the servers' own clocks don't change it.
 
-**Nothing else is retried automatically.** A failed canary or server, an unresolved
-restart, an expired lease, and an `unknown` or `partial` attempt may all have changed a
-server or run a migration. Check the server, then use **Retry same SHA**.
+**The process that made the request died before it queued the job**: a restart, a crash or
+a kill between recording the attempt and publishing its orchestrator. The attempt still
+says `requested` and nobody is left to start it. If it is the newest attempt, the sweep
+makes it the target again (`deploy.recover_lost_target`) and starts it. It is the same
+attempt, not a new one, and it does not matter how long the outage was. If another deploy
+is running, the attempt runs after it.
+
+| It died | The sweep starts it |
+|---|---|
+| before it held the lease | on the first sweep at least a minute after the request |
+| holding the lease, before the note `queue: publishing` | when the lease has expired (`EDGE_DEPLOY_STATUS_TTL`, 15 minutes) |
+| after that note | when the lease and any job it may have queued have expired (`EDGE_DEPLOY_CANARY_TIMEOUT` after the note) |
+
+If the process was only slow and comes back, it finds the attempt started and starts
+nothing. Two jobs for one attempt are harmless: only the one that moves the row out of
+`requested` tells a server.
+
+**Nothing else is started again automatically.** An attempt that *was* queued but never
+began is closed as `unknown` with an `Edge deploy was never orchestrated` incident. A
+failed canary or server, an unresolved restart, an expired lease, and an `unknown` or
+`partial` attempt may all have changed a server or run a migration. Check the server, then
+use **Retry same SHA**.
 
 ### Reading the branch
 

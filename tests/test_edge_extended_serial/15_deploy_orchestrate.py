@@ -1410,7 +1410,8 @@ def test_overlapping_sweeps_report_once(opts):
     old = timezone.now() - datetime.timedelta(seconds=deploy.status_ttl() + 600)
     never = PlatformDeployment.objects.create(
         sha=SHA_A, actor="test", source="test", request_key=str(uuid.uuid4()),
-        frozen_roster=[CANARY_ID, opts.me], transitions=[],
+        frozen_roster=[CANARY_ID, opts.me], transitions=[
+            {"status": "requested", "detail": {"queue": deploy.QUEUED_BY_RECEIVER}}],
         status=PlatformDeployment.STATUS_REQUESTED)
     PlatformDeployment.objects.filter(pk=never.pk).update(modified=old)
 
@@ -2397,8 +2398,8 @@ def _race_the_terminal(opts, receive, before_claim=None):
         thread.join(20)
         th.assert_true(not thread.is_alive(), "the receiver never finished")
 
-    def clear_then_receive(deployment_id=None):
-        cleared = clear(deployment_id)
+    def clear_then_receive(deployment_id=None, claim=None):
+        cleared = clear(deployment_id, claim=claim)
         if str(deployment_id) == str(old.pk) and thread.ident is None:
             thread.start()
             th.assert_true(at_claim.wait(20), "the receiver never got to its claim")
@@ -2583,6 +2584,8 @@ def test_unclaimed_hand_over_is_reported_and_retried(opts):
         deploy.clear_status(previous.pk)
         node_job = _node_job(opts.me, previous)
         current = _arm(SHA_A, api, api_roster=api)
+        platform_deploy.transition(
+            current.pk, "requested", {"queue": deploy.QUEUED_BY_RECEIVER})
         fleet = WaitingFleet(current, api)
         incidents = mock.Mock(return_value=mock.Mock(pk=14818))
         calls = _orchestrate_on(
@@ -2855,7 +2858,8 @@ def test_replayed_push_reports_what_happened(opts):
         th.assert_eq((first, again), (False, False),
                      "another release started it, not this push")
 
-        # Died between its claim and its publish; the stale sweep closed it.
+        # Died between its claim and its publish, and something newer was
+        # requested since, so the stale sweep closed it.
         class Died(BaseException):
             pass
 
@@ -2868,6 +2872,9 @@ def test_replayed_push_reports_what_happened(opts):
             except Died:
                 pass
         row = PlatformDeployment.objects.latest("created")
+        PlatformDeployment.objects.create(
+            sha=SHA_A, source="test", request_key=str(uuid.uuid4()),
+            frozen_roster=[], status="converged")
         deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
         PlatformDeployment.objects.filter(pk=row.pk).update(
             modified=timezone.now() - datetime.timedelta(
