@@ -3750,17 +3750,25 @@ def _run_add_node(record):
     # fleet because one node was added is precisely the blast radius this
     # feature exists to avoid.
     _write_operation(record)
-    _publish_deploy_node(runner_id, row.sha, row.framework_version,
-                         migrate=False, deployment_id=row.pk, capacity_operation=record["id"])
+    job_id = _publish_deploy_node(
+        runner_id, row.sha, row.framework_version, migrate=False,
+        deployment_id=row.pk, capacity_operation=record["id"])
 
     # ── proving ────────────────────────────────────────────────────────────
     _advance(record, "proving",
-             "waiting for the new node to prove it is running that commit")
-    if not _await_proof(runner_id, row, deploy.canary_timeout() + PROOF_MARGIN):
+             "waiting for the new node to prove it is running that commit",
+             deploy_job=str(job_id))
+    proven, ended = _await_proof(runner_id, row, job_id, record["id"],
+                                 deploy.canary_timeout() + PROOF_MARGIN)
+    if not proven:
+        # `ended` is set when the deploy job itself failed, so there was
+        # nothing left to wait for.
+        failure = {"failure": {"deploy_job": ended}} if ended else {}
         return _fail(record, "proof_timeout",
                      f"{instance_id} did not prove it is running {row.sha[:12]}. "
                      f"It has deliberately NOT been registered behind the "
-                     f"balancer — an unproven node must not serve traffic.")
+                     f"balancer — an unproven node must not serve traffic.",
+                     **failure)
 
     # ── addressing ─────────────────────────────────────────────────────────
     # Read the policy through the RAISING path: this is an admission gate, and
@@ -3843,14 +3851,35 @@ def _await_runner(runner_id, timeout):
     return False
 
 
-def _await_proof(runner_id, row, timeout):
+def _await_proof(runner_id, row, job_id, operation_id, timeout):
+    """Wait until the new node has done THIS add's deploy and answers for it.
+
+    The node's own answer is not enough: its disk is an image of a fleet
+    member, so it reports the fleet's deployment before its deploy has run.
+    The deploy job's database row is the part no image can carry, so it must
+    be completed, by this runner, for this operation.
+
+    Returns ``(proven, ended)``; ``ended`` is the job's status when it ended
+    without completing, else None.
+    """
     from mojo.apps.edge.services import platform_deploy
     from mojo.apps.jobs.manager import get_manager
+    from mojo.apps.jobs.models import Job
 
     deadline = time.time() + timeout
     manager = get_manager()
     while time.time() < deadline:
         _sleep()
+        try:
+            job = Job.objects.filter(pk=job_id).values(
+                "status", "runner_id", "payload").first() or {}
+        except Exception:
+            continue
+        if job.get("status") in ("failed", "canceled", "expired"):
+            return False, job["status"]
+        if (job.get("status") != "completed" or job["runner_id"] != runner_id
+                or (job["payload"] or {}).get("capacity_operation") != operation_id):
+            continue
         try:
             response = manager.execute_on_runner(
                 runner_id, "mojo.apps.edge.services.readiness.local_node_proof",
@@ -3860,8 +3889,8 @@ def _await_proof(runner_id, row, timeout):
         if not isinstance(response, dict) or response.get("status") != "success":
             continue
         if platform_deploy.proof_matches(row, response.get("result")):
-            return True
-    return False
+            return True, None
+    return False, None
 
 
 def _await_healthy(instance_id, group_arns, timeout):

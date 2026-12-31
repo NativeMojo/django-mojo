@@ -79,9 +79,16 @@ def test_converge_targets_only_the_new_runner(opts):
 @th.django_unit_test("the added node is proven by proof_matches, not by its sha alone")
 def test_capacity_proof_uses_proof_matches(opts):
     from mojo.apps.aws.services import capacity
-    from mojo.apps.edge.services import platform_deploy
+    from mojo.apps.edge.services import deploy, platform_deploy
+    from mojo.apps.jobs.models import Job
 
     row = _converged_row()
+    # The clone's own deploy is done; only its answer varies below.
+    operation_id = str(uuid.uuid4())
+    job = Job.objects.create(
+        id=uuid.uuid4().hex, channel=NEW_RUNNER, func=deploy.DEPLOY_NODE_JOB,
+        status="completed", runner_id=NEW_RUNNER,
+        payload={"capacity_operation": operation_id})
     good = {"platform_deployment": str(row.pk), "platform_sha": SHA,
             "node_id": NEW_NODE_ID}
     wrong_uuid = {**good, "platform_deployment": str(uuid.uuid4())}
@@ -100,7 +107,8 @@ def test_capacity_proof_uses_proof_matches(opts):
         with mock.patch.object(capacity, "_sleep"), \
                 mock.patch("mojo.apps.jobs.manager.get_manager",
                            return_value=manager):
-            result = capacity._await_proof(NEW_RUNNER, row, timeout=0.2)
+            result, _ = capacity._await_proof(
+                NEW_RUNNER, row, job.pk, operation_id, timeout=0.2)
         assert result is expected, f"{why} was judged {result}"
 
     # The proof leg asks the NEW runner for the node proof, with this exact

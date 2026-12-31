@@ -166,8 +166,8 @@ ladder and writes each phase onto the record:
 | `capturing` | Reuse a `mojo:fleet-image` AMI younger than `ADMIN_CAPACITY_IMAGE_MAX_AGE_DAYS` (14), else `create_image(NoReboot=True)` on a healthy **non-primary** member — or on the member the request NAMED — and poll until `available` | `image_timeout` after 30 min — **nothing was launched** |
 | `launching` | `run_instances` into the **recorded** subnet (the source's, or the one the request named and proved), cloning instance type, security groups and instance profile, with `HttpTokens=required`, `mojo:created-by=admin-capacity`, and the source's identity tags (`mojo:project`/`mojo:env`/`managed-by`) so the clone is born a provable fleet member | `launch_timeout` — the instance exists and is NOT registered |
 | `booting` | Wait for `<node_id>-engine` on the `edge` channel | `runner_missing` after 20 min — running, unregistered, serving nothing; `clone_refused` if the clone powered itself off (no `var/profile`, see above) |
-| `converging` | ONE targeted `_publish_deploy_node(runner_id, row.sha, row.framework_version, migrate=False, deployment_id=row.pk)` for `platform_deploy.last_converged_deployment()` | `no_converged_deployment` |
-| `proving` | Poll `readiness.local_node_proof` over `execute_on_runner` until `platform_deploy.proof_matches` accepts it | `proof_timeout` — **NOT registered** |
+| `converging` | ONE targeted `_publish_deploy_node(runner_id, row.sha, row.framework_version, migrate=False, deployment_id=row.pk, capacity_operation=<operation id>)` for `platform_deploy.last_converged_deployment()`. The operation moves to `proving` straight after publishing, so the node is admitted in either phase | `no_converged_deployment` |
+| `proving` | Wait for that deploy job's row to be `completed` by this runner for this operation, then poll `readiness.local_node_proof` over `execute_on_runner` until `platform_deploy.proof_matches` accepts it | `proof_timeout` — **NOT registered**. At once, with `detail.failure.deploy_job` naming the status, when the job ends `failed`, `canceled` or `expired` |
 | `addressing` | Only while stable outbound IPs are on: reuse a reserved `mojo:eip=stable-egress` address, else allocate one, associate it, before registration | `address_failed` / `address_quota` — **NOT registered**; `policy_unreadable` if the policy row cannot even be read |
 | `registering` | `register_target` into every group the source is in, then extend `EDGE_EXPECTED_TOPOLOGY` | topology failure is a warning, never a failure |
 | `settling` | Poll target health until healthy in every group, then trigger the combined pool convergence | `never_healthy` — the row offers Drain |
@@ -253,6 +253,17 @@ This is the design's spine. A node is registered behind the balancer **only
 after it reports the deployment uuid and sha of the fleet's last converged
 deployment**. `proof_matches` requires both — a node reporting the right sha
 under a different attempt's uuid does not count.
+
+The node's answer alone is not proof. Its disk is an image of a fleet member,
+so it reports that deployment before its own deploy has run. The add therefore
+also requires the deploy job it published (`detail.deploy_job`) to be completed
+by this runner for this operation. That is a database row, which no image can
+carry.
+
+The node runs the image's framework until its deploy finishes. An image
+captured before this check existed cannot complete the job, so an add that
+reuses one fails as `proof_timeout`. Deregister that `mojo:fleet-image` AMI and
+add again to capture a fresh one.
 
 The trade is deliberate and one-sided: an unproven node costs money and serves
 nothing, which is visible and cheap to fix (Drain, then Terminate). A node

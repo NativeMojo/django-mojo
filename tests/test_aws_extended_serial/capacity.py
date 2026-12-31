@@ -791,7 +791,7 @@ def test_add_node_launches_into_the_recorded_subnet(opts):
             mock.patch.object(capacity, "invalidate"), \
             mock.patch.object(capacity, "_release"), \
             mock.patch.object(capacity, "_await_runner", return_value=True), \
-            mock.patch.object(capacity, "_await_proof", return_value=False), \
+            mock.patch.object(capacity, "_await_proof", return_value=(False, None)), \
             mock.patch.object(ec2_helper, "instance_facts",
                               side_effect=lambda value, **kw:
                               source if value == NODE_A else running), \
@@ -835,7 +835,7 @@ def test_registration_is_gated_on_proof(opts):
             mock.patch.object(capacity, "invalidate"), \
             mock.patch.object(capacity, "_release"), \
             mock.patch.object(capacity, "_await_runner", return_value=True), \
-            mock.patch.object(capacity, "_await_proof", return_value=False) as proof, \
+            mock.patch.object(capacity, "_await_proof", return_value=(False, None)) as proof, \
             mock.patch.object(ec2_helper, "instance_facts",
                               side_effect=lambda value, **kw:
                               source if value == NODE_A else running), \
@@ -926,7 +926,7 @@ def test_proof_registers_and_extends_topology(opts):
             mock.patch.object(capacity, "invalidate"), \
             mock.patch.object(capacity, "_release"), \
             mock.patch.object(capacity, "_await_runner", return_value=True), \
-            mock.patch.object(capacity, "_await_proof", return_value=True), \
+            mock.patch.object(capacity, "_await_proof", return_value=(True, None)), \
             mock.patch.object(capacity, "_await_healthy", return_value=True), \
             mock.patch.object(capacity, "_converge_pools") as converged, \
             mock.patch.object(ec2_helper, "instance_facts",

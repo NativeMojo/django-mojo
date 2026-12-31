@@ -45,7 +45,9 @@ def check_dispatch(deployment_id, sha, framework, runner, migrate, api_cohort,
         if (row.status != "converged" or latest is None or latest.pk != row.pk or migrate
                 or not operation or operation.get("action") != capacity.ACTION_ADD_NODE
                 or operation.get("state") != capacity.STATE_RUNNING
-                or operation.get("phase") != "converging"
+                # The add moves on to "proving" as soon as it has published, so
+                # the node usually asks from there.
+                or operation.get("phase") not in ("converging", "proving")
                 or detail.get("runner_id") != runner or not detail.get("instance_id")):
             upgrade.refuse("capacity_admission_unavailable")
         return row

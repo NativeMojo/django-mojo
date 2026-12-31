@@ -1373,7 +1373,10 @@ def deploy_node(job):
     # The script returns only after nginx accepted the candidate and its API
     # answered HTTP 200. Record that terminal result here, after the process
     # has returned, without asking candidate Django to coordinate its deploy.
-    if not platform_deploy.evidence(
+    # A node being added is never in that closed deployment's roster: admission
+    # checked it against its capacity operation instead, and the add reads this
+    # job's row.
+    if not payload.get("capacity_operation") and not platform_deploy.evidence(
             deployment_id, runner, deploy.STATUS_DEPLOYING,
             detail={"node_type": node_type}):
         raise RuntimeError("local runner is not in the deployment roster")
