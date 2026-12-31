@@ -117,8 +117,10 @@ Limits may only lower these ceilings: `message_chars=8000`,
 `history_messages=40`, `max_turns=8`, `output_tokens=2048`. Inference uses the
 smaller profile/shared/feature output cap. Saved transcripts remain in the
 existing database; only the bounded recent message window is replayed. If the
-window would open inside an answer, its oldest step or reply is left out and the
-question that opened that turn takes its place, within the same limit.
+window would open inside an answer, its oldest step or reply is left out. If the
+remaining history starts with an assistant message, that turn's question is
+restored. If it starts with the next question, it is kept as is. The limit is
+never exceeded.
 
 ## Guarded policy setup
 

@@ -1446,8 +1446,10 @@ def _recent_rows(conversation, max_history):
     """The newest ``max_history`` rows, oldest first, never opening inside a turn.
 
     A tool step is two rows, so a plain cut can leave a tool_result without its
-    call, which the provider refuses. The cut step or reply is left out, and the
-    question that opened the turn takes its place within the same limit (#15800).
+    call, which the provider refuses. The cut step or reply is left out. If the
+    remaining rows start with an assistant row, that turn's question is restored,
+    within the same limit. If they start with the next question, they are kept
+    as is (#15800).
     """
     from mojo.apps.assistant.models import Message
 

@@ -73,9 +73,11 @@ once. Answered calls are replayed unchanged.
 
 **A conversation longer than the history limit.** Only the newest rows are
 replayed (`_recent_rows`). When the cut falls inside an answer, the oldest step
-or reply is left out and the question that opened that turn is sent in its
-place, so the history never starts with a `tool_result` whose call was cut away.
-The limit is never exceeded, and a history that fits is replayed unchanged.
+or reply is left out. If the remaining history starts with an assistant message,
+that turn's question is restored in front of it. If it starts with the next
+question, it is kept as is. The history never starts with a `tool_result` whose
+call was cut away. The limit is never exceeded, and a history that fits is
+replayed unchanged.
 
 > **Chat mutations use approval cards, apart from owner-state calls.** Explicit
 > MCP execution consent additionally permits eligible ordinary tools; protected
@@ -392,7 +394,7 @@ credential nobody proved.
 | `LLM_ADMIN_API_KEY` | `None` | Admin credential used only by policy routes declaring `credential: "admin"` |
 | `LLM_ADMIN_MODEL` | (unset) | Owner pin on delegated `auto:sonnet`; fixed policies keep legacy pins inert |
 | `LLM_ADMIN_MAX_TURNS` | `25` | Max tool-calling turns per request |
-| `LLM_ADMIN_MAX_HISTORY` | `50` | Max messages loaded as conversation context. A cut inside an answer sends that turn's question in place of its oldest step |
+| `LLM_ADMIN_MAX_HISTORY` | `50` | Max messages loaded as conversation context. A cut inside an answer leaves out its oldest step or reply, and restores that turn's question if the rest starts with an assistant message |
 | `LLM_ADMIN_MAX_PARALLEL_TOOLS` | `4` | Max concurrent threads for parallel tool execution |
 | `LLM_ADMIN_SYSTEM_PROMPT` | (built-in) | Override the default system prompt |
 | `LLM_ADMIN_PROMPT_CACHE_ENABLED` | `True` | Enable Anthropic prompt caching on assistant LLM calls (see [Prompt Caching](#prompt-caching)) |
