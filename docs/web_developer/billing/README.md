@@ -1310,7 +1310,7 @@ GET /api/billing/invoice_view?invoice=812
 | `way` | `customer`: signed in. `link`: with a link from an email, or one that was passed on. `print`: the page to print from. `staff`: on the staff side, by a person or an integration. |
 | `actor_name` | Who: the person's name, `API key <id>`, or the address the link was emailed to. On `print` it is whoever asked for the page. `null` when nobody knows, such as a link that was passed on by hand, or when the person was erased. Not a filter. |
 | `user_id` | The person, or `null`. As a filter it is `user`. |
-| `actor` | How they signed in, as on an [event](#events). A key that is linked to a person shows that person's name, and `api_key_id` here says that it was the key. Empty on a `link`. Not a filter. |
+| `actor` | How they signed in, as on an [event](#events). `credential_kind` is `user` for a person's own login, `api_key` for a group's key, with its `api_key_id`, and `user_api_key` for a person's own key, with its `user_api_key_id`. A key that belongs or is linked to a person shows that person's name, so look here to tell them apart. Empty on a `link`. Not a filter. |
 | `recipient` | The address the link was emailed to, or empty. Whoever got the email may have forwarded it. |
 | `ip`, `user_agent` | Where from, and the text the browser sends about itself. `ip` can be `null`. |
 | `invoice_id` | As a filter it is `invoice` |
