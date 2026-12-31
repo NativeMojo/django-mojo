@@ -99,7 +99,9 @@ def _assert_busy_json(response, wait=3):
     assert_true(response is not None, "the error must be answered")
     assert_eq(response.status_code, 503, "a busy database answers 503")
     assert_eq(response["Retry-After"], str(wait), "the header carries the wait")
-    assert_eq(json.loads(response.content), {**BUSY_BODY, "retry_after": wait},
+    body = json.loads(response.content)
+    body.pop("server", None)  # JsonResponse adds the host name to every body
+    assert_eq(body, {**BUSY_BODY, "retry_after": wait},
               "the body has the same keys as the 429")
 
 
