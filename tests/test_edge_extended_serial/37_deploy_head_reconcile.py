@@ -1586,7 +1586,17 @@ def test_starter_that_lost_its_claim(opts):
                          ([], "requested", [], kept["lease"]), what)
 
 
-@th.django_unit_test("a queued attempt is started again only while its own target is recorded")
+def _maybe_queued():
+    """An attempt whose process died while it published. Any job it left has expired."""
+    from mojo.apps.edge.services import deploy
+
+    row = _strand(SHA_A, "webhook", "orchestrate_channel", False)
+    _pass_time(minutes=16)
+    deploy.clear_status(row.pk)
+    return row
+
+
+@th.django_unit_test("an attempt that may have been queued is started again only while its own target is recorded")
 def test_resume_needs_the_target(opts):
     from mojo.apps.edge.services import deploy
 
@@ -1595,15 +1605,14 @@ def test_resume_needs_the_target(opts):
             what = f"at {step}, target expired {expires}"
             _reset()
             with _configured(), _world(GitHub()) as world:
-                _was_started, row = _push(SHA_A, "queued")
-                deploy.clear_status(row.pk)
+                _maybe_queued()
                 with _during(deploy, step, lambda: _expire(deploy.TARGET_KEY) if expires else None):
                     resumed = deploy.resume_stranded_target()
-            th.assert_eq((resumed, len(world.publishes)), (None, 1) if expires else (SHA_A, 2), what)
+            th.assert_eq((resumed, len(world.publishes)), (None, 0) if expires else (SHA_A, 1), what)
             th.assert_eq(bool(deploy.get_status()), not expires, f"{what}: the lease goes with it")
 
 
-@th.django_unit_test("a queued attempt is not started again once a newer push is the target")
+@th.django_unit_test("an attempt that may have been queued is not started again once a newer push is the target")
 def test_resume_of_a_replaced_attempt(opts):
     from mojo.apps.edge import cronjobs
     from mojo.apps.edge.services import deploy
@@ -1612,8 +1621,7 @@ def test_resume_of_a_replaced_attempt(opts):
         _reset()
         kept = {}
         with _configured(), _world(GitHub(sha=SHA_B)) as world:
-            _was_started, row = _push(SHA_A, "queued")
-            deploy.clear_status(row.pk)
+            _maybe_queued()
 
             def push():
                 kept["row"] = _push(SHA_B, "newer")[1]
@@ -1624,8 +1632,8 @@ def test_resume_of_a_replaced_attempt(opts):
                          f"at {step}: the push stays the target")
             cronjobs.reconcile_platform_deployments()
             cronjobs.reconcile_platform_deployments()
-        th.assert_eq(_started(world), [str(row.pk), str(kept["row"].pk)],
-                     f"at {step}: each is queued once")
+        th.assert_eq(_started(world), [str(kept["row"].pk)],
+                     f"at {step}: only the push is queued, once")
 
 
 @th.django_unit_test("an attempt that was never queued hands over to a push that arrives while it starts")
@@ -1660,15 +1668,14 @@ def test_publish_renews_both_keys(opts):
 
     _reset()
     with _configured(), _world(GitHub()) as world:
-        _was_started, row = _push(SHA_A, "queued")
-        deploy.clear_status(row.pk)
+        _maybe_queued()
 
         def nearly_over():
             for key in (deploy.STATUS_KEY, deploy.TARGET_KEY):
                 deploy.get_client().expire(key, 5)
         with _during(deploy, "publish_orchestrator", nearly_over):
             th.assert_eq(deploy.resume_stranded_target(), SHA_A, "it is resumed")
-        th.assert_eq(len(world.publishes), 2, "and queued")
+        th.assert_eq(len(world.publishes), 1, "and queued")
     th.assert_true(min(_lifetimes()) > deploy.status_ttl() - 60, f"got {_lifetimes()}")
 
 
@@ -1918,7 +1925,7 @@ def test_freeze_after_the_checks(opts):
                      f"{what}: a person retries it")
 
 
-@th.django_unit_test("a queued attempt is not started again once another attempt at the same commit is the target")
+@th.django_unit_test("an attempt that may have been queued is not started again once another attempt at the same commit is the target")
 def test_resume_of_an_attempt_that_was_retried(opts):
     from mojo.apps.edge import cronjobs
     from mojo.apps.edge.services import deploy
@@ -1927,8 +1934,7 @@ def test_resume_of_an_attempt_that_was_retried(opts):
         _reset()
         kept = {}
         with _configured(EDGE_DEPLOY_HEAD_CHECK="off"), _world(GitHub()) as world:
-            _was_started, row = _push(SHA_A, "queued")
-            deploy.clear_status(row.pk)
+            row = _maybe_queued()
 
             def retry():
                 try:
@@ -1944,8 +1950,153 @@ def test_resume_of_an_attempt_that_was_retried(opts):
                          (None, kept["target"], None), f"at {step}: the retry stays the target")
             cronjobs.reconcile_platform_deployments()
             cronjobs.reconcile_platform_deployments()
-        th.assert_eq(_started(world), [str(row.pk), str(kept["row"].pk)],
-                     f"at {step}: each is queued once")
+        th.assert_eq(_started(world), [str(kept["row"].pk)],
+                     f"at {step}: only the retry is queued, once")
+
+
+@contextlib.contextmanager
+def _before_the_target_is_renewed(action):
+    """Run ``action`` once, after ``touch_status`` renewed the lease and before the target."""
+    from mojo.apps.edge.services import deploy
+
+    real, pending = deploy.get_client, [action]
+
+    def client():
+        connection = real()
+
+        def expire(key, seconds):
+            if pending and key == deploy.TARGET_KEY:
+                pending.pop()()
+            return connection.expire(key, seconds)
+        return mock.Mock(wraps=connection, expire=expire)
+    with mock.patch.object(deploy, "get_client", client):
+        yield
+    th.assert_eq(pending, [], "the target was renewed")
+
+
+def _older_deploys():
+    """Each way an older deploy can renew the target of a newer one, SHA_B, too late.
+
+    Yields a name and a function. That runs ``act``, which starts the newer attempt,
+    while the older deploy stands still with its lease run out.
+    """
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy
+
+    def push():
+        _expire(deploy.STATUS_KEY, deploy.TARGET_KEY)
+        _push(SHA_B, "newer")
+
+    def starter(newer):
+        with _during(deploy, "publish_orchestrator", lambda: newer(push)):
+            _push(SHA_A, "older")
+
+    def renewal(newer):
+        _was_started, older = _push(SHA_A, "older")
+        _begin(older.pk)
+        with _before_the_target_is_renewed(lambda: newer(push)):
+            deploy.touch_status(older.pk)
+
+    def renewal_with_a_push_waiting(newer):
+        _was_started, older = _push(SHA_A, "older")
+        _begin(older.pk)
+        th.assert_eq(_push(SHA_B, "newer")[0], False, "it waits behind the older deploy")
+
+        def sweep():
+            _expire(deploy.STATUS_KEY)
+            cronjobs.reconcile_platform_deployments()
+        with _before_the_target_is_renewed(lambda: newer(sweep)):
+            deploy.touch_status(older.pk)
+    return starter, renewal, renewal_with_a_push_waiting
+
+
+@th.django_unit_test("an older deploy that renews a newer one's target late never gets it queued twice")
+def test_late_renewal_of_a_newer_target(opts):
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy
+
+    wrong = []
+    for older in _older_deploys():
+        # What the newer attempt's own starter got done, and what must come of it.
+        for state, dies_at, status, incidents in (
+                ("queued", None, "unknown", 1),
+                ("never queued", "arm_status", "requested", 0),
+                ("died while publishing", "orchestrate_channel", "requested", 0)):
+            for late in (True, False):
+                what = f"{older.__name__}, newer {state}, renewed late {late}"
+                _reset()
+
+                def newer(act):
+                    with _dies(deploy, dies_at) if dies_at else contextlib.nullcontext():
+                        try:
+                            act()
+                        except Killed:
+                            pass
+                    for key in (deploy.STATUS_KEY, deploy.TARGET_KEY):
+                        deploy.get_client().expire(key, 60)
+                    if not late:
+                        raise Killed()  # The control: the older deploy never comes back.
+                with _configured(EDGE_DEPLOY_HEAD_CHECK="off"), _world(GitHub()) as world:
+                    try:
+                        older(newer)
+                    except Killed:
+                        pass
+                    lease, target = _lifetimes()
+                    th.assert_eq((lease <= 60, target > 60), (True, late),
+                                 f"{what}: only the target is renewed, got {lease}, {target}")
+                    # The newer attempt's own time runs out.
+                    _expire(deploy.STATUS_KEY, *(() if late else (deploy.TARGET_KEY,)))
+                    _pass_time(minutes=16)
+                    cronjobs.reconcile_platform_deployments()
+                    cronjobs.reconcile_platform_deployments()
+                row = [one for one in _rows() if one.sha == SHA_B][0]
+                got = (_started(world).count(str(row.pk)), row.status,
+                       len([call for call in _never_orchestrated(world) if SHA_B in call.args[0]]))
+                if got != (1, status, incidents):
+                    wrong.append(f"{what}: {got}")
+    th.assert_eq(wrong, [], "queued once, and closed with one incident if it never began")
+
+
+@th.django_unit_test("a renewal whose lease changes hands before the target leaves the new lease alone")
+def test_lease_changes_during_a_renewal(opts):
+    from mojo.apps.edge.services import deploy
+
+    for target_left in (True, False):
+        _reset()
+        kept = {}
+        with _configured(), _world(GitHub()):
+            _was_started, older = _push(SHA_A, "older")
+
+            def changes():
+                _expire(deploy.STATUS_KEY, deploy.TARGET_KEY)
+                _push(SHA_B, "newer")
+                if not target_left:
+                    _expire(deploy.TARGET_KEY)
+                kept["keys"] = (deploy.get_status(), deploy.get_target())
+                deploy.get_client().expire(deploy.STATUS_KEY, 60)
+            with _before_the_target_is_renewed(changes):
+                deploy.touch_status(older.pk)
+        th.assert_eq((deploy.get_status(), deploy.get_target()), kept["keys"],
+                     f"target left {target_left}: neither is rewritten or created")
+        th.assert_true(0 < _lifetimes()[0] <= 60, f"the lease keeps its time: {_lifetimes()}")
+
+
+@th.django_unit_test("a push that waits behind a long deploy is kept by its renewals and starts when it ends")
+def test_push_waits_behind_a_long_deploy(opts):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    with _configured(), _world(GitHub()) as world:
+        _was_started, running = _push(SHA_A, "running")
+        _begin(running.pk)
+        _was_started, waiting = _push(SHA_B, "waiting")
+        for key in (deploy.STATUS_KEY, deploy.TARGET_KEY):
+            deploy.get_client().expire(key, 5)
+        th.assert_eq(deploy.touch_status(running.pk), True, "the running deploy renews")
+        th.assert_true(min(_lifetimes()) > deploy.status_ttl() - 60, f"got {_lifetimes()}")
+        asyncjobs._start_successor(SHA_A, str(running.pk), deploy.get_target())
+    th.assert_eq(_started(world), [str(running.pk), str(waiting.pk)], "each is queued once")
 
 
 @th.django_unit_test("the wait before a retry is the database's time, whatever the servers' clocks say")

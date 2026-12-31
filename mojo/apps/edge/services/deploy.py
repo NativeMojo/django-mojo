@@ -32,9 +32,10 @@ work never counts against the canary window. A lease that vanishes anyway is
 an expiry with no successor, which the orchestrator reports as a failure with
 an incident — never as a supersession (item #4857). A single-runner replacement engine
 finalizes its exact UUID lease from durable evidence and atomic local proof,
-then resumes one queued target. A target whose deploy never started is not
-left to the TTL backstop either — ``resume_stranded_target`` republishes it,
+then resumes one waiting target. A target whose deploy was never queued is not
+left to the TTL backstop either — ``resume_stranded_target`` publishes it,
 and ``recover_lost_target`` writes it again when the target itself was lost.
+One that was certainly queued and never began is for a person.
 
 Redis remains ephemeral coordination, while ``edge.PlatformDeployment`` is the
 durable UUID-addressed attempt journal. A Redis flush can release coordination,
@@ -729,8 +730,10 @@ def _may_publish(client, sha, deployment_id, claim, queued_before):
     is the same as one that arrives just after both checks: this attempt's job finds the
     newer target and hands over.
 
-    A starter that then fails on the lease has already renewed the target. That only
-    keeps the newest request recorded for longer.
+    A starter that then fails on the lease has already renewed the target, perhaps a
+    newer attempt's, which can then outlive that attempt's own lease. So a target that
+    is still recorded never says that its attempt may be queued again: the row's queue
+    note does (``resume_stranded_target``).
     """
     ttl = status_ttl()
     return bool(
@@ -998,8 +1001,7 @@ def resume_stranded_target():
 
     The wedge this heals: something armed the lease and then died before —
     or instead of — publishing an orchestrator (a queue outage, a runner that
-    vanished between arm and publish, an orchestrate job that expired
-    undelivered). The target is recorded, the durable row still says
+    vanished between arm and publish). The target is recorded, the durable row still says
     ``requested``, and nothing is going to move it. Before this, the fleet sat
     on the old commit until a human pushed again.
 
@@ -1009,15 +1011,17 @@ def resume_stranded_target():
     - the target must name a valid sha and a deployment UUID;
     - that row must exist, carry the same sha, and still be exactly
       ``requested`` — a row already at canary/fleet/terminal is not stranded;
+    - its job must not have been queued for certain, and one that may have been must
+      have expired (``platform_deploy.recoverable``). The target does not tell: an older
+      deploy that stalled can renew it past this attempt's lease;
     - ``arm_status`` must land. That is the atomic claim: two reconcilers on
       two nodes race here and exactly one wins, which is the same rule the
       webhook receiver uses;
     - after that claim the row must still be ``requested``, with the queue note it
       had before the lease was read: this sweep may have stalled while the release
       ran, or while another one queued it (``publish_orchestrator``);
-    - the claim and a target must still be there at that moment. An attempt that was
-      queued before needs its own target: with that gone or replaced, it is for a
-      person (``recover_lost_target``).
+    - the claim and a target must still be there at that moment. An attempt that may
+      have been queued before needs its own target.
 
     Returns the resumed sha, or None when nothing needed resuming.
     """
@@ -1036,6 +1040,8 @@ def resume_stranded_target():
     # Before the lease: once it is free, only this tells an attempt that was queued
     # and has lost its lease since from one that nobody has queued.
     seen = platform_deploy.queue_note(row)
+    if seen and not platform_deploy.recoverable(row):
+        return None
     status = get_status()
     if status and status.get("state") != STATUS_FAILED:
         return None

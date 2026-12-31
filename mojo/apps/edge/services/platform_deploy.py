@@ -1299,12 +1299,12 @@ def reconcile_stale(verify_fleet=None):
                 PlatformDeployment.STATUS_UNKNOWN,
             })
         elif row.modified < cutoff:
-            if (row.status == PlatformDeployment.STATUS_REQUESTED
-                    and target.get("deployment") == str(row.pk)):
+            if interrupted(row) and target.get("deployment") == str(row.pk):
                 # The live target names this row: it is the fleet's desired
                 # state, not an abandoned attempt. resume_stranded_target owns
                 # it — closing it `unknown` here would erase the only record
-                # of what the fleet is supposed to converge onto.
+                # of what the fleet is supposed to converge onto. One that was
+                # certainly queued is resumed by nobody, so it is closed below.
                 continue
             if interrupted(row) and not accepted_after(row):
                 # The process that requested it died, and the target is lost too.

@@ -299,9 +299,10 @@ things:
      queued may find a newer target: its job ends it as `superseded` and starts the newer
      one.
 
-   The lease and the target are read in one Redis call, which also gives both their full
-   time again. If a check fails, the caller releases its own claim, writes nothing and
-   publishes nothing. The sweep can then still start an attempt that was never queued. A
+   The target is checked first and the lease last, in two Redis calls. Each call also
+   gives its key its full time again. If a check fails, the caller releases its own claim,
+   writes no queue note and publishes nothing. It may have extended the target by then,
+   even a newer attempt's. The sweep can still start an attempt that was never queued. A
    resume that stops this way may have held the lease while a newer push arrived; that
    push starts at the next sweep. If the publish fails, the row ends `failed` /
    `orchestrator_publish_failed` and the lease is released. A publish can also raise
@@ -311,9 +312,10 @@ things:
 `deploy.claim_target` makes the same check before it writes the target. The receiver
 expects no queue note at all, because it made the attempt. An ending deploy also accepts
 a `publishing` note whose job has expired: that is a [recovered
-request](#when-a-push-is-lost). The sweep resumes an attempt that was queued before only
-while that attempt is still the target. When both keys have expired, it ends `unknown`
-with one incident.
+request](#when-a-push-is-lost). The sweep has the same rule. It never resumes an attempt
+whose job was certainly queued, even while that attempt is still the target: an older
+deployment that stalled can renew the target for longer than the attempt's own lease. If
+the job never begins, the attempt ends `unknown` with one incident.
 
 Nothing here moves a row back to `requested`: each note is written only while the row
 is still there. The queue notes are `publishing`, then `orchestrator_published`
@@ -463,7 +465,8 @@ not at the note. A process can freeze after the check for longer than
 `EDGE_DEPLOY_STATUS_TTL` (15 minutes) with no sweep in the meantime. When it comes back it
 still queues its job, and the job ends the attempt `failed` / `lease_expired_before_start`
 with one incident. No server was told. That is not retried automatically: use
-**Retry same SHA**.
+**Retry same SHA**. A freeze between the two checks and the job's wait in the queue count
+towards the same 15 minutes, so together they can end the attempt the same way.
 
 The target and the lease are always checked and renewed in separate Redis calls, one key
 each. On a Redis Cluster the two keys are on different slots, and one call that names both
