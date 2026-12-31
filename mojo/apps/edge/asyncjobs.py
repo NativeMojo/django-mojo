@@ -210,7 +210,6 @@ def deploy_orchestrate(job):
     from mojo.apps import jobs
     from mojo.apps.edge.services import deploy
     from mojo.apps.edge.services import platform_deploy
-    from mojo.apps.incident import reporter
 
     payload = job.payload or {}
     deployment_id = platform_deploy.deployment_id(payload.get("deployment"))
@@ -241,8 +240,10 @@ def deploy_orchestrate(job):
     target_moved = bool(target) and target.get("deployment") != deployment_id
     lease_taken = bool(status) and status.get("deployment") != deployment_id
     if target_moved or lease_taken:
-        platform_deploy.transition(
-            deployment_id, "superseded", {"reason": "target_moved_before_start"})
+        if not platform_deploy.transition(
+                deployment_id, "superseded", {"reason": "target_moved_before_start"},
+                expected=["requested"]):
+            return _not_started(sha)
         if target_moved:
             return _deploy_terminal(
                 sha, me, framework=None, released=False,
@@ -253,34 +254,28 @@ def deploy_orchestrate(job):
         # Redis was flushed) while this job waited for a worker. Calling that
         # "superseded" hides a stall behind a word that means a newer deploy
         # exists; say what happened and let the operator retry.
-        diagnosis = _lease_expired(sha, deployment_id, waiting_on=None)
+        diagnosis, report = _lease_expired(sha, waiting_on=None)
         return _deploy_terminal(
             sha, me, framework=None, released=False,
             deployment_id=deployment_id, reason="lease_expired_before_start",
-            diagnosis=diagnosis)
+            diagnosis=diagnosis, report=report, unstarted=True)
     # The lease was armed when the push arrived; every second this job spent
     # queued has already been taken off it. Start the canary window fresh.
     deploy.touch_status(deployment_id)
 
     if not runners:
-        event = reporter.report_event(
-            f"deploy {sha}: frozen edge runner roster was empty",
-            title="Edge deploy has no proven runner roster",
-            category="edge_deploy", level=7)
-        platform_deploy.add_link(deployment_id, "incident_events", event.pk)
         return _deploy_terminal(
             sha, me, framework=None, released=False,
-            deployment_id=deployment_id)
+            deployment_id=deployment_id, unstarted=True,
+            report=(f"deploy {sha}: frozen edge runner roster was empty",
+                    "Edge deploy has no proven runner roster"))
 
     if not api_runners:
-        event = reporter.report_event(
-            f"deploy {sha}: frozen deployment roster has no API runner",
-            title="Edge deploy has no API migration canary",
-            category="edge_deploy", level=7)
-        platform_deploy.add_link(deployment_id, "incident_events", event.pk)
         return _deploy_terminal(
             sha, me, framework=None, released=False,
-            deployment_id=deployment_id)
+            deployment_id=deployment_id, unstarted=True,
+            report=(f"deploy {sha}: frozen deployment roster has no API runner",
+                    "Edge deploy has no API migration canary"))
 
     # Before the framework is resolved and the row leaves `requested`: nothing
     # about this release has started while it waits. Asked even with one API
@@ -292,7 +287,7 @@ def deploy_orchestrate(job):
     if outcome != LEASE_HELD:
         return _stop_rollout(
             sha, me, None, deployment_id, outcome, why,
-            stage="before_start", not_told=runners)
+            stage="before_start", not_told=runners, unstarted=True)
 
     try:
         framework = deploy.resolve_framework_version()
@@ -308,35 +303,30 @@ def deploy_orchestrate(job):
             if getattr(err, "reason", "") == "hold_without_converged" else
             f"deploy {sha}: EDGE_FRAMEWORK_VERSION is not a usable version "
             "— refusing to deploy")
-        event = reporter.report_event(
-            message, title="Edge deploy framework pin is unusable",
-            category="edge_deploy", level=7)
-        platform_deploy.add_link(deployment_id, "incident_events", event.pk)
         return _deploy_terminal(
             sha, me, framework=None, released=False,
-            deployment_id=deployment_id)
+            deployment_id=deployment_id, unstarted=True,
+            report=(message, "Edge deploy framework pin is unusable"))
     except Exception as err:
         # C1: a deploy that cannot pin the framework version fails loudly
         # rather than letting each node resolve "latest" at its own moment.
         from mojo.apps.account.services.setup_safety import failure_metadata
         failure = failure_metadata(err, "edge.deploy.framework_resolution")
-        event = reporter.report_event(
-            f"deploy {sha}: framework version resolution failed "
-            f"(error={failure['exception_class']})",
-            title="Edge deploy failed before it started",
-            category="edge_deploy", level=7)
-        platform_deploy.add_link(deployment_id, "incident_events", event.pk)
         return _deploy_terminal(
             sha, me, framework=None, released=False,
-            deployment_id=deployment_id)
+            deployment_id=deployment_id, unstarted=True,
+            report=(f"deploy {sha}: framework version resolution failed "
+                    f"(error={failure['exception_class']})",
+                    "Edge deploy failed before it started"))
 
-    platform_deploy.set_framework(deployment_id, framework)
     # The claim: two copies can both have waited above while the row was still
-    # `requested`. Only the one that moves it tells anybody.
+    # `requested`. Only the one that moves it tells anybody, and only its framework
+    # version is the release's. Every exit above ends the attempt under the same
+    # condition, or a late copy could fail a release that is running.
     if not platform_deploy.transition(
-            deployment_id, "canary", {"runner": me}, expected=["requested"]):
-        logit.info(f"edge deploy {sha}: another orchestrator began it, leaving")
-        return f"not_started:{sha}"
+            deployment_id, "canary", {"runner": me}, expected=["requested"],
+            framework=framework):
+        return _not_started(sha)
     if len(runners) <= 1:
         # Single-runner fleet: this node IS the canary. Fire-and-forget — the
         # script records terminal intent, this engine dies with the update,
@@ -399,7 +389,7 @@ def deploy_orchestrate(job):
 
     released = bool(outcome and outcome.get("state") == deploy.STATUS_DEPLOYING)
     reason = "canary_not_proven"
-    diagnosis = None
+    diagnosis = report = None
     if released:
         successor = deploy.get_target() or {}
         if successor and successor.get("deployment") != deployment_id:
@@ -446,7 +436,7 @@ def deploy_orchestrate(job):
         reason = "target_moved_mid_canary"
     elif lease_lost:
         reason = "lease_expired_mid_canary"
-        diagnosis = _lease_expired(sha, deployment_id, waiting_on=canary)
+        diagnosis, report = _lease_expired(sha, waiting_on=canary)
     else:
         if outcome:
             detail = deploy.failure_phase(outcome.get("detail"))
@@ -458,15 +448,14 @@ def deploy_orchestrate(job):
             diagnosis = _node_job_diagnosis(canary_job, canary)
             detail = (f"canary did not report within "
                       f"{deploy.canary_timeout()}s ({diagnosis['summary']})")
-        event = reporter.report_event(
+        report = (
             f"deploy {sha}: canary {canary} did not prove the release: {detail}",
-            title="Edge deploy canary failed",
-            category="edge_deploy", level=7)
-        platform_deploy.add_link(deployment_id, "incident_events", event.pk)
+            "Edge deploy canary failed")
 
     return _deploy_terminal(
         sha, me, framework=framework, released=released,
-        deployment_id=deployment_id, reason=reason, diagnosis=diagnosis)
+        deployment_id=deployment_id, reason=reason, diagnosis=diagnosis,
+        report=report)
 
 
 # What one look at the coordination lease means to the orchestrator.
@@ -474,6 +463,8 @@ LEASE_HELD = "held"
 LEASE_MOVED = "moved"
 LEASE_LOST = "lost"
 LEASE_TAKEN = "taken"
+# The attempt itself has begun, or ended, through another copy of this job.
+NOT_OURS = "not_ours"
 
 # How telling a node, or waiting for one, ends besides the lease answers above.
 DISPATCHED = "dispatched"
@@ -484,12 +475,19 @@ RESTART_UNRESOLVED = "restart_unresolved"
 HANDED_OVER = "handed_over"
 
 
-def _check_lease(deployment_id, sha, stage):
+def _not_started(sha):
+    """Leave a release to the copy of this job that began or ended it."""
+    logit.info(f"edge deploy {sha}: another orchestrator has it, leaving")
+    return f"not_started:{sha}"
+
+
+def _check_lease(deployment_id, sha, stage, expected=None):
     """Does this deploy still drive the fleet? Returns ``(answer, status)``.
 
     One rule set for every wait; ``stage`` (``before_start``, ``mid_canary``
     or ``mid_fleet``) only names it in what gets recorded. A supersession is
-    written to the durable row here, while it is seen.
+    written to the durable row here, while it is seen. With ``expected``, only
+    while the row is in one of those statuses; otherwise ``NOT_OURS``.
     """
     from mojo.apps.edge.services import deploy
     from mojo.apps.edge.services import platform_deploy
@@ -504,11 +502,11 @@ def _check_lease(deployment_id, sha, stage):
             # a superseded row is not changed by the failure path. The
             # terminal's chain check starts the newer one if it is still
             # the target.
-            platform_deploy.transition(
+            moved = platform_deploy.transition(
                 deployment_id, "superseded",
                 {"reason": f"target_moved_{stage}",
-                 "next_deployment": newer.get("deployment")})
-            return LEASE_MOVED, None
+                 "next_deployment": newer.get("deployment")}, expected=expected)
+            return NOT_OURS if expected and not moved else LEASE_MOVED, None
         # The lease expired (or was flushed) and NOBODY holds it: there is
         # no newer deploy, so this is a stall to report, not a
         # supersession to stand down from. Before #4857 this branch was
@@ -522,12 +520,33 @@ def _check_lease(deployment_id, sha, stage):
         # false incident and, worse, chain a fresh orchestrate on top of the
         # deploy that took the lease. Leave quietly instead — no incident,
         # no chain, no self-update.
-        platform_deploy.transition(
-            deployment_id, "superseded", {"reason": "lease_superseded"})
+        moved = platform_deploy.transition(
+            deployment_id, "superseded", {"reason": "lease_superseded"},
+            expected=expected)
+        if expected and not moved:
+            return NOT_OURS, status
         logit.info(
             f"edge deploy {sha}: lease superseded {stage}, standing down")
         return LEASE_TAKEN, status
     return LEASE_HELD, status
+
+
+def _newer_target(deployment_id):
+    """The recorded target, when it is another deployment's."""
+    from mojo.apps.edge.services import deploy
+
+    target = deploy.get_target()
+    if target and target.get("deployment") != deployment_id:
+        return target
+    return None
+
+
+def _still_requested(deployment_id):
+    """Has no copy of this job begun or ended the release yet?"""
+    from mojo.apps.edge.services import platform_deploy
+
+    row = platform_deploy.get(deployment_id)
+    return row is not None and row.status == "requested"
 
 
 def _target_moved(deployment_id, stage):
@@ -537,11 +556,10 @@ def _target_moved(deployment_id, stage):
     running deploy, whose terminal starts the newer one. This deploy must stop
     telling nodes at that point: `check_dispatch` refuses them anyway.
     """
-    from mojo.apps.edge.services import deploy
     from mojo.apps.edge.services import platform_deploy
 
-    newer = deploy.get_target()
-    if not newer or newer.get("deployment") == deployment_id:
+    newer = _newer_target(deployment_id)
+    if not newer:
         return False
     platform_deploy.transition(
         deployment_id, "superseded",
@@ -730,6 +748,7 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
     Telling a canary then would take a second API node out.
 
     Returns ``(LEASE_HELD, None)`` when the fleet is settled, a lease answer,
+    ``(NOT_OURS, None)`` when another copy of this job has the release,
     ``(RESTART_UNRESOLVED, why)``, ``(DISPATCH_FAILED, why)``, or
     ``(HANDED_OVER, None)``. The last is for a server that is itself being
     updated: its engine is killed seconds after its node job ends, taking this
@@ -757,15 +776,27 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
         if noted:
             # The first pass needs neither: the orchestrator checked both keys
             # just before calling this.
-            lease, _status = _check_lease(deployment_id, sha, "before_start")
+            # Neither may end a release that another copy of this job has begun.
+            if not _still_requested(deployment_id):
+                return NOT_OURS, None
+            lease, _status = _check_lease(
+                deployment_id, sha, "before_start", expected=["requested"])
             if lease != LEASE_HELD:
                 return lease, None
-            if _target_moved(deployment_id, "before_start"):
-                return LEASE_MOVED, None
+            newer = _newer_target(deployment_id)
+            if newer:
+                moved = platform_deploy.transition(
+                    deployment_id, "superseded",
+                    {"reason": "target_moved_before_start",
+                     "next_deployment": newer.get("deployment")},
+                    expected=["requested"])
+                return LEASE_MOVED if moved else NOT_OURS, None
         if me in api_runners and _recycling(me):
             peer = next((runner for runner in api_runners
                          if runner != me and not _recycling(runner)), None)
             if peer:
+                if not _still_requested(deployment_id):
+                    return NOT_OURS, None
                 deploy.touch_status(deployment_id)
                 try:
                     jobs.publish(
@@ -800,10 +831,11 @@ def _await_earlier_restarts(deployment_id, sha, me, api_runners, payload):
         if not noted:
             noted = True
             names = sorted({job.channel for job, _unfinished in waiting})
-            platform_deploy.transition(
-                deployment_id, "requested",
-                {"reason": "waiting_for_earlier_restart", "waiting_on": names},
-                expected=["requested"])
+            if not platform_deploy.transition(
+                    deployment_id, "requested",
+                    {"reason": "waiting_for_earlier_restart", "waiting_on": names},
+                    expected=["requested"]):
+                return NOT_OURS, None
             logit.info(
                 f"edge deploy {sha}: waiting for an earlier restart of "
                 f"{', '.join(names)}")
@@ -865,72 +897,77 @@ def _node_state(deployment_id, runner):
 
 
 def _stop_rollout(sha, me, framework, deployment_id, outcome, why, stage,
-                  runner="", updated=(), updating=(), not_told=()):
+                  runner="", updated=(), updating=(), not_told=(), unstarted=False):
     """End a release that may not tell anyone else, through the terminal.
 
     ``outcome`` is any answer other than "carry on". A replaced release is
     quiet; everything else files one incident saying who runs what.
+    ``unstarted`` is for the terminal.
     """
-    from mojo.apps.edge.services import platform_deploy
-    from mojo.apps.incident import reporter
-
+    if outcome == NOT_OURS:
+        return _not_started(sha)
     if outcome == LEASE_TAKEN:
         return f"superseded:{sha}"
-    diagnosis = None
+    diagnosis = report = None
     if outcome == LEASE_MOVED:
         reason = f"target_moved_{stage}"
+        # Whoever saw the newer target has recorded it on the row already.
+        unstarted = False
     elif outcome == LEASE_LOST:
         reason = f"lease_expired_{stage}"
-        diagnosis = _lease_expired(
-            sha, deployment_id, waiting_on=runner, updated=updated,
+        diagnosis, report = _lease_expired(
+            sha, waiting_on=runner, updated=updated,
             not_dispatched=not_told, earlier_restart=not runner)
     elif outcome == RESTART_UNRESOLVED:
         reason = "previous_restart_unresolved"
         diagnosis = dict(why, summary=(
             f"an earlier release's update of {why['runner']} never finished"))
-        event = reporter.report_event(
+        report = (
             f"deploy {sha}: not started, because {diagnosis['summary']} "
             f"(deployment {why['earlier_deployment']}). No node was told to "
             f"update. Check that {why['runner']} is serving, then retry",
-            title="Edge deploy blocked by an earlier restart",
-            category="edge_deploy", level=7)
-        platform_deploy.add_link(deployment_id, "incident_events", event.pk)
-        logit.warn(f"edge deploy {sha}: {diagnosis['summary']}")
+            "Edge deploy blocked by an earlier restart")
     else:
         reason = ("dispatch_failed" if outcome == DISPATCH_FAILED
                   else "fleet_node_failed")
-        diagnosis = _rollout_halted(
-            sha, deployment_id, runner or me, why, updated, updating, not_told)
+        diagnosis, report = _rollout_halted(
+            sha, runner or me, why, updated, updating, not_told)
     return _deploy_terminal(
         sha, me, framework=framework, released=False,
-        deployment_id=deployment_id, reason=reason, diagnosis=diagnosis)
+        deployment_id=deployment_id, reason=reason, diagnosis=diagnosis,
+        report=report, unstarted=unstarted)
 
 
-def _rollout_halted(sha, deployment_id, runner, why, updated, updating,
-                    not_dispatched):
-    """Report a rollout stopped at one node, and return its diagnosis.
+def _report(deployment_id, message, title):
+    """File one deploy incident and link it to its attempt."""
+    from mojo.apps.edge.services import platform_deploy
+    from mojo.apps.incident import reporter
+
+    event = reporter.report_event(
+        message, title=title, category="edge_deploy", level=7)
+    platform_deploy.add_link(deployment_id, "incident_events", event.pk)
+    logit.warn(f"edge {message}")
+
+
+def _rollout_halted(sha, runner, why, updated, updating, not_dispatched):
+    """The diagnosis and the incident of a rollout stopped at one node.
 
     The fleet may now be mixed on purpose: the incident says who runs what,
     and the Admin **Retry same SHA** converges it once the node is fixed.
     ``updating`` are non-API nodes already told, whose result nobody awaits.
     """
-    from mojo.apps.edge.services import platform_deploy
-    from mojo.apps.incident import reporter
-
     told = f"Told and not awaited: {', '.join(updating)}. " if updating else ""
-    event = reporter.report_event(
+    report = (
         f"deploy {sha}: rollout stopped at node {runner}: {why['summary']}. "
         f"On the new release: {', '.join(updated) or 'none'}. {told}"
         f"Never told, still on the old release: {', '.join(not_dispatched) or 'none'}. "
         f"Retry the deployment once {runner} is fixed",
-        title="Edge deploy halted", category="edge_deploy", level=7)
-    platform_deploy.add_link(deployment_id, "incident_events", event.pk)
-    logit.warn(f"edge deploy {sha}: halted at node {runner}")
+        "Edge deploy halted")
     diagnosis = dict(why, runner=runner, updated=list(updated),
                      not_dispatched=list(not_dispatched))
     if updating:
         diagnosis["updating"] = list(updating)
-    return diagnosis
+    return diagnosis, report
 
 
 def _node_job_diagnosis(job_id, runner, role="canary"):
@@ -962,9 +999,9 @@ def _node_job_diagnosis(job_id, runner, role="canary"):
                     f"(job status {row.status})")}
 
 
-def _lease_expired(sha, deployment_id, waiting_on=None, updated=None,
+def _lease_expired(sha, waiting_on=None, updated=None,
                    not_dispatched=None, earlier_restart=False):
-    """Report a coordination lease that expired with no successor.
+    """The diagnosis and the incident of a lease that expired with no successor.
 
     An actionable incident, not a silent stand-down: nothing will retry on
     its own, and the cure is an Admin **Retry same SHA** once the reason for
@@ -982,8 +1019,6 @@ def _lease_expired(sha, deployment_id, waiting_on=None, updated=None,
     a deployment nobody was driving at all.
     """
     from mojo.apps.edge.services import deploy
-    from mojo.apps.edge.services import platform_deploy
-    from mojo.apps.incident import reporter
 
     stage = (f"while waiting for canary {waiting_on}" if waiting_on
              else "before the orchestrator got a worker")
@@ -997,17 +1032,14 @@ def _lease_expired(sha, deployment_id, waiting_on=None, updated=None,
         fleet = (f"{waiting_on} was told to update and may still be doing so; "
                  f"on the new release: {', '.join(updated)}; never told: "
                  f"{', '.join(not_dispatched or []) or 'none'}")
-    event = reporter.report_event(
+    report = (
         f"deploy {sha}: coordination lease expired {stage} and no newer "
         f"deploy took over — {fleet}; "
         f"retry the deployment once the job queue is clear",
-        title="Edge deploy lost its coordination lease",
-        category="edge_deploy", level=7)
-    platform_deploy.add_link(deployment_id, "incident_events", event.pk)
-    logit.warn(f"edge deploy {sha}: coordination lease expired {stage}")
+        "Edge deploy lost its coordination lease")
     return {"state": "lease_expired", "waiting_on": waiting_on or "",
             "status_ttl": deploy.status_ttl(),
-            "summary": f"coordination lease expired {stage}"}
+            "summary": f"coordination lease expired {stage}"}, report
 
 
 def _start_successor(sha, deployment_id, target):
@@ -1017,10 +1049,23 @@ def _start_successor(sha, deployment_id, target):
     and so may the sweep that resumes a stranded target. The claim is atomic
     and only its winner publishes: two orchestrators for one deployment would
     each tell a different first server.
+
+    This terminal may have stalled since it read the target. So it starts only an
+    attempt that nobody has queued, or whose process died and any job it left has
+    expired. That is read before the lease is claimed.
     """
     from mojo.apps.edge.services import deploy
+    from mojo.apps.edge.services import platform_deploy
 
     newer = target.get("deployment")
+    row = platform_deploy.get(newer)
+    seen = platform_deploy.queue_note(row) if row else None
+    if seen and not platform_deploy.recoverable(row):
+        logit.info(
+            f"edge deploy {sha}: target {target['sha']} was already queued, "
+            "leaving it")
+        deploy.clear_status(deployment_id)
+        return
     claim = deploy.claim_successor(
         target["sha"], deployment_id=newer, ending=deployment_id)
     if not claim:
@@ -1029,7 +1074,7 @@ def _start_successor(sha, deployment_id, target):
             "leaving it to its own orchestrator")
         return
     if not deploy.publish_orchestrator(
-            target["sha"], newer, "orchestrator_chained", claim):
+            target["sha"], newer, "orchestrator_chained", claim, seen):
         # The lease was free because that deployment has already run: this
         # terminal stalled past it. Starting it again would restart a server
         # beside its own last one.
@@ -1041,24 +1086,43 @@ def _start_successor(sha, deployment_id, target):
 
 
 def _deploy_terminal(sha, me, framework, released, deployment_id,
-                     reason="canary_not_proven", diagnosis=None):
+                     reason="canary_not_proven", diagnosis=None, report=None,
+                     unstarted=False):
     """The orchestrator's terminal, in D4's order: chain check, clear status,
     then — on a released deploy only — update self, fire-and-forget.
 
     ``reason``/``diagnosis`` name why an unreleased deploy failed; the durable
-    row carries them so the Admin shows a lease expiry as what it was."""
+    row carries them so the Admin shows a lease expiry as what it was.
+    ``report`` is the incident to file, as ``(message, title)``.
+
+    ``unstarted`` is for a job that has not moved the attempt to ``canary``. Another
+    copy of it may have. So it first ends the attempt, only while that is still
+    ``requested``. If it cannot, it changes nothing: no lease, incident or successor."""
     from mojo.apps.edge.services import deploy
     from mojo.apps.edge.services import platform_deploy
 
+    if report and not unstarted:
+        _report(deployment_id, *report)
+    detail = {"reason": reason}
+    if diagnosis:
+        detail["diagnosis"] = diagnosis
     current = deploy.get_target()
-    if (current and deploy.is_valid_sha(current.get("sha") or "")
-            and current.get("deployment") != deployment_id):
+    moved = bool(current and deploy.is_valid_sha(current.get("sha") or "")
+                 and current.get("deployment") != deployment_id)
+    replaced = {"next_deployment": current.get("deployment")} if moved else None
+    if unstarted:
+        if not platform_deploy.transition(
+                deployment_id, "superseded" if moved else "failed",
+                replaced or detail, expected=["requested"]):
+            return _not_started(sha)
+        if report:
+            _report(deployment_id, *report)
+    if moved:
         # A push landed while this deploy ran. Chain a fresh orchestrate — the
         # new deploy moves everyone, including this node, so the stale
         # self-update is skipped.
-        platform_deploy.transition(
-            deployment_id, "superseded",
-            {"next_deployment": current.get("deployment")})
+        if not unstarted:
+            platform_deploy.transition(deployment_id, "superseded", replaced)
         _start_successor(sha, deployment_id, current)
         return f"chained:{current['sha']}"
 
@@ -1085,10 +1149,8 @@ def _deploy_terminal(sha, me, framework, released, deployment_id,
                     updated=[r for r in roster if r != me and r in set(api_roster)],
                     updating=[r for r in roster if r != me and r not in set(api_roster)])
         return f"released:{sha}"
-    detail = {"reason": reason}
-    if diagnosis:
-        detail["diagnosis"] = diagnosis
-    if not platform_deploy.transition(deployment_id, "failed", detail):
+    if not unstarted and not platform_deploy.transition(
+            deployment_id, "failed", detail):
         # Already terminal. A deploy recorded as superseded when its successor
         # was seen stays that, even though the successor's target is gone.
         record = platform_deploy.get(deployment_id)

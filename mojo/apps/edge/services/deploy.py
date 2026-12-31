@@ -421,18 +421,24 @@ def set_target(sha, actor=None, deployment_id=None, order=None, client=None):
     return payload if recorded else None
 
 
-def claim_target(row):
+def claim_target(row, seen=None):
     """Make ``row`` the target unless a request was accepted after it.
 
     The one way a deploy request writes the target, whoever made it. The check
     and the write are one step for every other request: none can be accepted in
     between. Redis is given little time, because they all wait for it.
+
+    Also refused when somebody has queued or ended the attempt since its queue note
+    was ``seen``. By default that is none, as for the process that just made it.
     """
     from mojo.apps.edge.services import platform_deploy
 
     with get_bounded_connection(timeout=TARGET_WRITE_TIMEOUT) as client:
         with platform_deploy.accepting():
-            return not platform_deploy.accepted_after(row) and bool(set_target(
+            if (platform_deploy.accepted_after(row)
+                    or not platform_deploy.still_to_start(row.pk, seen)):
+                return False
+            return bool(set_target(
                 row.sha, actor=row.actor, deployment_id=row.pk,
                 order=platform_deploy.acceptance_order(row), client=client))
 
@@ -666,17 +672,20 @@ def resolve_framework_version():
     return acme_hub_deploy.check_framework(version)
 
 
-def publish_orchestrator(sha, deployment_id, queued, claim, **note):
+def publish_orchestrator(sha, deployment_id, queued, claim, seen, **note):
     """Start one deploy: the only step between a won lease and its publish.
 
     Every starter comes through here once its atomic claim has landed: the
     receiver, the stranded-target sweep and an ending deploy's terminal. A
     claim alone does not prove the deploy is new. A starter that stalled
     before claiming can find the lease free because that deploy has already
-    run and cleared it, so the row must still be ``requested``.
+    run and cleared it, so the row must still be ``requested``. It can also have
+    been queued by somebody else, with a job that nobody has taken up. So the row's
+    queue note must still be ``seen``, which the starter read before it looked at
+    the lease.
 
     Returns True when this call published the orchestrator, and False when the
-    deploy had already started, after giving the lease back. Raises
+    deploy had already been queued or started, after giving the lease back. Raises
     ``DeploymentCoordinationError`` when it could not be published: the row is
     then ``failed`` and the lease is released. A publish that raised can have
     queued the job all the same. If that job has begun, this counts as published
@@ -698,7 +707,8 @@ def publish_orchestrator(sha, deployment_id, queued, claim, **note):
     try:
         fresh = platform_deploy.transition(
             deployment_id, "requested",
-            {"queue": QUEUE_PUBLISHING, "next": queued}, expected=["requested"])
+            {"queue": QUEUE_PUBLISHING, "next": queued, "claim": claim},
+            expected=["requested"], seen=seen)
     except Exception:
         # Nothing was published. With the lease free and the row untouched,
         # the sweep starts this target.
@@ -720,9 +730,16 @@ def publish_orchestrator(sha, deployment_id, queued, claim, **note):
             max_retries=0,
             expires_in=canary_timeout())
     except Exception:
+        row = platform_deploy.get(deployment_id)
+        latest = platform_deploy.queue_note(row) if row else None
+        if (latest and row.status == "requested"
+                and latest["detail"].get("claim") != claim):
+            # This publish took so long that somebody else has queued it since.
+            _release_claim(deployment_id, claim)
+            return False
         if not platform_deploy.transition(
                 deployment_id, "failed", {"reason": "orchestrator_publish_failed"},
-                expected=["requested"]):
+                expected=["requested"], seen=latest):
             logger.warning(f"deploy {sha}: started, but its publish was not confirmed")
             return True
         # Never leave a claimed lease with no orchestrator behind it, whoever
@@ -819,16 +836,18 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
         # The write can have landed all the same, and an ending deploy started it.
         if not platform_deploy.transition(
                 row.pk, "failed", {"reason": "coordination_unavailable"},
-                expected=["requested"]):
-            logger.warning(f"deploy {sha}: already started by the deploy before it")
+                expected=["requested"], seen=None):
+            logger.warning(f"deploy {sha}: somebody else has queued or started it")
             return (False, row) if return_deployment else False
         raise DeploymentCoordinationError("deploy coordination unavailable") from None
     if not recorded:
+        # Something newer, unless the attempt itself has been queued meanwhile. Then
+        # it is left alone: ending it would strand the lease its job is to run under.
         if unless_newer:
             _withdraw(row)
         elif platform_deploy.transition(
                 row.pk, "superseded", {"reason": NEWER_REQUEST},
-                expected=["requested"]):
+                expected=["requested"], seen=None):
             logger.info(f"deploy {sha}: superseded, something newer was requested")
         row.refresh_from_db()
         return (False, row) if return_deployment else False
@@ -840,8 +859,8 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
     if not claim:
         logger.info(f"deploy {sha}: recorded onto an in-flight deploy")
         return (False, row) if return_deployment else False
-    if not publish_orchestrator(sha, row.pk, QUEUED_BY_RECEIVER, claim):
-        logger.info(f"deploy {sha}: already started by the deploy before it")
+    if not publish_orchestrator(sha, row.pk, QUEUED_BY_RECEIVER, claim, seen=None):
+        logger.info(f"deploy {sha}: somebody else has queued or started it")
         return (False, row) if return_deployment else False
     logger.info(f"deploy {sha}: started by {row.actor or 'unknown'}")
     return (True, row) if return_deployment else True
@@ -866,20 +885,23 @@ def recover_lost_target():
       too recent (``platform_deploy.recovery_due``). If that process does come back,
       it finds the attempt started and starts nothing.
 
+    This sweep can stall too. ``claim_target`` checks again, under the lock, that the
+    attempt is ``requested`` with the same queue note. It is then still interrupted
+    and due, because nothing else decides that.
+
     Returns the sha, or None when nothing was recovered.
     """
     from mojo.apps.edge.models import PlatformDeployment
     from mojo.apps.edge.services import platform_deploy
 
     row = PlatformDeployment.objects.order_by("-created").first()
-    if not platform_deploy.interrupted(row):
+    if not platform_deploy.recoverable(row):
         return None
+    seen = platform_deploy.queue_note(row)
     holders = [(held or {}).get("deployment") for held in (get_status(), get_target())]
     if str(row.pk) in holders:
         return None
-    if platform_deploy.database_now() < platform_deploy.recovery_due(row):
-        return None
-    if not claim_target(row):
+    if not claim_target(row, seen):
         return None
     platform_deploy.transition(
         row.pk, "requested", {"coordination": "target_recovered"},
@@ -908,17 +930,17 @@ def resume_stranded_target():
     - ``arm_status`` must land. That is the atomic claim: two reconcilers on
       two nodes race here and exactly one wins, which is the same rule the
       webhook receiver uses;
-    - the row must still be ``requested`` after that claim: this sweep may have
-      stalled while the release ran (``publish_orchestrator``).
+    - after that claim the row must still be ``requested``, with the queue note it
+      had before the lease was read: this sweep may have stalled while the release
+      ran, or while another one queued it (``publish_orchestrator``);
+    - the target must still be recorded. With the target and the lease both gone, an
+      attempt that was queued is for a person (``recover_lost_target``).
 
     Returns the resumed sha, or None when nothing needed resuming.
     """
     from mojo.apps.edge.models import PlatformDeployment
     from mojo.apps.edge.services import platform_deploy
 
-    status = get_status()
-    if status and status.get("state") != STATUS_FAILED:
-        return None
     target = get_target() or {}
     sha = target.get("sha") or ""
     row_id = platform_deploy.deployment_id(target.get("deployment"))
@@ -928,12 +950,27 @@ def resume_stranded_target():
     if (row is None or row.sha != sha
             or row.status != PlatformDeployment.STATUS_REQUESTED):
         return None
+    # Before the lease: once it is free, only this tells an attempt that was queued
+    # and has lost its lease since from one that nobody has queued.
+    seen = platform_deploy.queue_note(row)
+    status = get_status()
+    if status and status.get("state") != STATUS_FAILED:
+        return None
     claim = arm_status(sha, deployment_id=row.pk)
     if not claim:
         return None
     try:
+        recorded = get_target()
+    except Exception:
+        _release_claim(row.pk, claim)
+        raise
+    if not recorded:
+        _release_claim(row.pk, claim)
+        return None
+    try:
         if not publish_orchestrator(
-                sha, row.pk, "orchestrator_republished", claim, reason="stranded_target"):
+                sha, row.pk, "orchestrator_republished", claim, seen,
+                reason="stranded_target"):
             return None
     except DeploymentCoordinationError:
         return None

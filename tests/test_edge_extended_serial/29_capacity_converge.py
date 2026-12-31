@@ -35,9 +35,8 @@ def _converged_row():
                            return_value=["edge-a-engine"]):
         row, _ = platform_deploy.create(
             SHA, actor="capacity-converge-test", source="test")
-    platform_deploy.set_framework(row.pk, "1.13.0")
-    row.status = PlatformDeployment.STATUS_CONVERGED
-    row.save(update_fields=["status", "modified"])
+    platform_deploy.transition(
+        row.pk, PlatformDeployment.STATUS_CONVERGED, framework="1.13.0")
     return platform_deploy.get(row.pk)
 
 

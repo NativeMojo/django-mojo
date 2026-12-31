@@ -28,6 +28,8 @@ EVIDENCE_TTL = 600
 FLEET_PROOF_GRACE = 120
 # How long a request may take to record its target before the sweep does it.
 RECOVERY_GRACE = timedelta(seconds=60)
+# "Whatever its queue note says", for ``transition``. None means "no note at all".
+ANY_NOTE = object()
 # Evidence states that end an attempt on a node. These are copied into the
 # immutable diagnosis journal, because node_evidence keeps only the LATEST
 # observation per runner and a later probe (verify's `unavailable`) replaces
@@ -308,7 +310,14 @@ def get(value, for_update=False):
     return qs.filter(pk=value).first()
 
 
-def transition(value, status, detail=None, expected=None, finished=None):
+def transition(value, status, detail=None, expected=None, finished=None,
+               seen=ANY_NOTE, framework=None):
+    """Move one attempt and record it. Returns whether that happened.
+
+    Refused when the attempt has ended, when its status is not in ``expected``, or
+    when its queue note is no longer ``seen`` (see ``queue_note``). ``framework`` is
+    written in the same step, so only the caller that made the move writes it.
+    """
     allowed = {
         PlatformDeployment.STATUS_REQUESTED,
         PlatformDeployment.STATUS_CANARY,
@@ -322,6 +331,8 @@ def transition(value, status, detail=None, expected=None, finished=None):
         if row is None:
             return False
         if expected is not None and row.status not in set(expected):
+            return False
+        if seen is not ANY_NOTE and queue_note(row) != seen:
             return False
         immutable = {
             PlatformDeployment.STATUS_FAILED,
@@ -339,7 +350,10 @@ def transition(value, status, detail=None, expected=None, finished=None):
         row.transitions = entries
         if status in PlatformDeployment.TERMINAL_STATUSES or finished:
             row.finished = now
-        row.save(update_fields=["status", "transitions", "finished", "modified"])
+        if framework is not None:
+            row.framework_version = _text(framework, 64)
+        row.save(update_fields=[
+            "status", "transitions", "finished", "framework_version", "modified"])
         return True
 
 
@@ -377,8 +391,12 @@ def overtaken(row):
                     for item in row.transitions or [] if isinstance(item, dict)))
 
 
-def _queue_note(row):
-    """The last transition that says something about this attempt's job, or None."""
+def queue_note(row):
+    """The last transition that says something about this attempt's job, or None.
+
+    Whoever wants to start an attempt reads this before looking at the lease. If it
+    is different later, somebody else has queued the attempt since (``still_to_start``).
+    """
     notes = [item for item in row.transitions or [] if isinstance(item, dict)
              and (item.get("detail") or {}).get("queue")]
     return notes[-1] if notes else None
@@ -386,7 +404,18 @@ def _queue_note(row):
 
 def untouched(row):
     """Is there no sign that anything queued or started this attempt?"""
-    return row.status == PlatformDeployment.STATUS_REQUESTED and _queue_note(row) is None
+    return row.status == PlatformDeployment.STATUS_REQUESTED and queue_note(row) is None
+
+
+def still_to_start(value, seen):
+    """Lock an attempt: has nobody begun, ended or queued it since ``seen`` was read?
+
+    ``seen`` is its ``queue_note`` at that time. A lease or a target that is free
+    does not say so: the job may have been queued and both have expired since.
+    """
+    row = get(value, for_update=True)
+    return (row is not None and row.status == PlatformDeployment.STATUS_REQUESTED
+            and queue_note(row) == seen)
 
 
 def interrupted(row):
@@ -399,7 +428,7 @@ def interrupted(row):
 
     if row is None or row.status != PlatformDeployment.STATUS_REQUESTED:
         return False
-    note = _queue_note(row)
+    note = queue_note(row)
     return note is None or note["detail"]["queue"] == deploy.QUEUE_PUBLISHING
 
 
@@ -411,10 +440,15 @@ def recovery_due(row):
     """
     from mojo.apps.edge.services import deploy
 
-    note = _queue_note(row)
+    note = queue_note(row)
     if note is None:
         return row.created + RECOVERY_GRACE
     return datetime.fromisoformat(note["at"]) + timedelta(seconds=deploy.canary_timeout())
+
+
+def recoverable(row):
+    """May somebody other than its own process start this attempt now?"""
+    return interrupted(row) and database_now() >= recovery_due(row)
 
 
 def describe(row):
@@ -429,15 +463,6 @@ def describe(row):
         "finished": row.finished.isoformat() if row.finished else None,
         "reason": failure_reason(row) or ("newer_request" if overtaken(row) else None),
     }
-
-
-def set_framework(value, framework):
-    with transaction.atomic():
-        row = get(value, for_update=True)
-        if row is None or (row.framework_version and row.framework_version != framework):
-            raise ValueError("deployment_framework_conflict")
-        row.framework_version = _text(framework, 64)
-        row.save(update_fields=["framework_version", "modified"])
 
 
 def add_link(value, kind, target):

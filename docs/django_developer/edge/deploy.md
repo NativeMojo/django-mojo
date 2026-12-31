@@ -274,7 +274,9 @@ with reason `lease_expired_before_start` and an incident saying the lease died
 `target_moved_before_start` supersession. A genuinely moved target is still
 chained.
 
-**One orchestrator per deployment.** Three callers can start one: the receiver
+### One orchestrator per deployment
+
+Three callers can start one: the receiver
 (`request_deploy`), the stranded-target sweep (`resume_stranded_target`) and the
 terminal of a deploy that ends with a newer target behind it. Each does the same two
 things:
@@ -284,12 +286,20 @@ things:
    `deploy.claim_successor`, which may also replace the ending deploy's own lease.
    Neither takes another live lease. The loser publishes nothing.
 2. **Publish through `deploy.publish_orchestrator`.** It goes ahead only while the row
-   is still `requested`. A caller that stalled until the deployment had already run
-   finds the lease free but the row moved on; it releases the lease and publishes
-   nothing. If the publish fails, the row ends `failed` /
+   is still `requested` and its last queue note is the one the caller saw before it
+   looked at the lease. A caller that stalled finds the lease free in two cases: the
+   deployment has already run, or somebody else queued it and nobody took up the job.
+   Either way it releases its own claim and publishes nothing. If the publish fails, the row ends `failed` /
    `orchestrator_publish_failed` and the lease is released. A publish can also raise
    after the job was queued. If that job has already begun, the deployment goes on and
    keeps its lease; if not, it finds the row `failed` and does nothing.
+
+`deploy.claim_target` makes the same check before it writes the target. The receiver
+expects no queue note at all, because it made the attempt. An ending deploy also accepts
+a `publishing` note whose job has expired: that is a [recovered
+request](#when-a-push-is-lost). The sweep resumes an attempt that was queued before only
+while its target is still recorded. When both keys have expired, the attempt ends
+`unknown` with one incident.
 
 Nothing here moves a row back to `requested`: each note is written only while the row
 is still there. The queue notes are `publishing`, then `orchestrator_published`
@@ -300,8 +310,12 @@ The second is missing when the orchestrator was faster than its publisher.
 callers: the Jobs admin can retry a failed, canceled or expired one. So
 `deploy_orchestrate` starts only while the row is `requested`, and its move to `canary`
 is the claim: of two copies that both waited for an earlier restart, one tells the
-first server. The other returns `not_started:<sha>` and changes neither the row nor the
-lease. Retrying the orchestrator job from the Jobs admin therefore works only while the
+first server. The framework version is written in that same step. Until a job has made
+that move, it can end the attempt only while the row is still `requested`, and it does so
+before anything else. This covers every exit before the canary: a moved target, a lost
+lease, an unusable roster, an unresolved restart and a failed framework lookup. A copy
+that is too late returns `not_started:<sha>`. It leaves the row, the lease and the
+incidents alone and starts no successor. Retrying the orchestrator job from the Jobs admin therefore works only while the
 release has not started. After that, recover with **Retry same SHA**, which opens a new
 deployment.
 
@@ -422,9 +436,11 @@ is running, the attempt runs after it.
 | holding the lease, before the note `queue: publishing` | when the lease has expired (`EDGE_DEPLOY_STATUS_TTL`, 15 minutes) |
 | after that note | when the lease and any job it may have queued have expired (`EDGE_DEPLOY_CANARY_TIMEOUT` after the note) |
 
-If the process was only slow and comes back, it finds the attempt started and starts
-nothing. Two jobs for one attempt are harmless: only the one that moves the row out of
-`requested` tells a server.
+If the process was only slow and comes back, it finds the attempt queued or started and
+starts nothing, even when that job was never taken up. A process that comes back in the
+middle of its own publish can still queue a second job. That job cannot start the deploy
+again or end it: see
+[One orchestrator per deployment](#one-orchestrator-per-deployment).
 
 **Nothing else is started again automatically.** An attempt that *was* queued but never
 began is closed as `unknown` with an `Edge deploy was never orchestrated` incident. A

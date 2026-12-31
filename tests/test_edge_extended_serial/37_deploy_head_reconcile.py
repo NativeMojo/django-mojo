@@ -1356,6 +1356,171 @@ def test_recovery_publish_fails(opts):
                  (2, "reconcile_retry", row.pk, [str(rows[-1].pk)]), f"got {world.said}")
 
 
+# --- a starter that stalls while somebody else queues the attempt -----------
+
+
+def _never_orchestrated(world):
+    return [call for call in world.reports.mock_calls
+            if call.kwargs.get("title") == "Edge deploy was never orchestrated"]
+
+
+def _starters():
+    """Everyone who can start an attempt, and each step it can stall at.
+
+    ``prepare`` returns a function that makes this starter act.
+    """
+    from mojo.apps.edge import asyncjobs, cronjobs
+    from mojo.apps.edge.services import deploy
+
+    def recovery():
+        _strand(SHA_A, "webhook", "claim_target", False)
+        _outage(minutes=16)
+        return cronjobs.reconcile_platform_deployments
+
+    def resume():
+        _strand(SHA_A, "webhook", "claim_target", True)
+        _pass_time(minutes=5)
+        return deploy.resume_stranded_target
+
+    def receiver():
+        return lambda: _push(SHA_A, "slow")
+
+    def branch_check():
+        return cronjobs.reconcile_platform_deployments
+
+    def ending():
+        running = _row(SHA_B, "canary", age=30)
+        row = _strand(SHA_A, "webhook", "claim_target", True)
+        target = deploy.get_target()
+        th.assert_eq(target["deployment"], str(row.pk), "it is next")
+        return lambda: asyncjobs._start_successor(SHA_B, str(running.pk), target)
+
+    for prepare, steps in (
+            (recovery, ("claim_target", "arm_status", "publish_orchestrator")),
+            (resume, ("get_status", "arm_status", "publish_orchestrator")),
+            (receiver, ("claim_target", "arm_status", "publish_orchestrator")),
+            (branch_check, ("claim_target", "arm_status", "publish_orchestrator")),
+            (ending, (None, "claim_successor", "publish_orchestrator"))):
+        for step in steps:
+            yield prepare, step
+
+
+@th.django_unit_test("a starter that stalls while another one queues the attempt never queues it again")
+def test_stalled_starter_queues_nothing(opts):
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy
+
+    wrong = []
+    for prepare, step in _starters():
+        what = f"{prepare.__name__} stalled at {step}"
+        _reset()
+        with _configured():
+            with _world(GitHub()):
+                act = prepare()
+            with _world(GitHub()) as world:
+                def meanwhile():
+                    # The one stalled while resuming holds no lease yet at the first
+                    # two steps, and the target is still there.
+                    if prepare.__name__ == "resume" and step != "publish_orchestrator":
+                        _pass_time(minutes=5)
+                    else:
+                        _outage(minutes=16)
+                    cronjobs.reconcile_platform_deployments()
+                    # Nobody takes up the job that it queued.
+                    if len(world.publishes) != 1:
+                        wrong.append(f"{what}: the other sweep queued {len(world.publishes)}")
+                    _outage(minutes=16)
+                if step is None:
+                    meanwhile()
+                    act()
+                else:
+                    with _during(deploy, step, meanwhile):
+                        act()
+                lease = deploy.get_status()
+                _outage(minutes=16)
+                cronjobs.reconcile_platform_deployments()
+                cronjobs.reconcile_platform_deployments()
+        rows = [row for row in _rows() if row.sha == SHA_A]
+        got = (len(world.publishes), [row.status for row in rows],
+               len(_never_orchestrated(world)), lease)
+        if got != (1, ["unknown"], 1, None):
+            wrong.append(f"{what}: got {got}")
+    th.assert_eq(wrong, [], "one publication, then unknown with one incident, and no lease")
+
+
+@th.django_unit_test("a receiver that wakes late does not end the attempt that was queued for it")
+def test_late_receiver_keeps_the_queued_attempt(opts):
+    from mojo.apps.edge import asyncjobs, cronjobs
+    from mojo.apps.edge.services import deploy
+
+    down = ConnectionError("down")
+    for error in (None, down):
+        for newer in (False, True):
+            what = f"target write {'fails' if error else 'refused'}, newer push {newer}"
+            _reset()
+            pushed = []
+
+            def meanwhile():
+                _outage(minutes=16)
+                cronjobs.reconcile_platform_deployments()
+                if newer:
+                    pushed.append(_push(SHA_B, "newer")[1])
+            with _configured(), _world(GitHub(sha=SHA_B if newer else SHA_A)) as world:
+                with _during(deploy, "claim_target", meanwhile, error):
+                    started, row = _push(SHA_A, "slow")
+                row.refresh_from_db()
+                th.assert_eq((started, row.status, _started(world)),
+                             (False, "requested", [str(row.pk)]), f"{what}: left as it was")
+                th.assert_eq(deploy.get_status()["deployment"], str(row.pk),
+                             f"{what}: its job still has its lease")
+                if newer:
+                    asyncjobs.deploy_orchestrate(mock.Mock(
+                        payload=world.publishes[0]["payload"], runner_id="one"))
+                    row.refresh_from_db()
+                    th.assert_eq((row.status, _started(world)[1:]),
+                                 ("superseded", [str(pushed[0].pk)]),
+                                 f"{what}: its job hands over to the push at once")
+
+
+@th.django_unit_test("a publish that fails late does not fail the attempt somebody else has queued")
+def test_late_publish_failure_keeps_the_queued_attempt(opts):
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+
+    def meanwhile():
+        _outage(minutes=16)
+        cronjobs.reconcile_platform_deployments()
+    with _configured(), _world(GitHub()) as world, \
+            _during(deploy, "orchestrate_channel", meanwhile, ConnectionError("down")):
+        started, row = _push(SHA_A, "slow")
+    row.refresh_from_db()
+    th.assert_eq((started, row.status, _started(world)), (False, "requested", [str(row.pk)]),
+                 "the job that was queued can still begin it")
+    th.assert_eq((deploy.get_status() or {}).get("deployment"), str(row.pk), "under its lease")
+
+
+@th.django_unit_test("a queued attempt is started again only while its target is still recorded")
+def test_resume_needs_the_target(opts):
+    from mojo.apps.edge.services import deploy
+
+    for expires in (False, True):
+        _reset()
+        with _configured(), _world(GitHub()) as world:
+            _was_started, row = _push(SHA_A, "queued")
+            deploy.clear_status(row.pk)
+
+            def meanwhile():
+                if expires:
+                    deploy.get_client().delete(deploy.TARGET_KEY)
+            with _during(deploy, "arm_status", meanwhile):
+                resumed = deploy.resume_stranded_target()
+        th.assert_eq((resumed, len(world.publishes)), (None, 1) if expires else (SHA_A, 2),
+                     f"target expired {expires}")
+        th.assert_eq(bool(deploy.get_status()), not expires, "and the lease goes with it")
+
+
 @th.django_unit_test("the wait before a retry is the database's time, whatever the servers' clocks say")
 def test_retry_wait_ignores_server_clocks(opts):
     from django.utils import timezone
