@@ -1731,3 +1731,78 @@ def test_add_ticket_note_plain(opts):
     note = TicketNote.objects.get(pk=result["note_id"])
     assert note.metadata == {} or note.metadata is None or "action" not in (note.metadata or {}), \
         f"Plain note should have no action metadata, got: {note.metadata}"
+
+
+def _replayed_reply(first_reply):
+    """Run the loop for one tool step. Returns (assistant message sent back, results)."""
+    import copy
+    from mojo.apps.incident.handlers import llm_agent
+
+    sent = []
+    replies = [
+        _claude_response("tool_use", first_reply),
+        _claude_response("end_turn", [_text_block("Done.")]),
+    ]
+
+    def fake_call(messages, *args, **kwargs):
+        # The loop appends to this same list, so keep a copy of what was sent.
+        sent.append(copy.deepcopy(messages))
+        return replies[len(sent) - 1]
+
+    with patch("mojo.apps.incident.handlers.llm_agent._call_claude", side_effect=fake_call):
+        result = llm_agent._run_agent_loop(
+            [{"role": "user", "content": "Investigate."}], "system")
+
+    assert len(sent) == 2, f"Expected two provider calls, got {len(sent)}"
+    assert [m["role"] for m in sent[1]] == ["user", "assistant", "user"], \
+        f"Second call should replay the reply and its result, got: {sent[1]}"
+    assert sent[1][2]["content"][0]["tool_use_id"] == "tool_1", \
+        "The tool call should still be answered"
+    return sent[1][1], replies, result
+
+
+@th.tier("bug")
+@th.django_unit_test("regression #11010: the incident loop drops blank text from a replayed reply")
+def test_loop_drops_blank_text_on_replay(opts):
+    call = _tool_use_block("tool_1", "query_ip_history", {"ip": "10.0.0.99"})
+    for blank in ("", " \n\t"):
+        replayed, _, _ = _replayed_reply([_text_block(blank), call])
+        assert replayed["content"] == [call], \
+            f"Blank text {blank!r} should be dropped and the call kept, got: {replayed['content']}"
+
+
+@th.tier("bug")
+@th.django_unit_test("#11010: the incident loop replays text and tool calls unchanged")
+def test_loop_replays_text_unchanged(opts):
+    reply = [
+        _text_block("Checking the address."),
+        _tool_use_block("tool_1", "query_ip_history", {"ip": "10.0.0.99"}),
+    ]
+    replayed, _, _ = _replayed_reply(reply)
+    assert replayed["content"] == reply, f"Reply should be unchanged, got: {replayed['content']}"
+
+
+@th.tier("bug")
+@th.django_unit_test("#11010: the incident loop replays thinking blocks unchanged")
+def test_loop_replays_thinking_unchanged(opts):
+    reply = [
+        {"type": "thinking", "thinking": "Look at the history first.", "signature": "sig"},
+        {"type": "redacted_thinking", "data": "opaque"},
+        _tool_use_block("tool_1", "query_ip_history", {"ip": "10.0.0.99"}),
+    ]
+    replayed, _, _ = _replayed_reply(reply)
+    assert replayed["content"] == reply, f"Thinking should be unchanged, got: {replayed['content']}"
+
+
+@th.tier("bug")
+@th.django_unit_test("#11010: cleaning the replay leaves the provider's own replies alone")
+def test_loop_result_stays_raw(opts):
+    import copy
+    first = [_text_block(" "), _tool_use_block("tool_1", "query_ip_history", {"ip": "10.0.0.99"})]
+    before = copy.deepcopy(first)
+    _, replies, result = _replayed_reply(first)
+    assert replies[0]["content"] == before, \
+        f"The first reply should not be modified, got: {replies[0]['content']}"
+    assert result is replies[1], "The loop should return the provider's last reply itself"
+    assert result["content"] == [_text_block("Done.")], \
+        f"The returned content should be raw, got: {result['content']}"
