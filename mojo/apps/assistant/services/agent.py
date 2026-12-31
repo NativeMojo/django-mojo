@@ -1461,6 +1461,16 @@ def _summarize_tool_result(result):
     return "Completed"
 
 
+def _unanswered_tool_ids(msg, next_msg):
+    """Ids of the tool calls in ``msg`` that ``next_msg`` does not answer."""
+    called = {b.get("id") for b in msg.tool_calls or []
+              if isinstance(b, dict) and b.get("type") == "tool_use"}
+    if called and next_msg is not None and next_msg.role == "tool_result":
+        called -= {b.get("tool_use_id") for b in next_msg.tool_calls or []
+                   if isinstance(b, dict)}
+    return called
+
+
 def _build_conversation_messages(conversation, max_history):
     """Load previous messages from the conversation into Claude message format."""
     from mojo.apps.assistant.models import Message
@@ -1474,7 +1484,7 @@ def _build_conversation_messages(conversation, max_history):
     # Reverse to chronological order
     recent = list(reversed(recent))
 
-    for msg in recent:
+    for pos, msg in enumerate(recent):
         if msg.role == "user":
             messages.append({
                 "role": "user",
@@ -1485,7 +1495,17 @@ def _build_conversation_messages(conversation, max_history):
             if msg.content:
                 content.append({"type": "text", "text": msg.content})
             if msg.tool_calls:
-                content.extend(_reply_content_for_request(msg.tool_calls, keep_thinking=False))
+                calls = _reply_content_for_request(msg.tool_calls, keep_thinking=False)
+                # Anthropic refuses a tool_use with no tool_result right after
+                # it. Older versions stored a call cut off at max_tokens, next
+                # to a copy of the reply text (#11027).
+                unanswered = _unanswered_tool_ids(
+                    msg, recent[pos + 1] if pos + 1 < len(recent) else None)
+                if unanswered:
+                    calls = [b for b in calls if not (isinstance(b, dict) and (
+                        (b.get("type") == "tool_use" and b.get("id") in unanswered)
+                        or (b.get("type") == "text" and msg.content)))]
+                content.extend(calls)
             if content:
                 messages.append({"role": "assistant", "content": content})
         elif msg.role == "tool_result":
