@@ -39,10 +39,12 @@ def record(invoice, request, way="customer", link=None, refresh=False):
     try:
         with use_primary(), transaction.atomic():
             viewer = _viewer(request, way, link)
+            place = {"ip": request.ip and request.ip[:45], "user_agent": request.user_agent[:500]}
+            # Anybody can hold a link, so there only the same place is the same viewer.
+            same = {**viewer, **place} if link else viewer
             if refresh and InvoiceView.objects.filter(
-                    invoice=invoice, created__gt=dates.utcnow() - STAYS_OPEN, **viewer).exists():
+                    invoice=invoice, created__gt=dates.utcnow() - STAYS_OPEN, **same).exists():
                 return
-            InvoiceView.objects.create(invoice=invoice, ip=request.ip,
-                                       user_agent=request.user_agent[:500], **viewer)
+            InvoiceView.objects.create(invoice=invoice, **viewer, **place)
     except Exception:
         logit.exception(f"billing: a view of invoice {invoice.pk} was not saved")

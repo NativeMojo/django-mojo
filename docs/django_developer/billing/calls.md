@@ -896,7 +896,19 @@ Billing keeps an [`InvoiceView`](records.md#history-and-accounting) each time so
 | `print` | `guest/invoice`, with a link that is only for printing | Whoever asked for the link |
 | `staff` | `GET invoice/<id>` | The person, or the key |
 
-A list, a search, a download, the lines of a bill, and the answer to an edit or an action are no view. Nor is a link that does not work, or an invoice the caller may not see.
+Two other calls show what is on an invoice. Each adds a row only for a viewer who did not open that invoice in the last day:
+
+- **The lines of a bill**, `my/invoice_lines`, `invoice_lines` and `guest/lines`, as a page or as a file.
+- **A `POST` to `invoice/<id>` that changes nothing**, and `calculate_tax` when the tax stays the same. Both answer with the invoice, and neither is in the [history](records.md#history-and-accounting).
+
+**Not recorded:**
+
+- The list of invoices, a search in it and its download. They never have the whole invoice: a list that asks for another `graph` than `basic` or `customer` gets `list`.
+- The answer to an edit or an action. The history has who did it. A repeat with the same `idempotency_key` gets the same answer, and adds nothing to either.
+- The [spreadsheet for accounting](accounting.md#the-spreadsheet), and other records that name an invoice, such as a payment, an event, a credit note or an approval request.
+- The email itself, and a page that was printed, saved or forwarded as a file.
+- A link that does not work, or an invoice the caller may not see.
+- A view that could not be saved. That is logged, and the invoice is still shown.
 
 **A page of your own.** When your own endpoint shows a bill, record it there, after you know that the caller may see it:
 
@@ -909,7 +921,9 @@ views.record(bill, request, way="staff")        # someone of the business did
 link, url = links.make(bill, can_pay=False, minutes=15, request=request)    # they print it
 ```
 
-- Every call is a row. When your page reads the bill again by itself, because it polls or a payment just went through, pass `refresh=True`. Then nothing is added if the same viewer opened it in the same way less than a day ago. Without such a view it is recorded, so nobody can stay out of the list.
+- Every call is a row. When your page reads the bill again by itself, because it polls or a payment just went through, pass `refresh=True`. Then nothing is added if the same viewer opened it in the same way less than a day ago. Without such a view it is recorded all the same.
+- **The same viewer** is the same person or key, signed in the same way. Anybody can hold a link, so there it is the same link from the same address and browser. Someone who opens a link at home and reads it again on another network has one row more.
+- `refresh` is the page's own word. Whoever opened an invoice today can read it again with `refresh`, and only the first time shows.
 - Do not call it for a page behind one of billing's own links. That page is recorded already.
 - A view that cannot be saved is logged, and the invoice is shown all the same. In your own transaction only the view is lost.
 - It costs one insert, and takes no lock that a payment waits for.

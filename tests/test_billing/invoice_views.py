@@ -8,8 +8,7 @@ from tests.test_billing import _helpers as bt
 
 BROWSER = "Mozilla/5.0 (Test) Billing/1.0"
 IP = "203.0.113.9"
-# Longer than the column, so the database refuses it.
-BAD_IP = "fe80::1%" + "a" * 60
+OTHER_BROWSER = "Mozilla/5.0 (Other) Billing/2.0"
 SHOWN = {"id", "created", "invoice_id", "way", "user_id", "recipient", "ip", "user_agent", "actor_name",
          "actor"}
 
@@ -26,9 +25,9 @@ def _link(invoice, **values):
     return link, url.split("#")[1]
 
 
-def _open(opts, token, ip=IP, **body):
-    return opts.client.post("/api/billing/guest/invoice", {"token": token, **body},
-                            headers={"Authorization": "", "X-Real-IP": ip, "User-Agent": BROWSER})
+def _open(opts, token, ip=IP, browser=BROWSER, path="invoice", **body):
+    return opts.client.post(f"/api/billing/guest/{path}", {"token": token, **body},
+                            headers={"Authorization": "", "X-Real-IP": ip, "User-Agent": browser})
 
 
 def _asks(user):
@@ -146,13 +145,13 @@ def test_not_a_view(opts):
     outsider = w.key(w.group(), "view_billing")
     for got, expected in (
             (office.get("invoice", search=bill.number), 200), (office.get("invoice", account=account.pk), 200),
-            (office.get("invoice", download_format="csv"), 200), (office.get(f"invoice_lines/{bill.pk}"), 200),
+            (office.get("invoice", download_format="csv"), 200),
             (office.post(f"invoice/{draft.pk}", {"internal_notes": "x", "expected_revision": draft.revision}), 200),
             (office.post(f"invoice/{bill.pk}", {"use_credit": bt.action(bill)}), 422),
-            (office.post(f"invoice/{draft.pk}", {"calculate_tax": True}), 200),
-            (see.get("my/invoices"), 200), (see.get(f"my/invoice_lines/{bill.uuid}"), 200),
+            (see.get("my/invoices"), 200), (see.get(f"my/invoice_lines/{theirs.uuid}"), 404),
             (see.get(f"my/invoice/{theirs.uuid}"), 404), (see.get(f"my/invoice/{draft.uuid}"), 404),
             (see.get(f"invoice/{bill.pk}"), 403), (outsider.get(f"invoice/{bill.pk}"), 403),
+            (see.get(f"invoice_lines/{bill.pk}"), 403), (outsider.get(f"invoice_lines/{bill.pk}"), 403),
             (bt.Caller(opts.client, "nope").get(f"invoice/{bill.pk}"), 401)):
         assert got.status_code == expected, f"{got.status_code} instead of {expected}: {got.json}"
     found = office.get("invoice", id=bill.pk).json["data"]
@@ -164,18 +163,97 @@ def test_not_a_view(opts):
     GuestLink.objects.filter(pk=dead["stopped"][0].pk).update(revoked_at=dates.utcnow())
     invoices.void(void, "x")
     for name, token in [*((name, token) for name, (_, token) in dead.items()), ("made up", "x" * 43)]:
-        assert bt.answer(_open(opts, token)) == (404, "not_found"), f"a link that is {name}"
-    _, token = _link(bill)
-    for name in ("lines", "payment"):
-        opts.client.post(f"/api/billing/guest/{name}", {"token": token}, headers={"Authorization": ""})
+        for path in ("invoice", "lines"):
+            assert bt.answer(_open(opts, token, path=path)) == (404, "not_found"), f"{path}, a link that is {name}"
+    assert _open(opts, _link(bill)[1], path="payment").status_code in (200, 404), "how a payment is doing"
     assert links.create(bill, page=bt.PAGE)[0].pk, "making a link"
     seen = {row.pk: _ways(row) for row in Invoice.objects.filter(account__issuer=w.issuer) if _views(row)}
     assert not seen, f"nobody opened an invoice here: {seen}"
 
 
+@th.django_unit_test("invoice views: a list never shows a whole invoice, so nobody reads one there unseen")
+def test_lists_are_short(opts):
+    w = bt.World(opts, "view-list")
+    account = w.account()
+    bill, office = w.issued(account), w.staff("view_billing", "manage_billing")
+    short = office.get("invoice", account=account.pk).json["data"]
+    assert [row["number"] for row in short] == [bill.number], f"the list itself: {short}"
+    for graph in ("default", "customer_detail", "detail", "detailed", "full", "simple", "list"):
+        for asks in ({"account": account.pk}, {"id": bill.pk}):
+            got = office.get("invoice", graph=graph, **asks)
+            assert (got.status_code, got.json["data"], got.json["graph"]) == (200, short, "list"), \
+                f"a list as {graph} shows more: {got.json}"
+    for graph in ("basic", "customer"):
+        row = office.get("invoice", graph=graph, account=account.pk).json["data"][0]
+        assert row["number"] == bill.number and not {"lines", "bill_to", "internal_notes"} & set(row), f"{graph}: {row}"
+    assert not _views(bill), "and a list is no view"
+    whole = office.get(f"invoice/{bill.pk}").json["data"]
+    assert {"lines", "bill_to", "internal_notes"} <= set(whole), f"one invoice is still whole: {sorted(whole)}"
+
+
+@th.django_unit_test("invoice views: other ways to read one are a view for who did not open it today")
+def test_other_doors(opts):
+    from mojo.apps.billing.models import BillingEvent
+    w = bt.World(opts, "view-doors")
+    group = w.group()
+    account = w.account(group)
+    for name in ("not opened", "opened before"):
+        bill, draft = w.issued(account), w.draft(account)
+        see = w.signed_in(w.member(group, "view_account_billing"))
+        reader, clerk = w.staff("view_billing"), w.staff("view_billing", "manage_billing")
+        _, token = _link(bill)
+        ways = ["customer", "link", "staff", "staff"]
+        if name == "opened before":
+            for got in (see.get(f"my/invoice/{bill.uuid}"), _open(opts, token), reader.get(f"invoice/{bill.pk}"),
+                        clerk.get(f"invoice/{bill.pk}"), clerk.get(f"invoice/{draft.pk}")):
+                assert got.status_code == 200, f"{got.json}"
+            assert _ways(bill) == ways, f"each opened it once: {_ways(bill)}"
+        events = BillingEvent.objects.filter(account=account).count()
+        for _ in range(2):                      # the second page is no second look
+            for got in (see.get(f"my/invoice_lines/{bill.uuid}"), _open(opts, token, path="lines"),
+                        reader.get(f"invoice_lines/{bill.pk}"), clerk.post(f"invoice/{bill.pk}", {}),
+                        reader.get(f"invoice_lines/{bill.pk}", download_format="csv"),
+                        clerk.post(f"invoice/{bill.pk}", {"number": "X-1"}), clerk.post(f"invoice/{draft.pk}", {}),
+                        clerk.post(f"invoice/{draft.pk}", {"calculate_tax": True})):
+                assert got.status_code == 200, f"{got.json}"
+        assert (_ways(bill), _ways(draft)) == (ways, ["staff"]), f"{name}: {_ways(bill)} {_ways(draft)}"
+        assert BillingEvent.objects.filter(account=account).count() == events, "none of it is in the history"
+    fresh = w.staff("view_billing", "manage_billing")
+    for body in ({"internal_notes": "x", "expected_revision": draft.revision}, {"set_shipping": {
+            "option": None, "idempotency_key": bt.new_key(), "expected_revision": draft.revision + 1}}):
+        got = fresh.post(f"invoice/{draft.pk}", body)
+        assert got.status_code == 200, f"{body}: {got.json}"
+    assert _ways(draft) == ["staff"], "who changed it is in the history, not here"
+
+
+@th.django_unit_test("invoice views: who got a link from somebody else is a new viewer, whatever the page says")
+def test_forwarded(opts):
+    w = bt.World(opts, "view-forward")
+    bill = w.issued(w.account(email="ap@example.com"))
+    for values in ({"recipient": "ap@example.com"}, {"can_pay": False, "minutes": 15}):
+        _, token = _link(bill, **values)
+        before = len(_views(bill))
+        for place, more in (({}, 1), ({}, 0), ({"ip": "203.0.113.77"}, 1), ({"browser": OTHER_BROWSER}, 1),
+                            ({"ip": "203.0.113.77"}, 0), ({}, 0)):
+            before += more
+            for path, said in (("invoice", {"refresh": True}), ("lines", {})):
+                assert _open(opts, token, path=path, **place, **said).status_code == 200, f"{path} {place}"
+                assert len(_views(bill)) == before, f"{values} {path} from {place}: {len(_views(bill))}, not {before}"
+    seen = {(view.ip, view.user_agent) for view in _views(bill)}
+    assert seen == {(IP, BROWSER), ("203.0.113.77", BROWSER), (IP, OTHER_BROWSER)}, f"from where: {seen}"
+    # A person who signed in is the same one everywhere.
+    group = w.group()
+    other = w.issued(w.account(group))
+    see = w.signed_in(w.member(group, "view_account_billing"))
+    for ip in (IP, "203.0.113.77"):
+        _from(see, ip).get(f"my/invoice/{other.uuid}", refresh=1)
+    assert len(_views(other)) == 1, "a phone that changes networks is no new view"
+
+
 @th.django_unit_test("invoice views: when one cannot be saved the invoice is still shown, and can be paid")
 def test_failure(opts):
-    from django.db import transaction
+    from django.db import connection, transaction
+    from django.test import Client
     from mojo.apps.billing.models import BillingAccount
     from mojo.apps.billing.services import views
     w = bt.World(opts, "view-fail")
@@ -186,19 +264,32 @@ def test_failure(opts):
     _, token = _link(bill)
     clerk = w.staff("view_billing")
     see = w.signed_in(w.member(group, "view_account_billing"))
-    for who, got in (("staff", _from(clerk, BAD_IP).get(f"invoice/{bill.pk}")),
-                     ("a customer", _from(see, BAD_IP).get(f"my/invoice/{bill.uuid}")),
-                     ("a guest", _open(opts, token, BAD_IP))):
-        data = got.json["data"]
-        assert got.status_code == 200 and data["number"] == bill.number, f"{who} is kept out: {got.json}"
-    assert not _views(bill), f"nothing could be saved: {_views(bill)}"
-    # In a project's own transaction, what it did before and after stays.
-    with transaction.atomic():
-        BillingAccount.objects.filter(pk=account.pk).update(name="Before")
-        for bad in (objict(user=None, ip=BAD_IP, user_agent=""), None):
-            assert views.record(bill, bad) is None, "it never raises"
-        assert views.record(bill, _asks(None), way="fax") is None, "also when the way is wrong"
-        BillingAccount.objects.filter(pk=account.pk).update(email="after@example.com")
+    refused = []
+
+    def broken(execute, sql, params, many, context):
+        """The database refuses a view, as when its disk is full. Only on this connection."""
+        if "billing_invoiceview" not in sql:
+            return execute(sql, params, many, context)
+        refused.append(sql)
+        return execute("SELECT 1/0", None, False, context)
+
+    def ask(caller, method, path, body=None):
+        client = Client(HTTP_AUTHORIZATION=caller.headers["Authorization"]) if caller else Client()
+        return getattr(client, method)(f"/api/billing/{path}", *([body, "application/json"] if body else []))
+    with connection.execute_wrapper(broken):
+        for who, got in (("staff", ask(clerk, "get", f"invoice/{bill.pk}")),
+                         ("a customer", ask(see, "get", f"my/invoice/{bill.uuid}")),
+                         ("a guest", ask(None, "post", "guest/invoice", {"token": token}))):
+            assert got.status_code == 200, f"{who} is kept out: {got.content[:300]}"
+            assert got.json()["data"]["number"] == bill.number, f"{who} sees another answer: {got.json()}"
+        assert len(refused) == 3, f"or nothing went wrong here: {refused}"
+        # In a project's own transaction, what it did before and after stays.
+        with transaction.atomic():
+            BillingAccount.objects.filter(pk=account.pk).update(name="Before")
+            assert views.record(bill, _asks(None)) is None, "it never raises"
+            assert views.record(bill, None) is None, "also without a request"
+            assert views.record(bill, _asks(None), way="fax") is None, "also when the way is wrong"
+            BillingAccount.objects.filter(pk=account.pk).update(email="after@example.com")
     stored = bt.fresh(account)
     assert (stored.name, stored.email) == ("Before", "after@example.com"), "the project's transaction was lost"
     assert not _views(bill), f"and none of it was kept: {_views(bill)}"
@@ -215,8 +306,9 @@ def test_own_page(opts):
     assert [(view.way, view.user_id, view.done_by()) for view in _views(bill)] == [
         ("customer", person.pk, person.display_name), ("staff", person.pk, person.display_name)], \
         f"{[view.__dict__ for view in _views(bill)]}"
-    views.record(bill, objict(_asks(person), user_agent="x" * 5000))
-    assert len(_views(bill)[-1].user_agent) == 500, "a long browser text is cut, not lost"
+    views.record(bill, objict(_asks(person), user_agent="x" * 5000, ip="fe80::1%" + "a" * 60))
+    long = _views(bill)[-1]
+    assert (len(long.user_agent), len(long.ip)) == (500, 45), "a long browser text or address is cut, not lost"
     link, _ = links.create(bill, page=bt.PAGE, request=_asks(person))
     assert link.user_id == person.pk, f"the link says who made it: {link.__dict__}"
     views.record(bill, _asks(None), link=link)
