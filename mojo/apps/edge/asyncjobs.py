@@ -1021,14 +1021,15 @@ def _start_successor(sha, deployment_id, target):
     from mojo.apps.edge.services import deploy
 
     newer = target.get("deployment")
-    if not deploy.claim_successor(
-            target["sha"], deployment_id=newer, ending=deployment_id):
+    claim = deploy.claim_successor(
+        target["sha"], deployment_id=newer, ending=deployment_id)
+    if not claim:
         logit.info(
             f"edge deploy {sha}: target {target['sha']} is already armed, "
             "leaving it to its own orchestrator")
         return
     if not deploy.publish_orchestrator(
-            target["sha"], newer, "orchestrator_chained"):
+            target["sha"], newer, "orchestrator_chained", claim):
         # The lease was free because that deployment has already run: this
         # terminal stalled past it. Starting it again would restart a server
         # beside its own last one.

@@ -26,6 +26,8 @@ MAX_DIAGNOSIS = 16
 MAX_TEXT = 320
 EVIDENCE_TTL = 600
 FLEET_PROOF_GRACE = 120
+# How long a request may take to record its target before the sweep does it.
+RECOVERY_GRACE = timedelta(seconds=60)
 # Evidence states that end an attempt on a node. These are copied into the
 # immutable diagnosis journal, because node_evidence keeps only the LATEST
 # observation per runner and a later probe (verify's `unavailable`) replaces
@@ -194,6 +196,18 @@ def accepting():
         yield
 
 
+def database_now():
+    """The current time on the one clock that all servers share.
+
+    Not the time the transaction began, which is what the database's ``now()`` says.
+    """
+    if connection.vendor != "postgresql":
+        return timezone.now()
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT clock_timestamp()")
+        return cursor.fetchone()[0]
+
+
 def _acceptance_time():
     """The ``created`` of an attempt accepted now. Call it while ``accepting``.
 
@@ -201,11 +215,7 @@ def _acceptance_time():
     for all servers, and never at or before the newest attempt. It is read now, not
     when the transaction began, because that was before the wait for the lock.
     """
-    now = timezone.now()
-    if connection.vendor == "postgresql":
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT clock_timestamp()")
-            now = cursor.fetchone()[0]
+    now = database_now()
     newest = PlatformDeployment.objects.aggregate(newest=Max("created"))["newest"]
     if newest is not None and now <= newest:
         return newest + timedelta(microseconds=1)
@@ -233,7 +243,6 @@ def create(sha, actor="", source="external", created_by=None,
     from mojo.apps.edge.services import deploy
 
     key = request_key(source, sha, idempotency_key)
-    now = _at()
     try:
         roster_result = edge_roster(with_api=True)
         # Test and third-party compatibility for a patched legacy roster
@@ -269,11 +278,11 @@ def create(sha, actor="", source="external", created_by=None,
                 created_by=created_by, request_key=key,
                 source_delivery=_text(source_delivery, 128), retry_of=retry_of,
                 links=_safe(links or {}),
-                frozen_roster=roster, started=timezone.now(),
-                finished=None if roster_available else timezone.now(),
+                frozen_roster=roster, started=accepted,
+                finished=None if roster_available else accepted,
                 status=initial_status, detail=initial_detail,
                 transitions=[{"status": initial_status,
-                              "at": now, "detail": initial_detail}])
+                              "at": accepted.isoformat(), "detail": initial_detail}])
             # Not the server's clock, which auto_now_add reads.
             row.created = accepted
             PlatformDeployment.objects.filter(pk=row.pk).update(created=accepted)
@@ -321,12 +330,15 @@ def transition(value, status, detail=None, expected=None, finished=None):
         }
         if row.status in immutable and row.status != status:
             return False
+        # Another server may measure a wait from this.
+        now = database_now()
         entries = list(row.transitions or [])[-(MAX_TRANSITIONS - 1):]
-        entries.append({"status": status, "at": _at(), "detail": _safe(detail or {})})
+        entries.append({
+            "status": status, "at": now.isoformat(), "detail": _safe(detail or {})})
         row.status = status
         row.transitions = entries
         if status in PlatformDeployment.TERMINAL_STATUSES or finished:
-            row.finished = timezone.now()
+            row.finished = now
         row.save(update_fields=["status", "transitions", "finished", "modified"])
         return True
 
@@ -365,11 +377,44 @@ def overtaken(row):
                     for item in row.transitions or [] if isinstance(item, dict)))
 
 
+def _queue_note(row):
+    """The last transition that says something about this attempt's job, or None."""
+    notes = [item for item in row.transitions or [] if isinstance(item, dict)
+             and (item.get("detail") or {}).get("queue")]
+    return notes[-1] if notes else None
+
+
 def untouched(row):
     """Is there no sign that anything queued or started this attempt?"""
-    return row.status == PlatformDeployment.STATUS_REQUESTED and not any(
-        (item.get("detail") or {}).get("queue")
-        for item in row.transitions or [] if isinstance(item, dict))
+    return row.status == PlatformDeployment.STATUS_REQUESTED and _queue_note(row) is None
+
+
+def interrupted(row):
+    """Is there no proof that this attempt's job was queued?
+
+    Then the process that requested it is still at work, or it died. Its last note
+    can be the one written just before the publish, so a job may exist all the same.
+    """
+    from mojo.apps.edge.services import deploy
+
+    if row is None or row.status != PlatformDeployment.STATUS_REQUESTED:
+        return False
+    note = _queue_note(row)
+    return note is None or note["detail"]["queue"] == deploy.QUEUE_PUBLISHING
+
+
+def recovery_due(row):
+    """When an ``interrupted`` attempt may be started by somebody else.
+
+    Without a queue note, once its own process has had time to go on. With one, once
+    the job that it may have queued has expired.
+    """
+    from mojo.apps.edge.services import deploy
+
+    note = _queue_note(row)
+    if note is None:
+        return row.created + RECOVERY_GRACE
+    return datetime.fromisoformat(note["at"]) + timedelta(seconds=deploy.canary_timeout())
 
 
 def describe(row):
@@ -1235,6 +1280,10 @@ def reconcile_stale(verify_fleet=None):
                 # state, not an abandoned attempt. resume_stranded_target owns
                 # it — closing it `unknown` here would erase the only record
                 # of what the fleet is supposed to converge onto.
+                continue
+            if interrupted(row) and not accepted_after(row):
+                # The process that requested it died, and the target is lost too.
+                # recover_lost_target owns it, whatever kept that from acting yet.
                 continue
             never_orchestrated = row.status == PlatformDeployment.STATUS_REQUESTED
             # expected: only the caller that moves the row out of the status

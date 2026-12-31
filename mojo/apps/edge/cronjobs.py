@@ -75,23 +75,25 @@ def warm_framework_version():
 def reconcile_platform_deployments():
     """Resume a stranded target, request what was lost, close what was abandoned.
 
-    Resume runs FIRST, deliberately: it is the only thing that can move a
-    fleet whose deploy never started, and it reads the same rows the closer is
+    Resume runs before the rest, deliberately: it is the only thing that can move
+    a fleet whose deploy never started, and it reads the same rows the closer is
     about to age out. Reversed, the closer would mark the stranded attempt
     `unknown` and resume would find nothing to resume. The branch check comes
     between them: after resume, so a target that only lost its orchestrator is
-    not requested twice. Its failure never stops the closer.
+    not requested twice. Its failure never stops the closer. Recovering a lost
+    target comes first of all, because resume starts what it writes.
     """
     from mojo.apps.edge.services import deploy
     from mojo.apps.edge.services import deploy_head
     from mojo.apps.edge.services import platform_deploy
+    recovered = _guarded("target recovery", deploy.recover_lost_target)
     sha = deploy.resume_stranded_target()
     head = _guarded("branch check", deploy.reconcile_branch_head)
     reconciled = platform_deploy.reconcile_stale()
     # Last, so it judges the attempts as this sweep leaves them.
     late = _guarded("lag report", deploy_head.report_lag)
-    return (f"reconciled={reconciled} resumed={sha or 'none'} head={head} "
-            f"lag_incidents={late}")
+    return (f"reconciled={reconciled} recovered={recovered or 'none'} "
+            f"resumed={sha or 'none'} head={head} lag_incidents={late}")
 
 
 def _guarded(name, func):

@@ -33,7 +33,8 @@ an expiry with no successor, which the orchestrator reports as a failure with
 an incident — never as a supersession (item #4857). A single-runner replacement engine
 finalizes its exact UUID lease from durable evidence and atomic local proof,
 then resumes one queued target. A target whose deploy never started is not
-left to the TTL backstop either — ``resume_stranded_target`` republishes it.
+left to the TTL backstop either — ``resume_stranded_target`` republishes it,
+and ``recover_lost_target`` writes it again when the target itself was lost.
 
 Redis remains ephemeral coordination, while ``edge.PlatformDeployment`` is the
 durable UUID-addressed attempt journal. A Redis flush can release coordination,
@@ -284,6 +285,7 @@ local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
 local cur = cjson.decode(raw)
 if (cur['deployment'] or '') ~= ARGV[1] then return 0 end
+if ARGV[2] ~= '' and cur['claim'] ~= ARGV[2] then return 0 end
 return redis.call('DEL', KEYS[1])
 """
 
@@ -470,12 +472,13 @@ def get_status():
 
 
 def _claim_payload(sha, deployment_id):
-    """A lease claim. Its own id tells it from any other caller's claim for the
-    same deploy, and stays the same when the Redis client repeats the command."""
-    return json.dumps(dict(
+    """A lease claim, as (id, payload). The id tells it from any other caller's claim
+    for the same deploy, and stays the same when the Redis client repeats the command."""
+    claim = uuid.uuid4().hex
+    return claim, json.dumps(dict(
         state=STATUS_MIGRATING, sha=sha,
         deployment=str(deployment_id) if deployment_id else "",
-        at=dates.utcnow().isoformat(), claim=uuid.uuid4().hex))
+        at=dates.utcnow().isoformat(), claim=claim))
 
 
 def arm_status(sha, force=False, deployment_id=None):
@@ -490,14 +493,17 @@ def arm_status(sha, force=False, deployment_id=None):
 
     ``force=True`` replaces the lease whatever it says. Nothing in the deploy
     plane uses it: an ending deploy hands over with ``claim_successor``, which
-    never takes a live lease from anyone else. Returns whether the arm landed.
+    never takes a live lease from anyone else. Returns the id of the claim that
+    landed, or None.
     """
-    payload = _claim_payload(sha, deployment_id)
+    claim, payload = _claim_payload(sha, deployment_id)
     client = get_client()
     if force:
-        return bool(client.set(STATUS_KEY, payload, ex=status_ttl()))
-    return bool(client.eval(
-        _ARM_STATUS_LUA, 1, STATUS_KEY, payload, status_ttl(), STATUS_FAILED))
+        landed = client.set(STATUS_KEY, payload, ex=status_ttl())
+    else:
+        landed = client.eval(
+            _ARM_STATUS_LUA, 1, STATUS_KEY, payload, status_ttl(), STATUS_FAILED)
+    return claim if landed else None
 
 
 def claim_successor(sha, deployment_id, ending):
@@ -505,12 +511,13 @@ def claim_successor(sha, deployment_id, ending):
 
     One atomic step, because a receiver or the stranded-target sweep may be
     arming the same target: exactly one of them lands, and only that one may
-    publish the orchestrator. Returns whether this claim landed.
+    publish the orchestrator. Returns the id of the claim that landed, or None.
     """
-    payload = _claim_payload(sha, deployment_id)
-    return bool(get_client().eval(
+    claim, payload = _claim_payload(sha, deployment_id)
+    landed = get_client().eval(
         _CLAIM_SUCCESSOR_LUA, 1, STATUS_KEY, payload, status_ttl(),
-        STATUS_FAILED, str(ending) if ending else ""))
+        STATUS_FAILED, str(ending) if ending else "")
+    return claim if landed else None
 
 
 def set_status(state, sha, detail=None, deployment_id=None):
@@ -564,11 +571,14 @@ def orchestrate_channel():
     return DEPLOY_FALLBACK_CHANNEL
 
 
-def clear_status(deployment_id=None):
-    """Delete only the UUID-owned lease; legacy empty leases stay compatible."""
+def clear_status(deployment_id=None, claim=None):
+    """Delete only the UUID-owned lease; legacy empty leases stay compatible.
+
+    With ``claim``, only while the lease is still that very claim.
+    """
     deployment_id = str(deployment_id) if deployment_id else ""
     return bool(get_client().eval(
-        _CLEAR_STATUS_LUA, 1, STATUS_KEY, deployment_id))
+        _CLEAR_STATUS_LUA, 1, STATUS_KEY, deployment_id, claim or ""))
 
 
 # ----------------------------------------------------------------------
@@ -656,7 +666,7 @@ def resolve_framework_version():
     return acme_hub_deploy.check_framework(version)
 
 
-def publish_orchestrator(sha, deployment_id, queued, **note):
+def publish_orchestrator(sha, deployment_id, queued, claim, **note):
     """Start one deploy: the only step between a won lease and its publish.
 
     Every starter comes through here once its atomic claim has landed: the
@@ -673,6 +683,10 @@ def publish_orchestrator(sha, deployment_id, queued, **note):
     and the deploy keeps its lease; if it has not, it finds the row ``failed``
     and does nothing.
 
+    ``claim`` is what the won lease was armed with. A starter that slept past its
+    lease may find the same deploy running under somebody else's, and must not take
+    that away.
+
     ``queued`` names the note written on the row after the publish. No write
     here ever moves a row back to ``requested``: a fast orchestrator may have
     moved it on already, and a running deploy set back would be refused its
@@ -688,11 +702,11 @@ def publish_orchestrator(sha, deployment_id, queued, **note):
     except Exception:
         # Nothing was published. With the lease free and the row untouched,
         # the sweep starts this target.
-        _release_claim(deployment_id)
+        _release_claim(deployment_id, claim)
         raise DeploymentCoordinationError(
             "deployment journal unavailable") from None
     if not fresh:
-        _release_claim(deployment_id)
+        _release_claim(deployment_id, claim)
         return False
     # State first, publish second — a published job with no state would be a
     # deploy with no coordination. max_retries=0: a redelivered orchestrator
@@ -711,7 +725,8 @@ def publish_orchestrator(sha, deployment_id, queued, **note):
                 expected=["requested"]):
             logger.warning(f"deploy {sha}: started, but its publish was not confirmed")
             return True
-        # Never leave a claimed lease with no orchestrator behind it.
+        # Never leave a claimed lease with no orchestrator behind it, whoever
+        # claimed it: a failed attempt is not started by any job.
         _release_claim(deployment_id)
         raise DeploymentCoordinationError("deployment queue unavailable") from None
     platform_deploy.transition(
@@ -720,9 +735,9 @@ def publish_orchestrator(sha, deployment_id, queued, **note):
     return True
 
 
-def _release_claim(deployment_id):
+def _release_claim(deployment_id, claim=None):
     try:
-        clear_status(deployment_id)
+        clear_status(deployment_id, claim=claim)
     except Exception:
         pass
 
@@ -821,14 +836,56 @@ def request_deploy(sha, actor=None, source="external", created_by=None,
         row.pk, "requested", {"coordination": "target_recorded"},
         # An ending deploy may have started this target already.
         expected=["requested"])
-    if not arm_status(sha, deployment_id=row.pk):
+    claim = arm_status(sha, deployment_id=row.pk)
+    if not claim:
         logger.info(f"deploy {sha}: recorded onto an in-flight deploy")
         return (False, row) if return_deployment else False
-    if not publish_orchestrator(sha, row.pk, QUEUED_BY_RECEIVER):
+    if not publish_orchestrator(sha, row.pk, QUEUED_BY_RECEIVER, claim):
         logger.info(f"deploy {sha}: already started by the deploy before it")
         return (False, row) if return_deployment else False
     logger.info(f"deploy {sha}: started by {row.actor or 'unknown'}")
     return (True, row) if return_deployment else True
+
+
+@acme_hub_deploy.guarded
+def recover_lost_target():
+    """Make the newest request the target again when nobody is left to start it.
+
+    A process can die between recording a request and queueing its job. If the target
+    was not written yet, or has expired with the lease since, only the row is left.
+    This writes the target for that same row. ``resume_stranded_target``, or the end
+    of a deploy that is running, then starts it as it starts any other target.
+
+    Left alone:
+
+    - a request that is not the newest, and one ``claim_target`` refuses because a
+      newer one was accepted meanwhile;
+    - an attempt whose job was certainly queued. It may have been taken up, so a
+      person has to look (``platform_deploy.interrupted``);
+    - an attempt whose own process may still be going on: its lease is held, or it is
+      too recent (``platform_deploy.recovery_due``). If that process does come back,
+      it finds the attempt started and starts nothing.
+
+    Returns the sha, or None when nothing was recovered.
+    """
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import platform_deploy
+
+    row = PlatformDeployment.objects.order_by("-created").first()
+    if not platform_deploy.interrupted(row):
+        return None
+    holders = [(held or {}).get("deployment") for held in (get_status(), get_target())]
+    if str(row.pk) in holders:
+        return None
+    if platform_deploy.database_now() < platform_deploy.recovery_due(row):
+        return None
+    if not claim_target(row):
+        return None
+    platform_deploy.transition(
+        row.pk, "requested", {"coordination": "target_recovered"},
+        expected=["requested"])
+    logger.warning(f"deploy {row.sha}: recovered, the process that requested it is gone")
+    return row.sha
 
 
 @acme_hub_deploy.guarded
@@ -871,11 +928,12 @@ def resume_stranded_target():
     if (row is None or row.sha != sha
             or row.status != PlatformDeployment.STATUS_REQUESTED):
         return None
-    if not arm_status(sha, deployment_id=row.pk):
+    claim = arm_status(sha, deployment_id=row.pk)
+    if not claim:
         return None
     try:
         if not publish_orchestrator(
-                sha, row.pk, "orchestrator_republished", reason="stranded_target"):
+                sha, row.pk, "orchestrator_republished", claim, reason="stranded_target"):
             return None
     except DeploymentCoordinationError:
         return None
@@ -955,7 +1013,8 @@ def _retry_failed_request(seen):
     if made >= limit:
         return None
     wait = RETRY_BACKOFF_MINUTES[min(made, len(RETRY_BACKOFF_MINUTES) - 1)]
-    if timezone.now() < (newest.finished or newest.modified) + timedelta(minutes=wait):
+    if platform_deploy.database_now() < (
+            newest.finished or newest.modified) + timedelta(minutes=wait):
         return None
     # One retry per failed attempt, however many sweeps hold the same row.
     return _reconcile_request(
