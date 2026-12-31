@@ -5,6 +5,9 @@ it already answers ``local_node_proof`` with the fleet's deployment and sha.
 Every fake node here gives that matching answer: what decides the outcome is
 the deploy job's own database row, which no disk image can carry.
 
+The add also outlives its database connection: a session dropped while the
+clone boots or deploys is reopened, and proves nothing by itself (#15868).
+
 Serial: these patch ``get_manager``, ``_publish_deploy_node`` and the
 ``mojo.helpers.aws`` modules, which every other test shares.
 """
@@ -61,9 +64,25 @@ def _operation(phase, runner=CLONE_RUNNER):
     return record
 
 
+def _drop_connection():
+    """End this thread's database session from a second one, as a failover would."""
+    from django.db import connection
+
+    connection.ensure_connection()
+    pid = connection.connection.info.backend_pid
+    other = connection.copy()
+    try:
+        with other.cursor() as cursor:
+            cursor.execute("SELECT pg_terminate_backend(%s)", [pid])
+    finally:
+        other.close()
+
+
 def _add(job_status, job_runner=CLONE_RUNNER, job_operation=None,
-         proofs=None, wait=0.2):
+         proofs=None, wait=0.2, drop_in=None):
     """Run one whole add whose deploy job ended up as described.
+
+    ``drop_in`` names the phase whose first wait loses the database connection.
 
     Returns ``(record, registered, polls, job_id)``: the operation record, the
     number of balancer registrations, how often the ladder slept, and the id
@@ -74,6 +93,7 @@ def _add(job_status, job_runner=CLONE_RUNNER, job_operation=None,
     from mojo.apps.jobs.models import Job
     from mojo.helpers.aws import ec2 as ec2_helper
     from mojo.helpers.aws import elbv2 as elbv2_helper
+    from django.db import connection
 
     row = _converged_row()
     record = {
@@ -136,10 +156,24 @@ def _add(job_status, job_runner=CLONE_RUNNER, job_operation=None,
                 mock.patch("mojo.apps.jobs.manager.get_manager",
                            return_value=manager)):
             stack.enter_context(patch)
-        slept = stack.enter_context(mock.patch.object(capacity, "_sleep"))
+        dropped = []
+
+        def sleep(*args):
+            if record["phase"] == drop_in and not dropped:
+                dropped.append(drop_in)
+                _drop_connection()
+
+        slept = stack.enter_context(
+            mock.patch.object(capacity, "_sleep", side_effect=sleep))
         registered = stack.enter_context(
             mock.patch.object(elbv2_helper, "register_target"))
-        capacity._run_add_node(record)
+        try:
+            capacity._run_add_node(record)
+        finally:
+            if drop_in:
+                # No later test may inherit the dead connection.
+                connection.close()
+    assert not drop_in or dropped, f"the connection was never dropped in {drop_in}"
     return record, registered.call_count, slept.call_count, job_id
 
 
@@ -275,3 +309,68 @@ def test_proof_survives_the_engine_restart(opts):
     record, registered, _, _ = _add("completed", proofs=proofs, wait=60)
     assert record["state"] == "done", f"one lost proof call failed the add: {record}"
     assert registered == 1, f"the clone was registered {registered} times"
+
+
+@th.django_unit_test("a connection dropped while the clone deploys does not refuse a good clone")
+def test_dropped_while_proving(opts):
+    record, registered, _, _ = _add("completed", drop_in="proving", wait=2)
+    assert record["state"] == "done", \
+        f"a proven clone was refused after a dropped connection: {record}"
+    assert registered == 1, f"the clone was registered {registered} times"
+
+
+@th.django_unit_test("a dropped connection never lets an unproven clone in")
+def test_dropped_is_not_proof(opts):
+    for why, job in (
+            ("deploy job still running", {"job_status": "running"}),
+            ("deploy job completed elsewhere",
+             {"job_status": "completed", "job_runner": OTHER_RUNNER}),
+            ("deploy job of another operation",
+             {"job_status": "completed", "job_operation": str(uuid.uuid4())})):
+        record, registered, _, _ = _add(drop_in="proving", wait=1, **job)
+        _assert_refused(record, registered, f"dropped connection, {why}")
+
+
+@th.django_unit_test("a failed deploy still ends the add at once after a dropped connection")
+def test_dropped_then_failed_deploy(opts):
+    record, registered, polls, _ = _add("failed", drop_in="proving", wait=2)
+    _assert_refused(record, registered, "dropped connection, deploy job failed")
+    assert record["detail"].get("failure") == {"deploy_job": "failed"}, \
+        f"the record does not say the deploy job failed: {record['detail']}"
+    assert polls <= 5, f"the add kept waiting for a failed deploy ({polls} polls)"
+
+
+@th.django_unit_test("a connection dropped while the clone boots does not fail the add")
+def test_dropped_while_booting(opts):
+    record, registered, _, _ = _add("completed", drop_in="launching", wait=2)
+    assert record["state"] == "done", \
+        f"a good clone was refused after a dropped connection: {record}"
+    assert registered == 1, f"the clone was registered {registered} times"
+
+
+@th.django_unit_test("failed reads of the deploy job are logged once, without the error's text")
+def test_failed_reads_are_logged_once(opts):
+    from django.db import OperationalError
+    from mojo.apps.aws.services import capacity
+    from mojo.apps.jobs.models import Job
+
+    read, failures = Job.objects.filter, []
+
+    def flaky(*args, **kwargs):
+        if len(failures) < 3:
+            failures.append(True)
+            raise OperationalError("could not connect to db.internal.example")
+        return read(*args, **kwargs)
+
+    with mock.patch.object(Job.objects, "filter", side_effect=flaky), \
+            mock.patch.object(capacity.logger, "warning") as warned:
+        record, registered, _, job_id = _add("completed", wait=60)
+    assert record["state"] == "done" and registered == 1, \
+        f"three failed reads refused a good clone: {record}"
+    assert len(failures) == 3, f"the read failed {len(failures)} times, not 3"
+    lines = [call.args[0] % call.args[1:] for call in warned.call_args_list]
+    assert len(lines) == 1, f"expected one warning, got {len(lines)}: {lines}"
+    assert job_id in lines[0] and "OperationalError" in lines[0], \
+        f"the warning does not name the job and the error: {lines[0]}"
+    assert "db.internal" not in lines[0], \
+        f"the warning carries the error's text: {lines[0]}"
