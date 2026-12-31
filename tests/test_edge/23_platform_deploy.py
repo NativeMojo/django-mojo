@@ -1170,6 +1170,30 @@ def test_record_phases(opts):
     _clean_deploy_state()
 
 
+@th.django_unit_test("deploy timings do not depend on the clock of the server that measures them")
+def test_timings_ignore_server_clock(opts):
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from mojo.apps.edge.services import platform_deploy
+
+    real = timezone.now
+    for offset in (timedelta(hours=1), timedelta(hours=-1)):
+        _clean_deploy_state()
+        with mock.patch.object(platform_deploy, "edge_roster", return_value=(["one"], ["one"])):
+            row, _replayed = platform_deploy.create(SHA, source="test")
+        with mock.patch.object(timezone, "now", lambda: real() + offset):
+            running = platform_deploy.serialize(row)["duration_seconds"]
+            platform_deploy.transition(row.pk, "verified")
+        th.assert_true(0 <= running < 60, f"{offset}: a running deploy's age, got {running}")
+        with mock.patch.object(timezone, "now", lambda: real() + offset):
+            th.assert_true(platform_deploy.record_engine_restart(row.pk), f"{offset}: recorded")
+        row.refresh_from_db()
+        spent = row.detail["phases"][-1]["ms"]
+        th.assert_true(0 <= spent < 60000, f"{offset}: the restart, got {spent} ms")
+    _clean_deploy_state()
+
+
 @th.django_unit_test("the engine restart is timed on the platform side")
 def test_record_engine_restart(opts):
     """The node cannot time this phase: its last act is to kill the process

@@ -621,7 +621,7 @@ def record_engine_restart(value):
             started = parse_datetime(at) if at else None
             if started is None:
                 return False
-            elapsed = (timezone.now() - started).total_seconds()
+            elapsed = (database_now() - started).total_seconds()
             if elapsed < 0:
                 return False
             detail = dict(row.detail or {})
@@ -830,7 +830,7 @@ def _node_summary(row):
 def serialize(row, desired_commit=_DESIRED_UNSET, include_stderr=False):
     duration = None
     if row.started:
-        duration = ((row.finished or timezone.now()) - row.started).total_seconds()
+        duration = ((row.finished or database_now()) - row.started).total_seconds()
     desired = desired_commit
     if desired_commit is _DESIRED_UNSET:
         desired = None
