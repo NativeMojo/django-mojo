@@ -1471,18 +1471,42 @@ def _unanswered_tool_ids(msg, next_msg):
     return called
 
 
+def _recent_rows(conversation, max_history):
+    """The newest ``max_history`` rows, oldest first, never opening inside a turn.
+
+    A tool step is two rows, so a plain cut can leave a tool_result without its
+    call, which the provider refuses. The cut step or reply is left out, and the
+    question that opened the turn takes its place within the same limit (#15800).
+    """
+    from mojo.apps.assistant.models import Message
+
+    newest_first = Message.objects.filter(
+        conversation=conversation).order_by("-created")
+    recent = list(reversed(newest_first[:max_history + 1]))
+    if len(recent) <= max_history:
+        return recent
+    recent = recent[1:]
+    if not recent or recent[0].role == "user":
+        return recent
+    recent = recent[1:]
+    while recent and recent[0].role == "tool_result":
+        recent = recent[1:]
+    # A user row in front already opens its own turn. Adding the question before
+    # it would send an answered question without its answer.
+    if recent and recent[0].role == "assistant":
+        question = newest_first.filter(
+            role="user", created__lt=recent[0].created).first()
+        if question is not None:
+            recent.insert(0, question)
+    return recent
+
+
 def _build_conversation_messages(conversation, max_history):
     """Load previous messages from the conversation into Claude message format."""
-    from mojo.apps.assistant.models import Message
     from mojo.apps.assistant.services.attachments import append_attachment_prompt
 
     messages = []
-    recent = Message.objects.filter(
-        conversation=conversation
-    ).order_by("-created")[:max_history]
-
-    # Reverse to chronological order
-    recent = list(reversed(recent))
+    recent = _recent_rows(conversation, max_history)
 
     for pos, msg in enumerate(recent):
         if msg.role == "user":
