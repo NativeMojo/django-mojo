@@ -260,6 +260,10 @@ also requires the deploy job it published (`detail.deploy_job`) to be completed
 by this runner for this operation. That is a database row, which no image can
 carry.
 
+A database connection dropped while the node boots or deploys is reopened, and
+the add goes on. An outage that lasts past the deploy wait's deadline still ends
+as `proof_timeout`.
+
 The node runs the image's framework until its deploy finishes. An image
 captured before this check existed cannot complete the job, so an add that
 reuses one fails as `proof_timeout`. Deregister that `mojo:fleet-image` AMI and

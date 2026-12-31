@@ -58,6 +58,7 @@ import time
 import uuid
 
 from django.core.cache import cache
+from django.db import close_old_connections
 
 from mojo.deploy.provision import spec as provision_spec
 from mojo.helpers import infrastructure
@@ -3735,6 +3736,9 @@ def _run_add_node(record):
                      f"balancer, so it is serving nothing.")
 
     # ── converging ─────────────────────────────────────────────────────────
+    # The first database read since the launch. A connection dropped during the
+    # boot stays dead until something closes it, and in a job nothing else does.
+    close_old_connections()
     row = platform_deploy.last_converged_deployment()
     if row is None:
         return _fail(record, "no_converged_deployment",
@@ -3868,12 +3872,20 @@ def _await_proof(runner_id, row, job_id, operation_id, timeout):
 
     deadline = time.time() + timeout
     manager = get_manager()
+    read_failed = False
     while time.time() < deadline:
         _sleep()
         try:
             job = Job.objects.filter(pk=job_id).values(
                 "status", "runner_id", "payload").first() or {}
-        except Exception:
+        except Exception as error:
+            if not read_failed:
+                read_failed = True
+                # The class only: the text can name the database host.
+                logger.warning("capacity: deploy job %s could not be read (%s)",
+                               job_id, type(error).__name__)
+            # A dropped connection fails every later read until it is closed.
+            close_old_connections()
             continue
         if job.get("status") in ("failed", "canceled", "expired"):
             return False, job["status"]
