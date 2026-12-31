@@ -149,7 +149,7 @@ def test_group_lookup_other_error_still_escapes(opts):
     for error in (utils.ProgrammingError("x"), OverflowError("x")):
         try:
             with mock.patch.object(Group, "get_active", side_effect=error):
-                _dispatch(mock.Mock(), DATA={"group": "1"})
+                _dispatch(lambda request: {"ok": True}, DATA={"group": "1"})
         except type(error) as err:
             assert_true(err is error, f"{type(error).__name__} is re-raised unchanged")
         else:
