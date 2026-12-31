@@ -213,8 +213,7 @@ def test_other_doors(opts):
             for got in (see.get(f"my/invoice_lines/{bill.uuid}"), _open(opts, token, path="lines"),
                         reader.get(f"invoice_lines/{bill.pk}"), clerk.post(f"invoice/{bill.pk}", {}),
                         reader.get(f"invoice_lines/{bill.pk}", download_format="csv"),
-                        clerk.post(f"invoice/{bill.pk}", {"number": "X-1"}), clerk.post(f"invoice/{draft.pk}", {}),
-                        clerk.post(f"invoice/{draft.pk}", {"calculate_tax": True})):
+                        clerk.post(f"invoice/{bill.pk}", {"number": "X-1"}), clerk.post(f"invoice/{draft.pk}", {})):
                 assert got.status_code == 200, f"{got.json}"
         assert (_ways(bill), _ways(draft)) == (ways, ["staff"]), f"{name}: {_ways(bill)} {_ways(draft)}"
         assert BillingEvent.objects.filter(account=account).count() == events, "none of it is in the history"
@@ -224,6 +223,25 @@ def test_other_doors(opts):
         got = fresh.post(f"invoice/{draft.pk}", body)
         assert got.status_code == 200, f"{body}: {got.json}"
     assert _ways(draft) == ["staff"], "who changed it is in the history, not here"
+
+
+@th.django_unit_test("invoice views: working out the tax shows the draft and is in no history, so it is a view")
+def test_tax_of_a_draft(opts):
+    from mojo.apps.billing.models import BillingEvent
+    from mojo.apps.billing.services import invoices
+    from tests.test_billing.tax import NORTH, STAND
+    w = bt.World(opts, "view-tax", tax="fake")
+    draft = invoices.create_invoice(w.account(mode="test", billing_address=NORTH), [STAND])
+    events, revision = BillingEvent.objects.filter(invoice=draft).count(), draft.revision + 1
+    assert draft.tax_amount == 0, "it has no tax yet, so the first one changes it"
+    for number in (1, 2):
+        clerk = w.staff("view_billing", "manage_billing")
+        for _ in range(2):
+            got = clerk.post(f"invoice/{draft.pk}", {"calculate_tax": True}).json["data"]
+            assert (got["tax_amount"], got["revision"], len(got["lines"])) == (825, revision, 1), f"{got}"
+            assert _ways(draft) == ["staff"] * number, f"person {number} saw all of it: {_ways(draft)}"
+    assert len({view.user_id for view in _views(draft)}) == 2, "each by name"
+    assert BillingEvent.objects.filter(invoice=draft).count() == events, "or the history would tell"
 
 
 @th.django_unit_test("invoice views: who got a link from somebody else is a new viewer, whatever the page says")

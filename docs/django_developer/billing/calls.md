@@ -899,13 +899,14 @@ Billing keeps an [`InvoiceView`](records.md#history-and-accounting) each time so
 Two other calls show what is on an invoice. Each adds a row only for a viewer who did not open that invoice in the last day:
 
 - **The lines of a bill**, `my/invoice_lines`, `invoice_lines` and `guest/lines`, as a page or as a file.
-- **A `POST` to `invoice/<id>` that changes nothing**, and `calculate_tax` when the tax stays the same. Both answer with the invoice, and neither is in the [history](records.md#history-and-accounting).
+- **A `POST` to `invoice/<id>` that changes nothing, and the action `calculate_tax`.** Both answer with the invoice, and neither is in the [history](records.md#history-and-accounting).
 
 **Not recorded:**
 
 - The list of invoices, a search in it and its download. They never have the whole invoice: a list that asks for another `graph` than `basic` or `customer` gets `list`.
-- The answer to an edit or an action. The history has who did it. A repeat with the same `idempotency_key` gets the same answer, and adds nothing to either.
-- The [spreadsheet for accounting](accounting.md#the-spreadsheet), and other records that name an invoice, such as a payment, an event, a credit note or an approval request.
+- The answer to a new invoice, an edit or any other action. The history has who did it. A repeat with the same `idempotency_key` answers with the invoice as it is now, and adds nothing to either.
+- The [spreadsheet for accounting](accounting.md#the-spreadsheet) and the list of lines without a code, `accounting/missing`. Both go through many invoices at once.
+- Other records that name an invoice, such as a payment, an event, a credit note or an approval request.
 - The email itself, and a page that was printed, saved or forwarded as a file.
 - A link that does not work, or an invoice the caller may not see.
 - A view that could not be saved. That is logged, and the invoice is still shown.

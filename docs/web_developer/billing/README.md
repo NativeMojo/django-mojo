@@ -1316,8 +1316,8 @@ GET /api/billing/invoice_view?invoice=812
 | `invoice_id` | As a filter it is `invoice` |
 
 - Each time counts. Someone who opens an invoice three times has three rows.
-- Reading [the lines of a bill](#many-subscriptions-on-one-bill), or sending an edit that changes nothing, adds a row only for a viewer who did not open that invoice in the last day. Read the invoice first and its lines after it, not both at once, or one opening can be two rows.
-- Not in it: the list of invoices with its search and download, the replies to edits and actions (the [history](#events) has who did those), the accounting spreadsheet, other records that name an invoice, and a link that no longer works.
+- Reading [the lines of a bill](#many-subscriptions-on-one-bill), sending an edit that changes nothing, or `calculate_tax`, adds a row only for a viewer who did not open that invoice in the last day. Read the invoice first and its lines after it, not both at once, or one opening can be two rows.
+- Not in it: the list of invoices with its search and download, the replies to a new invoice, an edit and any other action (the [history](#events) has who did those), the accounting spreadsheet, `accounting/missing`, other records that name an invoice, and a link that no longer works.
 - **A page that is open** and reads its invoice again by itself, such as after a payment or when its tab comes back to the front, sends `refresh`: `GET invoice/<id>?refresh=1`, `GET my/invoice/<uuid>?refresh=1`, or `"refresh": true` to `guest/invoice`. That adds no row when the same viewer opened the invoice less than a day ago. With a link, the same viewer is the same link from the same address and browser. The reply is the same.
 - Reading `invoice/<id>` only to show its number somewhere else counts as opening it. Use the list for that, `invoice?id=<id>`.
 - Invoices opened before the server had this are not in it. Nothing here can be changed or deleted, and customers cannot read it.

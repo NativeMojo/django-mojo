@@ -367,11 +367,12 @@ class Invoice(Revisioned, MojoModel):
         return answer
 
     def on_rest_save_and_respond(self, request):
-        """A save that changes nothing is not in the history, and still shows the invoice."""
+        """The reply shows the invoice. A save that changes nothing and working out the tax are
+        not in the history, so they are views."""
         from mojo.apps.billing.services import views
-        revision, logged = self.revision, set(self.RestMeta.POST_SAVE_ACTIONS) - {"calculate_tax"}
+        revision, asked = self.revision, set(self.RestMeta.POST_SAVE_ACTIONS) & set(request.DATA)
         answer = super().on_rest_save_and_respond(request)
-        if self.revision == revision and not logged & set(request.DATA):
+        if asked == {"calculate_tax"} or (not asked and self.revision == revision):
             views.record(self, request, way="staff", refresh=True)
         return answer
 
