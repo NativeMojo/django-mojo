@@ -1098,11 +1098,13 @@ def test_touch_status_extends_target(opts):
     client = deploy.get_client()
     # A push recorded onto this running deploy: the target names another row.
     deploy.set_target(SHA_B, actor="test", deployment_id=str(uuid.uuid4()))
-    client.expire(deploy.TARGET_KEY, 5)
+    for key in (deploy.STATUS_KEY, deploy.TARGET_KEY):
+        client.expire(key, 5)
     th.assert_eq(deploy.touch_status("someone-else"), False,
                  "a foreign deployment renews nothing")
-    th.assert_true(client.ttl(deploy.TARGET_KEY) <= 5,
-                   f"a refused touch must not move the target's expiry, ttl={client.ttl(deploy.TARGET_KEY)}")
+    for key in (deploy.STATUS_KEY, deploy.TARGET_KEY):
+        th.assert_true(client.ttl(key) <= 5,
+                       f"a refused touch must not move an expiry, {key} ttl={client.ttl(key)}")
     th.assert_eq(deploy.touch_status(deployment.pk), True, "the owner renews")
     th.assert_true(client.ttl(deploy.TARGET_KEY) > 5,
                    f"the target must be extended with the lease, ttl={client.ttl(deploy.TARGET_KEY)}")

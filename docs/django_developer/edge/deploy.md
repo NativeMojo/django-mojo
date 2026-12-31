@@ -251,8 +251,9 @@ counts against the canary window. Before the canary it renews only while its row
 is still `requested`, with the row locked (`deploy.touch_unstarted`): a late copy
 of the job must not renew the keys of the copy that began the release. The lease
 then only expires for an orchestrator that stopped touching it — exactly the
-crash it exists for. The same touch extends the target key, so a push recorded
-onto a long-running deploy is still there to be chained when that deploy ends.
+crash it exists for. A touch that renewed the lease then extends the target key, so a
+push recorded onto a long-running deploy is still there to be chained when that deploy
+ends.
 
 The orchestrator now tells two things apart that used to share one branch:
 
@@ -455,12 +456,18 @@ middle of its own publish can still queue a second job. That job cannot start th
 again or end it: see
 [One orchestrator per deployment](#one-orchestrator-per-deployment).
 
-A process whose target or lease ran out before that note also queues nothing, and the
-attempt is started by a later sweep. One gap is left. A process can freeze inside the
-publish itself, after the note is saved, for longer than `EDGE_DEPLOY_STATUS_TTL` (15
-minutes) with no sweep in the meantime. Its job then ends the attempt `failed` /
-`lease_expired_before_start` with one incident. No server was told. That is not retried
-automatically: use **Retry same SHA**.
+Just before that note, the process asks Redis whether its target and its lease are still
+there, and gives both their full time again. If either is gone, it queues nothing, and a
+later sweep starts the attempt. One gap is left, and it begins at that successful check,
+not at the note. A process can freeze after the check for longer than
+`EDGE_DEPLOY_STATUS_TTL` (15 minutes) with no sweep in the meantime. When it comes back it
+still queues its job, and the job ends the attempt `failed` / `lease_expired_before_start`
+with one incident. No server was told. That is not retried automatically: use
+**Retry same SHA**.
+
+The target and the lease are always checked and renewed in separate Redis calls, one key
+each. On a Redis Cluster the two keys are on different slots, and one call that names both
+is refused.
 
 **Nothing else is started again automatically.** An attempt that *was* queued but never
 began is closed as `unknown` with an `Edge deploy was never orchestrated` incident. A

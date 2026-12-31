@@ -274,33 +274,32 @@ local ok, cur = pcall(cjson.decode, raw)
 if not ok or type(cur) ~= 'table' then return 0 end
 if (cur['deployment'] or '') ~= ARGV[1] then return 0 end
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
--- The target shares the lease's lifetime. A push recorded onto this deploy
--- lives only there; left alone it would expire under a long canary wait and
--- the terminal's chain check would find nothing to chain.
-redis.call('EXPIRE', KEYS[2], tonumber(ARGV[2]))
 return 1
 """
 
-# The last look before a job is queued: is the lease still this very claim, and is
-# there a target that this attempt may be queued for? An attempt that was queued
-# before (ARGV[5]) needs its own. One that never was may find a newer attempt's: its
-# job then hands over. Both keys get their full time in the same step, so that they
-# outlive the wait for a worker.
-_CONFIRM_PUBLISH_LUA = """
-local function read(key)
-  local raw = redis.call('GET', key)
-  if not raw then return nil end
-  local ok, value = pcall(cjson.decode, raw)
-  if ok and type(value) == 'table' then return value end
-  return nil
-end
-local lease, target = read(KEYS[1]), read(KEYS[2])
-if not lease or not target then return 0 end
-if lease['deployment'] ~= ARGV[1] or lease['claim'] ~= ARGV[3] then return 0 end
-local own = target['deployment'] == ARGV[1] and target['sha'] == ARGV[2]
-if not own and ARGV[5] == '1' then return 0 end
-redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
-redis.call('EXPIRE', KEYS[2], tonumber(ARGV[4]))
+# The last look before a job is queued, in two calls: Redis Cluster refuses one call
+# that names two keys (``_may_publish`` has the order). First, is there a target that
+# this attempt may be queued for? An attempt that was queued before (ARGV[4]) needs its
+# own. One that never was may find a newer attempt's: its job then hands over.
+_CONFIRM_TARGET_LUA = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local ok, cur = pcall(cjson.decode, raw)
+if not ok or type(cur) ~= 'table' then return 0 end
+local own = cur['deployment'] == ARGV[1] and cur['sha'] == ARGV[2]
+if not own and ARGV[4] == '1' then return 0 end
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
+return 1
+"""
+
+# Then, is the lease still this very claim?
+_CONFIRM_CLAIM_LUA = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local ok, cur = pcall(cjson.decode, raw)
+if not ok or type(cur) ~= 'table' then return 0 end
+if cur['deployment'] ~= ARGV[1] or cur['claim'] ~= ARGV[2] then return 0 end
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[3]))
 return 1
 """
 
@@ -579,8 +578,15 @@ def touch_status(deployment_id=None):
     it names — and is never created either.
     """
     deployment_id = str(deployment_id) if deployment_id else ""
-    return bool(get_client().eval(
-        _TOUCH_STATUS_LUA, 2, STATUS_KEY, TARGET_KEY, deployment_id, status_ttl()))
+    client, ttl = get_client(), status_ttl()
+    if not client.eval(_TOUCH_STATUS_LUA, 1, STATUS_KEY, deployment_id, ttl):
+        return False
+    # The target shares the lease's lifetime. A push recorded onto this deploy
+    # lives only there; left alone it would expire under a long canary wait and
+    # the terminal's chain check would find nothing to chain. A call of its own:
+    # Redis Cluster refuses one that names both keys.
+    client.expire(TARGET_KEY, ttl)
+    return True
 
 
 def touch_unstarted(deployment_id):
@@ -713,6 +719,27 @@ def resolve_framework_version():
     return acme_hub_deploy.check_framework(version)
 
 
+def _may_publish(client, sha, deployment_id, claim, queued_before):
+    """Are this starter's target and claim both still there? Gives both their full time.
+
+    The lease comes last, and must stay last. Claim ids are never reused, so a lease
+    that is still this claim now was also this claim when the target was read: both
+    held at that moment, as if one call had read them. In the other order the lease
+    could run out in between, unseen. A push that replaces the target after it was read
+    is the same as one that arrives just after both checks: this attempt's job finds the
+    newer target and hands over.
+
+    A starter that then fails on the lease has already renewed the target. That only
+    keeps the newest request recorded for longer.
+    """
+    ttl = status_ttl()
+    return bool(
+        client.eval(_CONFIRM_TARGET_LUA, 1, TARGET_KEY,
+                    str(deployment_id), sha, ttl, "1" if queued_before else "")
+        and client.eval(_CONFIRM_CLAIM_LUA, 1, STATUS_KEY,
+                        str(deployment_id), claim, ttl))
+
+
 def publish_orchestrator(sha, deployment_id, queued, claim, seen, **note):
     """Start one deploy: the only step between a won lease and its publish.
 
@@ -726,9 +753,11 @@ def publish_orchestrator(sha, deployment_id, queued, claim, seen, **note):
     the lease.
 
     The lease and the target can also have run out or changed while the starter
-    stalled. So both are checked in one step, with the row locked and before anything
-    is written on it (``_CONFIRM_PUBLISH_LUA``). A job queued without them could only
-    fail, and an attempt with a queue note is not started again by itself.
+    stalled. So both are checked with the row locked and before anything is written on
+    it (``_may_publish``). A job queued without them could only fail, and an attempt
+    with a queue note is not started again by itself. The row lock does not stop their
+    time: a starter that freezes after that check for longer than ``status_ttl()`` still
+    queues its job, which then ends the attempt as ``lease_expired_before_start``.
 
     Returns True when this call published the orchestrator. Returns False when it may
     not: the row is then as it was, and only this starter's own claim is given back.
@@ -756,10 +785,7 @@ def publish_orchestrator(sha, deployment_id, queued, claim, seen, **note):
             with transaction.atomic():
                 fresh = (
                     platform_deploy.still_to_start(deployment_id, seen)
-                    and client.eval(
-                        _CONFIRM_PUBLISH_LUA, 2, STATUS_KEY, TARGET_KEY,
-                        str(deployment_id), sha, claim, status_ttl(),
-                        "1" if seen else "")
+                    and _may_publish(client, sha, deployment_id, claim, bool(seen))
                     and platform_deploy.transition(
                         deployment_id, "requested",
                         {"queue": QUEUE_PUBLISHING, "next": queued, "claim": claim},

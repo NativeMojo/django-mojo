@@ -1681,9 +1681,11 @@ def test_redis_fails_at_the_last_check(opts):
     real = deploy.get_bounded_connection
 
     @contextlib.contextmanager
-    def failing(answers, *args, **kwargs):
+    def failing(key, answers, *args, **kwargs):
         with real(*args, **kwargs) as client:
             def fails(*call):
+                if key not in call:
+                    return client.eval(*call)
                 if answers:
                     client.eval(*call)
                 raise redis.TimeoutError("slow")
@@ -1692,9 +1694,10 @@ def test_redis_fails_at_the_last_check(opts):
     for prepare, step in _starters():
         if step != "publish_orchestrator":
             continue
-        for answers in (False, True):
+        for key, answers in ((deploy.TARGET_KEY, False), (deploy.TARGET_KEY, True),
+                             (deploy.STATUS_KEY, False), (deploy.STATUS_KEY, True)):
             for expires in (False, True):
-                what = f"{prepare.__name__}, reply lost {answers}, keys expire {expires}"
+                what = f"{prepare.__name__} on {key}, reply lost {answers}, keys expire {expires}"
                 _reset()
                 with _configured(), contextlib.ExitStack() as broken:
                     with _world(GitHub()):
@@ -1703,7 +1706,7 @@ def test_redis_fails_at_the_last_check(opts):
                         def breaks():
                             broken.enter_context(mock.patch.object(
                                 deploy, "get_bounded_connection",
-                                lambda *a, **k: failing(answers, *a, **k)))
+                                lambda *a, **k: failing(key, answers, *a, **k)))
                         with _during(deploy, step, breaks):
                             try:
                                 act()
@@ -1721,6 +1724,228 @@ def test_redis_fails_at_the_last_check(opts):
                         cronjobs.reconcile_platform_deployments()
                         cronjobs.reconcile_platform_deployments()
                 th.assert_eq(_started(world), [str(row.pk)], f"{what}: then started once")
+
+
+@contextlib.contextmanager
+def _between_the_checks(action):
+    """Run ``action`` once, after a starter's target was checked and before its lease is."""
+    from mojo.apps.edge.services import deploy
+
+    real, pending = deploy.get_bounded_connection, [action]
+
+    @contextlib.contextmanager
+    def connection(*args, **kwargs):
+        with real(*args, **kwargs) as client:
+            def evaluate(script, count, *rest):
+                if pending and rest[0] == deploy.STATUS_KEY:
+                    pending.pop()()
+                return client.eval(script, count, *rest)
+            yield mock.Mock(wraps=client, eval=evaluate)
+    with mock.patch.object(deploy, "get_bounded_connection", connection):
+        yield
+    th.assert_eq(pending, [], "the lease was checked, over the bounded connection")
+
+
+def _queue_notes(row):
+    return [item for item in row.transitions if (item.get("detail") or {}).get("queue")]
+
+
+@th.django_unit_test("no Redis script of a deploy names more than one key, so a cluster runs them all")
+def test_scripts_name_one_key(opts):
+    import redis
+    from mojo.apps.edge.services import deploy
+
+    calls = []
+    execute = redis.Redis.execute_command
+
+    def recorded(self, *args, **options):
+        if args[0] in ("EVAL", "EVALSHA"):
+            calls.append((args[2], args[3]))
+        return execute(self, *args, **options)
+
+    def expect(what, act, *keys):
+        del calls[:]
+        with mock.patch.object(redis.Redis, "execute_command", recorded):
+            act()
+        th.assert_eq([key for count, key in calls if int(count) != 1], [], f"{what}: {calls}")
+        # In this order: the scripts of the renewal or of the last check.
+        th.assert_eq([key for _count, key in calls][-len(keys):], list(keys), f"{what}: {calls}")
+
+    both = (deploy.TARGET_KEY, deploy.STATUS_KEY)
+    for prepare, step in _starters():
+        if step != "publish_orchestrator":
+            continue
+        _reset()
+        with _configured():
+            with _world(GitHub()):
+                act = prepare()
+            with _world(GitHub()) as world:
+                expect(prepare.__name__, act, *both)
+            row = [one for one in _rows() if one.sha == SHA_A][0]
+            th.assert_eq(_started(world), [str(row.pk)], f"{prepare.__name__}: it is queued")
+        for renew in (deploy.touch_status, deploy.touch_unstarted):
+            for key in both:
+                deploy.get_client().expire(key, 5)
+            expect(renew.__name__, lambda: renew(row.pk), deploy.STATUS_KEY)
+            th.assert_true(min(_lifetimes()) > 5, f"{renew.__name__} renews both: {_lifetimes()}")
+
+
+@th.django_unit_test("a starter whose lease runs out between the two checks queues nothing, and a later sweep starts it once")
+def test_lease_expires_between_the_checks(opts):
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy
+
+    for prepare, step in _starters():
+        if step != "publish_orchestrator":
+            continue
+        what = prepare.__name__
+        _reset()
+        with _configured():
+            with _world(GitHub()):
+                act = prepare()
+            with _world(GitHub()) as world:
+                with _between_the_checks(lambda: _expire(deploy.STATUS_KEY)):
+                    act()
+                row = [one for one in _rows() if one.sha == SHA_A][0]
+                th.assert_eq((_started(world), row.status, _queue_notes(row), deploy.get_status()),
+                             ([], "requested", [], None), what)
+                _pass_time(minutes=16)
+                cronjobs.reconcile_platform_deployments()
+                cronjobs.reconcile_platform_deployments()
+        th.assert_eq(_started(world), [str(row.pk)], f"{what}: then started once")
+
+
+@th.django_unit_test("a starter whose lease is claimed between the two checks does not renew it")
+def test_lease_claimed_between_the_checks(opts):
+    from mojo.apps.edge.services import deploy
+
+    for prepare, step in _starters():
+        if step != "publish_orchestrator":
+            continue
+        for same in (True, False):
+            what = f"{prepare.__name__}, claimed for the same attempt {same}"
+            _reset()
+            kept = {}
+            with _configured():
+                with _world(GitHub()):
+                    act = prepare()
+                other = None if same else _row(SHA_C, "canary", age=60)
+                with _world(GitHub()) as world:
+                    def claimed():
+                        _expire(deploy.STATUS_KEY)
+                        row = other or [one for one in _rows() if one.sha == SHA_A][0]
+                        deploy.arm_status(row.sha, deployment_id=row.pk)
+                        kept["lease"] = deploy.get_status()
+                        deploy.get_client().expire(deploy.STATUS_KEY, 60)
+                    with _between_the_checks(claimed):
+                        act()
+            row = [one for one in _rows() if one.sha == SHA_A][0]
+            th.assert_eq((_started(world), row.status, _queue_notes(row), deploy.get_status()),
+                         ([], "requested", [], kept["lease"]), what)
+            th.assert_true(0 < _lifetimes()[0] <= 60, f"{what}: its time, got {_lifetimes()}")
+
+
+@th.django_unit_test("a push that arrives between the two checks is the one deploy that runs")
+def test_push_between_the_checks(opts):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    for prepare, step in _starters():
+        if step != "publish_orchestrator":
+            continue
+        what = prepare.__name__
+        _reset()
+        pushed = []
+        with _configured():
+            with _world(GitHub()):
+                act = prepare()
+            with _world(GitHub()) as world, \
+                    mock.patch.object(deploy, "resolve_framework_version", return_value="1.0.0"), \
+                    mock.patch.object(asyncjobs, "_publish_deploy_node",
+                                      return_value="captured") as told:
+                with _between_the_checks(lambda: pushed.append(_push(SHA_C, "newer")[1])):
+                    act()
+                row = [one for one in _rows() if one.sha == SHA_A][0]
+                # The first job hands over, and that queues the second.
+                for index in range(2):
+                    asyncjobs.deploy_orchestrate(mock.Mock(
+                        payload=world.publishes[index]["payload"], runner_id="one"))
+        row.refresh_from_db()
+        pushed[0].refresh_from_db()
+        th.assert_eq(_started(world), [str(row.pk), str(pushed[0].pk)], f"{what}: each once")
+        th.assert_eq((row.status, pushed[0].status, told.call_count), ("superseded", "canary", 1),
+                     f"{what}: only the push reaches a server")
+
+
+@th.django_unit_test("a starter that freezes after the checks, past the lease, fails once and tells no server")
+def test_freeze_after_the_checks(opts):
+    from mojo.apps.edge import asyncjobs, cronjobs
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    real = platform_deploy.transition
+    for prepare, step in _starters():
+        if step != "publish_orchestrator":
+            continue
+        what = prepare.__name__
+        _reset()
+        froze = []
+
+        def late(row_id, status, detail=None, **kwargs):
+            if (detail or {}).get("queue") == deploy.QUEUE_PUBLISHING and not froze:
+                froze.append(row_id)
+                _expire(deploy.STATUS_KEY, deploy.TARGET_KEY)
+            return real(row_id, status, detail, **kwargs)
+        with _configured():
+            with _world(GitHub()):
+                act = prepare()
+            with _world(GitHub()) as world, \
+                    mock.patch.object(asyncjobs, "_publish_deploy_node") as told:
+                with mock.patch.object(platform_deploy, "transition", late):
+                    act()
+                row = [one for one in _rows() if one.sha == SHA_A][0]
+                th.assert_eq(_started(world), [str(row.pk)], f"{what}: one job")
+                asyncjobs.deploy_orchestrate(mock.Mock(
+                    payload=world.publishes[0]["payload"], runner_id="one"))
+                row.refresh_from_db()
+                th.assert_eq((row.status, platform_deploy.failure_reason(row)),
+                             ("failed", "lease_expired_before_start"), what)
+                th.assert_eq((world.reports.call_count, told.call_count), (1, 0),
+                             f"{what}: one incident, no server told")
+                _pass_time(days=1)
+                cronjobs.reconcile_platform_deployments()
+        tried = [one.pk for one in _rows() if one.sha == SHA_A]
+        th.assert_eq((tried, _started(world)), ([row.pk], [str(row.pk)]),
+                     f"{what}: a person retries it")
+
+
+@th.django_unit_test("a queued attempt is not started again once another attempt at the same commit is the target")
+def test_resume_of_an_attempt_that_was_retried(opts):
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy
+
+    for step in ("arm_status", "publish_orchestrator"):
+        _reset()
+        kept = {}
+        with _configured(EDGE_DEPLOY_HEAD_CHECK="off"), _world(GitHub()) as world:
+            _was_started, row = _push(SHA_A, "queued")
+            deploy.clear_status(row.pk)
+
+            def retry():
+                try:
+                    with _dies(deploy, "claim_target", True):
+                        deploy.request_deploy(SHA_A, source="admin_retry", retry_of=row)
+                except Killed:
+                    kept["row"] = _rows()[-1]
+                    kept["target"] = deploy.get_target()
+            with _during(deploy, step, retry):
+                resumed = deploy.resume_stranded_target()
+            th.assert_true(kept["row"].pk != row.pk, "the retry is an attempt of its own")
+            th.assert_eq((resumed, deploy.get_target(), deploy.get_status()),
+                         (None, kept["target"], None), f"at {step}: the retry stays the target")
+            cronjobs.reconcile_platform_deployments()
+            cronjobs.reconcile_platform_deployments()
+        th.assert_eq(_started(world), [str(row.pk), str(kept["row"].pk)],
+                     f"at {step}: each is queued once")
 
 
 @th.django_unit_test("the wait before a retry is the database's time, whatever the servers' clocks say")
