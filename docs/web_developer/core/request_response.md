@@ -109,9 +109,21 @@ A nested object sent for a related record that does not exist yet on the reverse
 | 403 | Authenticated but permission denied |
 | 404 | Resource not found |
 | 500 | Server error |
-| 503 | The database is busy — wait `Retry-After` seconds, then retry |
+| 503 | The database is busy — the request may have done some or all of its work. See [Before you resend after a 503](#before-you-resend-after-a-503) |
 
-**503 means "try again".** Any API call can answer it when the database has no free connection. Wait the number of seconds in the `Retry-After` header (also `retry_after` in the body), then send the request again. It is always a real 503, even on a deployment that folds other errors to HTTP 200.
+### Before you resend after a 503
+
+Any API call can answer 503 when the database has no free connection. The request may already have done some or all of its work: a call can save a record and then find the database busy.
+
+1. Wait the number of seconds in the `Retry-After` header first (also `retry_after` in the body).
+2. Resend automatically only if one of these is true:
+   - Repeating the call is harmless, such as a read.
+   - The endpoint documents that it removes duplicates by a key, and you send the same key again.
+3. Otherwise, check whether the first call worked before you send it again. Resending a create without checking can create the record twice.
+
+Some HTTP libraries retry on `Retry-After` by themselves. Set yours up to follow the same rule.
+
+It is always a real 503, even on a deployment that folds other errors to HTTP 200.
 
 ```json
 {

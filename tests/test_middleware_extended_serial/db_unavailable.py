@@ -9,6 +9,7 @@ process and check that every other error keeps its old answer.
 """
 import json
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest import mock
 
 from objict import objict
@@ -188,6 +189,43 @@ def test_view_other_error_is_unchanged(opts):
               "and the same metric")
 
 
+def _assert_keeps_own_answer(error, status, event_type):
+    """A typed error caused by a pool timeout is answered as that type."""
+    error.__cause__ = _pool_timeout()
+    with _settings(EVENTS_ON_ERRORS=True), _incidents() as report:
+        response = _dispatch(_raising(error))
+    assert_eq(response.status_code, status, f"{type(error).__name__} keeps its own status")
+    assert_true("Retry-After" not in response, "it does not ask for a retry")
+    assert_eq(report.call_count, 1, "it still files one incident")
+    assert_eq(report.call_args.kwargs["event_type"], event_type, "with its own event type")
+
+
+@th.django_unit_test()
+def test_value_error_from_pool_timeout_is_a_400(opts):
+    _assert_keeps_own_answer(ValueError("bad input"), 400, "rest_value_error")
+
+
+@th.django_unit_test()
+def test_mojo_error_from_pool_timeout_keeps_its_status(opts):
+    from mojo.errors import MojoException
+
+    _assert_keeps_own_answer(MojoException("conflict", 409, status=409), 409, "mojo_rest_error")
+
+
+@th.django_unit_test()
+def test_error_raised_from_none_is_still_busy(opts):
+    def view(request):
+        try:
+            raise _pool_timeout()
+        except Exception:
+            raise RuntimeError("cleanup failed") from None
+
+    with _settings(EVENTS_ON_ERRORS=True), _incidents() as report:
+        response = _dispatch(view)
+    _assert_busy_json(response)
+    assert_eq(report.call_count, 0, "a busy database files no incident")
+
+
 @th.django_unit_test()
 def test_metrics_failure_does_not_break_the_answer(opts):
     from mojo.helpers import db_unavailable
@@ -204,16 +242,38 @@ def test_never_folded_to_200(opts):
         _assert_busy_json(_dispatch(_raising(_pool_timeout())))
 
 
+@contextmanager
+def _retry_after_settings(file_value):
+    """Settings whose file and database values for the wait differ.
+
+    Fails if the database value is asked for: that lookup cannot be answered
+    while the pool is full.
+    """
+    from mojo.helpers import db_unavailable
+
+    name, real, asked = "MOJO_DB_BUSY_RETRY_AFTER", db_unavailable.settings, []
+
+    def get(key, *args, **kwargs):
+        asked.append(key)
+        return 45 if key == name else real.get(key, *args, **kwargs)
+
+    def get_static(key, *args, **kwargs):
+        return file_value if key == name else real.get_static(key, *args, **kwargs)
+
+    with mock.patch.object(db_unavailable, "settings", SimpleNamespace(get=get, get_static=get_static)):
+        yield
+    assert_true(name not in asked, "the wait must never be looked up in the database")
+
+
 @th.django_unit_test()
 def test_retry_after_setting(opts):
-    from django.test import override_settings
     from mojo.helpers import db_unavailable
 
     for value, wait in ((10, 10), ("7", 7), ("soon", 3), (None, 3), (0, 1), (-5, 1), (900, 60),
                         (float("inf"), 3)):
-        with override_settings(MOJO_DB_BUSY_RETRY_AFTER=value):
+        with _retry_after_settings(value):
             assert_eq(db_unavailable.retry_after(), wait, f"setting {value!r}")
-    with override_settings(MOJO_DB_BUSY_RETRY_AFTER=10):
+    with _retry_after_settings(10):
         _assert_busy_json(_authenticate(_pool_timeout()), wait=10)
 
 

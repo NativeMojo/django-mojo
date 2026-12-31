@@ -110,7 +110,7 @@ MOJO_APP_STATUS_200_ON_ERROR = True
 ## A busy database: 503 with `Retry-After`
 
 When a request fails because the database has no free connection, the framework
-answers 503 instead of 500, so a client can tell "try again" from a fault:
+answers 503 instead of 500, so a client can tell a busy database from a fault:
 
 ```json
 {"error": "Service is busy, retry shortly", "code": 503, "status": false, "retry_after": 3}
@@ -122,13 +122,27 @@ answers 503 instead of 500, so a client can tell "try again" from a fault:
 - It is never folded to 200 by `MOJO_APP_STATUS_200_ON_ERROR`, same as the 429.
 
 It covers the login check in `AuthenticationMiddleware`, the dispatcher's own
-work before the view (throttle and `group` lookup), and any exception that
-leaves a mojo REST view. Django admin, plain Django views and WebSocket sign-in
-are not covered.
+work before the view (throttle and `group` lookup), and mojo REST views. Django
+admin, plain Django views and WebSocket sign-in are not covered.
+
+**Which exceptions from a view become the 503:**
+
+- `MojoException` (including the 429), `PermissionError` and `ValueError` keep
+  their own status and incident handling, even when a busy database caused them.
+- Any other exception with a busy database in its cause or context gives the 503
+  with no incident. That includes one raised `from None` while handling the
+  database error.
+
+**Work saved before the failure is not undone.** A view can save a record and
+then hit the busy database, so a 503 does not prove that nothing happened. A view
+with several writes that must succeed together should use `transaction.atomic()`.
+Clients are told to check before they resend a call that is not safe to repeat:
+see [Before you resend after a 503](../../web_developer/core/request_response.md#before-you-resend-after-a-503).
 
 **What counts as busy** (`mojo.helpers.db_unavailable.is_database_unavailable`):
 psycopg_pool's `PoolTimeout`, `TooManyRequests` or `PoolClosed`, or a Postgres
-error with SQLSTATE `53300` or `57P03`, anywhere in the exception's cause chain.
+error with SQLSTATE `53300` or `57P03`, in the exception itself or its chain of
+causes and contexts.
 A query timeout, lock timeout, serialization failure, constraint error or a
 refused connection is still a 500.
 
