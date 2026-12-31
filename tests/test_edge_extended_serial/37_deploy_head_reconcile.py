@@ -26,7 +26,8 @@ SECRET_BODY = "ghs_should_never_be_kept"
 SETTINGS = (
     "EDGE_DEPLOY_HEAD_CHECK", "EDGE_DEPLOY_REPOSITORY", "EDGE_DEPLOY_HEAD_SOURCE",
     "EDGE_DEPLOY_HEAD_RETRIES", "EDGE_DEPLOY_LAG_SLA", "EDGE_DEPLOY_BRANCH",
-    "GITHUB_REPO", "GITHUB_WEBHOOK_SECRET")
+    "GITHUB_REPO", "GITHUB_WEBHOOK_SECRET", "EDGE_DEPLOY_STATUS_TTL",
+    "EDGE_DEPLOY_CANARY_TIMEOUT")
 
 
 @th.django_unit_setup()
@@ -202,7 +203,11 @@ def _pass_time(**delta):
     if state:
         deploy.get_client().set(STATE_KEY, json.dumps(state))
     for row in PlatformDeployment.objects.all():
+        transitions = [
+            dict(item, at=(datetime.fromisoformat(item["at"]) - moved).isoformat())
+            if item.get("at") else item for item in row.transitions or []]
         PlatformDeployment.objects.filter(pk=row.pk).update(
+            transitions=transitions,
             created=row.created - moved, modified=row.modified - moved,
             finished=row.finished - moved if row.finished else None)
 
@@ -987,6 +992,400 @@ def test_scheduler_restart(opts):
     th.assert_eq([call["payload"]["deployment"] for call in world.publishes], [str(row.pk)],
                  f"the recorded attempt is what starts, got {world.said}")
     th.assert_eq(len(_rows()), 1, "the branch check adds no second attempt")
+
+
+class Killed(BaseException):
+    """The process dies here: no error handler of the code under test runs."""
+
+
+@contextlib.contextmanager
+def _dies(module, name, after=False):
+    """The process dies when ``module.name`` is called, or as soon as it returns."""
+    original = getattr(module, name)
+
+    def fatal(*args, **kwargs):
+        if after:
+            original(*args, **kwargs)
+        raise Killed()
+    with mock.patch.object(module, name, fatal):
+        yield
+
+
+# Where a request can die, and whether it dies holding the lease.
+DEATHS = (
+    ("before its target", "claim_target", False, False),
+    ("with its target written", "claim_target", True, False),
+    ("before its lease", "arm_status", False, False),
+    ("with its lease taken", "arm_status", True, True),
+    ("before its job is queued", "orchestrate_channel", False, True))
+
+
+def _strand(sha, source, name, after):
+    """Request ``sha`` and die at the named step. Returns its attempt."""
+    from mojo.apps.edge.services import deploy
+
+    try:
+        with _dies(deploy, name, after):
+            if source == "sweep":
+                _sweep(GitHub(sha=sha))
+            else:
+                with _world(GitHub()):
+                    _push(sha, f"lost-{sha[:7]}")
+    except Killed:
+        row = _rows()[-1]
+        th.assert_eq((row.sha, row.status), (sha, "requested"), "the attempt was recorded")
+        return row
+    raise AssertionError(f"nothing died in {name}")
+
+
+def _outage(**delta):
+    """Time passes and nobody renews the target or the lease, so both expire."""
+    from mojo.apps.edge.services import deploy
+
+    deploy.get_client().delete(deploy.TARGET_KEY, deploy.STATUS_KEY)
+    _pass_time(**delta)
+
+
+def _begin(deployment):
+    """The orchestrator takes the job at once."""
+    from mojo.apps.edge.services import platform_deploy
+
+    platform_deploy.transition(deployment, "canary", expected=["requested"])
+
+
+def _started(world):
+    return [call["payload"]["deployment"] for call in world.publishes]
+
+
+@th.django_unit_test("a request whose process died at any step before its job was queued is started by the sweep, once")
+def test_dead_request_is_started(opts):
+    from mojo.apps.edge import cronjobs
+
+    for source in ("webhook", "sweep"):
+        for name, step, after, leased in DEATHS:
+            what = f"{source}, dead {name}"
+            _reset()
+            with _configured():
+                row = _strand(SHA_A, source, step, after)
+                with _world(GitHub(), on_publish=_begin) as world:
+                    _pass_time(minutes=5)
+                    said = cronjobs.reconcile_platform_deployments()
+                    th.assert_eq(_started(world), [] if leased else [str(row.pk)],
+                                 f"{what}: after five minutes, got {said}")
+                    if leased:
+                        _outage(minutes=11)
+                        said = cronjobs.reconcile_platform_deployments()
+                        th.assert_eq(_started(world), [str(row.pk)],
+                                     f"{what}: once its lease has run out, got {said}")
+                    cronjobs.reconcile_platform_deployments()
+                    th.assert_eq(_started(world), [str(row.pk)], f"{what}: and only once")
+                row.refresh_from_db()
+                th.assert_eq((len(_rows()), row.status), (1, "canary"), f"{what}: the same attempt")
+
+
+@th.django_unit_test("a dead request is started however long no sweep ran")
+def test_dead_request_after_a_day(opts):
+    from mojo.apps.edge import cronjobs
+
+    for check in ("hourly", "off"):
+        for name, step, after, _leased in DEATHS:
+            what = f"dead {name}, check {check}"
+            _reset()
+            with _configured(EDGE_DEPLOY_HEAD_CHECK=check):
+                row = _strand(SHA_A, "webhook", step, after)
+                _outage(days=1)
+                with _world(GitHub(), on_publish=_begin) as world:
+                    said = cronjobs.reconcile_platform_deployments()
+            row.refresh_from_db()
+            th.assert_eq((_started(world), row.status), ([str(row.pk)], "canary"),
+                         f"{what}: got {said}")
+            th.assert_eq([call for call in world.reports.mock_calls
+                          if call.kwargs.get("category") == "edge_deploy"], [],
+                         f"{what}: nothing is reported as never started")
+
+
+@th.django_unit_test("a request that is seconds old is left to the process that is making it")
+def test_young_request_is_left_alone(opts):
+    from mojo.apps.edge.services import deploy
+
+    _reset()
+    with _configured():
+        row = _strand(SHA_A, "webhook", "claim_target", False)
+        world = _sweep()
+        th.assert_eq((_started(world), deploy.get_target()), ([], None), f"got {world.said}")
+        _pass_time(seconds=61)
+        world = _sweep()
+    th.assert_eq(_started(world), [str(row.pk)], f"a minute later it is started, got {world.said}")
+
+
+@th.django_unit_test("an attempt that may have a job in the queue waits until that job has expired")
+def test_possible_job_must_expire(opts):
+    _reset()
+    with _configured(EDGE_DEPLOY_STATUS_TTL=60, EDGE_DEPLOY_CANARY_TIMEOUT=1200):
+        row = _strand(SHA_A, "webhook", "orchestrate_channel", False)
+        _outage(minutes=18)
+        world = _sweep()
+        row.refresh_from_db()
+        th.assert_eq((_started(world), row.status), ([], "requested"),
+                     f"the stale check leaves it too, got {world.said}")
+        _pass_time(minutes=3)
+        world = _sweep()
+    th.assert_eq(_started(world), [str(row.pk)], f"then it is started, got {world.said}")
+
+
+@th.django_unit_test("an attempt that was queued but never began still needs a person")
+def test_queued_attempt_is_not_recovered(opts):
+    _reset()
+    with _configured():
+        with _world(GitHub()):
+            _was_started, row = _push(SHA_A, "queued")
+        _outage(minutes=16)
+        world = _sweep()
+        again = _sweep()
+    row.refresh_from_db()
+    th.assert_eq((row.status, world.publishes, again.publishes), ("unknown", [], []),
+                 f"got {world.said}")
+    th.assert_eq([call.kwargs["title"] for call in world.reports.mock_calls],
+                 ["Edge deploy was never orchestrated"], "and is reported once")
+
+
+@th.django_unit_test("a process that comes back after its request was recovered starts nothing and keeps the running lease")
+def test_slow_process_comes_back(opts):
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy
+
+    for end in (None, "converged"):
+        for step in ("claim_target", "arm_status", "publish_orchestrator"):
+            what = f"paused at {step}, recovered deploy {end or 'running'}"
+            _reset()
+
+            def recover():
+                _outage(minutes=16)
+                cronjobs.reconcile_platform_deployments()
+                if end:
+                    _finish(_rows()[0], end)
+            with _configured(), _world(GitHub(), on_publish=_begin) as world, \
+                    _during(deploy, step, recover):
+                started, row = _push(SHA_A, "slow")
+            row.refresh_from_db()
+            th.assert_eq((started, _started(world), row.status),
+                         (False, [str(row.pk)], end or "canary"), f"{what}: one start")
+            lease = (deploy.get_status() or {}).get("deployment")
+            th.assert_eq(lease, None if end else str(row.pk),
+                         f"{what}: the lease of a running deploy stays, a finished one leaves none")
+
+
+@th.django_unit_test("a process that comes back just before it queues its job cannot start the deploy again")
+def test_slow_publisher_comes_back(opts):
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    _reset()
+    began = []
+
+    def begin(deployment):
+        began.append(platform_deploy.transition(deployment, "canary", expected=["requested"]))
+
+    def recover():
+        _outage(minutes=16)
+        cronjobs.reconcile_platform_deployments()
+    with _configured(), _world(GitHub(), on_publish=begin), \
+            _during(deploy, "orchestrate_channel", recover):
+        _was_started, row = _push(SHA_A, "slow")
+    row.refresh_from_db()
+    th.assert_eq((began, row.status), ([True, False], "canary"),
+                 "both jobs are queued and the second finds the deploy already begun")
+    th.assert_eq(deploy.get_status()["deployment"], str(row.pk), "the lease stays")
+
+
+@th.django_unit_test("a push that arrives while a dead request is recovered wins")
+def test_push_during_recovery(opts):
+    from mojo.apps.edge.services import deploy
+
+    for name, step, after, _leased in DEATHS:
+        for moment in ("claim_target", "set_target"):
+            what = f"dead {name}, push at {moment}"
+            _reset()
+            pushed = []
+            with _configured():
+                dead = _strand(SHA_A, "webhook", step, after)
+                _outage(minutes=16)
+
+                def push():
+                    if moment == "claim_target":
+                        pushed.append(_push(SHA_B, "newer")[1])
+                    else:
+                        # The write holds the lock, so this one waits for it.
+                        pushed.append(_in_thread(lambda: _push(SHA_B, "newer")[1]))
+                with _during(deploy, moment, push):
+                    world = _sweep(GitHub(sha=SHA_B))
+                if moment == "set_target":
+                    pushed[0][0].join(20)
+                    pushed = pushed[0][1]
+            target = deploy.get_target()
+            th.assert_eq((target["sha"], target["deployment"]), (SHA_B, str(pushed[0].pk)),
+                         f"{what}: the push is the target, got {world.said}")
+            if moment == "claim_target":
+                th.assert_eq(_started(world), [str(pushed[0].pk)], f"{what}: only it starts")
+            th.assert_eq([row.pk for row in _rows()], [dead.pk, pushed[0].pk], f"{what}: two attempts")
+
+
+@th.django_unit_test("only the newest request is recovered")
+def test_only_the_newest_is_recovered(opts):
+    _reset()
+    with _configured():
+        _strand(SHA_A, "webhook", "claim_target", False)
+        newest = _strand(SHA_B, "webhook", "claim_target", False)
+        _outage(minutes=6)
+        world = _sweep(GitHub(sha=SHA_B))
+        th.assert_eq(_started(world), [str(newest.pk)], f"got {world.said}")
+
+        _reset()
+        _strand(SHA_A, "webhook", "claim_target", False)
+        _row(SHA_B, "converged")
+        _pass_time(minutes=6)
+        world = _sweep(GitHub(sha=SHA_B))
+    th.assert_eq(world.publishes, [], f"an older commit never follows a newer one, got {world.said}")
+
+
+@th.django_unit_test("sweeps that overlap start a dead request once")
+def test_overlapping_recoveries(opts):
+    import threading
+    from mojo.apps.edge import cronjobs
+    from mojo.apps.edge.services import deploy
+
+    for name, step, after, _leased in DEATHS:
+        for moment in ("claim_target", "arm_status"):
+            _reset()
+            with _configured():
+                row = _strand(SHA_A, "webhook", step, after)
+                _outage(minutes=16)
+                with _world(GitHub(), on_publish=_begin) as world, _during(
+                        deploy, moment, cronjobs.reconcile_platform_deployments):
+                    cronjobs.reconcile_platform_deployments()
+            th.assert_eq(_started(world), [str(row.pk)], f"dead {name}, second sweep at {moment}")
+            th.assert_eq(deploy.get_status()["deployment"], str(row.pk), "its lease stays")
+
+    for _round in range(10):
+        _reset()
+        with _configured():
+            row = _strand(SHA_A, "webhook", "claim_target", False)
+            _outage(minutes=16)
+            gate = threading.Barrier(3)
+
+            def sweep():
+                gate.wait(10)
+                return cronjobs.reconcile_platform_deployments()
+            with _world(GitHub(), on_publish=_begin) as world:
+                sweeps = [_in_thread(sweep) for _ in range(3)]
+                for thread, _said in sweeps:
+                    thread.join(30)
+            said = [result for _thread, results in sweeps for result in results]
+            th.assert_true(len(said) == 3 and all(isinstance(one, str) for one in said), f"{said}")
+        th.assert_eq(_started(world), [str(row.pk)], f"three at once, got {said}")
+        th.assert_eq(deploy.get_status()["deployment"], str(row.pk), "its lease stays")
+
+
+@th.django_unit_test("a dead request found during another deploy runs after it")
+def test_recovery_behind_a_running_deploy(opts):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    for name, step, after in (("before its target", "claim_target", False),
+                              ("before its job is queued", "orchestrate_channel", False)):
+        _reset()
+        with _configured():
+            running = _row(SHA_B, "canary", age=30)
+            row = _strand(SHA_A, "webhook", step, after)
+            _outage(minutes=16)
+            deploy.arm_status(SHA_B, deployment_id=running.pk)
+            world = _sweep()
+            th.assert_eq((_started(world), deploy.get_status()["deployment"]),
+                         ([], str(running.pk)), f"{name}: the running deploy is not disturbed")
+            target = deploy.get_target() or {}
+            th.assert_eq(target.get("deployment"), str(row.pk), f"{name}: it is next")
+            again = _sweep()
+            th.assert_eq(again.publishes, [], f"{name}: still waiting")
+            with _world(GitHub(), on_publish=_begin) as world:
+                asyncjobs._start_successor(SHA_B, str(running.pk), target)
+        th.assert_eq(_started(world), [str(row.pk)], f"{name}: the ending deploy starts it")
+
+
+@th.django_unit_test("a dead request survives sweeps that cannot use Redis")
+def test_recovery_with_redis_down(opts):
+    import redis
+    from mojo.apps.edge.services import deploy
+
+    down = mock.Mock(side_effect=redis.ConnectionError("down"))
+    for name, step, after, _leased in DEATHS:
+        for lost in ("get_client", "claim_target"):
+            _reset()
+            with _configured():
+                row = _strand(SHA_A, "webhook", step, after)
+                _outage(days=1)
+                with mock.patch.object(deploy, lost, down):
+                    try:
+                        said = _sweep().said
+                    except redis.ConnectionError as err:
+                        said = repr(err)
+                row.refresh_from_db()
+                th.assert_eq(row.status, "requested", f"dead {name}, no {lost}: kept, got {said}")
+                world = _sweep()
+            th.assert_eq(_started(world), [str(row.pk)],
+                         f"dead {name}, no {lost}: started when Redis is back, got {world.said}")
+
+
+@th.django_unit_test("a recovered request whose publish fails gets the ordinary retry")
+def test_recovery_publish_fails(opts):
+    _reset()
+    with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+        row = _strand(SHA_A, "webhook", "claim_target", False)
+        _outage(minutes=6)
+        _sweep(publish_error=ConnectionError("down"))
+        row.refresh_from_db()
+        th.assert_eq(row.status, "failed", "the attempt says so")
+        _pass_time(minutes=6)
+        world = _sweep()
+    rows = _rows()
+    th.assert_eq((len(rows), rows[-1].source, rows[-1].retry_of_id, _started(world)),
+                 (2, "reconcile_retry", row.pk, [str(rows[-1].pk)]), f"got {world.said}")
+
+
+@th.django_unit_test("the wait before a retry is the database's time, whatever the servers' clocks say")
+def test_retry_wait_ignores_server_clocks(opts):
+    from django.utils import timezone
+
+    real = timezone.now
+
+    def clock(offset):
+        return mock.patch.object(timezone, "now", lambda: real() + offset)
+
+    hour = timedelta(hours=1)
+    none = timedelta(0)
+    for how in ("roster", "publish"):
+        for failing, checking in ((-hour, none), (hour, none), (none, -hour), (none, hour),
+                                  (hour, -hour), (-hour, hour)):
+            what = f"{how}, failed at {failing}, checked at {checking}"
+            _reset()
+            with _configured(EDGE_DEPLOY_HEAD_CHECK="off"):
+                with clock(failing):
+                    if how == "roster":
+                        _push_without_roster(SHA_A, "a")
+                    else:
+                        from mojo.apps.edge.services import deploy
+                        try:
+                            with _world(GitHub(), publish_error=ConnectionError("down")):
+                                _push(SHA_A, "a")
+                        except deploy.DeploymentCoordinationError:
+                            pass
+                _pass_time(minutes=4)
+                with clock(checking):
+                    early = _sweep()
+                th.assert_eq(_started(early), [], f"{what}: not after 4 minutes, got {early.said}")
+                _pass_time(minutes=2)
+                with clock(checking):
+                    due = _sweep()
+                th.assert_eq(len(_started(due)), 1, f"{what}: after 6 minutes, got {due.said}")
 
 
 @th.django_unit_test("the branch check cannot stop the stale sweep")
