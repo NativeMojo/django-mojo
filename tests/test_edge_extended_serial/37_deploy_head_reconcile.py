@@ -202,6 +202,10 @@ def _pass_time(**delta):
             state[name] = (datetime.fromisoformat(value) - moved).isoformat()
     if state:
         deploy.get_client().set(STATE_KEY, json.dumps(state))
+    target = deploy.get_target()
+    if target and target.get("order"):
+        target["order"] -= moved // timedelta(microseconds=1)
+        deploy.get_client().set(deploy.TARGET_KEY, json.dumps(target), keepttl=True)
     for row in PlatformDeployment.objects.all():
         transitions = [
             dict(item, at=(datetime.fromisoformat(item["at"]) - moved).isoformat())
