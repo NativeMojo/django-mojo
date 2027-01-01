@@ -397,7 +397,9 @@ while True:
   `loop_limit`, a transcript holding more answered rounds than the limit
   since the newest question, before any reservation or ledger row. The
   newest question is the last user message without a `tool_result`, so
-  rounds from earlier, finished answers don't count. Keep plain user
+  rounds from earlier, finished answers don't count. A text block with the
+  reserved key `"omitted": "tool_result"` stands for a result that was left
+  out and counts as one; the key is never sent. Keep plain user
   messages out of a running loop: each one restarts this count, and only
   `max_loop_calls` still bounds the loop. Bedrock defaults to 8; Anthropic
   callers keep their existing loops unless they pass a value.

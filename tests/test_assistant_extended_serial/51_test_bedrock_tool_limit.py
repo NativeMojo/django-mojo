@@ -100,6 +100,7 @@ def setup_users(opts):
         every.update(needed if isinstance(needed, (list, tuple)) else [needed])
     opts.admin = user("admin", superuser=True)
     opts.limited = user("limited", ["view_admin", "assistant"])
+    opts.changing = user("changing", ["view_admin", "assistant"])
     opts.no_loader = user("no-loader", every - {"view_admin"})
     opts.core = _names(opts.admin, core=True)
     opts.groups = {}
@@ -378,6 +379,65 @@ def test_load_results_follow_the_final_offer(opts):
                 # A later question must not repeat a claim that is no longer true.
                 later = _ask(opts.admin, conversation, [[_load("cloud")]], ws=ws)
                 _assert_loads_are_true(opts, later, count + 1, ws)
+
+
+@th.tier("bug")
+@th.django_unit_test("regression #15900: load results follow a change of permissions")
+@th.requires_app("mojo.apps.assistant")
+def test_load_results_follow_permissions(opts):
+    from mojo.apps.account.models import User
+    from mojo.apps.assistant import get_domain_tools_for_user
+
+    def grant(superuser, *permissions):
+        person = User.objects.get(pk=opts.changing.pk)
+        person.is_superuser = superuser
+        person.permissions = {p: True for p in ("assistant", "view_admin") + permissions}
+        person.save()
+        return User.objects.get(pk=person.pk)
+
+    full, some, none = (True,), (False, "view_security"), (False,)
+    for before, after in ((full, some), (full, none), (some, full), (some, none), (none, some), (none, full)):
+        for ws in TRANSPORTS:
+            label = f"{before} -> {after}, ws={ws}"
+            person = grant(*before)
+            with _conversation(person) as conversation:
+                _ask(person, conversation, [[_load("security")]], ws=ws)
+                saved = list(conversation.messages.order_by("id").values_list("id", "tool_calls"))
+                person = grant(*after)
+                allowed = {t["name"] for t in get_domain_tools_for_user(person, ["security"])}
+                assert_eq(bool(allowed), after != none, f"unexpected permissions ({label})")
+                client = _ask(person, conversation, [[_load("security")]], ws=ws)
+                stored = list(conversation.messages.order_by("id").values_list("id", "tool_calls"))
+            assert_eq(stored[:len(saved)], saved, f"saved messages must not change ({label})")
+            for index, count in ((0, 1), (1, 2)):
+                results = client.load_results(index)
+                assert_eq(len(results), count, f"request {index} should carry {count} load results ({label})")
+                for told in results:
+                    assert_true("not_available" not in told, f"security fits, got {told} ({label})")
+                    if allowed:
+                        assert_eq({t["name"] for t in told["loaded"]["security"]}, allowed,
+                                  f"`loaded` must list what the person may use now ({label})")
+                        assert_true(allowed <= set(client.offered(index)), f"security is offered ({label})")
+                        assert_true("no_access" not in told, f"security is allowed, got {told} ({label})")
+                    else:
+                        assert_eq((told["loaded"], told["no_access"]), ({}, ["security"]),
+                                  f"no access must be reported as such ({label})")
+                        assert_true("does not help" in told["message"], f"got {told['message']} ({label})")
+
+
+@th.tier("bug")
+@th.django_unit_test("regression #15900: one load result tells no access from no room")
+@th.requires_app("mojo.apps.assistant")
+def test_load_result_tells_no_access_from_no_room(opts):
+    for ws in TRANSPORTS:
+        with _conversation(opts.admin) as conversation:
+            client = _ask(opts.admin, conversation, [[_load("security", "webapp", "no_such_domain")]], ws=ws)
+        told, offered = client.last_result(1), set(client.offered(1))
+        fits = {d for d in ("security", "webapp") if set(opts.groups[d]) <= offered}
+        assert_eq(len(fits), 1, "only one of the two large groups fits")
+        assert_eq(set(told["loaded"]), fits, f"`loaded` must match the tools offered (ws={ws})")
+        assert_eq(set(told["not_available"]), {"security", "webapp"} - fits, "the other one has no room")
+        assert_eq(told["no_access"], ["no_such_domain"], "a domain without tools is not a matter of room")
 
 
 @th.tier("bug")

@@ -901,35 +901,49 @@ _OMITTED_RESULT = ("[The result of this tool is not shown, because the tool is n
                    "If load_tools lists it, load it and call it again. Otherwise it is not available.]")
 
 
-def _current_load_result(block, offered):
-    """A load_tools result that claims only the domains this request offers."""
+def _current_load_result(block, user, offered):
+    """A load_tools result that is true for this request.
+
+    The saved result lists what the person could use when the domain was loaded.
+    Permissions and the offer can both have changed since, so look it up again.
+    """
+    from mojo.apps.assistant.services.tools.discovery import _tool_load_tools
+
     try:
         result = json.loads(block["content"])
-        loaded = result["loaded"]
-        out = [domain for domain, tools in loaded.items() if isinstance(tools, list)
-               and not {t["name"] for t in tools} <= offered]
+        saved = result["loaded"]
+        current = _tool_load_tools({"domains": list(saved.keys())}, user)["loaded"]
     except (AttributeError, KeyError, TypeError, ValueError):
         return block  # a domain listing or an error
-    if not out:
+    # A domain without any permitted tool has a note here instead of a list.
+    no_access = [d for d in saved if not isinstance(current[d], list)]
+    loaded = {d: current[d] for d in saved if d not in no_access
+              and {t["name"] for t in current[d]} <= offered}
+    if loaded == saved:
         return block
-    return dict(block, content=json.dumps(dict(
-        result,
-        loaded={domain: tools for domain, tools in loaded.items() if domain not in out},
-        not_available=out,
-        message="Only the domains under `loaded` are available now. The domains under `not_available` "
-                "are not, because all their tools do not fit in this request. Load one of them on its "
-                "own if you need it.",
-    )))
+    out = [d for d in saved if d not in no_access and d not in loaded]
+    result.update(loaded=loaded, message="Only the domains under `loaded` are available now.")
+    if out:
+        result["not_available"] = out
+        result["message"] += (
+            " The domains under `not_available` are not, because all their tools do not fit in "
+            "this request. Load one of them on its own if you need it.")
+    if no_access:
+        result["no_access"] = no_access
+        result["message"] += (
+            " The user may not use any tool of the domains under `no_access`. "
+            "Loading them again does not help.")
+    return dict(block, content=json.dumps(result))
 
 
-def _replayable(messages, tools):
+def _replayable(messages, user, tools):
     """A copy of the history that agrees with the tools this request offers.
 
     A step whose tool is not offered becomes a fixed note. Its result is left
     out, not turned into text: as text it would read as the user's own words.
     ``omitted`` tells the tool round count that the note is not a question.
     Every load_tools result is corrected here because later steps of the same
-    reply, and later questions, can still change which domains fit.
+    reply, later questions and changed permissions can make it untrue.
     """
     offered = {t["name"] for t in tools}
     names = {}
@@ -945,7 +959,7 @@ def _replayable(messages, tools):
             if name is not None and name not in offered:
                 return {"type": "text", "text": _OMITTED_RESULT, "omitted": "tool_result"}
             if name == "load_tools":
-                return _current_load_result(block, offered)
+                return _current_load_result(block, user, offered)
         return block
 
     return [dict(m, content=[replay(b) for b in m["content"]])
@@ -1785,7 +1799,7 @@ def run_assistant(
                 profiles.require_ready(access_context, route_state=_route_state)
                 tools = profiles.tools_for_access(access_context)
             result = (_llm_call or llm.call)(
-                _replayable(messages, tools) if limit else messages,
+                _replayable(messages, user, tools) if limit else messages,
                 system=system_prompt, tools=tools,
                 feature=access_context.profile.llm_feature if customer else "assistant",
                 max_tokens=output_tokens if customer else 4096,
@@ -2072,7 +2086,7 @@ def run_assistant_ws(user, message, conversation_id, on_event=None,
                 _strip_thinking(messages)
             sent_tool_names = tool_names
             result = llm.call(
-                _replayable(messages, tools) if limit else messages,
+                _replayable(messages, user, tools) if limit else messages,
                 system=system_prompt, tools=tools,
                 feature="assistant", context={
                     "conversation_id": conversation.pk, "operation_id": operation_id})
