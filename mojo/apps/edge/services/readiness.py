@@ -15,6 +15,8 @@ from mojo.helpers.settings import settings
 DETAIL_LIMIT = 16
 IDENTITY_LIMIT = 4096
 LEGACY_IDENTITY_LIMIT = 128
+IDENTITY_ROOT = Path("var")
+OUTCOME_ROOT = Path("/var/lib/django-mojo-deploy/public")
 
 # Matches platform_deploy.MAX_ROSTER. The panel must not read clean at a fleet
 # size where the deploy path it is diagnosing hard-fails runner_roster_overflow.
@@ -37,7 +39,12 @@ _ROSTER_HINTS = {
 }
 
 
-def _read_bounded(path, limit):
+def _generation(metadata):
+    return (metadata.st_dev, metadata.st_ino, metadata.st_size,
+            metadata.st_mtime_ns, metadata.st_ctime_ns)
+
+
+def _read_bounded(path, limit, generation=None):
     """Read one small regular file through one no-follow descriptor."""
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -46,6 +53,8 @@ def _read_bounded(path, limit):
         descriptor = os.open(os.fspath(path), flags)
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > limit:
+            return None
+        if generation is not None and _generation(metadata) != generation:
             return None
         chunks = []
         total = 0
@@ -58,11 +67,7 @@ def _read_bounded(path, limit):
         final = os.fstat(descriptor)
         raw = b"".join(chunks)
         if (len(raw) > limit or final.st_size != len(raw)
-                or final.st_size != metadata.st_size
-                or final.st_mtime_ns != metadata.st_mtime_ns
-                or final.st_ctime_ns != metadata.st_ctime_ns
-                or final.st_dev != metadata.st_dev
-                or final.st_ino != metadata.st_ino):
+                or _generation(final) != _generation(metadata)):
             return None
         return raw.decode("utf-8", "strict")
     except (OSError, UnicodeError):
@@ -83,7 +88,32 @@ def _present(path):
         return True
 
 
-def _read_deploy_identity(root=Path("var"), include_type=False):
+def _unique_manifest_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate deployment field")
+    return value
+
+
+def _read_manifest(path, api_generation):
+    """An exceptional handoff needs explicit API proof from the pinned file."""
+    raw = _read_bounded(path, IDENTITY_LIMIT, api_generation)
+    if raw is None:
+        return {}
+    strict = api_generation is not None
+    try:
+        value = json.loads(raw, object_pairs_hook=_unique_manifest_fields if strict else None)
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    # deploy_node_type defaults empty input to API for normal readiness.
+    if strict and (type(value.get("schema")) is not int or value.get("node_type") != "api"):
+        return {}
+    return value
+
+
+def _read_deploy_identity(root=None, include_type=False, *, api_generation=None):
     """Read atomic typed identity, with v2/legacy API compatibility.
 
     A present manifest is authoritative even when malformed. The invalidation
@@ -92,21 +122,16 @@ def _read_deploy_identity(root=Path("var"), include_type=False):
     """
     from mojo.apps.edge.services import deploy, platform_deploy
 
-    root = Path(root)
+    root = IDENTITY_ROOT if root is None else Path(root)
     manifest = root / "deploy_identity.json"
     empty = ("", "", "") if include_type else ("", "")
     if _present(root / "deploy_identity.invalid"):
         return empty
     if _present(manifest):
-        raw = _read_bounded(manifest, IDENTITY_LIMIT)
-        try:
-            value = json.loads(raw) if raw is not None else None
-        except (TypeError, ValueError):
-            return empty
-        if not isinstance(value, dict):
-            return empty
+        value = _read_manifest(manifest, api_generation)
         schema = value.get("schema")
-        if schema == 2 and set(value) == {"schema", "sha", "deployment"}:
+        if (api_generation is None and schema == 2
+                and set(value) == {"schema", "sha", "deployment"}):
             node_type = "api"
         elif (schema == deploy.DEPLOY_IDENTITY_SCHEMA and set(value) == {
                 "schema", "sha", "deployment", "node_type"}):
@@ -126,6 +151,8 @@ def _read_deploy_identity(root=Path("var"), include_type=False):
         return ((sha, deployment_id, node_type) if include_type
                 else (sha, deployment_id))
 
+    if api_generation is not None:
+        return empty
     sha_raw = _read_bounded(root / "deploy_sha", LEGACY_IDENTITY_LIMIT)
     uuid_raw = _read_bounded(root / "deployment_uuid", LEGACY_IDENTITY_LIMIT)
     sha = (sha_raw or "").strip()
@@ -138,18 +165,17 @@ def _read_deploy_identity(root=Path("var"), include_type=False):
             else (sha, deployment_id))
 
 
-def _read_deploy_outcome(root=Path("/var/lib/django-mojo-deploy/public")):
+def _read_deploy_outcome(root=None, *, api_generation=None):
     """Return one root-published terminal transaction outcome, or empty."""
     from mojo.apps.edge.services import deploy, platform_deploy
     from mojo.apps.edge.settings_validators import deploy_node_type
 
-    raw = _read_bounded(Path(root) / "deploy_outcome.json", IDENTITY_LIMIT)
-    try:
-        value = json.loads(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        return {}
-    if not isinstance(value, dict) or set(value) != {
+    root = OUTCOME_ROOT if root is None else Path(root)
+    value = _read_manifest(root / "deploy_outcome.json", api_generation)
+    if set(value) != {
             "schema", "sha", "deployment", "node_type", "status", "detail"}:
+        return {}
+    if api_generation is not None and not isinstance(value["detail"], str):
         return {}
     if value.get("schema") != deploy.DEPLOY_OUTCOME_SCHEMA:
         return {}
@@ -162,10 +188,57 @@ def _read_deploy_outcome(root=Path("/var/lib/django-mojo-deploy/public")):
     if (not deployment_id or deployment_id != value.get("deployment")
             or not isinstance(sha, str) or len(sha) != 40
             or not deploy.is_valid_sha(sha)
-            or value.get("status") not in {"completed", "failed"}):
+            or value.get("status") not in ("completed", "failed")):
         return {}
     return {"deployment": deployment_id, "sha": sha,
             "node_type": node_type, "status": value["status"]}
+
+
+def publication_snapshot():
+    """Record both manifest generations. Missing is known, unreadable is not."""
+    generations = []
+    for path in (IDENTITY_ROOT / "deploy_identity.json",
+                 OUTCOME_ROOT / "deploy_outcome.json"):
+        try:
+            metadata = path.lstat()
+        except FileNotFoundError:
+            generations.append(None)
+        except OSError:
+            return None
+        else:
+            if not stat.S_ISREG(metadata.st_mode):
+                return None
+            generations.append(_generation(metadata))
+    return tuple(generations)
+
+
+def published_api_update(snapshot, deployment_id, sha):
+    """Prove this invocation committed its API update despite a late error."""
+    from mojo.apps.edge.services import deploy
+
+    if not isinstance(snapshot, tuple) or len(snapshot) != 2 or not deploy.is_valid_sha(sha):
+        return False
+    current = publication_snapshot()
+    if current is None:
+        return False
+    # update.sh atomically replaces each file. A touch of stale proof for a
+    # retry of the same UUID does not demonstrate a new publication.
+    for before, after in zip(snapshot, current):
+        if after is None or (before is not None and before[:2] == after[:2]):
+            return False
+    try:
+        full_sha, owner, node_type = _read_deploy_identity(
+            include_type=True, api_generation=current[0])
+        outcome = _read_deploy_outcome(api_generation=current[1])
+    except OSError:
+        return False
+    return bool(
+        owner == str(deployment_id) and node_type == "api"
+        and deploy.SHA_PATTERN.fullmatch(full_sha) and full_sha.startswith(sha)
+        and outcome == {"deployment": owner, "sha": full_sha,
+                        "node_type": "api", "status": "completed"}
+        and publication_snapshot() == current
+        and not _present(IDENTITY_ROOT / "deploy_identity.invalid"))
 
 
 def _aggregate(code, label, counts, remediation, details=None):

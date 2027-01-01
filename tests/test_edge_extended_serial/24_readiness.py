@@ -6,11 +6,131 @@ mojo.apps.jobs.job_engine.host_channel) — process-global, so unsafe under the
 parallel default tier.
 """
 
+import json
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 
 from testit import helpers as th
 
 from tests.test_edge._helpers import with_setting
+
+
+@contextmanager
+def _publication_files(readiness):
+    with tempfile.TemporaryDirectory() as directory:
+        var = Path(directory) / "var"
+        public = Path(directory) / "public"
+        var.mkdir()
+        public.mkdir()
+        candidate = {"sha": "a" * 40, "deployment": "12345678-1234-4123-8123-123456789abc",
+                     "node_type": "api"}
+        with mock.patch.multiple(readiness, IDENTITY_ROOT=var, OUTCOME_ROOT=public):
+            yield (var / "deploy_identity.json", public / "deploy_outcome.json",
+                   dict(candidate, schema=3),
+                   dict(candidate, schema=1, status="completed", detail=""))
+
+
+def _publish(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value), encoding="utf-8")
+    temporary.replace(path)
+
+
+@th.django_unit_test("late API recovery requires two newly published files for this invocation")
+def test_api_publication_freshness(opts):
+    from mojo.apps.edge.services import readiness
+
+    with _publication_files(readiness) as (manifest, result, identity, outcome):
+        owner, sha = identity["deployment"], identity["sha"]
+        proven = readiness.published_api_update
+        first = readiness.publication_snapshot()
+        _publish(result, outcome)
+        th.assert_eq(proven(first, owner, sha), False, "the outcome alone cannot prove installation")
+        _publish(manifest, identity)
+        th.assert_true(proven(first, owner, sha[:7]), "fresh proof must resolve the requested prefix")
+        th.assert_eq(proven(first, owner, "b" * 7), False, "the requested prefix must match")
+        th.assert_eq(proven(first, owner, ""), False, "an empty prefix must not match")
+        th.assert_eq(proven(first, "87654321-4321-4321-8321-cba987654321", sha), False,
+                     "proof must belong to the requested UUID even at the same SHA")
+
+        retry = readiness.publication_snapshot()
+        manifest.touch()
+        result.touch()
+        th.assert_eq(proven(retry, owner, sha), False, "touching stale files cannot republish them")
+        _publish(result, outcome)
+        th.assert_eq(proven(retry, owner, sha), False, "the previous identity is stale")
+        partial = readiness.publication_snapshot()
+        _publish(manifest, identity)
+        th.assert_eq(proven(partial, owner, sha), False, "the previous outcome is stale")
+        th.assert_true(proven(retry, owner, sha), "a retry may republish the same UUID and SHA")
+
+
+@th.django_unit_test("late API recovery rejects legacy, invalidated and mismatched publication")
+def test_api_publication_strict_manifests(opts):
+    from mojo.apps.edge.services import readiness
+
+    with _publication_files(readiness) as (manifest, result, identity, outcome):
+        owner, sha = identity["deployment"], identity["sha"]
+        before = readiness.publication_snapshot()
+
+        def proven():
+            return readiness.published_api_update(before, owner, sha[:7])
+
+        _publish(result, outcome)
+        (manifest.parent / "deploy_sha").write_text(sha)
+        (manifest.parent / "deployment_uuid").write_text(owner)
+        th.assert_eq(readiness._read_deploy_identity(), (sha, owner), "legacy readiness must still work")
+        th.assert_eq(proven(), False, "legacy file pairs cannot prove late API success")
+        _publish(manifest, {"schema": 2, "deployment": owner, "sha": sha})
+        th.assert_eq(readiness._read_deploy_identity(), (sha, owner), "v2 readiness must still work")
+        th.assert_eq(proven(), False, "v2 has no explicit API type")
+        _publish(manifest, identity)
+        marker = manifest.parent / "deploy_identity.invalid"
+        marker.touch()
+        th.assert_eq(proven(), False, "an invalidated manifest cannot prove success")
+        marker.unlink()
+
+        for path, valid in ((manifest, identity), (result, outcome)):
+            for field, value in (
+                    ("deployment", "87654321-4321-4321-8321-cba987654321"),
+                    ("sha", sha[:-1] + "b"), ("sha", sha[:7]), ("node_type", "sites"),
+                    ("node_type", None), ("node_type", ""), ("schema", float(valid["schema"]))):
+                _publish(path, {**valid, field: value})
+                th.assert_eq(proven(), False, f"accepted {path.name} with {field}={value!r}")
+            path.write_text(json.dumps(valid) + " " * readiness.IDENTITY_LIMIT)
+            th.assert_eq(proven(), False, f"accepted oversized {path.name}")
+            _publish(path, valid)
+        for status in ("failed", [], "deploying"):
+            _publish(result, dict(outcome, status=status))
+            th.assert_eq(proven(), False, f"accepted non-completion {status!r}")
+        result.write_text('{"status":"failed",' + json.dumps(outcome)[1:])
+        th.assert_eq(proven(), False, "ambiguous outcomes cannot prove success")
+
+
+@th.django_unit_test("API publication fails closed on an unreadable snapshot or a change between reads")
+def test_api_publication_stability(opts):
+    from mojo.apps.edge.services import readiness
+
+    with _publication_files(readiness) as (manifest, result, identity, outcome):
+        owner, sha = identity["deployment"], identity["sha"]
+        with mock.patch.object(Path, "lstat", side_effect=PermissionError):
+            unreadable = readiness.publication_snapshot()
+        before = readiness.publication_snapshot()
+        _publish(result, outcome)
+        _publish(manifest, identity)
+        th.assert_eq(readiness.published_api_update(unreadable, owner, sha), False,
+                     "unreadable prior state is not evidence of absent files")
+        read = readiness._read_deploy_outcome
+
+        def replace_between_reads(**kwargs):
+            _publish(manifest, identity)
+            return read(**kwargs)
+
+        with mock.patch.object(readiness, "_read_deploy_outcome", side_effect=replace_between_reads):
+            th.assert_eq(readiness.published_api_update(before, owner, sha), False,
+                         "the identity must remain stable through the outcome read")
 
 
 @th.django_unit_test("fleet discovery calls only live edge-channel runners")
@@ -116,12 +236,11 @@ def test_fleet_proof_adverse_states(opts):
 def test_local_node_id_automatic_with_optional_override(opts):
     from mojo.apps.edge.services import readiness
 
-    with mock.patch.object(
-            readiness.settings, "get_static", return_value=""), \
-         mock.patch(
-            "mojo.apps.jobs.job_engine.host_channel",
-            return_value="cross-platform-node"):
-        assert readiness.local_node_id() == "cross-platform-node", \
+    # Do not replace settings.get_static during JobEngine import. Its
+    # worker limits are read once and must keep their numeric defaults.
+    with mock.patch("mojo.apps.jobs.job_engine.host_channel",
+                    return_value="cross-platform-node"):
+        assert with_setting("EDGE_NODE_ID", "", readiness.local_node_id) == "cross-platform-node", \
             "an ordinary host still required project-owned EDGE_NODE_ID config"
 
     explicit = with_setting(

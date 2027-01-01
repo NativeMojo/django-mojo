@@ -86,7 +86,8 @@ def on_engine_start(engine):
     from mojo.apps.edge import cronjobs
     from mojo.apps.edge.services import platform_deploy, webapp_auth_routes
 
-    platform_deploy.finalize_post_restart()
+    platform_deploy.finalize_post_restart(
+        engine_started_at=getattr(engine, "start_time", None))
     platform_deploy.record_rollback_outcomes()
 
     if not cronjobs.converge_enabled():
@@ -328,34 +329,21 @@ def deploy_orchestrate(job):
             deployment_id, "canary", {"runner": me}, expected=["requested"],
             framework=framework):
         return _not_started(sha)
-    if len(runners) <= 1:
-        # Single-runner fleet: this node IS the canary. Fire-and-forget — the
-        # script records terminal intent, this engine dies with the update,
-        # and the replacement engine proves/finalizes the exact UUID lease.
+    if len(api_runners) == 1:
+        # A specialized peer can consume the orchestrator job too. In both
+        # cases only the replacement API engine may release the other nodes.
+        canary = api_runners[0]
         outcome, result = _dispatch_node(
-            me, sha, framework, True, deployment_id, True, "before_start")
+            canary, sha, framework, True, deployment_id, True, "before_start")
         if outcome != DISPATCHED:
             return _stop_rollout(
                 sha, me, framework, deployment_id, outcome, result,
-                stage="before_start", runner=me)
-        logit.info(f"edge deploy {sha}: single runner, updating locally")
-        return f"single:{sha}"
+                stage="before_start", runner=canary,
+                not_told=[runner for runner in runners if runner != canary])
+        logit.info(f"edge deploy {sha}: sole API canary queued on {canary}")
+        return f"single:{sha}" if len(runners) == 1 else f"single-api:{sha}"
 
     canary = deploy.pick_canary(api_runners, me)
-    if canary is None:
-        # This orchestrator is the only API node in a mixed fleet. It cannot
-        # block waiting on a job addressed to its own engine. Return, let that
-        # job run, and let the replacement engine release the specialized
-        # cohort from durable proof.
-        outcome, result = _dispatch_node(
-            me, sha, framework, True, deployment_id, True, "before_start")
-        if outcome != DISPATCHED:
-            return _stop_rollout(
-                sha, me, framework, deployment_id, outcome, result,
-                stage="before_start", runner=me,
-                not_told=[runner for runner in runners if runner != me])
-        logit.info(f"edge deploy {sha}: sole API canary queued locally")
-        return f"single-api:{sha}"
     outcome, canary_job = _dispatch_node(
         canary, sha, framework, True, deployment_id, True, "before_start")
     if outcome != DISPATCHED:
@@ -1206,7 +1194,6 @@ def _recycle_command():
     bounded outcome is written to the journal through fixed `/usr/bin/logger`.
     """
     return (
-        'sleep 2; '
         'if (/usr/bin/systemctl is-active --quiet crond.service '
         '|| /usr/bin/systemctl is-active --quiet cron.service) '
         '&& (cd / && /usr/bin/sudo -n -- /usr/bin/python3 -E -P '
@@ -1217,7 +1204,8 @@ def _recycle_command():
         '"job process recycle refused or failed (exit $rc)"; exit "$rc"; fi')
 
 
-def _recycle_engine_after_return():
+def _recycle_engine_after_return(fd=None, deployment_id=None, sha=None,
+                                 runner=None, snapshot=None):
     """Detach the recycle so the current job can finish normally."""
     import os
     import subprocess
@@ -1230,8 +1218,13 @@ def _recycle_engine_after_return():
     if django_settings.DEBUG:
         return
     root = django_settings.PROJECT_ROOT
+    if fd is not None:
+        from mojo.apps.edge.services import deploy_handoff
+        command = ["bash", "-c", _recycle_command(), "deploy-recycle", root]
+        return deploy_handoff.schedule_stop(
+            fd, command, deployment_id, sha, runner, snapshot)
     subprocess.Popen(
-        ["bash", "-c", _recycle_command(), "deploy-recycle", root],
+        ["bash", "-c", "sleep 2; " + _recycle_command(), "deploy-recycle", root],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True,
         env=os.environ.copy())
@@ -1243,11 +1236,9 @@ def deploy_node(job):
 
     Success returns only after the script's nginx and exact-200 checks. This
     parent then records evidence/status and schedules the engine recycle.
-    Every failure path routes through `_node_deploy_failed`.
+    A late reporting failure cannot undo a proven local installation.
     """
-    import errno as _errno
     import os
-    import subprocess
 
     from mojo.apps.edge.services import deploy
     from mojo.apps.edge.services import platform_deploy
@@ -1320,6 +1311,36 @@ def deploy_node(job):
         "--deployment", deployment_id, "--node-type", node_type]
     if migrate:
         argv.append("--migrate")
+    if (migrate and not payload.get("capacity_operation")
+            and platform_deploy.sole_api_runner(record, runner)):
+        # Only this rollout has no separate orchestrator waiting on the
+        # canary. The scheduler must not act as its replacement engine.
+        from contextlib import ExitStack
+
+        with ExitStack() as stack:
+            try:
+                fd = stack.enter_context(platform_deploy.local_handoff(deployment_id))
+            except BlockingIOError:
+                # A second copy cannot report failure on the live parent's behalf.
+                raise RuntimeError("duplicate deployment handoff") from None
+            except deploy.COORDINATION_ERRORS + (ValueError,):
+                _node_deploy_failed(
+                    deployment_id, sha, job, migrate, phase="preflight_failed",
+                    message=f"deploy {deployment_id}: cannot acquire local handoff on {runner}")
+                raise RuntimeError("deployment handoff unavailable") from None
+            return _run_node_update(job, argv, record, node_type, runner, fd)
+    return _run_node_update(job, argv, record, node_type, runner)
+
+
+def _run_node_update(job, argv, record, node_type, runner, fd=None):
+    import errno as _errno
+    import subprocess
+
+    from mojo.apps.edge.services import deploy, deploy_handoff, readiness
+
+    payload = job.payload
+    migrate = bool(payload.get("migrate"))
+    deployment_id, sha = str(record.pk), record.sha
     logit.info(
         f"edge deploy {deployment_id} ({sha}): running update script "
         f"(migrate={migrate}, node_type={node_type})")
@@ -1331,6 +1352,7 @@ def deploy_node(job):
                 deployment_id, sha, job, migrate, phase="preflight_failed",
                 message=f"deploy {deployment_id} ({sha}): deployment admission refused")
             raise RuntimeError("deployment_admission_refused") from None
+        snapshot = readiness.publication_snapshot() if fd is not None else None
         result = deploy._run(argv)
     except OSError as err:
         # The script never started: wrong mode, wrong interpreter, gone
@@ -1341,9 +1363,13 @@ def deploy_node(job):
             deployment_id, sha, job, migrate, phase="exec_failed",
             message=(
                 f"deploy {deployment_id} ({sha}): update script could not be "
-                f"executed ({code}): {argv_base[0]} on {runner}"))
+                f"executed ({code}): {argv[0]} on {runner}"))
         raise RuntimeError(f"update script could not be executed: {code}") from None
     except subprocess.TimeoutExpired as err:
+        # The transaction may already have committed before a callback hung.
+        if fd is not None and readiness.published_api_update(snapshot, deployment_id, sha):
+            deploy_handoff.report(deployment_id, runner, "late_script_timeout")
+            return _finish_node_update(job, record, node_type, runner, fd, snapshot)
         # A killed script leaves nothing but its output, so the bounded
         # redacted tail is the whole diagnosis — evidence only, never the
         # incident.
@@ -1356,7 +1382,12 @@ def deploy_node(job):
             detail={"phase": "script_timeout",
                     "stderr_tail": deploy.stderr_tail(err.stderr)})
         raise RuntimeError("update script timed out") from None
-    if result.returncode != 0:
+    if (result.returncode and fd is not None
+            and readiness.published_api_update(snapshot, deployment_id, sha)):
+        # The compatibility callback runs after the commit point. Exit 3
+        # alone is ambiguous: it can also mean an identity mismatch.
+        deploy_handoff.report(deployment_id, runner, "late_script_exit")
+    elif result.returncode:
         # stdout/stderr may contain echoed credentials. Only the bounded,
         # per-line sanitized tail becomes durable evidence; nothing raw
         # reaches an incident or Redis.
@@ -1370,19 +1401,41 @@ def deploy_node(job):
                     "stderr_tail": deploy.stderr_tail(result.stderr)})
         raise RuntimeError(f"update script exited {result.returncode}")
 
+    return _finish_node_update(job, record, node_type, runner, fd, snapshot)
+
+
+def _finish_node_update(job, record, node_type, runner, fd, snapshot):
+    from mojo.apps.edge.services import deploy, deploy_handoff, platform_deploy
+
+    deployment_id, sha = str(record.pk), record.sha
+    payload = job.payload
+    migrate = bool(payload.get("migrate"))
     # The script returns only after nginx accepted the candidate and its API
     # answered HTTP 200. Record that terminal result here, after the process
     # has returned, without asking candidate Django to coordinate its deploy.
     # A node being added is never in that closed deployment's roster: admission
     # checked it against its capacity operation instead, and the add reads this
     # job's row.
-    if not payload.get("capacity_operation") and not platform_deploy.evidence(
+    record_evidence = not payload.get("capacity_operation")
+    if fd is not None:
+        # The callback may already have written exact proof, or rejected
+        # this deployment. Never overwrite either decision with empty proof.
+        current = platform_deploy.get(deployment_id)
+        if not current or current.status in ("failed", "superseded"):
+            deploy_handoff.report(deployment_id, runner, "candidate_rejected")
+            raise RuntimeError("canary deploy was rejected")
+        observed = platform_deploy._local_evidence(current, runner) or {}
+        record_evidence = not platform_deploy.proof_matches(current, observed.get("proof"))
+    if record_evidence and not platform_deploy.evidence(
             deployment_id, runner, deploy.STATUS_DEPLOYING,
             detail={"node_type": node_type}):
         raise RuntimeError("local runner is not in the deployment roster")
-    if migrate and not deploy.set_status(
+    if fd is not None:
+        if deploy_handoff.report_status(deployment_id, sha, runner, snapshot):
+            _recycle_engine_after_return(fd, deployment_id, sha, runner, snapshot)
+    elif migrate and not deploy.set_status(
             deploy.STATUS_DEPLOYING, sha, deployment_id=deployment_id):
         raise RuntimeError("canary deploy no longer owns the armed lease")
-    if node_type == "api":
+    elif node_type == "api":
         _recycle_engine_after_return()
     return f"completed:{sha}"

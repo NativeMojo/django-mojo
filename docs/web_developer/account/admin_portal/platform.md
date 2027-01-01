@@ -141,12 +141,13 @@ Django or nginx.
 Each `items[]` deployment additionally carries (additive, item 2225):
 
 - **`diagnosis`** — the append-only failure story that survives later probes:
-  entries `{runner, at, kind, detail, proof}` where `kind` is `failure` (the
-  terminal failure, with `detail.phase`, optional `detail.rollback_to`
-  `{sha, framework}`, and optionally `detail.stderr_tail`) or `outcome` (how
-  the rollback went: `detail.phase` of `rolled_back`, `rollback_failed`, or
-  `rollback_impossible`). Bounded to 16 entries per kind; empty on rows that
-  never failed.
+  entries `{runner, at, kind, detail, proof}`, limited to 16 per kind.
+  A `failure` records `detail.phase` and may include `detail.rollback_to`
+  (`{sha, framework}`) and `detail.stderr_tail`. The phase `restart_handoff`
+  signals a [worker restart warning](../../edge/deploy.md#reading-the-deployment-journal)
+  even when the deployment converges. Show its `runner` and `detail.reason`.
+  An `outcome` records how rollback ended with a phase of `rolled_back`,
+  `rollback_failed` or `rollback_impossible`.
 - **`node_summary`** — `{expected, proven, reported, failed, dispatched,
   other}`: `expected` is the frozen roster size and the other five partition
   the observed `node_evidence` entries, so they always sum to its length.

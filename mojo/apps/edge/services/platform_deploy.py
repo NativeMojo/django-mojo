@@ -3,7 +3,9 @@
 import contextlib
 import hashlib
 import json
+import os
 import re
+import stat
 import uuid
 from datetime import datetime, timedelta, timezone as datetime_timezone
 
@@ -1037,8 +1039,106 @@ def latest_evidence(value, runner_id):
     return _local_evidence(row, runner_id) if row is not None else None
 
 
+@contextlib.contextmanager
+def _handoff_lock(parent=None):
+    """Try the node's lock. Yield (our descriptor or None, last parent UUID).
+
+    The UUID scopes the stale sweep and distinguishes a dead guarded parent
+    from an older parent that never took this lock. Only flock proves liveness.
+    """
+    import fcntl
+    import time
+    from django.conf import settings
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    root = getattr(settings, "VAR_ROOT", None) or os.path.join(settings.PROJECT_ROOT, "var")
+    fd = os.open(os.path.join(root, "deploy_handoff.lock"),
+                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise ValueError("unsafe deployment handoff lock")
+        # A successor may own the lease before its predecessor finishes a
+        # long script. Keep only the successor's own claim alive while it
+        # waits. A duplicate or a finalizer must never wait for this lock.
+        deadline = time.monotonic() + deploy.SCRIPT_TIMEOUT + asyncjobs.RESTART_MARGIN
+        renew_at = 0
+        acquired = None
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = fd
+                break
+            except BlockingIOError:
+                if not parent or os.pread(fd, 36, 0) == parent.encode("ascii"):
+                    break
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError("deployment handoff timed out") from None
+                if now >= renew_at:
+                    if not deploy.touch_status(parent):
+                        raise TimeoutError("deployment handoff lease lost") from None
+                    renew_at = now + max(1, deploy.status_ttl() // 3)
+                time.sleep(0.25)
+        if renew_at and not deploy.touch_status(parent):
+            raise TimeoutError("deployment handoff lease lost")
+        yield acquired, os.pread(fd, 36, 0).decode("ascii", "replace")
+    finally:
+        # Never unlock explicitly or unlink. The detached stop can still
+        # hold a duplicate of this open file description after we return.
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def local_handoff(value):
+    """Exclude local finalizers until the API parent and its delayed stop exit."""
+    owner = deployment_id(value)
+    if not owner:
+        raise ValueError("invalid deployment handoff UUID")
+    with _handoff_lock(parent=owner) as (fd, _):
+        if fd is None:
+            raise BlockingIOError("deployment handoff busy")
+        if os.pwrite(fd, owner.encode("ascii"), 0) != len(owner):
+            raise OSError("incomplete deployment handoff UUID")
+        yield fd
+
+
+def sole_api_runner(row, runner):
+    """Was this runner the deployment's only API server?"""
+    roster = row.frozen_roster or []
+    api = (row.detail or {}).get("api_roster")
+    return runner in roster and (api if isinstance(api, list) else roster) == [runner]
+
+
+def _legacy_handoff(row, runner, guarded_owner, engine_started_at=None):
+    """Bound the first upgrade's wait for a parent without a descriptor."""
+    if str(row.pk) == guarded_owner or not sole_api_runner(row, runner):
+        return False
+    from django.db.models import Q
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.models import Job
+
+    now = timezone.now()
+    started = now - timedelta(seconds=deploy.SCRIPT_TIMEOUT + asyncjobs.RESTART_MARGIN)
+    finished = now - timedelta(seconds=asyncjobs.ENGINE_RECYCLE_WINDOW)
+    if engine_started_at is not None:
+        # A replacement engine can finish its predecessor's handoff now.
+        # The scheduler has no such start identity.
+        started = max(started, engine_started_at)
+        finished = max(finished, engine_started_at)
+    return Job.objects.filter(
+        Q(status="running", started_at__gte=started)
+        | Q(status="running", started_at__isnull=True, created__gte=started)
+        | Q(finished_at__gte=finished),
+        func=deploy.DEPLOY_NODE_JOB, payload__deployment=str(row.pk),
+        payload__runner=runner).exists()
+
+
 @acme_hub_deploy.guarded
-def _finalize_local_outcome():
+def _finalize_local_outcome(guarded_owner, engine_started_at):
     """Consume the transient unit's result after a profile restarts its engine."""
     from mojo.apps.edge.services import deploy, readiness
 
@@ -1050,7 +1150,8 @@ def _finalize_local_outcome():
     runner = deploy.local_runner_id()
     outcome_sha = outcome.get("sha") or ""
     if (row is None or runner not in set(row.frozen_roster or [])
-            or not outcome_sha.startswith(row.sha)):
+            or not outcome_sha.startswith(row.sha)
+            or _legacy_handoff(row, runner, guarded_owner, engine_started_at)):
         return None
     observed = _local_evidence(row, runner)
     if (outcome.get("status") == "failed"
@@ -1072,13 +1173,12 @@ def _finalize_local_outcome():
         return str(row.pk)
 
     roster = list(row.frozen_roster or [])
-    raw_api = (row.detail or {}).get("api_roster")
-    api_roster = list(raw_api) if isinstance(raw_api, list) else list(roster)
+    local_canary = (row.status == PlatformDeployment.STATUS_CANARY
+                    and sole_api_runner(row, runner))
     if (observed and observed.get("state") == "proven"
             and not (len(roster) == 1
                      and row.status != PlatformDeployment.STATUS_CONVERGED)
-            and not (row.status == PlatformDeployment.STATUS_CANARY
-                     and api_roster == [runner])):
+            and not local_canary):
         return None
 
     try:
@@ -1089,51 +1189,89 @@ def _finalize_local_outcome():
         return None
     if proof.get("node_type") != outcome.get("node_type"):
         return None
-    evidence(row.pk, runner, "proven", proof=proof,
-             detail={"node_type": outcome.get("node_type")})
+    # Without its target or lease a mixed canary cannot release peers.
+    # Repeating the identical proof must not renew its age every sweep.
+    if not (observed and observed.get("state") == "proven"
+            and proof_matches(row, observed.get("proof"))):
+        evidence(row.pk, runner, "proven", proof=proof,
+                 detail={"node_type": outcome.get("node_type")})
     close_handoff_job(row.pk, state="completed")
 
-    current = deploy.get_status() or {}
     if len(roster) == 1:
         transition(
             row.pk, PlatformDeployment.STATUS_CONVERGED,
             {"source": "post_restart", "proven": 1, "expected": 1})
         record_engine_restart(row.pk)
-        if current.get("deployment") == str(row.pk) and deploy.clear_status(row.pk):
+        if deploy.clear_status(row.pk):
             deploy.resume_stranded_target()
-    elif (row.status == PlatformDeployment.STATUS_CANARY
-          and api_roster == [runner]
-          and current.get("deployment") == str(row.pk)):
+    elif local_canary:
         # Sole API node in a mixed fleet: its orchestrator returned before
         # queueing a job to itself. The replacement engine now has exact proof
         # and can release the non-API cohort without inventing a role RPC.
-        from mojo.apps.edge.asyncjobs import _publish_deploy_node
-        transition(row.pk, PlatformDeployment.STATUS_FLEET,
-                   {"canary": runner, "proven": True,
-                    "verification": "pending"})
-        for peer in roster:
-            if peer == runner:
-                continue
-            _publish_deploy_node(
-                peer, row.sha, row.framework_version, migrate=False,
-                deployment_id=row.pk, api_cohort=peer in set(api_roster))
-        if deploy.clear_status(row.pk):
-            deploy.resume_stranded_target()
+        _release_local_peers(row, runner)
     return str(row.pk)
 
 
-def finalize_post_restart():
-    """Finalize one exact single-runner terminal lease after self-restart.
+def _release_local_peers(row, runner):
+    """Only the canary -> fleet winner may tell the specialized nodes."""
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
 
-    Callback-time code records intent but never clears the lease: update.sh
-    can kill that engine immediately afterward. The replacement engine proves
-    the installed identity, closes the durable row, clears only its UUID, then
-    gives one queued successor a chance to claim the now-empty lease.
+    owner = str(row.pk)
+
+    def still_ours(stage):
+        lease, current = asyncjobs._check_lease(
+            owner, row.sha, f"mid_{stage}", expected=[stage])
+        if lease == asyncjobs.LEASE_MOVED:
+            deploy.resume_stranded_target()
+        if (lease != asyncjobs.LEASE_HELD or current.get("sha") != row.sha
+                or current.get("state") not in (deploy.STATUS_MIGRATING, deploy.STATUS_DEPLOYING)):
+            return False
+        target = deploy.get_target() or {}
+        if target and target.get("deployment") != owner:
+            if transition(row.pk, "superseded", {
+                    "reason": f"target_moved_mid_{stage}",
+                    "next_deployment": target.get("deployment")}, expected=[stage]):
+                if deploy.clear_status(row.pk):
+                    deploy.resume_stranded_target()
+            return False
+        return target.get("deployment") == owner and target.get("sha") == row.sha
+
+    if not still_ours("canary") or not transition(
+            row.pk, "fleet", {"canary": runner, "proven": True,
+                              "verification": "pending"}, expected=["canary"]):
+        return
+    peers = [peer for peer in row.frozen_roster if peer != runner]
+    for index, peer in enumerate(peers):
+        if not still_ours("fleet"):
+            return
+        outcome, why = asyncjobs._dispatch_node(
+            peer, row.sha, row.framework_version, False, owner, False, "mid_fleet")
+        if outcome != asyncjobs.DISPATCHED:
+            asyncjobs._stop_rollout(
+                row.sha, runner, row.framework_version, owner, outcome, why,
+                stage="mid_fleet", runner=peer, updated=[runner],
+                updating=peers[:index], not_told=peers[index + 1:])
+            return
+    if deploy.clear_status(row.pk):
+        deploy.resume_stranded_target()
+
+
+def finalize_post_restart(engine_started_at=None):
+    """Finalize local proof only after the parent releases the handoff.
+
+    Both the startup hook and the periodic sweep call this. The callback
+    reports intent. Only a matching terminal owner can release its lease.
     """
-    completed = _finalize_local_outcome()
-    if completed:
-        return completed
+    with _handoff_lock() as (fd, guarded_owner):
+        if fd is None:
+            return None
+        return (_finalize_local_outcome(guarded_owner, engine_started_at)
+                or _finalize_terminal_lease(guarded_owner, engine_started_at))
 
+
+def _finalize_terminal_lease(guarded_owner, engine_started_at):
+    """Bridge a callback-only script with no matching outcome file."""
     from mojo.apps.edge.services import deploy, readiness
 
     current = deploy.get_status() or {}
@@ -1152,7 +1290,10 @@ def finalize_post_restart():
 
     runner_id = deploy.local_runner_id()
     roster = list(row.frozen_roster or [])
-    if len(roster) != 1 or runner_id not in roster:
+    mixed = (len(roster) > 1 and row.status == PlatformDeployment.STATUS_CANARY
+             and sole_api_runner(row, runner_id))
+    if ((not mixed and roster != [runner_id])
+            or _legacy_handoff(row, runner_id, guarded_owner, engine_started_at)):
         return None
     observed = _local_evidence(row, runner_id)
     if not observed:
@@ -1174,10 +1315,16 @@ def finalize_post_restart():
             proof = readiness.local_node_proof()
         except Exception:
             return None
-        if not proof_matches(row, proof):
+        if not proof_matches(row, proof) or (mixed and proof.get("node_type") != "api"):
             return None
         if not evidence(row.pk, runner_id, "proven", proof=proof, detail={}):
             return None
+        if mixed:
+            # Custom API updaters may publish identity and terminal intent
+            # without the packaged outcome. Apply the same peer release gate.
+            close_handoff_job(row.pk, state="completed")
+            _release_local_peers(row, runner_id)
+            return str(row.pk)
         if row.status != PlatformDeployment.STATUS_CONVERGED:
             if not transition(
                     row.pk, PlatformDeployment.STATUS_CONVERGED,
@@ -1249,6 +1396,29 @@ def record_rollback_outcomes():
     return recorded
 
 
+def _end_stale(row, status, reason):
+    """An expired or failed lease can still belong to a live local parent."""
+    from mojo.apps.edge.services import deploy
+
+    def close():
+        return transition(row.pk, status, {"reason": reason}, expected=[row.status])
+
+    if row.status != PlatformDeployment.STATUS_CANARY:
+        return close()
+    with _handoff_lock() as (fd, guarded_owner):
+        if fd is None and guarded_owner == str(row.pk):
+            return False
+        runner = deploy.local_runner_id()
+        # A specialized peer can win the shared cron. Its local lock says
+        # nothing about the API engine, so consult that runner's exact job.
+        api = (row.detail or {}).get("api_roster")
+        if isinstance(api, list) and len(api) == 1 and api[0] != runner:
+            runner, guarded_owner = api[0], None
+        if _legacy_handoff(row, runner, guarded_owner):
+            return False
+        return close()
+
+
 def reconcile_stale(verify_fleet=None):
     """Verify released fleets, then close abandoned coordination attempts.
 
@@ -1280,10 +1450,9 @@ def reconcile_stale(verify_fleet=None):
             # attempt is over. Nothing else closes it — the orchestrator that
             # would have is exactly the thing that died — so the row sat
             # `canary` forever and the lease held the plane shut for its TTL.
-            changed += int(transition(
-                row.pk, PlatformDeployment.STATUS_FAILED,
-                {"reason": "node_reported_failed"}))
-            deploy.clear_status(row.pk)
+            if _end_stale(row, PlatformDeployment.STATUS_FAILED, "node_reported_failed"):
+                changed += 1
+                deploy.clear_status(row.pk)
             continue
         if (row.status == PlatformDeployment.STATUS_FLEET
                 and row.modified < proof_cutoff):
@@ -1314,10 +1483,8 @@ def reconcile_stale(verify_fleet=None):
             # expected: only the caller that moves the row out of the status
             # it saw may report. Two sweeps can hold the same snapshot (the
             # cron claim fails open), and the second must find it changed.
-            aged_out = transition(
-                row.pk, PlatformDeployment.STATUS_UNKNOWN,
-                {"reason": "coordination_lease_expired"},
-                expected=[row.status])
+            aged_out = _end_stale(
+                row, PlatformDeployment.STATUS_UNKNOWN, "coordination_lease_expired")
             changed += int(aged_out)
             if aged_out and never_orchestrated:
                 _report_never_orchestrated(row)
