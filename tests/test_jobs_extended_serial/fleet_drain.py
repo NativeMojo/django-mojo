@@ -183,6 +183,72 @@ def test_external_stop_waits_for_claim_to_finish_submission(opts):
 
 
 @th.django_unit_test()
+def test_job_requested_shutdown_drains_a_racing_claim(opts):
+    import uuid
+    from mojo.apps.jobs import execution_context, job_engine
+    from mojo.apps.jobs.models import Job
+    from mojo.helpers import dates
+
+    channel = "fleet-handoff-engine"
+    redis = mock.MagicMock()
+    with mock.patch.object(job_engine, "get_adapter", return_value=redis):
+        engine = job_engine.JobEngine(channels=[channel], runner_id=channel, max_workers=2)
+    engine.running = True
+    engine.start_time = dates.utcnow()
+    retiring, racing = uuid.uuid4().hex, uuid.uuid4().hex
+    queue = engine.keys.queue(channel)
+    redis.brpop.side_effect = [(queue, retiring), (queue, racing)]
+    admitted, draining = threading.Event(), threading.Event()
+    started, release = threading.Event(), threading.Event()
+
+    def processing(key, mapping):
+        if racing in mapping:
+            # Pause after admission but before executor submission.
+            admitted.set()
+            engine.shutdown_requested.wait(5)
+
+    redis.zadd.side_effect = processing
+
+    def work(job):
+        if job.id == retiring:
+            if not admitted.wait(5):
+                raise RuntimeError("second claim never reached admission")
+            job.metadata["drain"] = execution_context.request_engine_shutdown()
+        else:
+            started.set()
+            release.wait(5)
+
+    def consume():
+        engine._main_loop()
+        draining.set()
+        engine.stop()
+
+    rows = Job.objects.filter(channel=channel)
+    rows.delete()
+    try:
+        for job_id in (retiring, racing):
+            Job.objects.create(id=job_id, channel=channel, func="test.handoff")
+        with mock.patch.object(job_engine, "load_job_function", return_value=work):
+            consumer = threading.Thread(target=consume)
+            consumer.start()
+            try:
+                th.assert_true(draining.wait(3), "job did not request a nonblocking engine drain")
+                th.assert_true(started.wait(3), "engine discarded an already admitted claim")
+                th.assert_true(engine.running and not engine.stop_event.is_set(),
+                               "engine tore down with a racing job still blocked")
+                th.assert_eq(redis.brpop.call_count, 2, "draining engine accepted another claim")
+            finally:
+                engine.request_shutdown()
+                release.set()
+                consumer.join(5)
+        th.assert_true(not consumer.is_alive(), "engine failed to retire after the racing job finished")
+        th.assert_eq(rows.filter(status="completed").count(), 2, "drain interrupted a running job")
+        th.assert_eq(rows.get(pk=retiring).metadata, {"drain": True}, "handoff was not recorded cleanly")
+    finally:
+        rows.delete()
+
+
+@th.django_unit_test()
 def test_scheduler_signal_defers_lock_release_until_batch_finishes(opts):
     import signal
     from mojo.apps.jobs import scheduler
@@ -237,7 +303,7 @@ def test_draining_engine_rejects_new_checked_work(opts):
 
 @th.django_unit_test()
 def test_active_control_callback_finishes_before_engine_exit(opts):
-    from mojo.apps.jobs import job_engine
+    from mojo.apps.jobs import execution_context, job_engine
     from mojo.helpers import dates
 
     with mock.patch.object(job_engine, "get_adapter", return_value=mock.MagicMock()):
@@ -245,8 +311,10 @@ def test_active_control_callback_finishes_before_engine_exit(opts):
     engine.running = True
     engine.start_time = dates.utcnow()
     started, release = threading.Event(), threading.Event()
+    requests = []
 
     def work(data):
+        requests.append(execution_context.request_engine_shutdown())
         started.set()
         release.wait(5)
         return {}
@@ -260,6 +328,7 @@ def test_active_control_callback_finishes_before_engine_exit(opts):
         stopper = threading.Thread(target=engine.stop)
         stopper.start()
         try:
+            th.assert_eq(requests, [False], "control execution received the durable job shutdown hook")
             assert engine._control_stop.wait(1), "engine did not enter control callback drain"
             assert stopper.is_alive(), "engine retired an active control callback"
             assert engine.running and not engine.stop_event.is_set(), (

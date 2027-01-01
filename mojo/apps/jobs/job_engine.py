@@ -1133,7 +1133,8 @@ class JobEngine:
             with execution(
                     job.id, job.func, job.attempt, job.channel,
                     self.runner_id, broadcast=bool(job.broadcast),
-                    runner_started=self._runner_started()):
+                    runner_started=self._runner_started(),
+                    shutdown=self.request_shutdown):
                 func(job)
             if JOBS_DEBUG:
                 logger.info(f"Completed job {job_id} from channel {channel}")
