@@ -343,6 +343,26 @@ def test_handoff_terminal_lease(opts):
                      "the replacement closes the exact terminal lease")
 
 
+@th.django_unit_test("callback-only mixed deployments need exact local API proof before peer release")
+def test_handoff_mixed_terminal_lease(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy, readiness
+
+    with _local_canary(peers=("sites-engine",), published=False) as (row, runner, calls):
+        platform_deploy.evidence(row.pk, runner, "deploying")
+        deploy.set_status(deploy.STATUS_DEPLOYING, SHA, deployment_id=row.pk)
+        with platform_deploy.local_handoff(row.pk):
+            assert platform_deploy.finalize_post_restart() is None
+        with mock.patch.object(readiness, "local_node_proof", return_value={
+                "platform_sha": SHA, "platform_deployment": str(row.pk), "node_type": "sites"}):
+            assert platform_deploy.finalize_post_restart() is None
+        assert not calls
+        assert platform_deploy.finalize_post_restart() == str(row.pk)
+        assert platform_deploy.finalize_post_restart() is None
+        row.refresh_from_db()
+        assert row.status == "fleet" and deploy.get_status() is None
+        assert [call["channel"] for call in calls] == ["sites-engine"]
+
+
 @th.django_unit_test("failure and expiry sweeps spare only the guarded canary")
 def test_handoff_stale_ownership(opts):
     from django.utils import timezone

@@ -308,7 +308,9 @@ def test_wait_for_predecessor(opts):
     from mojo.apps.edge import asyncjobs
     from mojo.apps.edge.services import deploy, platform_deploy
 
-    for timing in ("wait", "lease moved", "timeout"):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    for timing in ("wait", "lease moved", "timeout", "renewal error"):
         with _canary() as c, ExitStack() as prior:
             prior.enter_context(platform_deploy.local_handoff(uuid.uuid4()))
             successor = str(uuid.uuid4())
@@ -320,8 +322,10 @@ def test_wait_for_predecessor(opts):
                 prior.close()
 
             c.script.return_value = subprocess.CompletedProcess([], 0)
+            renewal = RedisConnectionError("sentinel") if timing == "renewal error" else deploy.touch_status
             try:
                 with mock.patch("time.sleep", side_effect=release), \
+                        mock.patch.object(deploy, "touch_status", side_effect=renewal), \
                         mock.patch.object(deploy, "SCRIPT_TIMEOUT", -120 if timing == "timeout" else 120), \
                         mock.patch.object(asyncjobs, "_recycle_engine_after_return") as recycle:
                     if timing == "wait":
@@ -333,6 +337,7 @@ def test_wait_for_predecessor(opts):
                             asyncjobs.deploy_node(c.job)
                         assert not c.script.called and not recycle.called
                         assert c.incident.call_count == 1
+                        assert "sentinel" not in str(c.incident.call_args)
                         if timing == "lease moved":
                             assert deploy.get_status()["deployment"] == successor
             finally:

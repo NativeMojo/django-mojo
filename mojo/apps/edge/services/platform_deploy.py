@@ -1258,12 +1258,10 @@ def _release_local_peers(row, runner):
 
 
 def finalize_post_restart(engine_started_at=None):
-    """Finalize one exact single-runner terminal lease after self-restart.
+    """Finalize local proof only after the parent releases the handoff.
 
-    Callback-time code records intent but never clears the lease: update.sh
-    can kill that engine immediately afterward. The replacement engine proves
-    the installed identity, closes the durable row, clears only its UUID, then
-    gives one queued successor a chance to claim the now-empty lease.
+    Both the startup hook and the periodic sweep call this. The callback
+    reports intent. Only a matching terminal owner can release its lease.
     """
     with _handoff_lock() as (fd, guarded_owner):
         if fd is None:
@@ -1292,7 +1290,9 @@ def _finalize_terminal_lease(guarded_owner, engine_started_at):
 
     runner_id = deploy.local_runner_id()
     roster = list(row.frozen_roster or [])
-    if (len(roster) != 1 or runner_id not in roster
+    mixed = (len(roster) > 1 and row.status == PlatformDeployment.STATUS_CANARY
+             and sole_api_runner(row, runner_id))
+    if ((not mixed and roster != [runner_id])
             or _legacy_handoff(row, runner_id, guarded_owner, engine_started_at)):
         return None
     observed = _local_evidence(row, runner_id)
@@ -1315,10 +1315,16 @@ def _finalize_terminal_lease(guarded_owner, engine_started_at):
             proof = readiness.local_node_proof()
         except Exception:
             return None
-        if not proof_matches(row, proof):
+        if not proof_matches(row, proof) or (mixed and proof.get("node_type") != "api"):
             return None
         if not evidence(row.pk, runner_id, "proven", proof=proof, detail={}):
             return None
+        if mixed:
+            # Custom API updaters may publish identity and terminal intent
+            # without the packaged outcome. Apply the same peer release gate.
+            close_handoff_job(row.pk, state="completed")
+            _release_local_peers(row, runner_id)
+            return str(row.pk)
         if row.status != PlatformDeployment.STATUS_CONVERGED:
             if not transition(
                     row.pk, PlatformDeployment.STATUS_CONVERGED,

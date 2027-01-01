@@ -1323,7 +1323,7 @@ def deploy_node(job):
             except BlockingIOError:
                 # A second copy cannot report failure on the live parent's behalf.
                 raise RuntimeError("duplicate deployment handoff") from None
-            except (OSError, ValueError):
+            except deploy.COORDINATION_ERRORS + (ValueError,):
                 _node_deploy_failed(
                     deployment_id, sha, job, migrate, phase="preflight_failed",
                     message=f"deploy {deployment_id}: cannot acquire local handoff on {runner}")
