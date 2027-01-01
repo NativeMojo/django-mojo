@@ -37,7 +37,7 @@ def _canary(mixed=False):
         started_at=timezone.now(), func=deploy.DEPLOY_NODE_JOB, payload=payload)
     try:
         deploy.set_target(SHA, actor="test", deployment_id=row.pk)
-        assert deploy.arm_status(SHA, deployment_id=row.pk), "test lease was not armed"
+        assert deploy.arm_status(SHA, deployment_id=row.pk, force=True), "test lease was not armed"
         with tempfile.TemporaryDirectory() as root, \
                 mock.patch.dict(os.environ, {"MOJO_DEPLOY_IDENTITY_READY": "3"}), \
                 mock.patch.object(deploy, "deploy_script_argv", return_value=["test-update"]), \
@@ -139,6 +139,7 @@ def _engine(c, debug=False):
     c.shutdown = mock.Mock()
     with mock.patch.object(settings, "DEBUG", debug), \
             mock.patch.object(deploy_handoff.threading, "Timer") as c.timer, \
+            mock.patch.object(deploy_handoff, "_cron_active", return_value=True) as c.cron, \
             mock.patch.object(deploy_handoff.subprocess, "run") as c.stop, \
             mock.patch.object(deploy_handoff.connections, "close_all"), \
             execution(c.job.pk, c.job.func, 1, c.runner, c.runner, shutdown=c.shutdown):
@@ -151,8 +152,10 @@ def test_lost_lease(opts):
     from mojo.apps.edge import asyncjobs
     from mojo.apps.edge.services import deploy
 
-    for timing in ("callback", "parent", "stale", "no proof", "foreign", "rejected", "debug"):
+    for timing in ("callback", "parent", "stale", "no proof", "foreign", "rejected", "no cron", "debug"):
         with _canary() as c, _engine(c, debug=timing == "debug"):
+            if timing == "no cron":
+                c.cron.return_value = False
             if timing == "stale":
                 _publish(c)
             successor = str(uuid.uuid4())
@@ -165,7 +168,7 @@ def test_lost_lease(opts):
                     deploy.arm_status(SHA, deployment_id=successor)
                 if timing == "rejected":
                     (c.folder / "deploy_identity.invalid").touch()
-                code = 0 if timing in ("parent", "foreign", "debug") else 3
+                code = 0 if timing in ("parent", "foreign", "no cron", "debug") else 3
                 if timing == "callback":
                     assert _callback(c) == 3
                 return subprocess.CompletedProcess(argv, code, "", "password=sentinel")
@@ -247,7 +250,10 @@ def test_delayed_stop(opts):
                 if c.stop.called:
                     assert c.stop.call_args.kwargs["pass_fds"] == (args[0],)
                     assert c.stop.call_args.kwargs["start_new_session"]
-                    assert "sleep" not in c.stop.call_args.args[0][2]
+                    command = c.stop.call_args.args[0]
+                    assert command[:4] == ["/usr/bin/timeout", "-k", "3", "20"]
+                    assert "sleep" not in command[-3]
+                    assert c.stop.call_args.kwargs["timeout"] == 25
                 if timing == "foreign":
                     assert deploy.get_status()["deployment"] == successor
                 with platform_deploy.local_handoff(c.owner):
@@ -256,3 +262,91 @@ def test_delayed_stop(opts):
                 if claimed:
                     claimed.delete()
                 deploy.clear_status(successor)
+
+
+@th.django_unit_test("Late timeouts and ambiguous status writes preserve the installed API")
+def test_unconfirmed_report(opts):
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
+
+    original = deploy.set_status
+    for timing in ("timeout", "lost reply", "lost write", "unavailable"):
+        with _canary() as c:
+            def script(argv):
+                _publish(c)
+                if timing == "timeout":
+                    raise subprocess.TimeoutExpired(argv, 5)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            def write(*args, **kwargs):
+                if timing == "lost reply":
+                    original(*args, **kwargs)
+                if timing == "unavailable" or (status.call_count == 1 and timing != "timeout"):
+                    raise ConnectionError("redis credential sentinel")
+                return original(*args, **kwargs)
+
+            c.script.side_effect = script
+            with mock.patch.object(deploy, "set_status", side_effect=write) as status, \
+                    mock.patch.object(asyncjobs, "_recycle_engine_after_return") as recycle:
+                if timing == "unavailable":
+                    with th.assert_raises(RuntimeError):
+                        asyncjobs.deploy_node(c.job)
+                    assert not recycle.called
+                else:
+                    asyncjobs.deploy_node(c.job)
+                    assert recycle.call_count == 1
+                    assert deploy.get_status()["state"] == deploy.STATUS_DEPLOYING
+                assert c.incident.call_count == 1
+                assert "sentinel" not in str(c.incident.call_args)
+                c.row.refresh_from_db()
+                assert c.row.node_evidence[0]["state"] == "deploying"
+
+
+@th.django_unit_test("A successor keeps its lease while an old API parent releases its lock")
+def test_wait_for_predecessor(opts):
+    from contextlib import ExitStack
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    for timing in ("wait", "lease moved", "timeout"):
+        with _canary() as c, ExitStack() as prior:
+            prior.enter_context(platform_deploy.local_handoff(uuid.uuid4()))
+            successor = str(uuid.uuid4())
+
+            def release(seconds):
+                assert not c.script.called
+                if timing == "lease moved":
+                    deploy.arm_status(SHA, force=True, deployment_id=successor)
+                prior.close()
+
+            c.script.return_value = subprocess.CompletedProcess([], 0)
+            try:
+                with mock.patch("time.sleep", side_effect=release), \
+                        mock.patch.object(deploy, "SCRIPT_TIMEOUT", -120 if timing == "timeout" else 120), \
+                        mock.patch.object(asyncjobs, "_recycle_engine_after_return") as recycle:
+                    if timing == "wait":
+                        asyncjobs.deploy_node(c.job)
+                        assert c.script.call_count == recycle.call_count == 1
+                        assert deploy.get_status()["deployment"] == c.owner
+                    else:
+                        with th.assert_raises(RuntimeError):
+                            asyncjobs.deploy_node(c.job)
+                        assert not c.script.called and not recycle.called
+                        assert c.incident.call_count == 1
+                        if timing == "lease moved":
+                            assert deploy.get_status()["deployment"] == successor
+            finally:
+                deploy.clear_status(successor)
+
+
+@th.django_unit_test("A peer scheduler spares the active sole API parent's exact job")
+def test_peer_sweep(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    with _canary(mixed=True) as c:
+        deploy.set_status(deploy.STATUS_FAILED, SHA, deployment_id=c.owner)
+        with mock.patch.object(deploy, "local_runner_id", return_value="peer-engine"):
+            platform_deploy.reconcile_stale()
+        c.row.refresh_from_db()
+        assert c.row.status == "canary"
+        assert deploy.get_status()["deployment"] == c.owner

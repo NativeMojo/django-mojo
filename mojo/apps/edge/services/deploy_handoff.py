@@ -55,22 +55,61 @@ def _retirement(deployment_id, sha, runner):
     return "drain"
 
 
-def retire_without_lease(deployment_id, sha, runner, snapshot):
-    return _drain_or_refuse(_retirement(deployment_id, sha, runner),
-                            deployment_id, sha, runner, snapshot,
-                            execution_context._current_shutdown())
+def report_status(deployment_id, sha, runner, snapshot):
+    """True schedules the normal stop. False means this engine is draining."""
+    try:
+        if deploy.set_status(deploy.STATUS_DEPLOYING, sha, deployment_id=deployment_id):
+            return True
+    except Exception:
+        # Redis may have applied the write and lost only the reply. A repeat
+        # is safe only for our own still-migrating lease and fresh publication.
+        report(deployment_id, runner, "status_unconfirmed")
+        try:
+            current = deploy.get_status() or {}
+            if (current.get("deployment") == deployment_id and current.get("sha") == sha
+                    and readiness.published_api_update(snapshot, deployment_id, sha)):
+                if current.get("state") == deploy.STATUS_DEPLOYING:
+                    return True
+                if current.get("state") == deploy.STATUS_MIGRATING and deploy.set_status(
+                        deploy.STATUS_DEPLOYING, sha, deployment_id=deployment_id):
+                    return True
+        except Exception:
+            raise RuntimeError("could not confirm deployment status") from None
+    try:
+        decision = _retirement(deployment_id, sha, runner)
+    except Exception:
+        report(deployment_id, runner, "ownership_unknown")
+        raise RuntimeError("cannot verify deployment owner") from None
+    if _drain_or_refuse(decision, deployment_id, sha, runner, snapshot):
+        return False
+    raise RuntimeError("canary deploy no longer owns the armed lease")
 
 
-def _drain_or_refuse(decision, deployment_id, sha, runner, snapshot, shutdown):
+def _cron_active():
+    try:
+        return subprocess.run(
+            ["/usr/bin/systemctl", "is-active", "--quiet", "crond.service", "cron.service"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _drain_or_refuse(decision, deployment_id, sha, runner, snapshot, shutdown=None):
     """Only this engine can drain. Never ask jobman to stop an unowned PID."""
     from django.conf import settings
 
-    if (decision == "drain"
+    if (decision == "drain" and not settings.DEBUG
             and readiness.published_api_update(snapshot, deployment_id, sha)
-            and shutdown and not settings.DEBUG):
-        shutdown()
-        report(deployment_id, runner, "lease_lost_draining")
-        return True
+            and _cron_active()):
+        if shutdown is not None:
+            shutdown()
+            draining = True
+        else:
+            draining = execution_context.request_engine_shutdown()
+        if draining:
+            report(deployment_id, runner, "lease_lost_draining")
+            return True
     report(deployment_id, runner, "retirement_refused")
     return False
 
@@ -85,8 +124,9 @@ def _stop_if_owned(fd, command, deployment_id, sha, runner, snapshot, shutdown):
         # The detached shell keeps our open file description even if jobman
         # kills this process. The updater never gets this descriptor.
         result = subprocess.run(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, pass_fds=(fd,), start_new_session=True)
+            ["/usr/bin/timeout", "-k", "3", "20", *command],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            pass_fds=(fd,), start_new_session=True, timeout=25)
         if result.returncode:
             report(deployment_id, runner, "stop_failed")
     except Exception:

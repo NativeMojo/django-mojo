@@ -1049,6 +1049,8 @@ def _handoff_lock(parent=None):
     import fcntl
     import time
     from django.conf import settings
+    from mojo.apps.edge import asyncjobs
+    from mojo.apps.edge.services import deploy
 
     root = getattr(settings, "VAR_ROOT", None) or os.path.join(settings.PROJECT_ROOT, "var")
     fd = os.open(os.path.join(root, "deploy_handoff.lock"),
@@ -1058,18 +1060,30 @@ def _handoff_lock(parent=None):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
                 or info.st_nlink != 1 or info.st_mode & 0o077):
             raise ValueError("unsafe deployment handoff lock")
-        # A non-retrying node job may briefly overlap an idle sweep. Only
-        # the parent gives that sweep time to finish, never a duplicate.
+        # A successor may own the lease before its predecessor finishes a
+        # long script. Keep only the successor's own claim alive while it
+        # waits. A duplicate or a finalizer must never wait for this lock.
+        deadline = time.monotonic() + deploy.SCRIPT_TIMEOUT + asyncjobs.RESTART_MARGIN
+        renew_at = 0
         acquired = None
-        for attempt in range(11):
+        while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 acquired = fd
                 break
             except BlockingIOError:
-                if not parent or attempt == 10 or os.pread(fd, 36, 0) == parent.encode("ascii"):
+                if not parent or os.pread(fd, 36, 0) == parent.encode("ascii"):
                     break
-                time.sleep(0.025)
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError("deployment handoff timed out") from None
+                if now >= renew_at:
+                    if not deploy.touch_status(parent):
+                        raise TimeoutError("deployment handoff lease lost") from None
+                    renew_at = now + max(1, deploy.status_ttl() // 3)
+                time.sleep(0.25)
+        if renew_at and not deploy.touch_status(parent):
+            raise TimeoutError("deployment handoff lease lost")
         yield acquired, os.pread(fd, 36, 0).decode("ascii", "replace")
     finally:
         # Never unlock explicitly or unlink. The detached stop can still
@@ -1388,7 +1402,13 @@ def _end_stale(row, status, reason):
     with _handoff_lock() as (fd, guarded_owner):
         if fd is None and guarded_owner == str(row.pk):
             return False
-        if _legacy_handoff(row, deploy.local_runner_id(), guarded_owner):
+        runner = deploy.local_runner_id()
+        # A specialized peer can win the shared cron. Its local lock says
+        # nothing about the API engine, so consult that runner's exact job.
+        api = (row.detail or {}).get("api_roster")
+        if isinstance(api, list) and len(api) == 1 and api[0] != runner:
+            runner, guarded_owner = api[0], None
+        if _legacy_handoff(row, runner, guarded_owner):
             return False
         return close()
 

@@ -277,6 +277,21 @@ def test_mixed_fleet_uses_api_canary(opts):
                            return_value=FRAMEWORK):
         _drain(opts)
 
+        # A specialized process won the orchestrator job. Even a terminal
+        # callback cannot release its peers until the API handoff finishes.
+        th.assert_eq([call["channel"] for call in _node_calls(calls)], [CANARY_ID],
+                     "the peer orchestrator must defer to the replacement API engine")
+        from mojo.apps.edge.services import platform_deploy, readiness
+        proof = {"platform_deployment": str(deployment.pk), "platform_sha": SHA_A,
+                 "node_type": "api"}
+        outcome = {"deployment": str(deployment.pk), "sha": SHA_A,
+                   "node_type": "api", "status": "completed"}
+        with mock.patch.object(deploy, "local_runner_id", return_value=CANARY_ID), \
+             mock.patch.object(readiness, "_read_deploy_outcome", return_value=outcome), \
+             mock.patch.object(readiness, "local_node_proof", return_value=proof):
+            platform_deploy.finalize_post_restart()
+            platform_deploy.finalize_post_restart()
+
     node_calls = _node_calls(calls)
     th.assert_eq([call["channel"] for call in node_calls],
                  [CANARY_ID, FLEET_ID, opts.me],
