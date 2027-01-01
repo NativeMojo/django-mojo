@@ -41,7 +41,7 @@ def test_startup_converge_installs_pools(opts):
     try:
         with mock.patch(
                 "mojo.apps.edge.services.platform_deploy.finalize_post_restart",
-                side_effect=lambda: order.append("deploy-finalized")), \
+                side_effect=lambda **kwargs: order.append("deploy-finalized")), \
              mock.patch(
                 "mojo.apps.edge.services.webapp_auth_routes.reconcile_all",
                 side_effect=lambda **kwargs: (
@@ -82,7 +82,7 @@ def test_startup_converge_honors_gate(opts):
     auth_repairs = []
     with mock.patch(
             "mojo.apps.edge.services.platform_deploy.finalize_post_restart",
-            side_effect=lambda: finalized.append(True)), \
+            side_effect=lambda **kwargs: finalized.append(True)), \
          mock.patch(
             "mojo.apps.edge.services.webapp_auth_routes.reconcile_all",
             side_effect=lambda: auth_repairs.append(True)), \

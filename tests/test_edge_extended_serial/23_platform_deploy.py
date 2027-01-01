@@ -6,7 +6,14 @@ mojo.apps.incident.reporter) — process-global, so unsafe under the parallel
 default tier.
 """
 
+import os
+import subprocess
+import sys
+import tempfile
 import uuid
+from contextlib import ExitStack, contextmanager
+from datetime import timedelta
+from pathlib import Path
 from unittest import mock
 
 from testit import helpers as th
@@ -237,6 +244,239 @@ def test_post_restart_finalizer_and_successor_resume(opts):
                  {"sha": successor.sha, "deployment": str(successor.pk)},
                  f"the successor publish carried the wrong attempt: {publish.call_args!r}")
     _clean_deploy_state()
+
+
+@contextmanager
+def _local_canary(peers=(), published=True):
+    """Real deployment, lease and target. No host manifests or actual dispatch."""
+    from django.conf import settings
+    from mojo.apps.edge.services import deploy, readiness
+    from mojo.apps.jobs.models import Job
+
+    _clean_deploy_state()
+    runner = deploy.local_runner_id()
+    row = _attempt("canary", (runner, *peers))
+    row.detail = {"api_roster": [runner]}
+    row.framework_version = "1.47.2"
+    row.save(update_fields=["detail", "framework_version"])
+    owner = str(row.pk)
+    deploy.set_target(SHA, deployment_id=owner)
+    th.assert_true(deploy.arm_status(SHA, deployment_id=owner), "arm the local canary")
+    outcome = {"deployment": owner, "sha": SHA, "node_type": "api", "status": "completed"}
+    proof = {"platform_deployment": owner, "platform_sha": SHA, "node_type": "api"}
+    try:
+        with tempfile.TemporaryDirectory() as root, \
+             mock.patch.object(settings, "VAR_ROOT", Path(root)), \
+             mock.patch.object(readiness, "_read_deploy_outcome",
+                               return_value=outcome if published else {}), \
+             mock.patch.object(readiness, "local_node_proof", return_value=proof), \
+             th.capture_publishes(lambda call: call["func"] in (
+                 deploy.DEPLOY_NODE_JOB, deploy.DEPLOY_ORCHESTRATE_JOB)) as calls:
+            yield row, runner, calls
+    finally:
+        Job.objects.filter(func=deploy.DEPLOY_NODE_JOB, payload__deployment=owner).delete()
+        _clean_deploy_state()
+
+
+def _running_job(row, runner):
+    from django.utils import timezone
+    from mojo.apps.edge.services import deploy
+    from mojo.apps.jobs.models import Job
+
+    return Job.objects.create(
+        id=uuid.uuid4().hex, func=deploy.DEPLOY_NODE_JOB, status="running",
+        channel=runner, runner_id=runner, started_at=timezone.now(),
+        payload={"deployment": str(row.pk), "sha": SHA, "runner": runner,
+                 "api_cohort": True, "migrate": True})
+
+
+@th.django_unit_test("the last inherited descriptor keeps a handoff live until process death")
+def test_handoff_child_exit(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy, readiness
+
+    with _local_canary() as (row, runner, calls), ExitStack() as cleanup:
+        job = _running_job(row, runner)
+        with platform_deploy.local_handoff(row.pk) as fd:
+            inode = os.fstat(fd).st_ino
+            th.assert_true(not os.get_inheritable(fd), "ordinary exec must drop the guard")
+            child = cleanup.enter_context(subprocess.Popen(
+                [sys.executable, "-c", "import os; os.read(0, 1); os._exit(0)"],
+                pass_fds=(fd,), stdin=subprocess.PIPE))
+
+        with th.assert_raises(BlockingIOError), platform_deploy.local_handoff(row.pk):
+            pass
+        platform_deploy.reconcile_stale()
+        row.refresh_from_db()
+        job.refresh_from_db()
+        th.assert_eq((row.status, row.node_evidence, job.status,
+                      deploy.get_status()["deployment"], readiness._read_deploy_outcome.call_count),
+                     ("canary", [], "running", str(row.pk), 0),
+                     "the detached child must exclude even the outcome reader")
+        child.stdin.close()
+        th.assert_eq(child.wait(timeout=5), 0, "the last guard holder exited")
+        platform_deploy.reconcile_stale()
+        row.refresh_from_db()
+        job.refresh_from_db()
+        th.assert_eq((row.status, job.status, deploy.get_status(), calls),
+                     ("converged", "completed", None, []),
+                     "a dead guarded parent cannot be kept alive by its orphaned job")
+        with platform_deploy.local_handoff(uuid.uuid4()) as fd:
+            th.assert_eq(os.fstat(fd).st_ino, inode, "all attempts use one stable inode")
+
+
+@th.django_unit_test("the callback-only fallback waits for a guarded parent")
+def test_handoff_terminal_lease(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    with _local_canary(published=False) as (row, runner, _):
+        platform_deploy.evidence(row.pk, runner, "deploying")
+        deploy.set_status(deploy.STATUS_DEPLOYING, SHA, deployment_id=row.pk)
+        with platform_deploy.local_handoff(row.pk):
+            th.assert_eq(platform_deploy.finalize_post_restart(), None,
+                         "terminal intent alone must not close a live parent")
+            th.assert_eq(deploy.get_status()["deployment"], str(row.pk),
+                         "the callback must keep its lease through restart scheduling")
+        th.assert_eq(platform_deploy.finalize_post_restart(), str(row.pk),
+                     "without a manifest, terminal intent and matching proof still recover")
+        row.refresh_from_db()
+        th.assert_eq((row.status, deploy.get_status()), ("converged", None),
+                     "the replacement closes the exact terminal lease")
+
+
+@th.django_unit_test("failure and expiry sweeps spare only the guarded canary")
+def test_handoff_stale_ownership(opts):
+    from django.utils import timezone
+    from mojo.apps.edge.models import PlatformDeployment
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    with _local_canary(peers=("sites-engine",), published=False) as (row, runner, calls):
+        other = _attempt("canary", (runner,))
+        past = timezone.now() - timedelta(seconds=max(60, deploy.status_ttl()) + 60)
+        PlatformDeployment.objects.filter(pk__in=[row.pk, other.pk]).update(modified=past)
+        deploy.set_status(deploy.STATUS_FAILED, SHA, deployment_id=row.pk)
+        with platform_deploy.local_handoff(row.pk):
+            th.assert_eq(platform_deploy.reconcile_stale(), 1, "expire only the unrelated row")
+            row.refresh_from_db()
+            other.refresh_from_db()
+            th.assert_eq((row.status, other.status, deploy.get_status()["deployment"]),
+                         ("canary", "unknown", str(row.pk)), "leave a busy failed lease intact")
+            deploy.clear_status(row.pk)
+            th.assert_eq(platform_deploy.reconcile_stale(), 0,
+                         "a vanished lease cannot age out the guarded canary")
+        th.assert_eq(platform_deploy.reconcile_stale(), 1, "expiry resumes once the parent exits")
+        row.refresh_from_db()
+        th.assert_eq((row.status, calls), ("unknown", []), "no proof means no fleet release")
+
+
+@th.django_unit_test("an old parent receives bounded running and closed-job grace")
+def test_legacy_handoff_grace(opts):
+    from django.utils import timezone
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    with _local_canary() as (row, runner, _):
+        job = _running_job(row, runner)
+        th.assert_eq(platform_deploy.finalize_post_restart(), None,
+                     "the scheduler must spare an old engine's running job")
+        th.assert_eq(platform_deploy.close_handoff_job(row.pk), 1,
+                     "the old callback can finish its job before the parent returns")
+        deploy.set_status(deploy.STATUS_DEPLOYING, SHA, deployment_id=row.pk)
+        platform_deploy.evidence(row.pk, runner, "deploying")
+        th.assert_eq(platform_deploy.finalize_post_restart(), None,
+                     "neither outcome nor terminal fallback may bypass callback grace")
+        th.assert_eq(deploy.get_status()["deployment"], str(row.pk), "keep the parent lease")
+        job.refresh_from_db()
+        th.assert_eq(platform_deploy.finalize_post_restart(
+            engine_started_at=job.finished_at + timedelta(seconds=1)), str(row.pk),
+            "a known replacement can finalize immediately")
+
+    for status in ("running", "completed"):
+        with _local_canary() as (row, runner, _):
+            job = _running_job(row, runner)
+            job.status = status
+            job.started_at = timezone.now() - timedelta(seconds=deploy.SCRIPT_TIMEOUT + 121)
+            if status == "completed":
+                job.finished_at = timezone.now() - timedelta(seconds=16)
+            job.save(update_fields=["status", "started_at", "finished_at"])
+            th.assert_eq(platform_deploy.finalize_post_restart(), str(row.pk),
+                         f"an abandoned {status} job cannot hold the deployment forever")
+
+
+@th.django_unit_test("only published local intent for this deployment can delay adoption")
+def test_legacy_handoff_exact_runner(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    with _local_canary(published=False) as (row, runner, _):
+        other = _attempt("canary", (runner,))
+        _running_job(other, runner)
+        foreign = _running_job(row, "other-engine")
+        foreign.runner_id = runner
+        foreign.save(update_fields=["runner_id"])
+        platform_deploy.evidence(row.pk, runner, "deploying")
+        deploy.set_status(deploy.STATUS_DEPLOYING, SHA, deployment_id=row.pk)
+        try:
+            th.assert_eq(platform_deploy.finalize_post_restart(), str(row.pk),
+                         "neither the claimant nor another UUID can hold the local lease")
+        finally:
+            from mojo.apps.jobs.models import Job
+            Job.objects.filter(payload__deployment=str(other.pk)).delete()
+
+
+@th.django_unit_test("only the mixed canary transition winner publishes peers")
+def test_mixed_handoff_winner(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    with _local_canary(peers=("sites-engine",)) as (row, runner, calls):
+        real_transition = platform_deploy.transition
+
+        def lose_race(owner, status, *args, **kwargs):
+            if status == "fleet":
+                real_transition(owner, "fleet", expected=["canary"])
+            return real_transition(owner, status, *args, **kwargs)
+
+        with mock.patch.object(platform_deploy, "transition", side_effect=lose_race):
+            platform_deploy.finalize_post_restart()
+        th.assert_eq((calls, deploy.get_status()["deployment"]), ([], str(row.pk)),
+                     "the loser must leave the winner's work and lease alone")
+
+    with _local_canary(peers=("sites-engine",)) as (row, runner, calls):
+        platform_deploy.finalize_post_restart()
+        platform_deploy.finalize_post_restart()
+        row.refresh_from_db()
+        th.assert_eq((row.status, deploy.get_status(), len(calls)), ("fleet", None, 1),
+                     "repeated finalization releases one peer once")
+        th.assert_eq((calls[0]["channel"], calls[0]["payload"]["api_cohort"]),
+                     ("sites-engine", False), "release only the specialized peer")
+
+
+@th.django_unit_test("a moved mixed target hands over without sending stale peer jobs")
+def test_mixed_handoff_replaced(opts):
+    from mojo.apps.edge.services import deploy, platform_deploy
+
+    for armed in (False, True):
+        with _local_canary(peers=("sites-engine",)) as (row, runner, calls):
+            successor = _attempt("requested", (runner,))
+            deploy.set_target(SHA, deployment_id=successor.pk)
+            if armed:
+                deploy.arm_status(SHA, deployment_id=successor.pk, force=True)
+            platform_deploy.finalize_post_restart()
+            row.refresh_from_db()
+            th.assert_eq((row.status, deploy.get_status()["deployment"]),
+                         ("superseded", str(successor.pk)),
+                         "the newer same-SHA owner keeps or wins the lease")
+            th.assert_eq([(call["func"], call["payload"]["deployment"]) for call in calls],
+                         [] if armed else [(deploy.DEPLOY_ORCHESTRATE_JOB, str(successor.pk))],
+                         "only a queued successor needs an orchestrator, never a stale peer")
+    with _local_canary(peers=("sites-engine",)) as (row, runner, calls):
+        deploy.get_client().delete(deploy.TARGET_KEY)
+        platform_deploy.finalize_post_restart()
+        th.assert_eq(calls, [], "an absent target authorizes no peer release")
+        deploy.clear_status(row.pk)
+        from django.utils import timezone
+        row.modified = timezone.now() - timedelta(seconds=max(60, deploy.status_ttl()) + 60)
+        type(row).objects.filter(pk=row.pk).update(modified=row.modified)
+        platform_deploy.reconcile_stale()
+        row.refresh_from_db()
+        th.assert_eq(row.status, "unknown", "repeated proof cannot keep a stranded canary live")
 
 
 @th.django_unit_test("an empty frozen roster cannot fall back to the local node")
