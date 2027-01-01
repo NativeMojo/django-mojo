@@ -6,7 +6,7 @@ description: >-
   stage=inbox) is the work record, not a local file.
 user-invocable: true
 argument-hint: <feature/bug description — one, or several separable pieces of work>
-maestro-skill-version: 34
+maestro-skill-version: 39
 ---
 
 # Maestro Task — File a Task
@@ -26,6 +26,35 @@ missing decision. Before any human-facing approval ask, save all three so the
 approval UI can show them. Missing summary fields alone do not block routine
 stage changes or Done. Never invent an outcome or substitute technical working
 notes for the explanation a person needs.
+
+For a Plan, write for the person making the decision. Use everyday words,
+one idea per sentence and a blank line between short Markdown paragraphs.
+Explain who is affected, what success looks like and how the change helps.
+Describe what people will see or do and when. Use complete sentences.
+Keep facts that could change a person's decision in the brief, even when
+the details are technical. Put material risks, safeguards and exclusions
+in **Concerns** above the divider. State any unresolved trade-off or
+assumption and how you will check it. Do not invent risks or promises.
+Keep implementation steps below the divider in `## Approach`.
+
+For example, begin the description with
+
+> **Problem** People lose their draft when they close the page.
+>
+> **Desired outcome** People can return later and finish their draft.
+>
+> **Concerns** Drafts stay on this device. Clearing browser data erases
+> them. We will check that signing out removes the draft so the next
+> person cannot see it.
+
+In the separate `solution` field, use a short paragraph or a Markdown list
+for distinct changes. For example
+
+- Save the draft on this device as the person types.
+- Restore the draft when they reopen the page on the same device.
+- Delete the draft when they submit it or sign out.
+
+Skip duplicate headings, tables and long lists in the brief.
 
 ## Check the request before filing
 
@@ -122,6 +151,13 @@ In every report and trail note, say which you used and why:
 **Shared workspaces use Projects.** Call `list_projects(workspace)` once.
 Each Project has a board with its tasks, stages and fields. The reply names
 `intake.board` for unplaced tasks and marks Bugs with `standing: "bugs"`.
+Keep work with its own Project, including its meetings and updates. File
+defects in the relevant Active Project or Bugs. For standalone coordination
+that needs tracking (set up a Project, schedule a staff meeting, distribute
+updated docs), use the ID marked `standing: "operations"` in
+`create_board_item(project=…)`. Use standing markers even after renames.
+Leave uncertain work in Intake. Respect explicit placement. A quick action
+needs no tracking task unless requested.
 Board inputs remain supported through at least 2027-03-31. If a shared
 workspace lacks Intake, report the missing setup before filing there. Personal
 workspaces keep their own workflow.
@@ -147,7 +183,7 @@ workspaces keep their own workflow.
    - `list_workspaces()` returning `[]` is **normal for a new account, not an
      error**: the personal workspace `whoami()` reports holds the key and
      credits but cannot hold a project. Say so, then offer `create_workspace(name)`
-     — it makes them admin and starts with Intake and Bugs. Ask first;
+     — it makes them admin and starts with Intake, Bugs and Operations. Ask first;
      never create one unprompted. (Names are claimed globally, so a taken name
      fails — suggest a distinctive one.)
 3. If maestro is unreachable or unauthenticated: **stop with an explicit
@@ -244,6 +280,9 @@ workspaces keep their own workflow.
    When the solution is already known, also pass `solution=<it, in plain
    words>`: the task's own field for people, with no file names, code or
    commands. Leave it out when it is not known yet; scoping writes it.
+   **Owner** names who should do the work. Leave it unset unless someone
+   explicitly assigned the task. Never add the account holder, requester or
+   approver by default. A build checkout records who is working on it.
    Check who should act separately from the Goal owner. With work-for on,
    respect the effective per-task answer, including inherited choices in
    mixed work. Leave Person and Just filed under human control. Pass
@@ -298,10 +337,10 @@ workspaces keep their own workflow.
    **Approver**: pass `approver=<user id>` only when the requester names who
    decides the plan, or when a rule this item applies names who signs off.
    Never ask for one routinely, never name an agent, and never set one on a
-   sub-item (it inherits its Plan's). A rule that needs a named person's yes
-   **before scoping starts** is not a plan approval: it is the one case for
-   `ask_task_question(item, …, recipient=<that person>, blocking=true,
-   suggested_replies=["Start scoping", "Wait"])` at filing. The plan's own approval is scoping's (`maestro-scope` step 8).
+   sub-item (it inherits its Plan's). In every mode, send the task to its Tech Lead
+   for scoping without asking permission to plan. Respect explicit waits
+   and access restrictions. Safe requires human approval before implementation
+   (`maestro-scope` step 8).
 8. **Record what exploring taught.** A premise that is false, a measured limit,
    a convention the code assumes — anything a stranger filing the next item
    here would want to know: `upsert_workspace_doc(workspace, kind, slug, title, content)` with kind `decision` / `convention` / `fact`, one entry per fact, a stable slug, and a body a stranger can act on. Read the reply's `similar` before the next write — a near match means update that slug, not add a twin. Not recorded: the workspec

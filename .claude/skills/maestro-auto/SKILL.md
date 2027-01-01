@@ -9,7 +9,7 @@ description: >-
   Validates the roster automatically and asks only for real missing decisions.
 user-invocable: true
 argument-hint: <item-ids, e.g. "431" or "431 432 438" (omit to pick from the queue)>
-maestro-skill-version: 44
+maestro-skill-version: 46
 ---
 
 # Maestro Auto — Scope + Build Within Existing Authority
@@ -173,8 +173,16 @@ even for automatically achieved Goals and respect personal acceptance.
 
 ## Pre-Flight — admit the batch
 
-1. **Resolve the items.** Ids from the arguments; with none, call
-   `workspace_queue(workspace, stage=["inbox", "planned"])` — it spans **every**
+1. **Resolve the items.** Honor named items. For Team delivery, read
+   `list_agent_teams` and `workspace_queue(workspace, team=id)` separately
+   for each running Team. Follow live focus, Team routing and `team_focus`
+   readiness. An empty Next does not mean idle. Check all assigned Project
+   work including Plan children, tasks outside Goals, missing priorities,
+   reviews and Goal proof. Keep independent authorized work moving.
+   Refer scoping to the Lead and identify blockers and owners. Respect
+   deferrals, holds and approvals. Never change focus or activate a Project
+   to find more work. For a workspace-wide request without IDs, call
+   `workspace_queue(workspace, stage=["inbox", "accepted", "planned"])` — it spans **every**
    project and the Intake, where `get_board(board)` sees only the board
    `.claude/maestro.json` names and reports a short queue, no error, wherever a
    team routes work across two. The answer is a
@@ -434,12 +442,13 @@ Past ~3 at once, the merge is where you spend what you saved.
 
 For each item — concurrently within a parallel group, otherwise in order:
 
-1. **Claim it** yourself: `update_board_item(item, values={<the workflow
-   column>: <its building-role value>, "owner": [<the ids already on Owner>, <the user's id from whoami()>]})`.
-   Append to Owner, never replace it: the person already there decides the
-   plan. Add your user id from
-   `whoami()` to Owner only when `whoami()` says `is_runner: false`. A runner's
-   agent is already on Owner from the hand-out, so its claim is the stage alone.
+1. **Claim with the workflow stage alone** after checkout:
+   `update_board_item(item, values={<the workflow column>: <its building-role value>})`
+   (resolve the column and option from the schema, typically `stage: building`).
+   Preserve Owner. Never add the signed-in person's ID just because a client
+   works through their account. The checkout identifies the builder. A runner's
+   agent is assigned at hand-out. Change Owner only for a separately requested
+   assignment, since the people there can decide the plan.
 2. Cache the approved description at `planning/.cache/<item-id>.md` for the
    session. `planning/` is ignored; never commit generated workspec snapshots.
    The task and its activity trail are the durable record.

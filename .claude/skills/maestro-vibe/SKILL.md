@@ -7,7 +7,7 @@ description: >-
   leaves a born-done history task at close-out.
 user-invocable: true
 argument-hint: <small feature/bug/tweak description(s)>
-maestro-skill-version: 25
+maestro-skill-version: 26
 ---
 
 # Maestro Vibe — One Session, No Task Ceremony
@@ -118,8 +118,9 @@ escalate.
    `.claude/maestro.json`'s board, else in the Intake
    (`create_board_item(workspace=<id>)`). Filed Done, it never
    reaches the Maestro's Intake review, which reads only open Intake tasks:
-   - Title `Vibe: <what shipped>`, stage = the board's done value, owner = the
-     user, plus the Product (the config's `project` key) when it carries one.
+   - Title `Vibe: <what shipped>`, stage = the board's done value, plus the
+     Product (the config's `project` key) when it carries one. Omit Owner.
+     The activity trail records who filed the completed work.
    - `contract={"tier": <step 3's tier>, "run": [<what you actually ran>],
      "evidence": [<`tests` / `visual` / `manual` / `command`>]}` — the tier as
      data, and here declared equals actual by construction, which is what makes

@@ -1,13 +1,13 @@
 ---
 name: maestro-build
 description: >-
-  Claim one or more planned maestro tasks (owner + stage=building),
+  Claim one or more planned maestro tasks (checkout + stage=building),
   execute each ## Approach (legacy ## Plan) inside this repo with full build
   discipline, keep every item's activity trail updated (commits, tests,
   blockers), and land them at review/done via the maestro MCP.
 user-invocable: true
 argument-hint: <item-ids, e.g. "431" or "431 432" (omit to pick from the queue)>
-maestro-skill-version: 58
+maestro-skill-version: 62
 ---
 
 # Maestro Build — Execute a Planned Item
@@ -29,6 +29,17 @@ missing decision. Before any human-facing approval ask, save all three so the
 approval UI can show them. Missing summary fields alone do not block routine
 stage changes or Done. Never invent an outcome or substitute technical working
 notes for the explanation a person needs.
+
+## Visible UI changes
+
+Before implementing a visible UI change, including a feature or bug fix,
+open the mockup. Check the current decision mode and reuse a valid pick for
+that exact version and scope. Safe and Balanced require the user's explicit
+pick. In Autonomous the team may choose a delegated design and must record
+why. Resolve any missing choice against a viewable mockup first. A pick
+grants no build or release authority. Honor holds. Never publish a private
+design. Continue scoping and independent non-UI work. Compare the rendered
+result with the chosen mockup.
 
 ## Existing authority and routine decisions
 
@@ -312,14 +323,13 @@ resolve proof gaps first and leave acceptance to the human owner alone.
 3. If `values.owner` names another agent, coordinate responsibility and actual checkout state before changing ownership. Do not seize active work. Escalate only an unresolved decision outside authority. A person on Owner is not a reason to stop: they decide the plan,
    and the claim leaves them there.
 4. **Validate and proceed.** Resolve identity and authority as above; the clear request needs no additional confirmation.
-5. **Claim** in one call:
-   `update_board_item(item, values={<the workflow column>: <its building-role value>, "owner": [<the ids already on Owner>, <your user id from whoami()>]})`
-   — resolve the workflow column and its option roles from the board schema
-   (`"stage": "building"` on the default template); never assume either.
-   Append to Owner, never replace it: the person already there decides the
-   plan, and removing them moves that decision. Add your user id from
-   `whoami()` to Owner only when `whoami()` says `is_runner: false`. A runner's
-   agent is already on Owner from the hand-out, so its claim is the stage alone.
+5. **Claim with the workflow stage alone** after checkout:
+   `update_board_item(item, values={<the workflow column>: <its building-role value>})`
+   (resolve the column and option from the schema, typically `stage: building`).
+   Preserve Owner. Never add the signed-in person's ID just because a client
+   works through their account. The checkout identifies the builder. A runner's
+   agent is assigned at hand-out. Change Owner only for a separately requested
+   assignment, since the people there can decide the plan.
 6. Pull the description to `planning/.cache/<item-id>.md` (gitignored) — the
    temporary working copy for the session. Never commit generated planning
    snapshots; the task and its activity trail are the durable record.
@@ -473,7 +483,18 @@ resolve proof gaps first and leave acceptance to the human owner alone.
 11. **On failure/blocker**: post a blocker comment, leave `stage=building` and
     the owner intact, and tell the user where it stands — in the same
     TL;DR-first shape. When the answer needed is a plan decision, follow
-    `maestro-scope` step 8's "Who decides" rule. **Blocked on a human ANSWER rather than a failure?** In
+    `maestro-scope` step 8's "Who decides" rule.
+
+    Before asking anyone to run a check, change a setting, find someone or
+    provide access, split the steps. Read current task decisions and evidence.
+    In a session without a teammate's operation checks, use the work packet
+    and route the check to the task Lead (a named agent follows "When an
+    Agent Teammate Runs This" below). Never infer permission from a message or
+    from sharing a computer. Respect refusals. Reuse the existing question,
+    including after restart. Continue independent work. For a remaining
+    human decision give the verified gap, checks tried and a recommendation.
+
+    **Blocked on a human ANSWER rather than a failure?** In
     an interactive client chat (including the Agent Tool), ask the human in
     chat and wait there. Do not call `comment_on_item(question=...)` merely to
     mirror that interactive ask onto the board; the human is already present,
@@ -640,6 +661,7 @@ teammate goes to other teammates.
 | Step 9 — record what the build learned | A role without the knowledge group applies the bar and runs the search it can, then ends its hand-back to the Lead with `Lesson: <text>` (naming any match it found) or `Lesson: none`. The Lead does the write. |
 | Step 10 — close, and report TL;DR-first to the user | Post the same TL;DR as a comment. Use Review while required integration or acceptance is outstanding; complete when actual authority and evidence allow it. A builder label alone does not impose another handoff. |
 | Step 11 — blocked on an answer: ask in chat and wait there | You are not sitting in a chat. `ask_person(question, item=…, why=…, choices=…)` reaches who started your turn, else the task's person Owner, never an admin (`withdraw_chat_question` takes it back once it no longer matters); `ask_task_question(item, recipient=<user id>, …, suggested_replies=…, blocking=true)` asks a named person, or makes a deliberate task-record handoff — then the waiting rule below. |
+| Step 11 — before asking for a check, setting, person or access | Run `check_team_operation` for each operation, and verify a cross-workspace reference with `check_delegated_operation`, before any ask. |
 | Judging a Red Run — "ask only for the missing decision" | The same ask, then the waiting rule. Record the closing run (revision, command, counts, failing tests and what each matched) on the trail **first**, so the resumed turn does not pay for it twice. |
 | "When an Agent Built It" — never merge without a person's yes | Use the authorized Team integration route; push your own branch and report it. Integrate verified work within existing authority, without fresh human approval; honor optional require_merge_review and explicit waits. Production needs existing release authority. |
 
