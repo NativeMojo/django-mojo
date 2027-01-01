@@ -374,6 +374,95 @@ def test_tool_round_limit_allows_the_limit_and_refuses_beyond(opts):
             "only transcripts within the round limit may reach Bedrock"
 
 
+def _after(earlier, current=0):
+    """A finished answer with earlier steps, then a new question with current ones."""
+    later = [
+        {"role": message["role"], "content": [
+            {key: f"new-{value}" if key in ("id", "tool_use_id") else value
+             for key, value in block.items()} for block in message["content"]]}
+        for message in _transcript(current)[1:]]
+    return _transcript(earlier) + [
+        {"role": "assistant", "content": [{"type": "text", "text": "Done."}]},
+        {"role": "user", "content": "next question"}] + later
+
+
+def _roomy_tool_policy(**limits):
+    raw = _tool_policy()
+    for section in (raw["shared"], raw["features"]["assistant"]):
+        section.update(max_input_bytes=20000, **limits)
+    return raw
+
+
+def _answers(stream, count):
+    return _Client(streams=[_events() for _ in range(count)]) if stream \
+        else _Client(replies=[_bedrock_reply() for _ in range(count)])
+
+
+def _finish(result, stream):
+    return list(result)[-1]["response"] if stream else result
+
+
+@th.tier("bug")
+@th.django_unit_test("regression #15864: nine earlier tool steps refuse a new question")
+def test_earlier_tool_steps_do_not_refuse_a_new_question(opts):
+    for stream in (False, True):
+        with _guard_case(_roomy_tool_policy()) as case:
+            client = _answers(stream, 1)
+            response = _finish(_guarded(
+                case, client, stream=stream, tools=TOOLS, messages=_after(9)), stream)
+            assert response["stop_reason"] == "end_turn" and len(client.calls) == 1, \
+                f"a new question after nine finished steps must be sent ({stream}): {response}"
+
+
+@th.tier("bug")
+@th.django_unit_test("#15864: nine steps in one answer are still refused before any effect")
+def test_tool_steps_since_the_newest_question_are_still_limited(opts):
+    from mojo.apps.account.models import LLMRequest
+
+    for stream in (False, True):
+        with _guard_case(_roomy_tool_policy()) as case:
+            client = _answers(stream, 1)
+            for messages in (_transcript(9), _after(9, 9)):
+                _assert_denied("loop_limit", lambda: _guarded(
+                    case, client, stream=stream, tools=TOOLS, messages=messages))
+            assert client.calls == [] and not LLMRequest.objects.filter(
+                operation=case["marker"]).exists(), \
+                f"a refused loop must reach neither AWS nor the ledger ({stream})"
+
+
+@th.tier("bug")
+@th.django_unit_test("regression #15864: a caller's own limit also counts from the newest question")
+def test_caller_round_limit_counts_from_the_newest_question(opts):
+    with _guard_case(_roomy_tool_policy()) as case:
+        client = _answers(False, 1)
+        _guarded(case, client, stream=False, tools=TOOLS, messages=_after(3, 2),
+                 max_tool_rounds=2)
+        _assert_denied("loop_limit", lambda: _guarded(
+            case, client, stream=False, tools=TOOLS, messages=_after(3, 3),
+            max_tool_rounds=2))
+        assert len(client.calls) == 1, "only the request within the caller's limit may be sent"
+
+
+@th.tier("bug")
+@th.django_unit_test("#15864: max_loop_calls stops a loop that adds a question after every step")
+def test_loop_that_adds_questions_is_stopped_by_the_operation_limit(opts):
+    with _guard_case(_roomy_tool_policy(max_loop_calls=12)) as case:
+        client = _answers(False, 13)
+        context = {"operation_id": uuid.uuid4().hex, "job_id": case["marker"]}
+        for steps in range(12):
+            messages = list(HELLO)
+            for number in range(steps):
+                messages += _transcript(number + 1)[-2:] + [
+                    {"role": "assistant", "content": "Done."},
+                    {"role": "user", "content": "go on"}]
+            _guarded(case, client, stream=False, tools=TOOLS, context=context,
+                     messages=messages)
+        _assert_denied("loop_limit", lambda: _guarded(
+            case, client, stream=False, tools=TOOLS, context=context, messages=HELLO))
+        assert len(client.calls) == 12, \
+            f"one operation must stop at max_loop_calls, sent {len(client.calls)}"
+
+
 @th.django_unit_test()
 def test_facade_stream_raises_stable_execution_errors(opts):
     from botocore.exceptions import EventStreamError

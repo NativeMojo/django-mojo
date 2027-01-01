@@ -487,3 +487,48 @@ def test_tool_rounds_count_answered_tool_turns_only(opts):
             assert False, f"an invalid round limit {value!r} must be refused"
         except llm_safety.LLMSafetyError as err:
             assert err.code == "loop_limit", f"invalid round limit used {err.code}"
+
+
+def _tool_step(number, text=None):
+    """One answered tool step; text goes beside the result."""
+    result = [{"type": "tool_result", "tool_use_id": f"t{number}", "content": "ok"}]
+    if text is not None:
+        result.append({"type": "text", "text": text})
+    return [
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": f"t{number}", "name": "lookup", "input": {}}]},
+        {"role": "user", "content": result},
+    ]
+
+
+def _tool_steps(count, text=None):
+    return [message for number in range(count) for message in _tool_step(number, text)]
+
+
+@th.tier("bug")
+@th.django_unit_test("regression #15864: steps before the newest question do not count")
+def test_tool_rounds_restart_at_a_new_question(opts):
+    from mojo.apps.account.services import llm_safety
+
+    earlier = [{"role": "user", "content": "first"}] + _tool_steps(9) + [
+        {"role": "assistant", "content": "answer"}]
+    for question in ("next", [{"type": "text", "text": "next"}]):
+        history = earlier + [{"role": "user", "content": question}]
+        assert llm_safety._tool_rounds(history) == 0, \
+            f"a new question {question!r} must start the count again"
+        assert llm_safety._tool_rounds(history + _tool_steps(3)) == 3, \
+            f"only the steps after the question {question!r} may count"
+
+
+@th.tier("bug")
+@th.django_unit_test("#15864: text beside a tool result does not restart the count")
+def test_tool_rounds_keep_counting_within_one_answer(opts):
+    from mojo.apps.account.services import llm_safety
+
+    question = [{"role": "user", "content": "first"}]
+    assert llm_safety._tool_rounds(question + _tool_steps(9, text="note")) == 9, \
+        "a tool result with text beside it is still one round"
+    assert llm_safety._tool_rounds(_tool_steps(9)) == 9, \
+        "a history with no plain question counts every step"
+    assert llm_safety._tool_rounds(question + _tool_steps(2) + [None, "text"]) == 2, \
+        "entries that are not messages must be skipped, not restart the count"
