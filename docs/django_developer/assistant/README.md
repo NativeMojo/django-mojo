@@ -17,6 +17,8 @@ User sends message via REST
         New conversation  → core tools only
         Resumed with active_domains → core + those domain tools
         Old conversation (pre-two-tier, has tool_use history) → all tools
+        Provider with a tool limit (Bedrock, 64) → the same, cut to fit
+          before every call; see "Providers with a tool limit"
     → Claude API tool-calling loop:
         → LLM selects tool + args
         → Separate meta-tools from regular tools
@@ -38,6 +40,7 @@ User sends message via REST
         → If tool == load_tools with domain arg:
             → Persist domain in conversation.metadata["active_domains"]
             → Inject new domain tools into active tool list immediately
+              (on a provider with a tool limit, an earlier domain may leave)
         → If tool == create_plan:
             → Store plan in conversation.metadata["plan"]
             → Publish WS event "assistant_plan"
@@ -167,7 +170,27 @@ Loaded domains persist in `conversation.metadata["active_domains"]`. Resumed con
 
 ### Backward Compatibility
 
-Old conversations (pre-two-tier) that have `tool_use` blocks in their message history fall back to receiving all tools. This keeps existing conversations working without any migration.
+Old conversations (pre-two-tier) that have `tool_use` blocks in their message history fall back to receiving all tools. This keeps existing conversations working without any migration. On a provider with a tool limit they receive what fits; see below.
+
+### Providers with a tool limit
+
+A provider adapter may set `max_tools`, the most tools one request may declare. Bedrock sets 64. Anthropic sets none, so nothing in this section applies to it. Customer profiles keep their own fixed list on every provider.
+
+Before every model call the list is filled up to the limit, in this order:
+
+1. core tools
+2. the domain loaded last
+3. tools the conversation history names, newest first
+4. domains loaded earlier, newest first
+5. anything else the unlimited list would hold
+
+A domain goes in whole or not at all. Every name comes from the same permission-checked lists, so the limit never offers a tool the user may not call.
+
+- **`load_tools`:** the newest request moves to the end of `active_domains`. When an active domain does not fit, the result lists it under `not_available` and keeps only the domains that were really added under `loaded`. The LLM can load it again when it needs it, which may put another domain away.
+- **History:** Bedrock refuses a history that names a tool the request does not declare. Such a step is sent as a short fixed note and its result is left out. It is never sent as user text, because tool output can hold text written by outsiders. Stored messages do not change.
+- **Without `load_tools`** (no `view_admin`): the user cannot ask for a missing domain, so the remaining room is filled tool by tool.
+
+**Registering tools:** keep a domain at 42 non-core tools or fewer. The framework has 22 core tools, and a domain that does not fit beside them is never offered on Bedrock. Each `core=True` tool an app adds takes one more place.
 
 ## Data Strategy
 

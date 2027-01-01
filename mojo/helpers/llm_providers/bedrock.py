@@ -745,6 +745,7 @@ class BedrockStream:
 
 class BedrockProvider(ProviderAdapter):
     name = "bedrock"
+    max_tools = MAX_TOOLS
     capabilities = frozenset({"text", "images", "tools", "stream", "prompt_cache"})
 
     def __init__(self, region=None, client=None, client_factory=None):

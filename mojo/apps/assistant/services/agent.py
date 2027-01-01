@@ -24,6 +24,7 @@ import ujson
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from mojo.helpers.settings import settings
 from mojo.helpers import logit, llm
+from mojo.helpers.llm_providers import max_tools
 from mojo.apps.assistant.services import approvals
 
 logger = logit.get_logger(__name__, "assistant.log")
@@ -820,6 +821,8 @@ def _build_tools_for_conversation(user, conversation, messages):
     - New conversations: core tools only.
     - Resumed conversations with active_domains: core + those domains.
     - Old conversations (pre-two-tier) with tool_use in history: all tools.
+
+    Not capped: ``_offered_tools`` applies a provider's tool limit.
     """
     from mojo.apps.assistant import (
         get_core_tools_for_user, get_domain_tools_for_user, get_tools_for_user,
@@ -853,6 +856,94 @@ def _build_tools_for_conversation(user, conversation, messages):
     return get_core_tools_for_user(user)
 
 
+def _used_tool_names(messages):
+    """Tool names in the history, newest first, each once."""
+    names = []
+    for message in reversed(messages):
+        if message.get("role") == "assistant" and isinstance(message.get("content"), list):
+            names.extend(b.get("name") for b in reversed(message["content"])
+                         if isinstance(b, dict) and b.get("type") == "tool_use")
+    return list(dict.fromkeys(names))
+
+
+def _offered_tools(user, conversation, messages, limit=None):
+    """The tools to send, never more than ``limit`` (#15900).
+
+    Without a limit this is ``_build_tools_for_conversation``. With one, core
+    tools come first, then the group loaded last, the tools the history names
+    (Bedrock refuses a history that names an undeclared tool), older groups,
+    newest first, and last everything the unlimited list would hold. A group
+    goes in whole or not at all; ``load_tools`` brings back one left out.
+    """
+    tools = _build_tools_for_conversation(user, conversation, messages)
+    if limit is None:
+        return tools
+    from mojo.apps.assistant import (
+        get_core_tools_for_user, get_domain_tools_for_user, get_tools_for_user,
+    )
+
+    allowed = {t["name"]: t for t in get_tools_for_user(user)}
+    domains = reversed((conversation.metadata or {}).get("active_domains", []))
+    groups = [[t["name"] for t in get_domain_tools_for_user(user, [d])] for d in domains]
+    groups = [names for names in groups if names]  # a mistyped name is saved too
+    used = [[name] for name in _used_tool_names(messages) if name in allowed]
+    picked = {t["name"] for t in get_core_tools_for_user(user)}
+    rest = [t["name"] for t in tools]
+    # Without load_tools nothing left out can be asked for, so fill the room.
+    rest = [rest] if "load_tools" in picked else [[name] for name in rest]
+    for names in groups[:1] + used + groups[1:] + rest:
+        if len(picked.union(names)) <= limit:
+            picked.update(names)
+    return [t for name, t in allowed.items() if name in picked]
+
+
+def _replayable(messages, tools):
+    """A copy of the history in which every tool step names an offered tool.
+
+    A step whose tool is not offered becomes a fixed note. Its result is left
+    out, not turned into text: as text it would read as the user's own words.
+    """
+    offered = {t["name"] for t in tools}
+    replay, gone = [], {}
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            if message.get("role") == "assistant":
+                gone = {b["id"]: b["name"] for b in content
+                        if b.get("type") == "tool_use" and b["name"] not in offered}
+            if gone:
+                content = [
+                    {"type": "text", "text": f"[Used {gone[b['id']]} here.]"}
+                    if b.get("type") == "tool_use" and b["id"] in gone else
+                    {"type": "text", "text": "[The result of this tool is no longer shown. "
+                                             "Load its tools and call it again if needed.]"}
+                    if b.get("type") == "tool_result" and b["tool_use_id"] in gone else b
+                    for b in content]
+                message = dict(message, content=content)
+        replay.append(message)
+    return replay
+
+
+def _limited_load_result(tool_result, conversation, tools, user):
+    """Say which groups really are available when not all of them fit."""
+    from mojo.apps.assistant import get_domain_tools_for_user
+
+    if not isinstance(tool_result, dict) or not isinstance(tool_result.get("loaded"), dict):
+        return tool_result
+    offered = {t["name"] for t in tools}
+    out = [d for d in conversation.metadata.get("active_domains", [])
+           if not {t["name"] for t in get_domain_tools_for_user(user, [d])} <= offered]
+    if not out:
+        return tool_result
+    return dict(
+        tool_result,
+        loaded={d: v for d, v in tool_result["loaded"].items() if d not in out},
+        not_available=out,
+        message="Only the domains under `loaded` were added. The domains under `not_available` do not "
+                "fit beside the tools in use. Load one of them on its own when you need it.",
+    )
+
+
 def _handle_load_tools(conversation, tool_input, tools, user):
     """
     Handle a load_tools call: update conversation metadata and inject
@@ -881,7 +972,14 @@ def _handle_load_tools(conversation, tool_input, tools, user):
     # Update conversation metadata
     metadata = conversation.metadata or {}
     active = metadata.get("active_domains", [])
-    new_domains = [d for d in set(requested) if d not in active]
+    offer = getattr(conversation, "_tool_offer", None)
+    if offer:
+        # The newest group is offered first, so loading one again moves it up.
+        requested = list(dict.fromkeys(requested))
+        active = [d for d in active if d not in requested]
+        new_domains = requested
+    else:
+        new_domains = [d for d in set(requested) if d not in active]
     if not new_domains:
         return []  # Already loaded
 
@@ -889,6 +987,11 @@ def _handle_load_tools(conversation, tool_input, tools, user):
     metadata["active_domains"] = active
     conversation.metadata = metadata
     conversation.save(update_fields=["metadata"])
+
+    if offer:
+        before = {t["name"] for t in tools}
+        tools[:] = _offered_tools(user, conversation, *offer)
+        return [t["name"] for t in tools if t["name"] not in before]
 
     # Inject new domain tools into the active tools list
     domain_tools = get_domain_tools_for_user(user, new_domains)
@@ -1160,6 +1263,9 @@ def _execute_tool(
                 added = _handle_load_tools(
                     conversation, call_args, tools, user,
                 )
+                if getattr(conversation, "_tool_offer", None):
+                    tool_result = _limited_load_result(
+                        tool_result, conversation, tools, user)
                 if added:
                     logger.info("Loaded %d tools for domains via load_tools, conv=%s",
                                 len(added), conversation.pk)
@@ -1617,8 +1723,10 @@ def run_assistant(
     messages = _build_conversation_messages(conversation, max_history)
 
     # Build tool list — two-tier: core + active domains, or all for old conversations
+    limit = None if customer else max_tools(route.get("provider"))
+    conversation._tool_offer = (messages, limit) if limit else None
     tools = (profiles.tools_for_access(access_context) if customer else
-             _build_tools_for_conversation(user, conversation, messages))
+             _offered_tools(user, conversation, messages, limit))
     if not tools and not customer:
         response_text = "You don't have permissions for any assistant tools."
         Message.objects.create(
@@ -1659,6 +1767,9 @@ def run_assistant(
 
     try:
         for turn_idx in range(max_turns):
+            if limit:
+                # A plan step may have used a tool that was not offered.
+                tools = _offered_tools(user, conversation, messages, limit)
             # load_tools grows `tools` in place; earlier thinking was signed
             # under the old list and would be refused, so drop it.
             tool_names = tuple(t["name"] for t in tools)
@@ -1670,7 +1781,8 @@ def run_assistant(
                 profiles.require_ready(access_context, route_state=_route_state)
                 tools = profiles.tools_for_access(access_context)
             result = (_llm_call or llm.call)(
-                messages, system=system_prompt, tools=tools,
+                _replayable(messages, tools) if limit else messages,
+                system=system_prompt, tools=tools,
                 feature=access_context.profile.llm_feature if customer else "assistant",
                 max_tokens=output_tokens if customer else 4096,
                 context={"conversation_id": conversation.pk, "operation_id": operation_id})
@@ -1915,7 +2027,9 @@ def run_assistant_ws(user, message, conversation_id, on_event=None,
     messages = _build_conversation_messages(conversation, max_history)
 
     # Build tool list — two-tier: core + active domains, or all for old conversations
-    tools = _build_tools_for_conversation(user, conversation, messages)
+    limit = max_tools(route.get("provider"))
+    conversation._tool_offer = (messages, limit) if limit else None
+    tools = _offered_tools(user, conversation, messages, limit)
     if not tools:
         response_text = "You don't have permissions for any assistant tools."
         Message.objects.create(
@@ -1944,6 +2058,9 @@ def run_assistant_ws(user, message, conversation_id, on_event=None,
 
     try:
         for turn_idx in range(max_turns):
+            if limit:
+                # A plan step may have used a tool that was not offered.
+                tools = _offered_tools(user, conversation, messages, limit)
             # load_tools grows `tools` in place; earlier thinking was signed
             # under the old list and would be refused, so drop it.
             tool_names = tuple(t["name"] for t in tools)
@@ -1951,7 +2068,8 @@ def run_assistant_ws(user, message, conversation_id, on_event=None,
                 _strip_thinking(messages)
             sent_tool_names = tool_names
             result = llm.call(
-                messages, system=system_prompt, tools=tools,
+                _replayable(messages, tools) if limit else messages,
+                system=system_prompt, tools=tools,
                 feature="assistant", context={
                     "conversation_id": conversation.pk, "operation_id": operation_id})
             stop_reason = result.get("stop_reason")

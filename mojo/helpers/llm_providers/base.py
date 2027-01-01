@@ -50,6 +50,8 @@ class ProviderError(Exception):
 class ProviderAdapter:
     name = ""
     capabilities = frozenset()
+    # The most tools one request may declare, or None for no limit of ours.
+    max_tools = None
 
     def supports(self, capability):
         return capability in self.capabilities

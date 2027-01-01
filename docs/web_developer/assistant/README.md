@@ -643,7 +643,7 @@ The assistant uses a two-tier system to manage which tools are active in each co
 ]
 ```
 
-Domain tools persist for the rest of the conversation — the assistant will not call `load_tools` again for the same domain in the same conversation.
+Domain tools persist for the rest of the conversation, so the assistant normally calls `load_tools` once per domain. When the assistant runs on Amazon Bedrock, one request can hold at most 64 tools. Loading another domain may then put an earlier one away, and you can see `load_tools` again for the same domain.
 
 **From your perspective as a UI developer:** No changes are needed. The `tool_calls_made` array may include a `load_tools` call at the start of domain-specific queries. You can display this as a status indicator (e.g., "Loading job tools...") or ignore it entirely.
 
