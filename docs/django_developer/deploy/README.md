@@ -319,25 +319,64 @@ active, fresh loaded version and kernel generation, then the next node, and chec
 for new exact broker missing-proof occurrences. Local tests do not complete that
 production rollout evidence.
 
-The first deploy that adopts these files can still be started by the previous
-django-mojo job engine. New deploy parents set `MOJO_DEPLOY_PARENT_STATUS=1`
-and record success after the script returns. A predecessor does not set it, so
-the verified candidate performs one legacy `deploy_status` callback and
-detaches a recycle of both the engine and the scheduler. This bridge runs only
-after nginx and the API have passed; a broken candidate never needs Django to
-initiate rollback.
+### API worker handoff
 
-The packaged default places a private `--parent-status` bit after its outer
-`sudo` boundary. When a locator shim instead starts the packaged updater as the
-application account, the updater translates the environment marker into that
-same private argument before its own passwordless `sudo` re-entry, then restores
-it inside the root transaction. This is deliberate: normal `sudo` environment
-reset removes the variable. Losing it would make a current canary look like a
-predecessor, report success twice, and prevent the parent from scheduling the
-JobEngine recycle. A custom `EDGE_DEPLOY_SCRIPT` that enters `sudo` before it
-reaches the packaged updater must carry `--parent-status` itself or switch to
-the packaged default/non-root locator shim; the framework does not rewrite an
-arbitrary project-owned argv.
+The parent running `deploy_node` sets `MOJO_DEPLOY_PARENT_STATUS=1`, records
+the result after the updater returns and schedules engine retirement. If the
+marker is missing, the migrating API canary makes a compatibility
+`deploy_status` callback after activation and publication. The callback only
+reports the result. The parent still owns retirement.
+
+The packaged default carries `--parent-status` through `sudo`. A locator shim
+launched as the application account lets the updater translate the marker
+before elevation. If a custom `EDGE_DEPLOY_SCRIPT` crosses `sudo` first, pass
+the flag to the updater after that boundary, for example
+`["sudo", "-n", "/opt/api/aws/update.sh", "--parent-status"]`. Otherwise
+`sudo` can strip the marker and trigger a second report.
+
+With [one API runner](../edge/deploy.md#handoff-with-one-api-runner), the
+parent holds a local lock through the delayed Jobman stop. This stop requires
+active cron and `/usr/bin/timeout` (20 seconds, then a 3-second kill grace).
+If the lease expires, fresh publication and active cron allow the original
+engine to drain itself when there is no competing owner. The installed
+`3_mojo_jobs` cron starts replacements.
+
+### Checking the running worker
+
+The first upgrade still runs inside the old engine. Installing the package
+cannot change that parent's restart logic. Even a `converged` UUID and SHA
+leave the worker's loaded version unconfirmed. On first adoption or an
+`Edge deploy restart handoff` incident, check the node without starting
+another deployment.
+
+```bash
+test -x /usr/bin/timeout || echo "Missing executable /usr/bin/timeout"
+systemctl is-active crond.service cron.service
+/usr/bin/python3 -E -P -m mojo.deploy.jobman --root /opt/api status
+journalctl -t mojo-deploy-recycle
+```
+
+Check that one cron service is active and both job processes are running.
+In a Django shell, repeat this check for each API runner in the frozen
+roster. Replace the example ID with the actual runner ID.
+
+```python
+from mojo.apps.edge.services import platform_deploy
+from mojo.apps.jobs.manager import get_manager
+
+runner = "api-a-engine"
+live = get_manager().get_runners_bounded("edge")
+print([(r["started"], r.get("draining")) for r in live
+       if r["runner_id"] == runner and r["alive"]])
+proof = platform_deploy.collect_proofs([runner]).get(runner) or {}
+print(proof.get("django_mojo_version"))
+```
+
+Look for a fresh, non-draining heartbeat with a start time after activation
+and the requested framework version in the live reply. A missing response,
+old start time or version mismatch leaves the restart unverified. Check
+`diagnosis[].detail` for `phase=restart_handoff` and its `reason`, then
+follow [Jobman recovery](#jobman) if needed.
 
 ## Rolling an updater release across existing fleets
 
@@ -912,10 +951,10 @@ Together with the active cron service check, this catches the deployment
 failures that would strand the node: a missing module, stale root ownership, an
 unwritable pid/log surface, or a missing runner.
 
-A successful API deployment records its result and schedules a bounded root
-stop of both components. The detached handoff waits briefly for the invoking
-job to return, uses fixed safe-path system Python, reports its outcome under the
-`mojo-deploy-recycle` journal tag, and exits nonzero rather than logging success
+A successful API deployment normally schedules a bounded root stop of both
+components. The [parent](#api-worker-handoff) allows time for the invoking
+job to return. The detached stop uses fixed safe-path system Python, reports
+its outcome under the `mojo-deploy-recycle` journal tag and exits nonzero
 if any process survives. It selects stop targets from the expected Jobman
 command scan, never from the application-writable pidfile alone. Because this
 handoff runs after the node result is recorded, its failure is an operational

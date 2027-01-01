@@ -87,35 +87,36 @@ firewall work. That observer step may report degradation but cannot veto the
 already-functional release; see [MojoSec operator runtime
 evidence](../security/mojosec.md#operator-runtime-evidence).
 
-Existing API projects do not need a source change when their update shim calls
-`python3 -m mojo.deploy locate update.sh`; that is the permanent supported
-endpoint. The packaged launcher enters through passwordless `sudo` itself when
-an existing project command starts that shim as the application account; the
-default deployment command already starts it through `sudo` directly. The
-default command carries the framework's parent-managed status after its `sudo`
-boundary, while a non-root locator shim preserves the same bit through its own
-elevation. The healthy candidate therefore reports success once and the parent
-then stops the JobEngine and scheduler exactly once. Before that stop is
-allowed, deployment requires an active cron service, repairs stale root-owned
-Jobman files, and verifies the installed application account can run the same
-fixed system Python and installed Jobman module used by cron, and can write its
-launch surface. The detached bounded root stop reports under the
-`mojo-deploy-recycle` journal tag and exits nonzero if a process survives. That
-handoff failure is an operator alarm, not a rollback of the already recorded
-node result. The next every-minute cron tick starts fresh replacements in a
-separately auditable session. A custom command that places another `sudo` in
-front of the packaged updater must explicitly preserve that contract or be
-converted to one of these supported shapes.
+## Reading the deployment journal
 
-The trigger itself has no polling endpoint. Platform operators can inspect the
-durable deployment journal through `GET /api/account/admin/platform` and use
-the `edge_deploy` incident stream for node failures.
+The trigger has no polling endpoint. With global `view_platform`,
+`manage_platform` or `admin`, use
+[`GET /api/account/admin/platform?sections=deployments`](../account/admin_portal/platform.md).
+Read `sections.deployments.data.items[]` for each attempt's `status`,
+`node_evidence` and `diagnosis`.
 
-An attempt that ends `superseded` always has a successor: a newer push took
-over. With the reason `newer_request` it never started, because a later request
-was accepted first; `POST /api/edge/deploy` then answers `queued:false`. An attempt whose coordination lease expired with **no** successor —
+The API canary's compatibility callback only reports the result. Its job
+can show `completed` while the parent is still arranging the worker restart.
+Cron starts replacements after the old processes exit. With one API runner,
+specialized nodes wait until the local handoff ends and the canary's proof,
+lease and target match.
+
+Treat `diagnosis[].detail.phase` of `restart_handoff` as a worker warning
+even on a `converged` attempt. Show the runner and `detail.reason`. A late
+reporting error can leave the new API live. The `edge_deploy` incident
+**Edge deploy restart handoff** and `mojo-deploy-recycle` journal help
+operators investigate. On first upgrade or after a warning,
+[check the live worker's start time and loaded framework version](../../django_developer/deploy/README.md#checking-the-running-worker)
+separately from the deployment UUID and SHA.
+
+## Rollout failures and retries
+
+An attempt ends `superseded` when a newer request takes over. The reason
+`newer_request` means it never started because a later request was accepted
+first. In that case `POST /api/edge/deploy` answers `queued:false`.
+When the orchestrator detects an expired lease with **no** successor —
 typically because the job queue was saturated and the deploy waited too long —
-ends `failed` with reason `lease_expired_before_start` (no node was told to
+the attempt ends `failed` with reason `lease_expired_before_start` (no node was told to
 update), `lease_expired_mid_canary` (the canary may still be updating; no
 other node was released) or `lease_expired_mid_fleet` (some API nodes are
 updated, one may still be updating, the rest were never told), and an `Edge deploy lost its coordination lease`

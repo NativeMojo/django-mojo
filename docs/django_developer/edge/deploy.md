@@ -30,10 +30,16 @@ Every node declares its lifecycle with file-only `EDGE_DEPLOY_NODE_TYPE`:
 The canary is selected only from the frozen API cohort, and only that canary
 receives `--migrate`. Each node job also carries its expected cohort; a mismatch
 between that route and the node's static type fails before the shell command.
-Before the canary is told, a fleet with more than one API node waits for any
-[earlier restart still running](#waiting-for-an-earlier-restart).
-After the API canary proves the candidate, the same commit and framework
-version go to the rest of the roster in this order:
+Before dispatch, the orchestrator checks for
+[earlier restarts](#waiting-for-an-earlier-restart).
+
+**With one API runner**, the orchestrator queues just that canary and returns,
+even if a specialized runner picked up the orchestrator job. Any specialized
+nodes wait for the [API handoff](#handoff-with-one-api-runner).
+
+**With multiple API runners**, the orchestrator waits for the canary to prove
+the candidate, then sends the same commit and framework version to the rest
+of the roster in order.
 
 1. the other API nodes, **one at a time** in roster order. The next one is told
    only after the previous one recorded that its update finished and its API
@@ -176,30 +182,62 @@ depend on the security sensor: a stopped cron daemon, a missing module, stale
 root ownership, or an unwritable runner surface leaves the current engine
 running and rolls the candidate back.
 
-Current parents record node evidence after the script returns. API nodes then
-detach a bounded, journaled root stop of both the job engine and scheduler so
-the completed job can be acknowledged before the old processes exit. The stop
-logs under `mojo-deploy-recycle` and exits nonzero rather than logging success
-if any process survives. Because the handoff is detached after node evidence is
-recorded, that failure is an operational alarm rather than a rollback of the
-activated release. The installed every-minute cron entry starts both
-replacements in a fresh audit session; starting them from the retiring engine
-would inherit its session, so the sensor would raise each of the new engine's
-broker sudos as an ordinary `auth.sudo_command` instead of recording it as
-expected automation. `code` nodes receive no generic restart. A custom profile owns
-its service restart; if that restart kills the caller, the replacement engine
-consumes the transaction's bounded outcome and exact local identity to finalize
-the same deployment UUID.
+After a successful API probe, `post_deploy.sh` attempts to stop the scheduler.
+The engine stays up to finish `deploy_node`. If `MOJO_DEPLOY_PARENT_STATUS`
+is missing, the packaged migrating API canary calls `deploy_status set deploying`
+after publication. This compatibility callback only reports the result. It can
+close the node job while its parent is still running.
 
-One predecessor-generation callback remains solely for API adoption: when the
-parent does not set `MOJO_DEPLOY_PARENT_STATUS`, the healthy migrating canary
-reports legacy status once. It never runs before nginx and HTTP checks, and it
-never runs on non-API nodes.
+After a successful return the parent records evidence and, with `DEBUG=False`,
+schedules a bounded [Jobman stop](../deploy/README.md#jobman) of the engine
+and scheduler.
+The every-minute jobs cron starts replacements in a fresh audit session.
+`code` nodes receive no generic restart. Custom profiles own their restarts.
+If one stops its caller, the replacement engine can finalize the deployment
+from the transaction outcome and matching local identity.
+
+### Handoff with one API runner
+
+Before launching the updater, the migrating parent locks
+`VAR_ROOT/deploy_handoff.lock`. The detached stop inherits the lock. Local
+startup and scheduler finalizers defer while it is held, even if the callback
+already closed the job. Leave the file in place. The OS releases the lock
+when the last holder closes its descriptor.
+
+On a zero exit, the parent preserves matching callback proof and reports
+`deploying`. Two seconds later it rechecks the deployment UUID, SHA, lease
+and any competing rollout. The stop requires active cron. A queued push can
+wait behind this lease. A different owner or an active successor blocks
+the stop.
+
+**Late errors require fresh proof.** To recover a nonzero exit, timeout or
+uncertain status write, the parent checks that this invocation published both
+`var/deploy_identity.json` (schema 3) and
+`/var/lib/django-mojo-deploy/public/deploy_outcome.json` (schema 1,
+`completed`). Both files must be new, stable and explicitly identify
+`node_type=api`, the same deployment UUID and a matching full SHA.
+Stale or invalidated files and callback exit 3 alone are insufficient.
+If the lease disappeared, fresh proof, active cron and no competing owner
+allow the original engine to drain its own jobs without a privileged stop.
+
+Once the lock is free, engine startup or the scheduler sweep can finalize
+matching local proof. A custom updater without an outcome file can use
+matching terminal status, node evidence and local identity on the normal
+path. A single-node rollout can converge. In a mixed fleet, only the caller
+that moves `canary` to `fleet` can dispatch specialized nodes. The target
+and lease must still match before that transition and each dispatch.
+
+The first upgrade may still run an older parent without a lock. The sweep
+then allows the exact deployment and runner up to `SCRIPT_TIMEOUT` plus two
+minutes while running and 15 seconds after job completion.
+[Check the live worker](../deploy/README.md#checking-the-running-worker)
+on first adoption and after any handoff warning.
 
 ## Failure handling
 
-An invalid type/cohort, missing custom profile, exec error, timeout, or non-zero
-script exit is reported as node failure. Mechanical state under
+An invalid type/cohort, missing custom profile or exec error is a node
+failure. Timeouts and nonzero exits also fail the node unless the sole API
+parent confirms fresh publication as described above. Mechanical state under
 `/var/lib/django-mojo-deploy/active` restores the previous checkout, declared
 dependencies, exact framework and typed lifecycle. An interrupted transaction
 is recovered before the next candidate starts. The final node diagnostic uses
