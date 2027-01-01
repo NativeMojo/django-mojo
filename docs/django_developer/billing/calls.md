@@ -148,8 +148,12 @@ Each one prices the draft again and returns it.
 | `links` | What it does. See [Pay links and printed bills](#pay-links-and-printed-bills). |
 |---|---|
 | `create(invoice, key=None, expected_revision=None, request=None)` | A link that shows and pays this issued invoice without signing in. Returns the `GuestLink` and the full address. The address cannot be read again, so a repeat with the same key gives a new link. |
-| `make(invoice, recipient="", can_pay=True, minutes=None)` | The same without an event or a lock, for your own code to pass on. `recipient` is the billing address it is sent to: the link stops when that address leaves the account. Without `minutes` it lasts 30 days, from the due date when that is later than today. |
+| `make(invoice, recipient="", can_pay=True, minutes=None, request=None)` | The same without an event or a lock, for your own code to pass on. With `can_pay=False` it is only for printing: then give it the `request`, or staff cannot see who [opened the page](#who-opened-an-invoice). `recipient` is the billing address it is sent to: the link stops when that address leaves the account. Without `minutes` it lasts 30 days, from the due date when that is later than today. |
 | `revoke(invoice, key=None, expected_revision=None, request=None)` | Stop every link to this invoice, also the ones to print |
+
+| `views` | What it does. See [Who opened an invoice](#who-opened-an-invoice). |
+|---|---|
+| `record(invoice, request, way="customer", refresh=False)` | Keep that this caller opened the invoice, for a page of your own that shows one. It returns nothing and never raises. |
 
 | `notices` | What it does. See [Customer emails](#customer-emails). |
 |---|---|
@@ -880,6 +884,50 @@ bill = invoices.create_invoice(
 - Only your server sets it, when it makes the draft or [imports](#an-invoice-that-was-sent-elsewhere) the invoice. It cannot be added later. The REST API takes neither field, and the billing run and `rebill` make invoices without one. An [updated bill](#an-updated-bill) keeps the one of the first.
 - The link stays while a payment is checked or is on its way. A link that no longer works shows no way back, because the page then knows no invoice.
 - It only opens your page. It says nothing about the payment, so [ask](#has-it-been-paid) before you act on it.
+
+## Who opened an invoice
+
+Billing keeps an [`InvoiceView`](records.md#history-and-accounting) each time someone opens one invoice. Staff read them at [`invoice_view`](../../web_developer/billing/README.md#who-opened-an-invoice). Customers are never told.
+
+| `way` | When | Who |
+|---|---|---|
+| `customer` | `my/invoice/<uuid>` | The person, or the key |
+| `link` | `guest/invoice`, from an email or a link that was passed on | The address it was emailed to. Nobody knows who a forwarded link reached. |
+| `print` | `guest/invoice`, with a link that is only for printing | Whoever asked for the link |
+| `staff` | `GET invoice/<id>` | The person, or the key |
+
+Two other calls show what is on an invoice. Each adds a row only for a viewer who did not open that invoice in the last day:
+
+- **The lines of a bill**, `my/invoice_lines`, `invoice_lines` and `guest/lines`, as a page or as a file.
+- **A `POST` to `invoice/<id>` that changes nothing, and the action `calculate_tax`.** Both answer with the invoice, and neither is in the [history](records.md#history-and-accounting).
+
+**Not recorded:**
+
+- The list of invoices, a search in it and its download. They never have the whole invoice: a list that asks for another `graph` than `basic` or `customer` gets `list`.
+- The answer to a new invoice, an edit or any other action. The history has who did it. A repeat with the same `idempotency_key` answers with the invoice as it is now, and adds nothing to either.
+- The [spreadsheet for accounting](accounting.md#the-spreadsheet) and the list of lines without a code, `accounting/missing`. Both go through many invoices at once.
+- Other records that name an invoice, such as a payment, an event, a credit note or an approval request.
+- The email itself, and a page that was printed, saved or forwarded as a file.
+- A link that does not work, or an invoice the caller may not see.
+- A view that could not be saved. That is logged, and the invoice is still shown.
+
+**A page of your own.** When your own endpoint shows a bill, record it there, after you know that the caller may see it:
+
+```python
+from mojo.apps.billing.services import links, views
+
+views.record(bill, request)                     # a customer opened it
+views.record(bill, request, way="staff")        # someone of the business did
+
+link, url = links.make(bill, can_pay=False, minutes=15, request=request)    # they print it
+```
+
+- Every call is a row. When your page reads the bill again by itself, because it polls or a payment just went through, pass `refresh=True`. Then nothing is added if the same viewer opened it in the same way less than a day ago. Without such a view it is recorded all the same.
+- **The same viewer** is the same person or key, signed in the same way. Anybody can hold a link, so there it is the same link from the same address and browser. Someone who opens a link at home and reads it again on another network has one row more.
+- `refresh` is the page's own word. Whoever opened an invoice today can read it again with `refresh`, and only the first time shows.
+- Do not call it for a page behind one of billing's own links. That page is recorded already.
+- A view that cannot be saved is logged, and the invoice is shown all the same. In your own transaction only the view is lost.
+- It costs one insert, and takes no lock that a payment waits for.
 
 ## Customer emails
 

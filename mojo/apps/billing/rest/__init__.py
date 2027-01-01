@@ -5,5 +5,6 @@ from .webhook import *
 from .guest import *
 from .bill_lines import *
 from .notice import *
+from .invoice_view import *
 from .accounting import *
 from .tax import *

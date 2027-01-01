@@ -7,7 +7,7 @@ import mojo.decorators as md
 from mojo.decorators.limits import check_account_attempt
 from mojo.helpers.request import API_ROOT
 from mojo.apps.billing.errors import billing_errors
-from mojo.apps.billing.services import inputs, links, methods, money
+from mojo.apps.billing.services import inputs, links, methods, money, views
 from mojo.apps.billing.services.customer import VIEW, find, invoices
 from .customer import COMMON
 
@@ -43,8 +43,12 @@ def _payment(attempt):
 @md.strict_rate_limit("billing_guest", ip_limit=120, include_request_in_incident=False)
 @billing_errors
 def on_guest_invoice(request):
-    values = inputs.only(request.DATA, "token")
-    return {"status": True, "data": links.show(links.find(values.get("token")))}
+    values = inputs.only(request.DATA, "token", "refresh")
+    refresh = inputs.flag(values.get("refresh", False), "refresh")
+    link = links.find(values.get("token"))
+    data = links.show(link)
+    views.record(link.invoice, request, link=link, refresh=refresh)
+    return {"status": True, "data": data}
 
 
 @md.POST('guest/pay')
@@ -84,5 +88,5 @@ def on_my_print(request, uuid):
     """The page to print an invoice or receipt from. It opens for 15 minutes."""
     invoice = find(invoices(request, VIEW), uuid)
     inputs.only(request.DATA, *COMMON)
-    link, url = links.make(invoice, can_pay=False, minutes=15)
+    link, url = links.make(invoice, can_pay=False, minutes=15, request=request)
     return {"status": True, "data": {"url": url, "expires_at": link.expires_at}}

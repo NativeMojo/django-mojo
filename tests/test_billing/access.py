@@ -13,7 +13,7 @@ def _rows(w, account):
     """One of each record on an account, enough to try every request once."""
     from mojo.apps.billing.models import (
         AccountingConnection, AccountingLink, ApprovalRequest, AutopayConsent, BillingAccount, BillingEvent,
-        BillingProvider, CreditRefund, Dispute, GuestLink, Notice, PaymentAttempt, Payout, PayoutItem, Refund,
+        BillingProvider, CreditRefund, Dispute, GuestLink, InvoiceView, Notice, PaymentAttempt, Payout, PayoutItem, Refund,
         TaxExemption, TaxRecord)
     from mojo.apps.billing.services import (
         credits, discounts, invoices, pending, plan_changes, subscriptions)
@@ -50,6 +50,7 @@ def _rows(w, account):
                                               currency="USD", status="failed", expires_at=dates.utcnow()),
         draft=w.draft(account), old=w.imported(account, bt.new_key()), bill=w.issued(account), second=w.issued(account), third=third,
         notice=Notice.objects.create(account=account, invoice=third, recipient="ap@example.com", event=issued),
+        view=InvoiceView.objects.create(invoice=third, way="staff"),
         payment=w.pay(account, 10), note=credits.credit(third, "x", [{"line": third.lines.get().pk, "amount": 5}]),
         discount=discounts.add_discount(account, name="Off", fixed_amount=1, starts_on="2099-01-01", reason="x"),
         charge=pending.add_pending(account, "Overage", 5, reason="x"),
@@ -80,6 +81,7 @@ def _requests(account, rows, group):
     yield "read credit note", f"credit_note/{rows['note'].pk}", None
     yield "read approval", f"approval/{rows['ask'].pk}", None
     yield "read notice", f"notice/{rows['notice'].pk}", None
+    yield "read view", f"invoice_view/{rows['view'].pk}", None
     exemption, told = rows["exemption"], rows["told"]
     yield "read exemption", f"tax_exemption/{exemption.pk}", None
     yield "read tax record", f"tax_record/{told.pk}", None
@@ -206,6 +208,7 @@ def test_own_and_child(opts):
 
 @th.django_unit_test("access: parent, sibling, other and inactive groups are refused, unchanged")
 def test_foreign_groups(opts):
+    from mojo.apps.billing.models import InvoiceView
     w = bt.World(opts, "acc-foreign")
     groups, accounts = _family(w)
     person = w.account(user=w.user())
@@ -222,6 +225,8 @@ def test_foreign_groups(opts):
                     assert got.status_code in (403, 404), \
                         f"{who} must not {what} on the {name} account sending group {sent.name}: {got.status_code}"
         assert _stored(account) == before, f"a refused request changed the {name} account"
+        seen = InvoiceView.objects.filter(invoice__account=account)
+        assert [view.pk for view in seen] == [rows["view"].pk], f"who was refused saw no {name} invoice"
 
 
 @th.django_unit_test("access: lists show only reachable rows")
@@ -298,7 +303,7 @@ def test_each_permission(opts):
     rows = _rows(w, account)
     back = {"read payment", "read approval", "read refund", "read dispute"}
     reads = back | {"read account", "read invoice", "read attempt"}
-    office = reads | {"read discount", "read charge", "read credit note", "read subscription", "read change", "read notice",
+    office = reads | {"read discount", "read charge", "read credit note", "read subscription", "read change", "read notice", "read view",
                       "read exemption", "read tax record", "read credit refund"}
     needs_both = {"credit and refund", "go_ahead"}
     money_in = {"record payment", "return_payment", "set_payment"}
@@ -339,7 +344,8 @@ def test_no_delete(opts):
     for path in (f"account/{account.pk}", f"invoice/{rows['draft'].pk}",
                  f"payment/{rows['payment'].pk}", f"issuer/{w.issuer.pk}", f"discount/{rows['discount'].pk}",
                  f"pending_item/{rows['charge'].pk}", f"credit_note/{rows['note'].pk}",
-                 f"approval/{rows['ask'].pk}", f"notice/{rows['notice'].pk}", f"shipping_option/{w.option().pk}",
+                 f"approval/{rows['ask'].pk}", f"notice/{rows['notice'].pk}", f"invoice_view/{rows['view'].pk}",
+                 f"shipping_option/{w.option().pk}",
                  f"plan/{rows['subscription'].plan_id}", f"subscription/{rows['subscription'].pk}",
                  f"subscription_change/{rows['change'].pk}",
                  f"accounting/{rows['books'].pk}", f"accounting_link/{rows['sent'].pk}",
@@ -357,7 +363,7 @@ def test_no_delete(opts):
         "and is never edited"
     assert boss.post("tax_record", {"invoice": rows["third"].pk, "kind": "sale", "reference": "x"}
                      ).status_code in (403, 404, 405), "a tax record is made by its invoice only"
-    for path in ("notice", f"notice/{rows['notice'].pk}", "accounting_link", "refund", "credit_refund", "dispute",
+    for path in ("notice", f"notice/{rows['notice'].pk}", "invoice_view", f"invoice_view/{rows['view'].pk}", "accounting_link", "refund", "credit_refund", "dispute",
                  "payout", "payout_item", f"refund/{rows['refund'].pk}", f"payout/{rows['item'].payout_id}"):
         got = boss.post(path, {"account": account.pk, "recipient": "x@example.com", "sent_at": "2026-12-01T00:00Z"})
         assert got.status_code in (403, 404, 405), f"only billing writes a {path}: {got.status_code}"

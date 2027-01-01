@@ -6,7 +6,7 @@ Billing accounts, plans and subscriptions, invoices, discounts, shipping, tax, c
 
 | For | Endpoints |
 |---|---|
-| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `attempt`, `refund`, `credit_refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`invoice_lines/<id>`, `subscription_groups`](#many-subscriptions-on-one-bill), [`credit_refund/preview`](#credit-and-refund-in-one-step), [`tax_exemption`, `tax_record`](#tax), [`transfer/<id>`](#bank-transfers), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
+| Staff and integrations | [`issuer`, `account`, `plan`, `subscription`, `invoice`, `payment`, `discount`, `pending_item`, `shipping_option`, `credit_note`, `approval`, `event`, `notice`, `invoice_view`, `attempt`, `refund`, `credit_refund`, `dispute`, `payout`, `payout_item`, `provider`, `provider_event`, `accounting`, `accounting_link`](#record-endpoints), [`invoice_lines/<id>`, `subscription_groups`](#many-subscriptions-on-one-bill), [`credit_refund/preview`](#credit-and-refund-in-one-step), [`tax_exemption`, `tax_record`](#tax), [`transfer/<id>`](#bank-transfers), [`preview`](#preview), [`options`](#options) and [`accounting/export`, `accounting/summary`, `accounting/missing`](#accounting) |
 | Customers | [`my/accounts`, `my/overview`, `my/invoices`, `my/invoice/<uuid>`](#customer-endpoints), [`my/invoice_lines/<uuid>`, `my/subscription_groups`](#many-subscriptions-on-one-bill), [`my/subscriptions`, `my/cancel/<uuid>`](#subscriptions), [`my/pay/<uuid>`, `my/payment/<uuid>`, `my/transfer/<uuid>`, `my/use_credit/<uuid>`](#pay-an-invoice-online), [`my/autopay`, `my/approve_charge/<uuid>`](#autopay), [`my/methods`, `my/save_method`, `my/default_method/<uuid>`, `my/remove_method/<uuid>`](#saved-methods), [`my/print/<uuid>`](#print-an-invoice-or-receipt) |
 | Whoever has a pay link | [`pay`, `guest/invoice`, `guest/lines`, `guest/pay`, `guest/payment`](#pay-by-link) |
 | The payment provider | [`webhook/<uuid>`](#webhooks) |
@@ -96,7 +96,7 @@ Needs a signed-in person, or a group API key that holds the permission. The serv
 | `GET /api/billing/my/accounts` | Accounts this person can use, and what they may do there |
 | `GET /api/billing/my/overview?account=<uuid>` | What one account owes, its credit, and the next invoice |
 | `GET /api/billing/my/invoices` | Issued and void invoices, newest first. One that was [imported by mistake](#an-invoice-that-was-sent-elsewhere) is left out. `account=<uuid>` narrows it to one account, and `open=1` to what is still owed. |
-| `GET /api/billing/my/invoice/<uuid>` | One invoice or receipt |
+| `GET /api/billing/my/invoice/<uuid>` | One invoice or receipt. Send `refresh=1` when a page that is open reads it again by itself: see [below](#who-opened-an-invoice). |
 
 - These four need `view_account_billing` on the caller's own membership of the group, or on the group's API key. A person's own account needs no permission. Staff permissions do not open these endpoints. A caller with nothing to see gets an empty list.
 - Being a member of a parent group does not show a child group's bills. Add the person to the child group.
@@ -198,7 +198,7 @@ An unknown field is refused.
 
 1. If `redirect_url` is set, send the customer there. They type their card or bank details on the provider's page. If it is `null` and `form` is too, there is nothing for them to do on a page.
 2. Keep `payment.uuid`. Coming back to `return_url` proves nothing, so ask `my/payment/<uuid>` until `status` is no longer `waiting`.
-3. Read the invoice again.
+3. Read the invoice again, with `refresh=1` if your page stayed open.
 
 `my/payment` returns the same fields as `payment` above. It asks the provider at most once every 3 seconds, and otherwise answers what is stored. Its `uuid` is not the `uuid` of a payment on the invoice.
 
@@ -236,7 +236,7 @@ The business sets this up first: [its public key, https, the page's content poli
 <button id="pay-close" hidden>Close</button>
 ```
 
-`call` is your own function that sends the request with the customer's login and returns the JSON, also of a refusal. `done` shows the result and reads the invoice again.
+`call` is your own function that sends the request with the customer's login and returns the JSON, also of a refusal. `done` shows the result and reads the invoice again with `refresh=1`.
 
 ```javascript
 const at = id => document.getElementById(id);
@@ -356,7 +356,7 @@ GET /api/billing/my/transfer/<invoice uuid>
 ```
 
 - Show all five. A bank asks for the `account_holder`, and the `reference` is how the money finds this invoice. One that the provider does not say is empty.
-- `data` is `null` when the provider has only its own page, or when the money arrived a moment ago. Read the invoice again, and show the link if it still has a `transfer`.
+- `data` is `null` when the provider has only its own page, or when the money arrived a moment ago. Read the invoice again with `refresh=1`, and show the link if it still has a `transfer`.
 - 409 `wrong_state`: the invoice waits for no transfer. 503 `provider_unavailable`: show the link, or try again.
 - Only somebody who may pay the invoice gets them. Billing asks the provider each time and stores nothing, so they are in no other answer, list or export. Do not store or log them either.
 - Staff who can read the invoice use `GET /api/billing/transfer/<invoice id>`, with the same answer. A [pay link](#pay-by-link) gives only the link.
@@ -513,7 +513,7 @@ The page itself is `GET /api/billing/pay` and the same for everyone. It reads th
 
 | Endpoint | Body | Returns |
 |---|---|---|
-| `POST /api/billing/guest/invoice` | `token` | `revision`, `status`, `can_pay`, `pay_with`, `balance_text` (such as `$120.00`), `number`, `list`, `back`, and `html` with `invoice` and `receipt` |
+| `POST /api/billing/guest/invoice` | `token`, and `refresh` (`true` when a page that is open [reads it again](#who-opened-an-invoice) by itself) | `revision`, `status`, `can_pay`, `pay_with`, `balance_text` (such as `$120.00`), `number`, `list`, `back`, and `html` with `invoice` and `receipt` |
 | `POST /api/billing/guest/lines` | `token`, and what to look for | [Each subscription](#many-subscriptions-on-one-bill) on the invoice |
 | `POST /api/billing/guest/pay` | `token`, `idempotency_key`, `expected_revision`, and `transfer` to pay by [bank transfer](#bank-transfers) | `redirect_url` and `payment` (`status`, `amount`, `currency`, `method_text`, `transfer`). Always the full balance. |
 | `POST /api/billing/guest/payment` | `token` | `status`, `amount`, `currency`, `method_text` and `transfer` of the last payment started from a link to this invoice. A link that only prints answers 404. |
@@ -524,14 +524,14 @@ The page itself is `GET /api/billing/pay` and the same for everyone. It reads th
 - `method_text` is what they paid with, such as "Visa ending 4242", or empty. `transfer` also has `missing_text`, such as `$49,975.00`.
 - `status` is one of those [above](#what-customers-see). Here `processing` also covers a payment of a part, an autopay charge without a result yet, and a payment that waits for a person.
 - `back` is a link to the project's own page, `{"url": "https://shop.example.com/#/orders/7", "label": "Back to your order"}`, or `null`. Only the project's server [can set it](../../django_developer/billing/calls.md#a-way-back-to-your-pages). Show it before and after paying, so that people can leave your page.
-- `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again and show it.
+- `guest/pay` takes no `return_url`: the customer always comes back to `/api/billing/pay`. `expected_revision` is required. It is the `revision` from `guest/invoice`, so nobody pays an amount they did not see. On 409 `record_changed`, read the invoice again with `refresh` and show it.
 - The rules for `idempotency_key`, `payment.status`, `payment_in_progress`, `payment_refused` and `provider_unavailable` are those of [`my/pay`](#pay-an-invoice-online).
 - A link that is unknown, expired or revoked, or whose invoice is void, always answers 404 `not_found`. So does one that was emailed to an address the account no longer has.
 - More than 120 requests a minute from one address, or 10 payments an hour from one link, get 429.
 
 ## Record endpoints
 
-These are standard django-mojo endpoints: `GET /api/billing/<record>` lists, `GET /api/billing/<record>/<id>` reads, `POST` to the list creates, and `POST /api/billing/<record>/<id>` edits or runs one action. Paging, sorting, filters and graphs work as in [Core](../core/README.md).
+These are standard django-mojo endpoints: `GET /api/billing/<record>` lists, `GET /api/billing/<record>/<id>` reads, `POST` to the list creates, and `POST /api/billing/<record>/<id>` edits or runs one action. Paging, sorting, filters and graphs work as in [Core](../core/README.md). A list of invoices never has the whole invoice: it takes `graph=basic` and `graph=customer`, and any other `graph` gets the usual list. Read one with `GET invoice/<id>`.
 
 A permission held globally covers every account. One held on a group, by a member or an API key, covers that group's accounts and those below it. A member whose permission is on a group sends `group` when creating. An API key lists its own group unless it sends the `group` of one below it.
 
@@ -554,6 +554,7 @@ A permission held globally covers every account. One held on a group, by a membe
 | `approval` | `view_billing`, `manage_billing`, `record_payments`, `refund_payments`, `approve_money` | None | `approve`, `reject`: `approve_money` |
 | `event` | `view_billing`, `manage_billing` | None | None |
 | `notice` | `view_billing`, `manage_billing` | None. Billing makes one for each email. | None |
+| `invoice_view` | `view_billing`, `manage_billing` | None. Billing makes one each time someone opens an invoice. | None |
 | `issuer` | `view_billing`, `manage_billing` or `configure_billing`, global | `configure_billing`, global | None |
 | `shipping_option` | `view_billing`, `manage_billing`, global | `manage_billing`, global | None |
 | `attempt` | `view_billing`, `manage_billing`, `record_payments` | None. A customer starts one with [`my/pay`](#pay-an-invoice-online). | None |
@@ -1294,6 +1295,32 @@ An issuer has one connection for each `kind` and `mode`, also while it is off.
 `event` is the history of every change. A list row has `kind`, `created`, `user_id`, `actor_name` and `reason`. `actor_name` is the person's name, `API key <id>` for a key, and `null` when billing did it itself or the person was erased. One event, or a list with `graph=default`, names that id `user`, and adds `actor` (names the API key when one was used), `data` and `sent_at`. Filter it with `account`, `invoice` or `payment`. A refund and a dispute are named by their `uuid` in `data`. A plan, subscription, discount, waiting charge, shipping option, tax exemption, credit note, approval, provider, payout, accounting connection or pay link is named by its id in `data`, and an attempt or a saved method by its `uuid`. The [kinds](../../django_developer/billing/calls.md#events-for-projects) are in the developer pages.
 
 These replies hold internal notes and staff names, so never show them to customers.
+
+### Who opened an invoice
+
+**`invoice_view`** is one time that someone opened one invoice. List them with `invoice=<id>`. The newest is first.
+
+```
+GET /api/billing/invoice_view?invoice=812
+```
+
+| Field | Notes |
+|---|---|
+| `created` | When |
+| `way` | `customer`: signed in. `link`: with a link from an email, or one that was passed on. `print`: the page to print from. `staff`: on the staff side, by a person or an integration. |
+| `actor_name` | Who: the person's name, `API key <id>`, or the address the link was emailed to. On `print` it is whoever asked for the page. `null` when nobody knows, such as a link that was passed on by hand, or when the person was erased. Not a filter. |
+| `user_id` | The person, or `null`. As a filter it is `user`. |
+| `actor` | How they signed in, as on an [event](#events). `credential_kind` is `user` for a person's own login, `api_key` for a group's key, with its `api_key_id`, and `user_api_key` for a person's own key, with its `user_api_key_id`. A key that belongs or is linked to a person shows that person's name, so look here to tell them apart. Empty on a `link`. Not a filter. |
+| `recipient` | The address the link was emailed to, or empty. Whoever got the email may have forwarded it. |
+| `ip`, `user_agent` | Where from, and the text the browser sends about itself. `ip` can be `null`. |
+| `invoice_id` | As a filter it is `invoice` |
+
+- Each time counts. Someone who opens an invoice three times has three rows.
+- Reading [the lines of a bill](#many-subscriptions-on-one-bill), sending an edit that changes nothing, or `calculate_tax`, adds a row only for a viewer who did not open that invoice in the last day. Read the invoice first and its lines after it, not both at once, or one opening can be two rows.
+- Not in it: the list of invoices with its search and download, the replies to a new invoice, an edit and any other action (the [history](#events) has who did those), the accounting spreadsheet, `accounting/missing`, other records that name an invoice, and a link that no longer works.
+- **A page that is open** and reads its invoice again by itself, such as after a payment or when its tab comes back to the front, sends `refresh`: `GET invoice/<id>?refresh=1`, `GET my/invoice/<uuid>?refresh=1`, or `"refresh": true` to `guest/invoice`. That adds no row when the same viewer opened the invoice less than a day ago. With a link, the same viewer is the same link from the same address and browser. The reply is the same.
+- Reading `invoice/<id>` only to show its number somewhere else counts as opening it. Use the list for that, `invoice?id=<id>`.
+- Invoices opened before the server had this are not in it. Nothing here can be changed or deleted, and customers cannot read it.
 
 ### Emails
 

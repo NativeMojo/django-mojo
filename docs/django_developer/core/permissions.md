@@ -429,6 +429,7 @@ The `metrics` category grants full read+write access to all metrics operations. 
 | PaymentMethod | view_billing, manage_billing, record_payments | (read-only) | GROUP_FIELD=`account__group`. No endpoint of its own: shown on an attempt and an account |
 | ProviderEvent | view_billing, manage_billing, configure_billing | (read-only) | Groupless: only a global grant reads it |
 | BillingEvent, Notice | view_billing, manage_billing | (read-only) | GROUP_FIELD=`account__group` |
+| InvoiceView | view_billing, manage_billing | (read-only) | GROUP_FIELD=`invoice__account__group` |
 | TaxExemption | view_billing, manage_billing | manage_billing | GROUP_FIELD=`account__group` |
 | TaxRecord | view_billing, manage_billing | manage_billing | GROUP_FIELD=`invoice__account__group`. Only its `retry` action changes it |
 | Payout, PayoutItem | view_billing, manage_billing | (read-only) | Groupless: only a global grant reads it |

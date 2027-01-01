@@ -4,7 +4,7 @@ from django.db.models import BigIntegerField
 import mojo.decorators as md
 from mojo.apps.billing.errors import billing_errors
 from mojo.apps.billing.models import Invoice
-from mojo.apps.billing.services import bill_lines, inputs, links
+from mojo.apps.billing.services import bill_lines, inputs, links, views
 from mojo.apps.billing.services.customer import VIEW, find, invoices
 
 ASKED = ("row", "title", "search", "start", "size", "download_format")
@@ -21,11 +21,13 @@ def texts(request, **names):
             if request.DATA.get(asked)}
 
 
-def _answer(request, invoice, for_staff=False):
-    """A page of the list, or with `download_format=csv` all of it as a file."""
+def _answer(request, invoice, for_staff=False, link=None):
+    """A page of the list, or with `download_format=csv` all of it as a file. Whoever has not
+    opened the invoice today sees it here, so that is a view."""
     rows = bill_lines.listed(
         invoice, row=request.DATA.get_typed("row", None, int), for_staff=for_staff,
         **texts(request, title="title", search="search"))
+    views.record(invoice, request, way="staff" if for_staff else "customer", link=link, refresh=True)
     if request.DATA.get("download_format") == "csv":
         return bill_lines.as_csv(invoice, rows)
     start, size = paging(request)
@@ -57,4 +59,5 @@ def on_invoice_lines(request, pk):
 @billing_errors
 def on_guest_lines(request):
     values = inputs.only(request.DATA, "token", *ASKED)
-    return _answer(request, links.find(values.get("token")).invoice)
+    link = links.find(values.get("token"))
+    return _answer(request, link.invoice, link=link)

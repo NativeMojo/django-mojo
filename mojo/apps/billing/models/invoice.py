@@ -351,8 +351,30 @@ class Invoice(Revisioned, MojoModel):
 
     @classmethod
     def on_rest_list(cls, request, queryset=None):
+        # A whole invoice is opened one at a time, so that staff can see who did.
+        if request.DATA.get("graph", "list") not in ("list", "basic", "customer"):
+            request.DATA["graph"] = "list"
         queryset = cls.objects.all() if queryset is None else queryset
         return super().on_rest_list(request, queryset.select_related("account"))
+
+    @classmethod
+    def on_rest_handle_get(cls, request, instance):
+        """One invoice, opened by staff. A list, an edit and an action do not come here."""
+        from mojo.apps.billing.services import views
+        answer = super().on_rest_handle_get(request, instance)
+        views.record(instance, request, way="staff",
+                     refresh=request.DATA.get_typed("refresh", False, bool))
+        return answer
+
+    def on_rest_save_and_respond(self, request):
+        """The reply shows the invoice. A save that changes nothing and working out the tax are
+        not in the history, so they are views."""
+        from mojo.apps.billing.services import views
+        revision, asked = self.revision, set(self.RestMeta.POST_SAVE_ACTIONS) & set(request.DATA)
+        answer = super().on_rest_save_and_respond(request)
+        if asked == {"calculate_tax"} or (not asked and self.revision == revision):
+            views.record(self, request, way="staff", refresh=True)
+        return answer
 
     def on_rest_pre_save(self, changed_fields, created):
         if changed_fields and self.state != "draft":
