@@ -1139,13 +1139,18 @@ def _tool_rounds(messages):
 
     A user message without a tool_result is a question and restarts the count,
     so steps from earlier, finished answers don't use up the limit (#15864).
+    A note marked ``omitted`` stands for a tool_result and counts as one.
     A loop that adds questions itself is still bound by max_loop_calls.
     """
     rounds = 0
     for message in messages if isinstance(messages, list) else []:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        rounds = rounds + 1 if "tool_result" in _tool_blocks(message) else 0
+        content = message.get("content")
+        answered = "tool_result" in _tool_blocks(message) or any(
+            isinstance(block, dict) and block.get("omitted") == "tool_result"
+            for block in (content if isinstance(content, list) else []))
+        rounds = rounds + 1 if answered else 0
     return rounds
 
 

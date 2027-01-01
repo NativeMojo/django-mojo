@@ -188,7 +188,7 @@ A domain goes in whole or not at all. Every name comes from the same permission-
 
 - **`load_tools`:** the newest request moves to the end of `active_domains`. What fits is decided just before each call, after every load and plan step of the same reply. Each `load_tools` result in the history is then sent to match: `loaded` holds only the domains this request offers in full, and the others move to `not_available`. Single tools of such a domain can still be offered when the history names them. The LLM can load a domain again when it needs it, which may put another one away.
 - **History:** Bedrock refuses a history that names a tool the request does not declare. Such a step is sent as a short fixed note and its result is left out. It is never sent as user text, because tool output can hold text written by outsiders.
-- **Tool rounds:** a step sent as a note still counts toward the provider's round limit (8 on Bedrock), so dropping a step never gives one answer more rounds.
+- **Tool rounds:** the note carries `"omitted": "tool_result"`, so the step still counts toward the provider's round limit (8 on Bedrock) and dropping it never gives one answer more rounds. The Bedrock adapter drops the extra key before sending.
 - **Stored messages do not change.** A stored `load_tools` result can therefore name a domain that a later request did not offer.
 - **Without `load_tools`** (no `view_admin`): the user cannot ask for a missing domain, so the remaining room is filled tool by tool.
 

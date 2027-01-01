@@ -897,17 +897,8 @@ def _offered_tools(user, conversation, messages, limit=None):
     return [t for name, t in allowed.items() if name in picked]
 
 
-def _check_tool_rounds(messages, provider):
-    """Apply the provider's round limit to the real history.
-
-    The guard counts what it is sent, and a step sent as a note no longer looks
-    like a step there, so it would restart the count.
-    """
-    from mojo.apps.account.services import llm_safety
-
-    limit = llm_safety._tool_round_limit(provider, None)
-    if limit is not None and llm_safety._tool_rounds(messages) > limit:
-        raise llm.LLMExecutionError("loop_limit")
+_OMITTED_RESULT = ("[The result of this tool is not shown, because the tool is not offered now. "
+                   "If load_tools lists it, load it and call it again. Otherwise it is not available.]")
 
 
 def _current_load_result(block, offered):
@@ -936,6 +927,7 @@ def _replayable(messages, tools):
 
     A step whose tool is not offered becomes a fixed note. Its result is left
     out, not turned into text: as text it would read as the user's own words.
+    ``omitted`` tells the tool round count that the note is not a question.
     Every load_tools result is corrected here because later steps of the same
     reply, and later questions, can still change which domains fit.
     """
@@ -951,8 +943,7 @@ def _replayable(messages, tools):
         elif kind == "tool_result":
             name = names.get(block["tool_use_id"])
             if name is not None and name not in offered:
-                return {"type": "text", "text": "[The result of this tool is no longer shown, "
-                                                "because the tool is not available now.]"}
+                return {"type": "text", "text": _OMITTED_RESULT, "omitted": "tool_result"}
             if name == "load_tools":
                 return _current_load_result(block, offered)
         return block
@@ -1782,7 +1773,6 @@ def run_assistant(
         for turn_idx in range(max_turns):
             if limit:
                 # load_tools or a plan step may have changed what must be offered.
-                _check_tool_rounds(messages, route.get("provider"))
                 tools = _offered_tools(user, conversation, messages, limit)
             # load_tools grows `tools` in place; earlier thinking was signed
             # under the old list and would be refused, so drop it.
@@ -2074,7 +2064,6 @@ def run_assistant_ws(user, message, conversation_id, on_event=None,
         for turn_idx in range(max_turns):
             if limit:
                 # load_tools or a plan step may have changed what must be offered.
-                _check_tool_rounds(messages, route.get("provider"))
                 tools = _offered_tools(user, conversation, messages, limit)
             # load_tools grows `tools` in place; earlier thinking was signed
             # under the old list and would be refused, so drop it.

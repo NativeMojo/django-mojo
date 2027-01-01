@@ -17,7 +17,7 @@ from testit.helpers import assert_eq, assert_true
 
 EMAIL = "bedrock-tools-15900-{}@example.com"
 RESULT = "RESULT-OF-"
-NOTE = "is no longer shown"
+NOTE = "is not shown, because"
 TRANSPORTS = (False, True)
 
 
@@ -280,10 +280,11 @@ def _plan(*names):
         for name in names]})
 
 
-def _assert_loads_are_true(opts, client, count, ws):
-    """Every load result in the last request must match the tools it offers."""
-    offered, results = set(client.offered()), client.load_results()
-    assert_eq(len(results), count, f"the request should carry {count} load results (ws={ws})")
+def _assert_loads_are_true(opts, client, count, ws, index=-1):
+    """Every load result in one request must match the tools it offers."""
+    offered, results = set(client.offered(index)), client.load_results(index)
+    if count is not None:
+        assert_eq(len(results), count, f"the request should carry {count} load results (ws={ws})")
     for told in results:
         for domain in told["loaded"]:
             missing = set(opts.groups[domain]) - offered
@@ -347,7 +348,7 @@ def test_load_result_matches_offer(opts):
 
 
 @th.tier("bug")
-@th.django_unit_test("regression #15900: load results stay true after later steps in the same reply")
+@th.django_unit_test("regression #15900: load results stay true after later loads, plans and questions")
 @th.requires_app("mojo.apps.assistant")
 def test_load_results_follow_the_final_offer(opts):
     from mojo.helpers.llm_providers.bedrock import MAX_TOOLS
@@ -356,14 +357,19 @@ def test_load_results_follow_the_final_offer(opts):
     together = len(opts.core) + len(opts.groups["security"]) + len(opts.groups["users"])
     assert_true(together <= MAX_TOOLS < together + len(plan_tools),
                 "the plan's tools must be what pushes security out")
-    replies = (
-        ([_load("security"), _load("webapp")], 2, "webapp"),
-        ([_load("security", "users"), _plan(*plan_tools)], 1, "users"),
+    plan = _plan(*plan_tools)
+    cases = (
+        ([[_load("security"), _load("webapp")]], 2, "webapp"),
+        ([[_load("security", "users"), plan]], 1, "users"),
+        ([[_load("security", "users")], [plan]], 1, "users"),
+        ([[_load("security")], [_load("webapp")]], 2, "webapp"),
     )
     for ws in TRANSPORTS:
-        for reply, count, kept in replies:
+        for script, count, kept in cases:
             with _conversation(opts.admin) as conversation:
-                client = _ask(opts.admin, conversation, [reply], ws=ws)
+                client = _ask(opts.admin, conversation, script, ws=ws)
+                for index in range(1, len(client.calls) - 1):
+                    _assert_loads_are_true(opts, client, None, ws, index)
                 _assert_loads_are_true(opts, client, count, ws)
                 told = client.load_results()
                 assert_true("security" in told[0]["not_available"],
@@ -388,8 +394,8 @@ def test_denied_plan_step(opts):
                  if message["role"] == "user" for block in message["content"]
                  if NOTE in block.get("text", "")]
         assert_eq(len(notes), 1, "the denied step should be sent as one note")
-        assert_true("load" not in notes[0].lower() and lost not in notes[0],
-                    f"the note must not suggest loading the tool, got {notes[0]}")
+        assert_true("Otherwise it is not available" in notes[0] and lost not in notes[0],
+                    f"the note must not promise the tool, got {notes[0]}")
         # Each reply adds two rounds: the plan, and its denied step.
         with _conversation(opts.limited) as conversation:
             client, result = _run(opts.limited, conversation, [[_plan(lost)]] * 12, ws=ws)
