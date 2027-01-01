@@ -161,7 +161,7 @@ All other tools (security, jobs, users, groups, metrics, docit, full discovery) 
 - Called with **`domain`** — loads that domain's tools for the rest of the conversation
 - Called with **`domains`** (list) — loads multiple domains at once
 
-Loaded domains persist in `conversation.metadata["active_domains"]`. Resumed conversations automatically restore their loaded tools.
+Loaded domains persist in `conversation.metadata["active_domains"]`. Resumed conversations automatically restore their loaded tools. On a provider with a tool limit the domain stays in the metadata, but a request offers it only when it fits; see [Providers with a tool limit](#providers-with-a-tool-limit).
 
 **LLM behavior guidance (built into system prompt):**
 - When the user's request clearly maps to a domain, the LLM auto-loads that domain without asking
@@ -186,8 +186,10 @@ Before every model call the list is filled up to the limit, in this order:
 
 A domain goes in whole or not at all. Every name comes from the same permission-checked lists, so the limit never offers a tool the user may not call.
 
-- **`load_tools`:** the newest request moves to the end of `active_domains`. When an active domain does not fit, the result lists it under `not_available` and keeps only the domains that were really added under `loaded`. The LLM can load it again when it needs it, which may put another domain away.
-- **History:** Bedrock refuses a history that names a tool the request does not declare. Such a step is sent as a short fixed note and its result is left out. It is never sent as user text, because tool output can hold text written by outsiders. Stored messages do not change.
+- **`load_tools`:** the newest request moves to the end of `active_domains`. What fits is decided just before each call, after every load and plan step of the same reply. Each `load_tools` result in the history is then sent to match: `loaded` holds only the domains this request offers in full, and the others move to `not_available`. Single tools of such a domain can still be offered when the history names them. The LLM can load a domain again when it needs it, which may put another one away.
+- **History:** Bedrock refuses a history that names a tool the request does not declare. Such a step is sent as a short fixed note and its result is left out. It is never sent as user text, because tool output can hold text written by outsiders.
+- **Tool rounds:** a step sent as a note still counts toward the provider's round limit (8 on Bedrock), so dropping a step never gives one answer more rounds.
+- **Stored messages do not change.** A stored `load_tools` result can therefore name a domain that a later request did not offer.
 - **Without `load_tools`** (no `view_admin`): the user cannot ask for a missing domain, so the remaining room is filled tool by tool.
 
 **Registering tools:** keep a domain at 42 non-core tools or fewer. The framework has 22 core tools, and a domain that does not fit beside them is never offered on Bedrock. Each `core=True` tool an app adds takes one more place.

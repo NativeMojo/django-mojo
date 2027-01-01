@@ -63,6 +63,14 @@ class _Client:
     def sent(self, index=-1):
         return json.dumps(self.calls[index]["messages"])
 
+    def load_results(self, index=-1):
+        """Every load_tools result one request carries, oldest first."""
+        results = [json.loads(block["toolResult"]["content"][0]["text"])
+                   for message in self.calls[index]["messages"]
+                   for block in message["content"] if "toolResult" in block
+                   and block["toolResult"]["content"][0]["text"].startswith("{")]
+        return [result for result in results if "loaded" in result]
+
     def last_result(self, index):
         block = self.calls[index]["messages"][-1]["content"][0]
         return json.loads(block["toolResult"]["content"][0]["text"])
@@ -224,11 +232,10 @@ def _conversation(user, steps=(), **metadata):
         conversation.delete()
 
 
-def _ask(user, conversation, script=(), ws=False, provider="bedrock"):
-    """Ask one question; it must be answered, never with more tools than Bedrock takes."""
+def _run(user, conversation, script=(), ws=False, provider="bedrock"):
+    """Ask one question; returns the client and the Assistant's result."""
     from mojo.apps.assistant.models import Message
     from mojo.apps.assistant.services import agent
-    from mojo.helpers.llm_providers.bedrock import MAX_TOOLS
 
     client = _Client(script)
     with _routed(client, provider):
@@ -240,6 +247,14 @@ def _ask(user, conversation, script=(), ws=False, provider="bedrock"):
         else:
             result = agent.run_assistant(
                 user, "new question", conversation_id=conversation.pk)
+    return client, result
+
+
+def _ask(user, conversation, script=(), ws=False, provider="bedrock"):
+    """Ask one question; it must be answered, never with more tools than Bedrock takes."""
+    from mojo.helpers.llm_providers.bedrock import MAX_TOOLS
+
+    client, result = _run(user, conversation, script, ws=ws, provider=provider)
     assert_eq(result.get("response"), "Here it is.",
               f"the question should be answered (ws={ws}), got {result}")
     assert_eq(len(client.calls), len(script) + 1, f"every call should be sent (ws={ws})")
@@ -257,6 +272,25 @@ def _ask(user, conversation, script=(), ws=False, provider="bedrock"):
 
 def _load(*domains):
     return ("load_tools", {"domains": list(domains)})
+
+
+def _plan(*names):
+    return ("create_plan", {"title": "plan", "steps": [
+        {"description": name, "parallel": True, "tool": name, "tool_input": {}}
+        for name in names]})
+
+
+def _assert_loads_are_true(opts, client, count, ws):
+    """Every load result in the last request must match the tools it offers."""
+    offered, results = set(client.offered()), client.load_results()
+    assert_eq(len(results), count, f"the request should carry {count} load results (ws={ws})")
+    for told in results:
+        for domain in told["loaded"]:
+            missing = set(opts.groups[domain]) - offered
+            assert_eq(missing, set(), f"{domain} is reported as loaded (ws={ws})")
+        for domain in told.get("not_available", []):
+            assert_true(not set(opts.groups[domain]) <= offered,
+                        f"{domain} is offered but reported as not available (ws={ws})")
 
 
 @th.tier("bug")
@@ -313,6 +347,58 @@ def test_load_result_matches_offer(opts):
 
 
 @th.tier("bug")
+@th.django_unit_test("regression #15900: load results stay true after later steps in the same reply")
+@th.requires_app("mojo.apps.assistant")
+def test_load_results_follow_the_final_offer(opts):
+    from mojo.helpers.llm_providers.bedrock import MAX_TOOLS
+
+    plan_tools = ("check_webapp_health", "describe_metric_slug")
+    together = len(opts.core) + len(opts.groups["security"]) + len(opts.groups["users"])
+    assert_true(together <= MAX_TOOLS < together + len(plan_tools),
+                "the plan's tools must be what pushes security out")
+    replies = (
+        ([_load("security"), _load("webapp")], 2, "webapp"),
+        ([_load("security", "users"), _plan(*plan_tools)], 1, "users"),
+    )
+    for ws in TRANSPORTS:
+        for reply, count, kept in replies:
+            with _conversation(opts.admin) as conversation:
+                client = _ask(opts.admin, conversation, [reply], ws=ws)
+                _assert_loads_are_true(opts, client, count, ws)
+                told = client.load_results()
+                assert_true("security" in told[0]["not_available"],
+                            f"security was put away and must be reported, got {told[0]}")
+                assert_true(kept in told[-1]["loaded"], f"{kept} should be reported as loaded")
+                # A later question must not repeat a claim that is no longer true.
+                later = _ask(opts.admin, conversation, [[_load("cloud")]], ws=ws)
+                _assert_loads_are_true(opts, later, count + 1, ws)
+
+
+@th.tier("bug")
+@th.django_unit_test("regression #15900: a denied plan step is a neutral note and still counts")
+@th.requires_app("mojo.apps.assistant")
+def test_denied_plan_step(opts):
+    lost = opts.groups["security"][0]
+    assert_true(lost not in _names(opts.limited), "the person must not have this tool")
+    for ws in TRANSPORTS:
+        with _conversation(opts.limited) as conversation:
+            client = _ask(opts.limited, conversation, [[_plan(lost)]], ws=ws)
+        assert_true(f"{RESULT}{lost}." not in client.sent(), "a denied tool must not run")
+        notes = [block["text"] for message in client.calls[-1]["messages"]
+                 if message["role"] == "user" for block in message["content"]
+                 if NOTE in block.get("text", "")]
+        assert_eq(len(notes), 1, "the denied step should be sent as one note")
+        assert_true("load" not in notes[0].lower() and lost not in notes[0],
+                    f"the note must not suggest loading the tool, got {notes[0]}")
+        # Each reply adds two rounds: the plan, and its denied step.
+        with _conversation(opts.limited) as conversation:
+            client, result = _run(opts.limited, conversation, [[_plan(lost)]] * 12, ws=ws)
+        assert_eq(result.get("error"), "Assistant request failed safely (loop_limit).",
+                  f"denied steps must use up the round limit (ws={ws}), got {result}")
+        assert_eq(len(client.calls), 5, f"the loop should stop after eight rounds (ws={ws})")
+
+
+@th.tier("bug")
 @th.django_unit_test("regression #15900: a full admin on Bedrock can reach every tool")
 @th.requires_app("mojo.apps.assistant")
 def test_every_tool_is_reachable(opts):
@@ -364,11 +450,9 @@ def test_history_names_a_forbidden_tool(opts):
 @th.requires_app("mojo.apps.assistant")
 def test_plan_steps_with_unloaded_tools(opts):
     used = [opts.groups["jobs"][0], opts.groups["users"][0]]
-    plan = ("create_plan", {"title": "plan", "steps": [
-        {"description": name, "parallel": True, "tool": name, "tool_input": {}} for name in used]})
     for ws in TRANSPORTS:
         with _conversation(opts.admin) as conversation:
-            client = _ask(opts.admin, conversation, [[plan]], ws=ws)
+            client = _ask(opts.admin, conversation, [[_plan(*used)]], ws=ws)
         for name in used:
             assert_true(f"{RESULT}{name}." in client.sent(), f"{name}'s result should be sent")
 
