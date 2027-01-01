@@ -472,10 +472,11 @@ pre-dispatch checks are the route's adapter supporting streaming (only
 Bedrock does) and, for every Bedrock call, the tool-loop rules: tool turns
 without declared tools are `capability_unsupported`, declared tools without
 an `operation_id` are `operation_invalid`, and a transcript holding more
-answered tool rounds than `max_tool_rounds` (Bedrock default 8) is
-`loop_limit`. The Bedrock adapter then checks the whole request shape
-(messages, tool declarations and tool turns) without any SDK work; a
-malformed request is `provider_rejected`. All of these refuse before the
+answered tool rounds than `max_tool_rounds` (Bedrock default 8) since the
+newest user message without a `tool_result` is `loop_limit`. Rounds from
+earlier, finished answers don't count. The Bedrock adapter then checks the
+whole request shape (messages, tool declarations and tool turns) without any
+SDK work; a malformed request is `provider_rejected`. All of these refuse before the
 operation counter, circuit, permit, or ledger, for plain and streamed calls.
 
 A stream settles exactly once: on its final record (actual usage,

@@ -1135,12 +1135,18 @@ def _tool_blocks(message):
 
 
 def _tool_rounds(messages):
-    """Completed tool rounds: user turns that answer a tool request."""
-    if not isinstance(messages, list):
-        return 0
-    return sum(1 for message in messages if isinstance(message, dict)
-               and message.get("role") == "user"
-               and "tool_result" in _tool_blocks(message))
+    """Answered tool rounds since the newest question.
+
+    A user message without a tool_result is a question and restarts the count,
+    so steps from earlier, finished answers don't use up the limit (#15864).
+    A loop that adds questions itself is still bound by max_loop_calls.
+    """
+    rounds = 0
+    for message in messages if isinstance(messages, list) else []:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        rounds = rounds + 1 if "tool_result" in _tool_blocks(message) else 0
+    return rounds
 
 
 def _tool_round_limit(provider_name, max_tool_rounds):

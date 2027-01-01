@@ -392,8 +392,12 @@ while True:
   (otherwise `operation_invalid`), reused for each call of one loop, so the
   route's `max_loop_calls` bounds the loop across calls: a loop of N tool
   rounds makes N + 1 calls. `max_tool_rounds` (1–32) also refuses, with
-  `loop_limit`, a transcript holding more answered rounds than the limit,
-  before any reservation or ledger row. Bedrock defaults to 8; Anthropic
+  `loop_limit`, a transcript holding more answered rounds than the limit
+  since the newest question, before any reservation or ledger row. The
+  newest question is the last user message without a `tool_result`, so
+  rounds from earlier, finished answers don't count. Keep plain user
+  messages out of a running loop: each one restarts this count, and only
+  `max_loop_calls` still bounds the loop. Bedrock defaults to 8; Anthropic
   callers keep their existing loops unless they pass a value.
 - Streaming works the same way: read the tool requests from the final
   event's `response["content"]`.

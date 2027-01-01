@@ -420,7 +420,8 @@ def call(messages, system=None, tools=None, model=None, max_tokens=4096, *,
 
     Every provider request passes the installation safety policy and ledger.
     ``max_tool_rounds`` refuses a transcript holding more answered tool
-    rounds; Bedrock defaults to 8, Anthropic to no limit.
+    rounds since the newest question (the last user message without a
+    tool_result); Bedrock defaults to 8, Anthropic to no limit.
     """
     global _zero_cache_warned
 
